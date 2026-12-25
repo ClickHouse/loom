@@ -1055,25 +1055,34 @@ for a decision maker that is the calling agent, the writing principal or one the
 proved (`question.answer`'s answerer, an in-session answer's person), `reviewed` for a
 field a person sends from their own session, `stated` for one the call's evidence states,
 else `asserted`. It links no address to a person, so a name it stores has no person keys
-and its row no people tag. The evidence check (`server/memory/app/decision_evidence.py`)
-runs before the call reads the decision or writes anything, once the people values pass
-the blacklist: it reads each reference's live revision as the review queue does
-(`discussion_reads`), the turn and its neighbours or the turns within 30 seconds of an
-offset, at most 6,000 characters of them, the named turn or those said across the offset
-kept first, and makes one model call (stage `decision_evidence`) bounded at 10 seconds that
-quotes the words stating each field. The namespaces whose turns the model is sent are
-noted as the request's reads, so the run's record holds them beside the call's own
-namespace. A quote counts only when it is found in the window, holds at least 12
-characters and a word beyond the value and the turns' speaker labels, and names the
-field's value. The row writer of every
-decision write (`_write_decision`, behind `decision.record`, `decision.outcome` and a
-`decision.review` correction) drops every tag under the two people prefixes that its
-caller passes, in any case, adds the people tags of the record it writes, and writes them
-as the row's owner of those prefixes (`record_kinds.state_writer`), so they replace the
-stored row's. Once every live server runs the lineage migration, it stamps the record's
-`revision`: the key's ordinal plus one, read from the record history
-(`records.held_decision_record_history`) just before the record write, inside the write's
-own consistency scope.
+and its row no people tag. `memory.get` and `memory.get_by_id` serve a decision's people
+fields from its active record, one read per namespace of the page
+(`decision_trust.trust_fields`), as the decision rows serve them.
+
+The evidence check (`server/memory/app/decision_evidence.py`) runs before the call reads
+the decision or writes anything, once the decision's fields pass the blacklist. It reads
+each reference's live revision as the review queue does (`discussion_reads`), and a
+document the namespace holds only in a mirror as `knowledge.get` reads it: the copy the
+caller's access list admits now (`source_documents.admitted_copies`), at the revision
+admitted. Of each document it reads the turn and its neighbours or the turns within 30
+seconds of an offset, at most 6,000 characters of them, the named turn or those said
+across the offset kept first, and makes one model call (stage `decision_evidence`)
+bounded at 10 seconds that quotes the words stating each field. The namespaces whose turns
+the model is sent, and each mirrored copy, are noted as the request's reads, so the run's
+record holds them beside the call's own namespace. A quote counts only when it is found in
+the window, holds at least 12 characters and a word beyond the value and the turns'
+speaker labels, and names the field's value.
+
+The row writer of every decision write (`_write_decision`, behind `decision.record`,
+`decision.outcome` and a `decision.review` correction) drops every tag under the two
+people prefixes that its caller passes, in any case, adds the people tags of the record it
+writes, and writes them as the row's owner of those prefixes (`record_kinds.state_writer`),
+so they replace the stored row's. Once every live server runs the revision migration
+(`decision_gates.revision_ready`), it stamps the record's `revision`: the key's ordinal
+plus one, read from the record history (`records.held_decision_record_history`) just
+before the record write, inside the write's own consistency scope. A build before it
+writes a record with no revision, or with the revision of the record it replaces, so no
+key holds a stamp beside such a build.
 
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 

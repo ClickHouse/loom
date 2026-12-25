@@ -72,8 +72,9 @@ class DecisionClient:
         other sent field `asserted`. `degraded` holds `decision_evidence: unread` when
         the evidence could not be checked. `owner`, `due` and `evidence` need this
         release on every server of the deployment: a server of an earlier release stores
-        none of the three and names them in `ignored_args`, and this release refuses them
-        with 503 `rollout_incomplete` while a server too old to keep them is live.
+        none of the three and names them in `ignored_args`, so the call raises
+        `NotAppliedError` after the write, and this release refuses them with 503
+        `rollout_incomplete` while a server too old to keep them is live.
 
         `caused_by` and `influenced_by`: what prompted or shaped the decision; never
         flagged. `depends_on`: memory keys of facts that must stay true for the decision

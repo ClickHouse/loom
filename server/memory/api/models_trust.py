@@ -173,6 +173,22 @@ class ReviewEntry(BaseModel):
 # The people fields a decision row serves beside `decision_maker`, each left out of the
 # answer when it holds nothing.
 PEOPLE_WIRE: Final = ("decision_maker_basis", "owner", "owner_basis", "due", "due_basis")
+# Every people field a decision read serves.
+PEOPLE_FIELDS: Final = ("decision_maker", *PEOPLE_WIRE)
+
+
+def people_wire(people: People) -> dict[str, Any]:
+    """The people fields' wire values from `people`, a record's as `read_people` serves
+    them: `decision_maker` and `owner` '' when no one is named."""
+    maker, owner = people.decision_maker, people.owner
+    return {
+        "decision_maker": maker.name if maker is not None else "",
+        "decision_maker_basis": people.decision_maker_basis,
+        "owner": owner.name if owner is not None else "",
+        "owner_basis": people.owner_basis,
+        "due": people.due,
+        "due_basis": people.due_basis,
+    }
 
 
 class DecisionPeopleOut(BaseModel):
@@ -206,12 +222,8 @@ class DecisionPeopleOut(BaseModel):
 
     def set_people(self, people: People) -> None:
         """Set the people fields from `people`, a record's as `read_people` serves them."""
-        maker, owner = people.decision_maker, people.owner
-        self.decision_maker = maker.name if maker is not None else ""
-        self.decision_maker_basis = people.decision_maker_basis
-        self.owner = owner.name if owner is not None else ""
-        self.owner_basis = people.owner_basis
-        self.due, self.due_basis = people.due, people.due_basis
+        for name, value in people_wire(people).items():
+            setattr(self, name, value)
 
 
 class DecisionTrustOut(DecisionPeopleOut):
@@ -266,13 +278,45 @@ class DecisionTrustOptional(BaseModel):
     check_flags: list[CheckFlagOut] | None = None
 
 
+class DecisionPeopleOptional(BaseModel):
+    """A decision's people fields on a read of one row of any type (memory.get,
+    memory.get_by_id), as DecisionRow's: set on a decision whose record was read, left out
+    of the answer for any other row and for a field the record does not hold. A model with
+    a serializer of its own calls `without_unset_trust` in it."""
+
+    # Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left
+    # out for a row that is no decision.
+    decision_maker: str | None = None
+    # How the decision maker is known: stated, field, asserted, reviewed or self.
+    decision_maker_basis: Basis | None = None
+    # Who carries the decision out, as stored; left out when no one is named.
+    owner: str | None = None
+    # How the owner is known: stated, field, asserted or reviewed.
+    owner_basis: Basis | None = None
+    # The date the owner committed to, as stated; left out when none is.
+    due: date | None = None
+    # How the due date is known: stated, field, asserted or reviewed.
+    due_basis: Basis | None = None
+
+    def set_people(self, people: People) -> None:
+        """Set the people fields from `people`; a field the record does not hold stays
+        unset, `decision_maker` excepted, which is '' when no one is known."""
+        for name, value in people_wire(people).items():
+            setattr(self, name, None if value == "" and name != "decision_maker" else value)
+
+
 def without_unset_trust(data: dict[str, Any], row: BaseModel) -> dict[str, Any]:
-    """`data`, a dump of `row`, without the trust fields `row` leaves unset, without
-    `quote` and `source_gone` when it serves no origin, and without an unset `kind_state`
-    (`without_unset_kind`): every model serving rows of every type calls this."""
+    """`data`, a dump of `row`, without the trust fields `row` leaves unset, its people
+    fields among them (`DecisionPeopleOptional`), without `quote` and `source_gone` when it
+    serves no origin, and without an unset `kind_state` (`without_unset_kind`): every model
+    serving rows of every type calls this."""
     for name in (*DECISION_TRUST_FIELDS, *_ASKED_FOR):
         if getattr(row, name, None) is None:
             data.pop(name, None)
+    if isinstance(row, DecisionPeopleOptional):
+        for name in PEOPLE_FIELDS:
+            if getattr(row, name) is None:
+                data.pop(name, None)
     if getattr(row, "origin", None) is None:
         for name in DECISION_ROW_EXTRAS:
             data.pop(name, None)

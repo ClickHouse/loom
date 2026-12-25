@@ -3178,6 +3178,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "decision.record",
         &[
             ("depends_on", ""),
+            ("due", "people"),
+            ("evidence", ""),
+            ("owner", "people"),
             ("supersedes", ""),
             ("audience", "audience"),
         ],
@@ -11360,6 +11363,51 @@ impl MemoryDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetOutputDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetOutputDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetOutputOrigin {
     #[serde(rename = "meeting")]
     Meeting,
@@ -11896,6 +11944,42 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker_basis: Option<Option<MemoryGetOutputDecisionMakerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_basis: Option<Option<MemoryGetOutputOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due_basis: Option<Option<MemoryGetOutputDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -47180,7 +47264,7 @@ pub struct DecisionRecordOutput {
     #[serde(default = "default_decision_record_output_resting_documents_total")]
     pub resting_documents_total: Integer,
     #[serde(default = "default_decision_record_output_people")]
-    pub people: DecisionPeopleOut,
+    pub people: Option<DecisionPeopleOut>,
     #[serde(default = "default_decision_record_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_decision_record_output_degraded")]
@@ -99387,6 +99471,51 @@ impl MemoryBriefInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
     #[serde(rename = "meeting")]
     Meeting,
@@ -99571,6 +99700,42 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_maker_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputDecisionMakerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub owner_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputOwnerBasis>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub due_basis: Option<Option<MemoryBulkGetOutputMemoryGetOutputDueBasis>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -106524,6 +106689,51 @@ impl MemoryForFileInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetByIdOutputDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryGetByIdOutputDueBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetByIdOutputOrigin {
     #[serde(rename = "meeting")]
     Meeting,
@@ -106651,6 +106861,18 @@ pub struct MemoryGetByIdOutput {
     pub audience: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_kind_state")]
     pub kind_state: Option<KindState>,
+    #[serde(default = "default_memory_get_by_id_output_decision_maker")]
+    pub decision_maker: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_decision_maker_basis")]
+    pub decision_maker_basis: Option<MemoryGetByIdOutputDecisionMakerBasis>,
+    #[serde(default = "default_memory_get_by_id_output_owner")]
+    pub owner: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_owner_basis")]
+    pub owner_basis: Option<MemoryGetByIdOutputOwnerBasis>,
+    #[serde(default = "default_memory_get_by_id_output_due")]
+    pub due: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_due_basis")]
+    pub due_basis: Option<MemoryGetByIdOutputDueBasis>,
     #[serde(default = "default_memory_get_by_id_output_origin")]
     pub origin: Option<MemoryGetByIdOutputOrigin>,
     #[serde(default = "default_memory_get_by_id_output_confirmation")]
@@ -168107,8 +168329,8 @@ fn default_decision_people_out_due() -> Option<String> {
 fn default_decision_people_out_due_basis() -> Option<DecisionPeopleOutDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_decision_record_output_people() -> DecisionPeopleOut {
-    serde_json::from_str("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"owner\":\"\",\"owner_basis\":null,\"due\":null,\"due_basis\":null}").expect("schema default")
+fn default_decision_record_output_people() -> Option<DecisionPeopleOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_record_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -177976,6 +178198,25 @@ fn default_memory_get_by_id_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_kind_state() -> Option<KindState> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_decision_maker() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_decision_maker_basis(
+) -> Option<MemoryGetByIdOutputDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_owner() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_owner_basis() -> Option<MemoryGetByIdOutputOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_due() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_due_basis() -> Option<MemoryGetByIdOutputDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_origin() -> Option<MemoryGetByIdOutputOrigin> {

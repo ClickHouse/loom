@@ -8245,28 +8245,28 @@ type DecisionRecordInput struct {
 
 // DecisionRecordOutput is the response from decision.record.
 type DecisionRecordOutput struct {
-	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored              *bool                 `json:"mirrored,omitempty"`
-	Degraded              *[]string             `json:"degraded,omitempty"`
-	Audience              Optional[string]      `json:"audience,omitempty"`
-	MemoryKey             string                `json:"memory_key"`
-	RecordID              string                `json:"record_id"`
-	SupersededPrior       *bool                 `json:"superseded_prior,omitempty"`
-	EdgesWritten          *int64                `json:"edges_written,omitempty"`
-	DependsOnLinked       *[]string             `json:"depends_on_linked,omitempty"`
-	DependsOnUnknown      *[]string             `json:"depends_on_unknown,omitempty"`
-	UpstreamNotLive       *[]NotLive            `json:"upstream_not_live,omitempty"`
-	WatchesUpstream       *bool                 `json:"watches_upstream,omitempty"`
-	NotesSettled          *[]SettledNote        `json:"notes_settled,omitempty"`
-	AnsweredVia           *string               `json:"answered_via,omitempty"`
-	AddressedTo           *string               `json:"addressed_to,omitempty"`
-	SupersededKeys        *[]string             `json:"superseded_keys,omitempty"`
-	SupersedesSkipped     *[]SupersedeSkipped   `json:"supersedes_skipped,omitempty"`
-	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
-	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
-	People                *DecisionPeopleOut    `json:"people,omitempty"`
-	Next                  *string               `json:"next,omitempty"`
+	IgnoredArgs           *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                       `json:"mirrored,omitempty"`
+	Degraded              *[]string                   `json:"degraded,omitempty"`
+	Audience              Optional[string]            `json:"audience,omitempty"`
+	MemoryKey             string                      `json:"memory_key"`
+	RecordID              string                      `json:"record_id"`
+	SupersededPrior       *bool                       `json:"superseded_prior,omitempty"`
+	EdgesWritten          *int64                      `json:"edges_written,omitempty"`
+	DependsOnLinked       *[]string                   `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown      *[]string                   `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive       *[]NotLive                  `json:"upstream_not_live,omitempty"`
+	WatchesUpstream       *bool                       `json:"watches_upstream,omitempty"`
+	NotesSettled          *[]SettledNote              `json:"notes_settled,omitempty"`
+	AnsweredVia           *string                     `json:"answered_via,omitempty"`
+	AddressedTo           *string                     `json:"addressed_to,omitempty"`
+	SupersededKeys        *[]string                   `json:"superseded_keys,omitempty"`
+	SupersedesSkipped     *[]SupersedeSkipped         `json:"supersedes_skipped,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut       `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                      `json:"resting_documents_total,omitempty"`
+	People                Optional[DecisionPeopleOut] `json:"people,omitempty"`
+	Next                  *string                     `json:"next,omitempty"`
 }
 
 // DecisionReviewInput is the request to decision.review.
@@ -19042,6 +19042,12 @@ type MemoryGetByIDOutput struct {
 	VersionText         Optional[string]            `json:"version_text,omitempty"`
 	Audience            Optional[string]            `json:"audience,omitempty"`
 	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
+	DecisionMaker       Optional[string]            `json:"decision_maker,omitempty"`
+	DecisionMakerBasis  Optional[string]            `json:"decision_maker_basis,omitempty"`
+	Owner               Optional[string]            `json:"owner,omitempty"`
+	OwnerBasis          Optional[string]            `json:"owner_basis,omitempty"`
+	Due                 Optional[string]            `json:"due,omitempty"`
+	DueBasis            Optional[string]            `json:"due_basis,omitempty"`
 	Origin              Optional[string]            `json:"origin,omitempty"`
 	Confirmation        Optional[Confirmation]      `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut]    `json:"check_flags,omitempty"`

@@ -11486,19 +11486,19 @@ in ClickHouse as before.
      documents; N-1 writes neither, so it leaves none behind. A decision's next write on
      N (`decision.record`, `decision.outcome`, a `decision.review` correction) replaces a
      client's tag stored under the two prefixes with the people tags of the record it
-     writes. `decision.record` writes the people keys and `revision` only after
-     `decision_gates` says every live server runs migration 298, and the people keys only
-     once every one also runs migration 408 (rule 602), since an older build's person
-     erasure would leave them; before that it stores no people key and refuses a call
-     that sends `owner`, `due` or `evidence` with 503 `OVERLOADED`, reason
-     `rollout_incomplete`, retry in 30 seconds, writing nothing. A build without the
+     writes. `decision.record` writes the people keys only after `decision_gates` says
+     every live server runs migration 298 and migration 445 (rule 887), since an older
+     build's person erasure would leave them, and `revision` only after rule 900's mark;
+     before that it stores no people key and refuses a call that sends `owner`, `due` or
+     `evidence` with 503 `OVERLOADED`, reason `rollout_incomplete`, retry in 30 seconds,
+     writing nothing. A build without the
      three request fields stores none of them and names them in `ignored_args`; once the
      people keys are written, its `decision.outcome` of a record keeps every key its
      decision schema names. **Rollback**: the columns and the table stay and are ignored;
      an older build serves the people tags as plain tags, and its write with tags
      replaces the whole list. The mixed-version gate checks the people fields
      (`decision_people_across`): N-1 names an owner in `ignored_args`, N refuses one while
-     N-1 lacks migration 408 and otherwise stores it, and N-1's outcome keeps it.
+     N-1 lacks migration 445 and otherwise stores it, and N-1's outcome keeps it.
 
 538. **A Slack source's follow item** (`299_slack_follow_gate.sql`, no statement;
      `SLACK_FOLLOW_MIGRATION`). N-1 reads every item of a Slack source as a channel item:
@@ -21888,6 +21888,24 @@ in ClickHouse as before.
      as the reason. N's next failing pass writes the kind again over N-1's. A rollback needs
      no step. `tests/unit/test_code_tier_health.py` and `tests/unit/test_code_status_ops.py`
      check N's side; the mixed-version gate does not check this rule.
+
+900. **A decision record carries the key's revision only once every process stamps it**
+     (`449_decision_revision_gate.sql`, no statement; `DECISION_REVISION_MIGRATION` in
+     `server/memory/domain/decision_schema.py`). N's decision write (`decision.record`,
+     `decision.outcome`, a `decision.review` correction) stores `revision` in the record:
+     the key's revision plus one, read from its record history just before the record
+     write. N-1, which may already hold the key in its decision schema (rule 537), writes
+     a record with no revision from `decision.record` and one with the revision of the
+     record it replaces from `decision.outcome`, so neither raises the key's revision, and
+     a stamp of N beside them would repeat or skip one. So N stamps nothing until
+     `machines.fleet_at` says every live process runs migration 449
+     (`decision_gates.revision_ready`), and until then the key's revision is the count of
+     its records, as N-1 reads it. **Rollback**: records N stamped keep their revision;
+     N-1's later records leave the key's revision where N's last stamp put it, and N's
+     next write after the roll-forward raises it by one.
+     `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the file,
+     and `tests/unit/test_decision_ops.py` checks that a write before it stamps nothing;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

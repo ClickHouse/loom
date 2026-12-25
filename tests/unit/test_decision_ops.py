@@ -2031,9 +2031,11 @@ def test_a_seed_decision_outside_the_read_scope_is_not_served(env, monkeypatch) 
     assert asyncio.run(h.seed_decision("o", "n", theirs.memory_key)) is None
 
 
-def _marks(monkeypatch, h, *, lineage: bool = True, people: bool = True) -> None:
-    """Every live server past the decision lineage mark, and the people mark; a key holds
-    no record a revision is read from unless a test says so."""
+def _marks(
+    monkeypatch, h, *, lineage: bool = True, people: bool = True, revision: bool = True
+) -> None:
+    """Every live server past the decision lineage mark, the people mark and the revision
+    mark; a key holds no record a revision is read from unless a test says so."""
     from server.memory.store import records
 
     async def lineage_ready() -> bool:
@@ -2042,11 +2044,15 @@ def _marks(monkeypatch, h, *, lineage: bool = True, people: bool = True) -> None
     async def people_ready() -> bool:
         return lineage and people
 
+    async def revision_ready() -> bool:
+        return revision
+
     async def no_history(org, namespace, keys, *, ch=None):
         return {}
 
     monkeypatch.setattr(h.decision_gates, "lineage_ready", lineage_ready)
     monkeypatch.setattr(h.decision_gates, "people_ready", people_ready)
+    monkeypatch.setattr(h.decision_gates, "revision_ready", revision_ready)
     monkeypatch.setattr(records, "held_decision_record_history", no_history)
 
 
@@ -2178,9 +2184,10 @@ def test_unread_evidence_stores_asserted_and_says_so(env, monkeypatch) -> None:
     assert "model calls are switched off" in out.next and "send `evidence` again" not in out.next
 
 
-def test_a_blacklisted_owner_is_refused_before_the_evidence_check(env, monkeypatch) -> None:
-    """Fails when a people value the blacklist refuses is sent to the model with the
-    evidence before the call is refused."""
+@pytest.mark.parametrize("field", ["owner", "outcome"])
+def test_a_blacklisted_field_is_refused_before_the_evidence_check(env, monkeypatch, field) -> None:
+    """Fails when a value the blacklist refuses, a people value or any other field the row
+    write checks, reaches the model with the evidence before the call is refused."""
     from fastapi import HTTPException
 
     from server.memory.app import decision_evidence
@@ -2193,7 +2200,8 @@ def test_a_blacklisted_owner_is_refused_before_the_evidence_check(env, monkeypat
         raise AssertionError("a blacklisted value reached the evidence check")
 
     monkeypatch.setattr(decision_evidence, "check", check)
-    sent = record_input(owner="do-not-store-this-phrase", evidence=[{"source_uri": "m", "turn": 1}])
+    values = {"owner": "Ana Ruiz", field: "do-not-store-this-phrase"}
+    sent = record_input(**values, evidence=[{"source_uri": "m", "turn": 1}])
     with pytest.raises(HTTPException) as e:
         asyncio.run(h.handle_decision_record(sent))
     assert e.value.detail["code"] == "BLACKLISTED"
@@ -2221,9 +2229,9 @@ def test_a_decision_maker_the_server_proved_is_self_without_sign_in(env, monkeyp
 
 
 def test_the_record_stamps_the_next_revision_read_with_the_write(env, monkeypatch) -> None:
-    """After the lineage mark the record carries the key's revision plus one, read inside
-    the record write's own consistency scope and before the record write; before the mark
-    nothing is read or stamped."""
+    """After the revision mark the record carries the key's revision plus one, read inside
+    the record write's own consistency scope and before the record write; before the mark,
+    the lineage and people marks held included, nothing is read or stamped."""
     from server.core import ch as ch_mod
     from server.memory.store import records
 
@@ -2234,6 +2242,7 @@ def test_the_record_stamps_the_next_revision_read_with_the_write(env, monkeypatc
         seen.append((len(calls["record"]), ch_mod.sequential_reads_active()))
         return {keys[0]: SimpleNamespace(ordinal=4)}
 
+    _marks(monkeypatch, h, revision=False)
     monkeypatch.setattr(records, "held_decision_record_history", history)
     asyncio.run(h.handle_decision_record(record_input()))
     assert seen == [] and _value(calls["record"][-1].fields, "revision") is None

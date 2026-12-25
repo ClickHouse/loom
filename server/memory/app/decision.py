@@ -413,9 +413,9 @@ async def _write_decision(
 
     The one writer of the row's people tags: whatever `tags` holds under their prefixes
     gives way to `people_tags` of the record written, which replace the stored row's. Once
-    every live server keeps the lineage keys, the record carries `revision`, the key's
-    revision before it plus one, read just before the record write with the write's own
-    consistency, whatever the payload carried."""
+    every live server stamps it (`decision_gates.revision_ready`), the record carries
+    `revision`, the key's revision before it plus one, read just before the record write
+    with the write's own consistency, whatever the payload carried."""
     from server.memory.app.records import write_record
 
     with own_write_reads():
@@ -473,7 +473,7 @@ async def _write_decision(
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
-        if await decision_gates.lineage_ready():
+        if await decision_gates.revision_ready():
             payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
         rec_out = await write_record(
             MemoryRecordWriteInput(
@@ -624,18 +624,6 @@ async def handle_decision_record(
             input.org, input.namespace, input.run_id, input.answered_via
         )
     maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
-    # The writer decided: the server proved the maker (an answer to a question, or one in
-    # its person's session), or the maker is the calling agent or the writing principal.
-    maker_is_writer = bool(provenance.decision_maker) or maker in (
-        input.agent,
-        app_provenance.writer_actor(),
-    )
-    people, hint = await _people(input, maker, maker_is_writer=maker_is_writer)
-    ch = get_client()
-    # superseded_prior needs only whether an active record exists; a revision of its claims
-    # names the documents resting on it.
-    prior = await active_record(input.org, input.namespace, SCHEMA_NAME, key, ch=ch)
-    prior_claims = claims_digest(svc.parse_record_json(prior.record_json)) if prior else ""
     made_at = (input.valid_at or _now()).isoformat()
     payload: dict[str, Any] = {
         "category": input.category.strip(),
@@ -652,8 +640,20 @@ async def handle_decision_record(
         "addressed_to": provenance.addressed_to or None,
         "question_id": provenance.question_id or None,
     }
+    # The writer decided: the server proved the maker (an answer to a question, or one in
+    # its person's session), or the maker is the calling agent or the writing principal.
+    maker_is_writer = bool(provenance.decision_maker) or maker in (
+        input.agent,
+        app_provenance.writer_actor(),
+    )
+    people, hint = await _people(input, payload, maker_is_writer=maker_is_writer)
     if people is not None:
         payload |= to_record(people)
+    ch = get_client()
+    # superseded_prior needs only whether an active record exists; a revision of its claims
+    # names the documents resting on it.
+    prior = await active_record(input.org, input.namespace, SCHEMA_NAME, key, ch=ch)
+    prior_claims = claims_digest(svc.parse_record_json(prior.record_json)) if prior else ""
     # A caller's own decision:proposed tag never stands in for the stage.
     # Compared as a later tags-only write stores it: in lower case.
     caller_tags = [t for t in input.tags if t and t.strip().lower() != PROPOSED_TAG]
@@ -748,14 +748,16 @@ _EVIDENCE_CALLS_OFF = (
 
 
 async def _people(
-    input: DecisionRecordInput, maker: str, *, maker_is_writer: bool
+    input: DecisionRecordInput, payload: Mapping[str, Any], *, maker_is_writer: bool
 ) -> tuple[People | None, str]:
     """The people fields the decision records, each with the basis the server sets, and the
     `next` sentence for evidence that went unread ('' for none); None while a live server
     would drop them, when the call sends none (503 `rollout_incomplete` for one that sends
-    `owner`, `due` or `evidence`). `maker` is the decision maker the record stores; it is
-    `self` when `maker_is_writer`. The people values pass the blacklist before a model is
-    sent them."""
+    `owner`, `due` or `evidence`). `payload` is the record before its people fields, its
+    `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
+    is sent the evidence, the record's fields with the owner pass the blacklist the row
+    write applies, so a refused call pays for no model call."""
+    maker: str = payload["decision_maker"]
     owner, sent_maker = input.owner.strip(), input.decision_maker.strip()
     if not await decision_gates.people_ready():
         if owner or input.due is not None or input.evidence:
@@ -772,8 +774,8 @@ async def _people(
     asked = {name: value for name, value in sent.items() if value}
     verdicts = decision_evidence.EvidenceVerdicts()
     if input.evidence and asked and not person:
-        names = [v for v in asked.values() if isinstance(v, str)]
-        await check_blacklist(input.org, input.namespace, "\n".join(names))
+        fields = svc.blacklist_fields({**payload, "owner": owner})
+        await check_blacklist(input.org, input.namespace, "\n".join(fields))
         verdicts = await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
 
     def basis(field: str) -> Basis | None:

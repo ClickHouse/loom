@@ -5,16 +5,21 @@ people fields it sends, so the server stores each as `stated` rather than `asser
 Each reference names a meeting or chat document in a namespace the caller reads (`@me`, the
 caller's personal collection) and a turn or a time in its recording. The turns around it
 are read as the review queue reads them (`discussion_reads`): the live revision's turn map
-and its text. The namespaces whose turns are sent to the model are noted as the request's
-reads, so the run's record holds them (`server.memory.app.run_reads`). One model call per
-record asks, for each field, for the words that state it; a field is stated only when its
-words are found in a reference's turns (`decision_extract.quote_range`), hold at least
+and its text. A document the namespace does not hold itself is read in the namespace's
+mirrors, as `knowledge.get` reads it: only a copy the caller's access list admits now
+(`source_documents.admitted_copies`), at the revision admitted. The namespaces whose turns
+are sent to the model, and each mirrored copy, are noted as the request's reads, so the
+run's record holds them (`server.memory.app.run_reads`). One model call per record asks,
+for each field, for the words that state it; a field is stated only when its words are
+found in a reference's turns (`decision_extract.quote_range`), hold at least
 MIN_SPAN_CHARS and a word beyond the value and the speakers' labels, and name its value. A
-reference in a namespace the caller cannot read, in a mirror, a code store or a derived
-shadow, or to a document that is gone, withheld or holds no turn map, supports nothing and
-is never named back. A read that fails, or a call that fails, is refused by the org's
-model-call switch, runs past `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable reply,
-supports nothing either, and notes `decision_evidence: unread` in the answer's `degraded`.
+reference in a namespace the caller cannot read, one that names a mirror, a code store or
+a derived shadow itself, a copy the caller's list does not admit, and a document that is
+gone, withheld or holds no turn map support nothing and are never named back. A read that
+fails (a mirror's admission that could not be checked included), or a call that fails, is
+refused by the org's model-call switch, runs past `EVIDENCE_CHECK_TIMEOUT_S` or answers no
+readable reply, supports nothing either, and notes `decision_evidence: unread` in the
+answer's `degraded`.
 """
 
 from __future__ import annotations
@@ -30,8 +35,10 @@ from typing import Final
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import naming, request_work
-from server.knowledge.app import discussion_reads
+from server.core.datetimes import to_naive_utc_second
+from server.knowledge.app import discussion_reads, source_access, source_documents
 from server.knowledge.app.readable import readable_subset
+from server.knowledge.domain.discussion import TurnMap
 from server.llm.customer import ModelCallsDisabled
 from server.memory.api.models_decision import EvidenceRef
 from server.memory.domain import decision_extract as dx
@@ -60,6 +67,20 @@ class EvidenceVerdicts:
         return field in self.supported
 
 
+@dataclass(frozen=True, slots=True)
+class _Head:
+    """Where a reference's document is read: its namespace (a mirror, for a mirrored copy),
+    its address there and the revision read."""
+
+    namespace: str
+    source_uri: str
+    revision: int
+
+
+class _MirrorUnread(Exception):
+    """The readers of a mirrored copy could not be checked: every mirror read fails closed."""
+
+
 async def check(
     org: str, namespace: str, refs: Sequence[EvidenceRef], fields: Mapping[str, str | date]
 ) -> EvidenceVerdicts:
@@ -71,13 +92,10 @@ async def check(
         found = await _windows(org, namespace, refs)
     except Exception as e:  # noqa: BLE001 — an unread reference leaves the fields asserted
         return _unread(e)
-    windows = [w for ws in found.values() for w in ws]
-    if not windows:
+    if not found:
         return EvidenceVerdicts()
-    # The turns the model is sent are a read of their namespaces, recorded among the run's
-    # reads beside the call's own namespace, which the record holds when nothing is noted.
-    for name in sorted({namespace, *found}):
-        request_work.note_served(name)
+    _note_reads(namespace, [head for head, _w in found])
+    windows = [w for _head, w in found]
     asked = {name: v.isoformat() if isinstance(v, date) else v for name, v in fields.items()}
     try:
         quotes = await _quotes(asked, [w.text for w in windows])
@@ -93,6 +111,17 @@ async def check(
         if any(_states(quote, fields[name], w) for w in windows)
     }
     return EvidenceVerdicts(frozenset(stated))
+
+
+def _note_reads(namespace: str, heads: Sequence[_Head]) -> None:
+    """Note the turns the model is sent as reads of their namespaces, beside the call's own
+    namespace, which the record holds when nothing is noted, and each mirrored copy as a
+    served item, as a read of the copy notes it."""
+    for name in sorted({namespace, *(h.namespace for h in heads)}):
+        request_work.note_served(name)
+    for h in heads:
+        if naming.is_mirror_name(h.namespace):
+            request_work.note_served_item(h.namespace, h.source_uri)
 
 
 def _unread(reason: BaseException | str, *, calls_off: bool = False) -> EvidenceVerdicts:
@@ -118,10 +147,10 @@ def _states(quote: str, value: str | date, window: dx.EvidenceWindow) -> bool:
 
 async def _windows(
     org: str, namespace: str, refs: Sequence[EvidenceRef]
-) -> dict[str, list[dx.EvidenceWindow]]:
-    """namespace -> the windows of its references whose turns the caller may read; a
-    namespace or a reference that reads none is left out, as is `@me` from a caller with
-    no personal collection."""
+) -> list[tuple[_Head, dx.EvidenceWindow]]:
+    """The window of each reference whose turns the caller may read, with where they were
+    read; a namespace the caller cannot read, one with a reserved name and `@me` from a
+    caller with no personal collection read none."""
     auth = current_auth()
     by_ns: defaultdict[str, list[EvidenceRef]] = defaultdict(list)
     for ref in refs:
@@ -136,32 +165,80 @@ async def _windows(
         if n in by_ns and not naming.is_reserved_name(n)
     ]
     found = await asyncio.gather(*(_namespace_windows(org, n, by_ns[n]) for n in readable))
-    return {n: ws for n, ws in zip(readable, found, strict=True) if ws}
+    return [pair for pairs in found for pair in pairs]
 
 
 async def _namespace_windows(
     org: str, namespace: str, refs: list[EvidenceRef]
-) -> list[dx.EvidenceWindow]:
-    """The windows of `refs`, all in `namespace`: the live heads first, then their turn
-    maps and texts at those revisions, side by side."""
-    facts = await discussion_reads.item_facts(org, namespace, sorted({r.source_uri for r in refs}))
-    pairs = sorted({(uri, f.revision) for uri, f in facts.items()})
-    if not pairs:
-        return []
-    maps, texts = await asyncio.gather(
-        discussion_reads.turn_maps(org, namespace, pairs),
-        discussion_reads.turn_texts(org, namespace, pairs),
-    )
-    out: list[dx.EvidenceWindow] = []
+) -> list[tuple[_Head, dx.EvidenceWindow]]:
+    """The windows of `refs`, all in `namespace`: the live heads first, the namespace's own
+    or else an admitted mirrored copy's, then their turn maps and texts at those
+    revisions."""
+    uris = sorted({r.source_uri for r in refs})
+    facts = await discussion_reads.item_facts(org, namespace, uris)
+    heads = {uri: _Head(namespace, uri, f.revision) for uri, f in facts.items()}
+    if missing := [uri for uri in uris if uri not in heads]:
+        heads |= await _mirrored_heads(org, namespace, missing)
+    turns = await _turns(org, list(heads.values()))
+    out: list[tuple[_Head, dx.EvidenceWindow]] = []
     for ref in refs:
-        f = facts.get(ref.source_uri)
-        key = (ref.source_uri, f.revision) if f is not None else None
-        turn_map, text = (maps.get(key), texts.get(key)) if key is not None else (None, None)
-        if turn_map is None or text is None:
+        head = heads.get(ref.source_uri)
+        if head is None or (read := turns.get(head)) is None:
             continue
+        turn_map, text = read
         window = dx.evidence_window(text, turn_map.turns, turn=ref.turn, offset_ms=ref.offset_ms)
         if window.text.strip():
-            out.append(window)
+            out.append((head, window))
+    return out
+
+
+async def _mirrored_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, _Head]:
+    """uri -> the mirrored copy of each of `uris` the caller's access list admits now,
+    the newest ingested when several sources hold one, as `knowledge.get` reads it; {}
+    for a namespace with no mirrored source. Raises when the admission could not be
+    checked: every mirror read fails closed."""
+    plan = await source_access.prepare(org, [namespace])
+    if not plan.marked:
+        return {}
+    pairs = [
+        (mirror, f"{uri}#{source}")
+        for (mirror, source), original in sorted(plan.discovery_sources.items())
+        if original == namespace
+        for uri in uris
+    ]
+    admitted = await source_documents.admitted_copies(plan, namespace, pairs) if pairs else []
+    if plan.failed or plan.unread:
+        raise _MirrorUnread
+    out: dict[str, _Head] = {}
+    for item in sorted(admitted, key=lambda a: to_naive_utc_second(a.document["ingested_at"])):
+        doc = item.document
+        copy = str(doc["source_uri"])
+        out[copy.rpartition("#")[0]] = _Head(str(doc["namespace"]), copy, int(doc["revision"]))
+    return out
+
+
+async def _turns(org: str, heads: Sequence[_Head]) -> dict[_Head, tuple[TurnMap, str]]:
+    """The turn map and text of each head that has both at its revision: per namespace
+    read, the maps and texts side by side."""
+    by_ns: defaultdict[str, list[tuple[str, int]]] = defaultdict(list)
+    for h in heads:
+        by_ns[h.namespace].append((h.source_uri, h.revision))
+    names = sorted(by_ns)
+    found = await asyncio.gather(
+        *(
+            asyncio.gather(
+                discussion_reads.turn_maps(org, n, by_ns[n]),
+                discussion_reads.turn_texts(org, n, by_ns[n]),
+            )
+            for n in names
+        )
+    )
+    out: dict[_Head, tuple[TurnMap, str]] = {}
+    for n, (maps, texts) in zip(names, found, strict=True):
+        for pair in by_ns[n]:
+            turn_map, text = maps.get(pair), texts.get(pair)
+            if turn_map is not None and text is not None:
+                out[_Head(n, *pair)] = (turn_map, text)
     return out
 
 

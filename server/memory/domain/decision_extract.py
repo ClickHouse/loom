@@ -1072,10 +1072,12 @@ EVIDENCE_WINDOW_CHARS: Final = 6_000
 
 
 def evidence_turns(turns: Sequence[Turn], *, turn: int | None, offset_ms: int | None) -> list[Turn]:
-    """The turns an evidence reference reads: the named turn and one either side, or the
-    turns said within EVIDENCE_REACH_MS of `offset_ms` (a turn with no time is never
-    one)."""
+    """The turns an evidence reference reads: the named turn and one either side, none
+    when no turn has that number, or the turns said within EVIDENCE_REACH_MS of
+    `offset_ms` (a turn with no time is never one)."""
     if turn is not None:
+        if not any(t.turn_id == turn for t in turns):
+            return []
         return [t for t in turns if abs(t.turn_id - turn) <= 1]
     if offset_ms is None:
         return []

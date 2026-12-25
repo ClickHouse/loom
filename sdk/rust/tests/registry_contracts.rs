@@ -2704,6 +2704,36 @@ fn memory_get_by_id() {
         "memory.get_by_id:kind_state"
     );
     assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_basis"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due_basis"
+    );
+    assert_eq!(
         encoded["origin"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:origin"
@@ -12568,7 +12598,11 @@ fn decision_record() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.record:resting_documents_total"
     );
-    assert_eq!(encoded["people"], serde_json::from_str::<serde_json::Value>("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"owner\":\"\",\"owner_basis\":null,\"due\":null,\"due_basis\":null}").unwrap(), "decision.record:people");
+    assert_eq!(
+        encoded["people"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "decision.record:people"
+    );
     assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),

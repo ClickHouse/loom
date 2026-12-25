@@ -48,6 +48,8 @@ TEXT, TURNS = _turns()
 def test_a_turn_reference_reads_the_turn_and_one_either_side() -> None:
     assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=2, offset_ms=None)] == [1, 2, 3]
     assert [t.turn_id for t in dx.evidence_turns(TURNS, turn=1, offset_ms=None)] == [1, 2]
+    # A turn past the last reads none, not the last turn beside it.
+    assert dx.evidence_turns(TURNS, turn=len(TURNS) + 1, offset_ms=None) == []
 
 
 def _turn(i: int, start: int, words: str, offset_ms: int | None = None, file: int = 0) -> Turn:
@@ -234,8 +236,17 @@ def test_a_quote_not_in_the_turns_or_naming_another_states_nothing(docs, monkeyp
         EvidenceRef(namespace="@me", source_uri=URI, turn=2),
         EvidenceRef(source_uri="meeting:gone", turn=2),
         EvidenceRef(source_uri=URI, turn=40),
+        EvidenceRef(source_uri=URI, turn=len(LINES) + 1),
     ],
-    ids=["unreadable-namespace", "mirror", "code-store", "no-personal", "gone", "no-such-turn"],
+    ids=[
+        "unreadable-namespace",
+        "mirror-named",
+        "code-store",
+        "no-personal",
+        "gone",
+        "no-such-turn",
+        "past-the-last-turn",
+    ],
 )
 def test_a_reference_that_reads_no_turn_states_nothing_with_no_call(
     docs, monkeypatch, ref: EvidenceRef
@@ -274,6 +285,110 @@ def test_a_reference_to_the_personal_collection_reads_it(docs, monkeypatch) -> N
         {"owner": "Ana Ruiz"}, EvidenceRef(namespace="@me", source_uri=URI, turn=2), served=served
     )
     assert verdicts.supported == {"owner"} and served == {NS, "personal-ana"}
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+SOURCE = "s1"
+COPY = f"{URI}#{SOURCE}"
+
+
+@dataclass
+class _Plan:
+    """A mirror read plan as `source_access.prepare` answers it."""
+
+    marked: bool = True
+    failed: bool = False
+    unread: bool = False
+    discovery_sources: dict[tuple[str, str], str] | None = None
+
+
+@pytest.fixture
+def mirror(docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`other` holds no document of its own at URI; its mirror holds a copy, admitted while
+    `admits` holds it. `asked` keeps each admission check's pairs."""
+    from datetime import datetime
+
+    from server.knowledge.app import source_access, source_documents
+
+    docs.served["other"] = set()
+    world: dict[str, Any] = {"admits": True, "plan": _Plan(), "asked": []}
+
+    async def prepare(org: str, namespaces: list[str]) -> _Plan:
+        plan = world["plan"]
+        plan.discovery_sources = {(MIRROR, SOURCE): "other", (MIRROR, "s2"): "elsewhere"}
+        return plan
+
+    async def admitted_copies(plan: _Plan, namespace: str, copies: list) -> list:
+        world["asked"].append((namespace, copies))
+        doc = {
+            "namespace": MIRROR,
+            "source_uri": COPY,
+            "revision": 3,
+            "ingested_at": datetime(2031, 4, 1),
+        }
+        return [type("A", (), {"document": doc})()] if world["admits"] else []
+
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(source_documents, "admitted_copies", admitted_copies)
+    return world
+
+
+def _served_reads(
+    fields: dict[str, str | date], ref: EvidenceRef
+) -> tuple[decision_evidence.EvidenceVerdicts, list[str], request_work.Served]:
+    async def run() -> tuple[decision_evidence.EvidenceVerdicts, list[str], request_work.Served]:
+        with degradations.scoped(), request_work.collect_served() as noted:
+            verdicts = await decision_evidence.check("o", NS, [ref], fields)
+            return verdicts, degradations.current(), noted
+
+    return asyncio.run(run())
+
+
+MIRRORED = EvidenceRef(namespace="other", source_uri=URI, turn=2)
+
+
+def test_an_admitted_mirrored_copy_is_read_and_noted_as_a_served_item(
+    docs, mirror, monkeypatch
+) -> None:
+    """Fails when a document the namespace holds only in a mirror is never read, so a
+    mirrored meeting can never state a field, or when the copy read is not noted as a
+    served item for the run's record."""
+    from server.core.label_scope import ItemRef
+
+    _llm(monkeypatch, _reply(owner="Ana Ruiz owns the rollout"))
+    verdicts, notes, noted = _served_reads({"owner": "Ana Ruiz"}, MIRRORED)
+    assert verdicts.supported == {"owner"} and notes == []
+    # Only the copies of the sources registered on the namespace are checked.
+    assert mirror["asked"] == [("other", [(MIRROR, COPY)])]
+    assert noted.items == {ItemRef(MIRROR, COPY)} and noted.namespaces == {NS, MIRROR}
+
+
+def test_a_mirrored_copy_the_list_does_not_admit_states_nothing(docs, mirror, monkeypatch) -> None:
+    """Fails when a copy the caller's access list does not admit is read, or named in the
+    run's record, or sent to the model."""
+    mirror["admits"] = False
+    llm = _llm(monkeypatch)
+    verdicts, notes, noted = _served_reads({"owner": "Ana Ruiz"}, MIRRORED)
+    assert verdicts == decision_evidence.EvidenceVerdicts() and notes == []
+    assert llm.calls == [] and noted.items == set() and noted.namespaces == set()
+
+
+def test_a_mirror_admission_that_could_not_be_checked_notes_the_evidence_unread(
+    docs, mirror, monkeypatch
+) -> None:
+    mirror["plan"] = _Plan(failed=True)
+    llm = _llm(monkeypatch)
+    verdicts, notes, noted = _served_reads({"owner": "Ana Ruiz"}, MIRRORED)
+    assert verdicts.unread and notes == ["decision_evidence: unread"] and llm.calls == []
+    assert noted.items == set()
+
+
+def test_a_namespace_with_no_mirrored_source_checks_no_copy(docs, mirror, monkeypatch) -> None:
+    mirror["plan"] = _Plan(marked=False)
+    llm = _llm(monkeypatch)
+    verdicts, notes, _ = _served_reads({"owner": "Ana Ruiz"}, MIRRORED)
+    assert verdicts == decision_evidence.EvidenceVerdicts() and notes == []
+    assert llm.calls == [] and mirror["asked"] == []
 
 
 @pytest.mark.parametrize(

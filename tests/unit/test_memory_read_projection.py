@@ -30,7 +30,11 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
+from server.memory.api.models_trust import (
+    DECISION_ROW_EXTRAS,
+    DECISION_TRUST_FIELDS,
+    PEOPLE_FIELDS,
+)
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store.rows import MemoryRow
@@ -86,6 +90,7 @@ _NOT_ON_A_PLAIN_READ = {
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
+    *PEOPLE_FIELDS,  # only on a decision
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",

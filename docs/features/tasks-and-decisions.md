@@ -633,26 +633,29 @@ known, which the server sets:
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
 `decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, as it leaves
-out the outcome. A field not stored is left out, except `decision_maker`, which is `""` when no one is known: a
-decision the extractor recorded names no decision maker.
+out the outcome. `memory.get` and `memory.get_by_id` of a decision serve them too, read from its record; when that
+read fails they are left out and `degraded` holds `decision_trust: people_unread`. A field not stored is left out,
+except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded names no decision maker.
 
 - **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
   or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
   its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
   6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
   field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
-  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. An
-  entry in a namespace the caller cannot read, in a mirror or a derived copy, or naming a document that is gone or
-  holds no turns states nothing and is not named back. The namespaces whose turns the model is sent are recorded among
-  the run's reads. The people values pass the blacklist before the model is sent them. A person in their own session
-  needs none: their fields are `reviewed`.
+  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. A
+  document the namespace holds only in a mirror of one of its sources is read as `knowledge.get` reads it: only a copy
+  your access list admits now. An entry in a namespace the caller cannot read, one that names a mirror or a derived
+  copy itself, a copy your list does not admit, or a document that is gone or holds no turns states nothing and is not
+  named back. The namespaces whose turns the model is sent, and each mirrored copy, are recorded among the run's reads.
+  The decision's fields pass the blacklist before the model is sent them. A person in their own session needs none:
+  their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, or the model fails, times out or answers
   nothing readable, the fields are stored `asserted`, the answer's `degraded` holds `decision_evidence: unread` and
   `next` says to send `evidence` again. When the org's model calls are switched off, `next` says so instead.
 - **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
   key is named in `ignored_args`, and nothing of it is stored.
 - **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in
-  `ignored_args`. While a live server runs a build that would drop the people fields from a record or leave them out of
+  `ignored_args`, and the SDKs raise their not-applied error for them. While a live server runs a build that would drop the people fields from a record or leave them out of
   a person's erasure, this release refuses a call that sends any of the three with 503 `OVERLOADED`, reason
   `rollout_incomplete`, retry in 30 seconds, and writes nothing; a call that sends none stores no basis, and its
   decision maker reads as `self` when it is the calling agent.

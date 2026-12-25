@@ -9,7 +9,7 @@ alone, from the record it writes, and no wire write stores one.
   and a record naming another owner replaces the owner's tag.
 - A people tag a client stored on an older build gives way to the people tags of the next
   record `decision.record` writes at its key.
-- Once every live server runs the lineage migration, each `decision.record` and
+- Once every live server runs the revision migration, each `decision.record` and
   `decision.outcome` stamps `revision`: the key's previous revision plus one, which the
   record history answers; before it nothing is stamped.
 
@@ -192,7 +192,7 @@ async def test_a_client_people_tag_gives_way_to_the_next_record(org: str) -> Non
 async def test_each_record_write_stamps_the_next_revision(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a record written before the lineage mark carries a revision, or one
+    """Fails when a record written before the revision mark carries a revision, or one
     written after it does not carry the key's previous revision plus one, which the record
     history answers."""
     from server.memory.api.models_decision import DecisionOutcomeInput, DecisionRecordInput

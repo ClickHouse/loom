@@ -47,7 +47,8 @@ class EvidenceRef(ClosedModel):
     """A stored meeting or chat turn that states who decided, who carries the decision out
     or when it is due, named by its document and its turn or its time in the recording."""
 
-    # The namespace holding the document, one you can read; '' is the decision's.
+    # The namespace holding the document, one you can read; `@me` for your personal
+    # collection; '' is the decision's.
     namespace: str = Field(default="", max_length=200)
     # The document, as knowledge.get names it.
     source_uri: str = Field(min_length=1, max_length=2048)
@@ -221,8 +222,8 @@ class DecisionRecordOutput(AudienceEcho):
     resting_documents_total: int = 0
     # The people fields as stored, each with the basis the server set; a field not stored
     # is left out. A basis sent in the request is never stored and is named in
-    # `ignored_args`.
-    people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
+    # `ignored_args`. Every answer of this release carries it.
+    people: DecisionPeopleOut | None = None
     # Request fields not applied: `answered_via` when it was not stored as sent, and
     # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.
     ignored_args: list[str] = Field(default_factory=list)
