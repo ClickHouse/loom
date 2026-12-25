@@ -549,6 +549,12 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
     per[section] = per.get(section, 0) + 1
 
 
+# How each refusal for what a bundle of this release does not carry ends: the operator
+# exports the other namespaces and leaves the refused ones on the source.
+_BY_NAME = "(--namespace, or namespaces in instance.export)"
+_LEAVE_IT = f"Export any others by name {_BY_NAME} and leave this namespace on the source."
+
+
 def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
     """A memory or document that carries a label, a removal or a cited run refuses the
     export: the bundle carries none of them, so the target would serve the row to readers
@@ -559,7 +565,7 @@ def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> Non
     if label_scope.is_labelled(row):
         raise TransferRefused(
             f"{org}/{ns} holds a {kind} with a label, a removal or a cited run, which a "
-            "bundle of this release does not carry: export on a later release."
+            f"bundle of this release does not carry. {_LEAVE_IT}"
         )
 
 
@@ -572,7 +578,7 @@ async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
         if held := [ns for ns in names if ns in configured]:
             raise TransferRefused(
                 f"{org}/{held[0]} holds label settings, which a bundle of this release does "
-                "not carry: export on a later release."
+                f"not carry. {_LEAVE_IT}"
             )
 
 
@@ -644,13 +650,13 @@ async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]])
             if kinds:
                 held.append(f"{org}/{ns} ({', '.join(kinds)})")
     if held:
+        total = sum(len(names) for names in content.values())
         # The count and the instruction come first: a job keeps the first 2000 characters.
         raise TransferRefused(
             "derived shadows, where writes whose label names a namespace or a person are "
             "stored, hold rows a bundle of this release does not carry for "
-            f"{len(held)} of the namespaces to export. Export the other namespaces by name "
-            "(--namespace, or namespaces in instance.export) and leave these on the source: "
-            f"{', '.join(held)}."
+            f"{len(held)} of the {total} namespaces to export. Export any others by name "
+            f"{_BY_NAME} and leave these on the source: {', '.join(held)}."
         )
 
 

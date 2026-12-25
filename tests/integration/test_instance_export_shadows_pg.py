@@ -91,8 +91,8 @@ async def test_a_live_head_or_a_refusal_in_a_derived_shadow_refuses_the_export(
         "^"
         + re.escape(
             "derived shadows, where writes whose label names a namespace or a person are "
-            "stored, hold rows a bundle of this release does not carry for 4 of the namespaces "
-            "to export. Export the other namespaces by name (--namespace, or namespaces in "
+            "stored, hold rows a bundle of this release does not carry for 4 of the 4 "
+            "namespaces to export. Export any others by name (--namespace, or namespaces in "
             f"instance.export) and leave these on the source: {held}."
         )
         + "$"

@@ -5,6 +5,7 @@ label yet; these rows stand for one a later build wrote."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -340,7 +341,15 @@ async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_wr
         with pytest.raises(_Written):
             await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
         return
-    match = "^acme/team holds label settings, which a bundle of this release does not carry"
+    match = (
+        "^"
+        + re.escape(
+            "acme/team holds label settings, which a bundle of this release does not carry. "
+            "Export any others by name (--namespace, or namespaces in instance.export) and "
+            "leave this namespace on the source."
+        )
+        + "$"
+    )
     with pytest.raises(TransferRefused, match=match):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()

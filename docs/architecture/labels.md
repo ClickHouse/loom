@@ -83,13 +83,13 @@ writes such a row back without its label.
 
 The instance export's bundle carries no label either, and the export reads each namespace
 it carries by name. It would leave the namespace's shadow behind: the labelled writes
-stored there, and the deletion refusals that `memory.delete` or an erasure records there
-for such a memory, which keep a deleted value from being written there again. So when
-the shadow of a namespace whose content the export carries holds a live memory or
-document, or such a refusal, the export refuses before it writes anything and names each
-such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres tables
-under the Postgres memory authority). A memory or a document of the namespace itself that
-carries a label, a removal or a cited run refuses it too
+stored in it, and the deletion refusals that `memory.delete` or an erasure records under
+its name for such a memory, which keep a deleted value from being written to it again.
+So when the shadow of a namespace whose content the export carries holds a live memory
+or document, or such a refusal, the export refuses before it writes anything and names
+each such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres
+tables under the Postgres memory authority). A memory or a document of the namespace
+itself that carries a label, a removal or a cited run refuses it too
 (`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
 carry label settings: an export that selects a namespace whose settings differ from the
 defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
@@ -195,11 +195,10 @@ read that selects the label columns only to test them selects none
 column: a namespace snapshot selects them so that `snapshot_fields` refuses a row that
 carries one, which its payload cannot hold; the report queue reads every column of a
 report but its search reference; and a keyed read selects the row it then judges with
-`admits`. One read selects
-a label column to decide what it derives: the rows a hypothesis's status is derived from
-(`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
-experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
-the status is the same whoever reads it.
+`admits`. One read selects a label column to decide what it derives: the rows a
+hypothesis's status is derived from (`reads.kind_heads`, `kind_heads_for_write`) carry
+their `reach_removed`, since whether an experiment counts for a row compares the entries
+both carry (`record_kinds.assesses`), so the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
