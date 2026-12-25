@@ -1822,20 +1822,20 @@ which stays. Each version's rows of `loom.documents` go last, since a rerun read
 versions from them. A document a hold covers stays, with a `label_reached` wait row of the
 erasure that carries the erasure's reference and whose `decision_keys` name the versions
 the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
-no hold of its own: every target of its
-target's holds keeps its documents, here as in the target's own erasure
-([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
-its stored versions and takes the named ones (`label_reach.release_reached`): the whole
-document when no other version is stored, and the named versions alone when it was written
-again during the hold, since the release cannot judge a version the step never read; a
-version written after the release's read goes with a whole document. Their vector copies
-go at the leg's index rebuild, which keeps the row waiting until they are gone, as for
-every other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
-index of each that lost a document or version with vector copies, are built again at their
-next audit; the document index's rebuild is asked for once the documents are gone, also
-when the step stopped part way, since a rerun no longer finds them.
+no hold of its own: every target of its target's holds keeps its documents, here as in the
+target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the document, the
+release leg reads its stored versions and takes the named ones
+(`label_reach.release_reached`): the whole document when no other version is stored, and
+the named versions alone when it was written again during the hold, since the release
+cannot judge a version the step never read; a version written after the release's read
+goes with a whole document. Their vector copies go at the leg's index rebuild, which keeps
+the row waiting until they are gone, as for every other runner. Meanwhile the receipt
+counts the document in `held_skipped` and `waiting_on_holds` for a caller who reads the
+holds of its namespace, a shadow's document under its target. The memory index of each
+namespace that lost a row, and the document index of each that lost a document or version
+with vector copies, are built again at their next audit; the document index's rebuild is
+asked for once the documents are gone, also when the step stopped part way, since a rerun
+no longer finds them.
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one
