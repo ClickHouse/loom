@@ -45,6 +45,7 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     # Capture provenance holds only for a write this deployment verified: a restored row
     # is the restorer's import, of no captured origin, and answers no idempotency key. The
     # payload has no label field: a row that carries one is refused (`snapshot_fields`).
+    # A timer requested by a capture applies only to the original observation.
     if c
     not in (
         "org",
@@ -52,6 +53,7 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
         "memory_id",
         "capture_origin",
         "capture_sha256",
+        "capture_demote_days",
         "client_op_id",
         *label_scope.HEAD_COLUMNS,
     )
@@ -86,6 +88,7 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
         # A restored row is the restorer's import, of no captured origin (`SNAPSHOT_COLUMNS`).
         "capture_origin",
         "capture_sha256",
+        "capture_demote_days",
     }
 )
 
