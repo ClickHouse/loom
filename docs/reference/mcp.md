@@ -684,9 +684,9 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
-`include_superseded: true` also serves the memories a later write replaced, each naming
-its successor ([replaced facts](../features/unified-search.md#replaced-facts)). No
-listing names it; a call that sends it is served.
+`include_superseded: true` also serves the memories a later write replaced, each labelled
+as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). No listing
+names it; a call that sends it is served.
 
 `expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
 as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
@@ -909,7 +909,7 @@ does.
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
-| `include_superseded`  | hidden | Also memories a later write replaced, each naming its successor.                                  |
+| `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
 | `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
 | `lifecycle`           | hidden | How hits of archived sources rank.                                                                |

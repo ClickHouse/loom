@@ -18,6 +18,7 @@ from typing import Any, Literal
 from server.core.errors import VectorInputTooLargeError
 from server.core.shielded import to_its_end
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.app.search.scoring import key_item, one_per_key, per_key_fetch
 from server.memory.domain import code_change
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.observability import degradations
@@ -34,7 +35,6 @@ async def search_repo_decisions(
     add or the search abstains, `dropped` on ordinary backend failures. Typed input
     refusals propagate. The token read scope is pinned as for the base search."""
     from server.memory.app.search import handle_memory_search
-    from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
     # The base search already reads its own namespace.
     if repo_namespace == mem_input.namespace or not mem_input.query.strip():
@@ -130,17 +130,17 @@ def merge_memory_hits(
     (moved, or left in place with nothing to pass) holds no slot: an `extra` hit
     lands after it only when a row below it that its search did not rank down is at
     least as similar, and its `code_changed_places` counts only its own search's
-    rows. An `extra` hit whose (namespace, memory_key) the base or an earlier extra
-    hit holds is left out. Nothing is cut: the extra hits are bounded by the
-    caller's `top_k` (`search_repo_decisions` keeps one per key), and a base hit
-    pushed out would be served on no page."""
-    seen = {(h.namespace or home_ns, h.memory_key) for h in base}
+    rows. An `extra` hit whose `key_item` the base or an earlier extra hit holds is left
+    out: a replaced decision and the current one of its key are two items. Nothing is
+    cut: the extra hits are bounded by the caller's `top_k` (`search_repo_decisions`
+    keeps one per item), and a base hit pushed out would be served on no page."""
+    seen = {key_item(h, home_ns) for h in base}
     slot_sims = [_slot_similarity(b) for b in base]
     # slots[i]: the extra hits that go after the first i base hits
     slots: list[list[_MemorySearchHit]] = [[] for _ in range(len(base) + 1)]
     added: list[_MemorySearchHit] = []
     for h in sorted(extra, key=lambda x: x.similarity, reverse=True):
-        key = (h.namespace or home_ns, h.memory_key)
+        key = key_item(h, home_ns)
         if key in seen:
             continue
         seen.add(key)

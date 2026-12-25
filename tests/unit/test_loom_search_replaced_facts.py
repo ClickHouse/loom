@@ -11,7 +11,11 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
 from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
@@ -156,6 +160,45 @@ def test_a_replaced_fact_restates_nothing_and_is_no_restatement() -> None:
     for pool in ([old, new, why], [new, old, why]):
         kept, dropped = drop_junk_and_restatements(pool)
         assert {id(h) for h in kept} == {id(h) for h in pool}, dropped
+
+
+@pytest.mark.parametrize(("old_sim", "new_sim"), [(0.7, 0.6), (0.6, 0.7)])
+async def test_a_replaced_decision_and_the_current_one_of_its_key_are_both_served(
+    monkeypatch: pytest.MonkeyPatch, old_sim: float, new_sim: float
+) -> None:
+    """Fails when the merge of the scoped repository's decisions keeps one row of a key
+    written again from another session: the replaced one in place of the current one, or
+    the current one without the replaced one the caller asked for."""
+
+    def decision(text: str, similarity: float, status: str) -> _MemorySearchHit:
+        return _MemorySearchHit(
+            memory_key="decision:engine",
+            memory_type="decision",
+            content_excerpt=text,
+            distance=1 - similarity,
+            similarity=similarity,
+            rank_score=similarity,
+            status=status,
+        )
+
+    async def search(inp: MemorySearchInput) -> MemorySearchOutput:
+        rows = [decision("SQLite", old_sim, "superseded"), decision("chDB", new_sim, "active")]
+        rows.sort(key=lambda h: -h.similarity)
+        out = MemorySearchOutput(results=rows if inp.namespace == TEAM else [], embedding_model="f")
+        out._settled_input = inp
+        return out
+
+    async def no_credit(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr("server.memory.app.search.telemetry.credit_merged_hits", no_credit)
+    asked = MemorySearchInput(org="acme", namespace=HOME, query="engine", include_superseded=True)
+    out = await repo_decisions.memory_with_repo_decisions(asked, repo_namespace=TEAM)
+    assert {(h.status, h.content_excerpt) for h in out.results} == {
+        ("superseded", "SQLite"),
+        ("active", "chDB"),
+    }
 
 
 def test_a_replaced_row_takes_no_place_from_the_row_of_its_key() -> None:

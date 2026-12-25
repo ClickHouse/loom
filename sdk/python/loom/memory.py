@@ -1407,7 +1407,8 @@ class MemoryClient:
 
         `include_superseded=True` also reads the facts a later write replaced, each
         labelled with when and by which key: for what was used before, or why it
-        changed. A value rewritten under the same key is read with `history`.
+        changed. A value its own writer rewrote under the same key is read with
+        `history`.
 
         A time field answers from the version history of this namespace alone.
         `known_as_of` is a record time: the answer is written from what was
@@ -3171,7 +3172,7 @@ class MemoryClient:
 
         `include_superseded=True` also serves the facts a later write replaced, each
         hit with `superseded_by` (the key that replaced it) and `superseded_at`. A value
-        rewritten under the same key is read with `history`.
+        its own writer rewrote under the same key is read with `history`.
 
         Hits carry `explanation` / `score_components` only under `explain=True`.
 

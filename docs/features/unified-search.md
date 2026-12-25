@@ -1070,11 +1070,15 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 ### Replaced facts
 
 `include_superseded: true` makes the memory section, the scoped repository's decisions included, also serve the facts a
-later write replaced: what was used before, or why it changed. Each carries `superseded_by`, the key that replaced it,
-and `superseded_at`, and its line opens with `[superseded <day>; replaced by <key>]`. A replaced fact never leads the
-answer and hides no other hit. A value its writer rewrote under the same key is read with `memory.history`, and what
-held on a day with `as_of` ([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read
-the field, a later page keeps the replaced facts its first page found, and no MCP listing names it.
+later write replaced: what was used before, or why it changed. Each has `status: superseded` and, in a search with no
+time field, `superseded_by`, the key that replaced it, and `superseded_at`; its text opens with
+`[superseded <day>; replaced by <key>]`, or with `[superseded]` in a search at another time. A replaced fact counts
+toward `top_k`, but it is never taken as the answer that withholds other hits.
+
+A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
+`include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
+([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, a later page
+keeps the replaced facts its first page found, and no MCP listing names it.
 
 ## `loom_search` or `memory.search`
 

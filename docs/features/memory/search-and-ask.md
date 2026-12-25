@@ -482,8 +482,9 @@ A search serves what holds now. To read what held before, or why it changed, sen
 under another key is served too, with `status: superseded`, the key that replaced it in
 `superseded_by` and when in `superseded_at`. A value its writer rewrote under the same key
 leaves no such row: [`memory.history`](./history-and-provenance.md#versions-memoryhistory)
-lists each version of the key. For what held on a day, send `as_of`
-([past-time reads](./past-time-reads.md#search-and-ask)).
+lists each version of the key. For what held on a day, send `as_of`, with
+`include_superseded: true` when the fact may have been replaced since; `known_as_of`
+answers what Loom served then ([past-time reads](./past-time-reads.md#search-and-ask)).
 
 ### Kinds
 
@@ -783,9 +784,8 @@ Superseded rows leave synthesis, and a sentence or line of a chunk or summary th
 restates a retired value is masked unless it also states the current one
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
 former values ([replaced facts](#replaced-facts)). A question whose premise no memory
-records is answered with that fact
-first (per request `presupposition_rule`). Cited keys get a `used_cited` usage event, so
-ranking follows use.
+records is answered with that fact first (per request `presupposition_rule`). Cited keys
+get a `used_cited` usage event, so ranking follows use.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given

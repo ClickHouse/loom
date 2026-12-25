@@ -278,10 +278,11 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "default false leaves them out."
         ),
     )
-    # Also serve the memory rows a later write replaced, each with the key that replaced it
-    # (`superseded_by`) and when (`superseded_at`): what was used before, or why it changed.
-    # A value rewritten under the same key leaves no such row: `memory.history` reads it.
-    # Default false.
+    # Also serve the memory rows a later write replaced, each with `status: superseded` and,
+    # in a search with no time field, the key that replaced it (`superseded_by`) and when
+    # (`superseded_at`): what was used before, or why it changed.
+    # A value its own writer rewrote under the same key leaves no such row: `memory.history`
+    # reads it. Default false.
     include_superseded: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A page handle from an earlier answer, to read the hits it left out: the `page` of a
     # cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory

@@ -73,13 +73,14 @@ def _is_superseded_fact(h: Any) -> bool:
 def superseded_label(m: Any) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
-    <key>]` — the date and the successor only when the row knows them. `m` is a hit or
-    its dump."""
+    <key>]` — the date and the successor only when the row knows them. A hit of a search
+    at another time (`matched_on`) shows no date: its `superseded_at` is when the key's
+    next version was committed, not when the fact was replaced. `m` is a hit or its dump."""
     if isinstance(m, Mapping):
         m = SimpleNamespace(**m)
     if str(getattr(m, "status", "") or "") != "superseded":
         return ""
-    at = str(getattr(m, "superseded_at", "") or "")[:10]
+    at = "" if getattr(m, "matched_on", None) else str(getattr(m, "superseded_at", "") or "")[:10]
     by = str(getattr(m, "superseded_by", "") or "")
     parts = ["superseded" + (f" {at}" if at else "")]
     if by:
