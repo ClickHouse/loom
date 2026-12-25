@@ -539,8 +539,8 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
     with its code. When the model gateway refuses the embedding call, each entry before
-    that one answers `over_budget`. Any other failure of the write ends the batch at its
-    first entry."""
+    that one answers `over_budget`. Any other failure of the write, a call not sent for
+    its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.i
     entries = []

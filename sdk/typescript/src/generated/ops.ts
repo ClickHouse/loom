@@ -3390,6 +3390,14 @@ export interface RepoAudiencePreview {
   files?: number;
   rows?: number;
   preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+}
+
+export interface WithheldTarget {
+  namespace: string;
+  rows: number;
+  counted?: boolean;
 }
 
 export interface RepoAudienceCounts {
@@ -3850,6 +3858,14 @@ export interface CodeScipStatusOutput {
   applied_at?: string;
 }
 
+export interface CodeDeliveredRange {
+  path: string;
+  start_line: number;
+  end_line: number;
+  commit: string;
+  blob_sha: string;
+}
+
 export interface CodeSearchInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -3865,6 +3881,8 @@ export interface CodeSearchInput {
   consumer?: string;
   /** Issue, task, behavior question or identifier to locate in indexed code. */
   query: string;
+  /** Break close ties away from up to 16 inclusive line ranges still visible at the given Git head and blob, empty by default. */
+  delivered_ranges?: CodeDeliveredRange[];
   report?: string;
   top_k?: number;
   token_budget?: number | null;
@@ -4685,7 +4703,7 @@ export interface LabelPreview {
   persons_losing: number;
   /** Groups granted on the namespace that read every namespace of the stored default label and not every one of the new label. */
   groups_losing: number;
-  /** Rows a namespace taken out of the default label now withholds, estimated. */
+  /** Estimated rows the change withholds: those written from a namespace the default label drops, or from one everyone reads once the public reaches the namespace. */
   rows_withheld?: number;
   /** The namespace's admins among the people losing it, who lose its administration too; sorted, at most 20. */
   admins_losing?: string[];
@@ -7624,6 +7642,16 @@ export interface AddedOutcome {
   source?: string;
 }
 
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  reason?: string;
+  documents?: number | null;
+  raw_copy?: "owner_managed";
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -7686,6 +7714,8 @@ export interface ErasureStatusOutput {
   outside_left?: number | null;
   outside_line?: string | null;
   user_erasure_sentence?: string | null;
+  owner_notices?: OwnerNotice[];
+  owner_notices_cut?: number;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -8243,11 +8273,15 @@ export interface GrantsRevokeInput {
   org: string;
   namespace: string;
   subject: string;
+  dry_run?: boolean;
 }
 
 export interface GrantsRevokeOutput {
   revoked: boolean;
   revoked_at?: string | null;
+  dry_run?: boolean;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
 }
 
 export interface GrantsShareAgentInput {
@@ -13266,6 +13300,10 @@ export interface KnowledgeSourceAddInput {
   discover_org_wide?: boolean | null;
   /** Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the conta */
   profile?: SourceProfile | null;
+  /** The source's environment tier: production, staging or development. Left out, the source takes the deployment's tier. A tier other than the deployment's is refus */
+  tier?: "production" | "staging" | "development" | null;
+  /** Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used on */
+  tier_override_reason?: string | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
@@ -13383,6 +13421,21 @@ export interface KnowledgeSourceTranscription {
   meeting_transcripts?: boolean;
 }
 
+export interface TierCheckView {
+  state: "unchecked" | "inherited" | "match" | "override" | "mismatch";
+  tier: string;
+  deployment_tier: string;
+  override?: TierOverrideView | null;
+}
+
+export interface TierOverrideView {
+  tier: string;
+  deployment_tier: string;
+  by: string;
+  at: string; // date-time
+  reason?: string | null;
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -13414,6 +13467,8 @@ export interface KnowledgeSourceAddOutput {
   transcription?: KnowledgeSourceTranscription | null;
   /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that coul */
   transcription_unread?: boolean;
+  /** The source's tier against this deployment's: unchecked, inherited, match or override. */
+  tier_check?: TierCheckView | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -14378,6 +14433,10 @@ export interface KnowledgeSourceInspectOutput {
   profile_version?: number | null;
   /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
   derivation?: KnowledgeSourceDerivation | null;
+  /** The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. */
+  tier?: string | null;
+  /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
+  tier_check?: TierCheckView | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -14505,6 +14564,10 @@ export interface KnowledgeSourceEntry {
   /** The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its don */
   derivation?: KnowledgeSourceDerivation | null;
   unresolved?: KnowledgeSourceUnresolved | null;
+  /** The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. */
+  tier?: string | null;
+  /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
+  tier_check?: TierCheckView | null;
 }
 
 export interface SourceExtractor {
@@ -15177,6 +15240,10 @@ export interface KnowledgeSourceUpdateInput {
   recheck_after_s?: number | null;
   /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
   derivation?: "cancel" | "resume" | null;
+  /** Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. A tier other than the de */
+  tier?: "" | "production" | "staging" | "development" | null;
+  /** Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used on */
+  tier_override_reason?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15353,6 +15420,8 @@ export interface KnowledgeSourceUpdateOutput {
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
   /** The re-derivation after a call that sent derivation, or after an applied profile change that started one; left out otherwise. */
   derivation?: KnowledgeSourceDerivation | null;
+  /** The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null wh */
+  tier_check?: TierCheckView | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -23603,6 +23672,7 @@ export interface NamespaceRegisterInput {
 
 export interface NamespaceRegisterOutput {
   registered: boolean;
+  created?: boolean;
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
@@ -30639,7 +30709,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "grants.resolve", group: "grants", method: "resolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false, replays: false },
-  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run"} },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -30722,7 +30792,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "machine_authored": "", "not_linked": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "audience": "audience"} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.held", group: "knowledge", method: "sourceHeld", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -30740,7 +30810,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },

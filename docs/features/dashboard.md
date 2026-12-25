@@ -924,9 +924,11 @@ read-only and says why. On a server whose sign-in is off, a stored **People only
 
 A signed-in person who creates a namespace gets the same rule as a checkbox, ticked: "Only
 people can change pinned and verified memories". While the rule cannot be stored yet, the
-namespace is created without it, and a notice says to turn it on later. In Memories and in
-the drawer, a memory the rule covers has a **Protected** badge; a pinned memory without it
-is one an agent may change.
+namespace is created without it, and a notice says to turn it on later. A name that
+already exists is not created again: the create dialog changes its settings for a person
+who may change them, and says so; anyone else is refused. In Memories and in the drawer, a
+memory the rule covers has a **Protected** badge; a pinned memory without it is one an
+agent may change.
 
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added
@@ -2178,19 +2180,19 @@ when the next is due:
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                     | The last run                                                                                |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Waiting: 25 proposals undecided. Decide some and the next run proposes more.             | Proposed nothing, because the rule held its 25 undecided proposals.                         |
-| Stopped: the owner no longer reads the source or writes here by a grant.                 | Was refused: the owner lost a grant on the source or on this namespace.                     |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.         | Was refused: the owner can no longer sign in.                                               |
-| Stopped: a scheduled run never reads a restricted namespace or one with a default label. | Was refused: the source or this namespace is restricted, or the source has a default label. |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                           | Was refused: a run never covers a part of what a rule selects.                              |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.            | Was refused: a condition on recorded reads cannot be checked.                               |
-| Stopped: this server cannot read what the rule selects.                                  | Was refused: the stored conditions hold one this build does not know.                       |
-| Failed: the owner's access could not be checked. It is tried again within the hour.      | Failed while reading the owner's access.                                                    |
-| Failed. It is tried again within the hour.                                               | Failed for another reason. The server log holds it.                                         |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.           | Was refused or failed, and the viewer neither owns the rule nor reads its source.           |
-| Stopped for a reason this dashboard does not know, with the code.                        | Has an outcome or a reason a later build of the server names.                               |
+| Line                                                                                | The last run                                                                      |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
+| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
+| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
+| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
+| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
+| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
+| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -3549,8 +3551,9 @@ and so is an erasure that purged kept documents' older versions and deleted docu
 whole. The count is of the rows loaded, with "+" while **Load more** can add to it, and
 **Documents** under the line reads the pass back and lists each document by its item
 type, item time and cause, never by its title. **Show previews**, off by default, draws
-the rows of previews too (a retention dialog's Save, a legal hold's coverage check), whose
-number is shown beside it ("12 previews hidden"); they stay stored either way.
+the rows of previews too (a retention dialog's Save, a legal hold's coverage check, a
+namespace registration that wrote nothing), whose number is shown beside it ("12 previews
+hidden"); they stay stored either way.
 
 An admin of the picked namespace has **Check a document**: give a document's address, or
 a Google Drive or Slack link to it, and the dialog says whether and why it was deleted

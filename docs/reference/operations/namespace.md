@@ -680,7 +680,8 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `registered` | `bool` | False = no change; record already matched |
+| `registered` | `bool` | False when the call wrote nothing: a dry run, or a previewed change sent without `preview_sha256`. |
+| `created` | `bool` | Whether this call created the namespace: false when it wrote a registered namespace's settings and when it wrote nothing. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |

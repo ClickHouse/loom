@@ -177,6 +177,7 @@ async def _single_search(
         exclude_unit_ids=input.exclude_unit_ids or None,
         user_recent_dirs=recent_dirs or None,
         focus_paths=input.focus_paths or None,
+        delivered_ranges=input.delivered_ranges if not input.fresh else None,
         rerank_endpoint=rerank,
         embedder=embedder,
         abstain_threshold=abstain_threshold,
@@ -730,6 +731,8 @@ def _issue_search_cursor(
         degraded=list(degraded),
         shipment=shipment,
     )
+    if res.retrieval_work.get("overlap_swaps"):
+        payload["delivery_head"] = res.delivery_head
     held = paging.ServedPool(
         org=org,
         ns=ns,
@@ -744,6 +747,22 @@ def _issue_search_cursor(
     if len(pool) <= served:
         return "", held
     return held.cursor_from(served), held
+
+
+async def _check_delivery_page(across: AsOfAcross, payload: dict[str, Any]) -> None:
+    """An order based on visible source expires with the revision it was checked at."""
+    from server.core.errors import ValidationError
+
+    if across.watch is None:
+        current = await across.repo.get_state(across.org, across.ns, "git_head")
+    elif (
+        across.watch.unread or across.watch.unfinished or payload.get("shipment") != across.applied
+    ):
+        current = ""
+    else:
+        current = across.watch.head
+    if current != payload["delivery_head"]:
+        raise ValidationError("invalid cursor: visible code changed, start a new search")
 
 
 async def _serve_search_page(
@@ -784,6 +803,8 @@ async def _serve_search_page(
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
+    if payload.get("delivery_head"):
+        await _check_delivery_page(across, payload)
     # The pool holds what the first page's fallbacks left: each page says so again.
     degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])

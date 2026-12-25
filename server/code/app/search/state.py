@@ -76,6 +76,8 @@ class CodeSearchResult:
     budget: code_deadline.Budget | None = None
 
     connectivity_gap: str = ""
+    # Only a cursor for an order changed by verified delivery uses this head.
+    delivery_head: str = ""
 
     @property
     def failure_reason(self) -> str:

@@ -7314,6 +7314,16 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:derivation"
     );
+    assert_eq!(
+        encoded["tier"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:tier"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:tier_check"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -7418,6 +7428,11 @@ fn knowledge_source_add() {
         encoded["transcription_unread"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.add:transcription_unread"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:tier_check"
     );
 }
 #[test]
@@ -7591,6 +7606,11 @@ fn knowledge_source_update() {
         encoded["derivation"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:derivation"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:tier_check"
     );
 }
 #[test]
@@ -11346,6 +11366,16 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:user_erasure_sentence"
     );
+    assert_eq!(
+        encoded["owner_notices"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.status:owner_notices"
+    );
+    assert_eq!(
+        encoded["owner_notices_cut"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.status:owner_notices_cut"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -12774,6 +12804,11 @@ fn namespace_register() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["created"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.register:created"
+    );
     assert_eq!(
         encoded["visibility"],
         serde_json::from_str::<serde_json::Value>("\"private\"").unwrap(),
@@ -14466,6 +14501,21 @@ fn grants_revoke() {
         encoded["revoked_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.revoke:revoked_at"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.revoke:dry_run"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.revoke:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.revoke:withheld_truncated"
     );
 }
 #[test]

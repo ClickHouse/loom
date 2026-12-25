@@ -20,6 +20,7 @@ from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
+from server.identity.api.models_grants import WithheldTarget
 from server.knowledge.api.models_catalog import CardTag, ItemText, RepoItemKey, SourceCardSummary
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX, ITEM_CARD_ENTRIES_MAX, TAGS_MAX
 from server.operations.arguments import PerItemInput
@@ -596,11 +597,17 @@ class RepoAudienceCounts(BaseModel):
 
 
 class RepoAudiencePreview(RepoAudienceCounts):
-    """An audience grants change's dry run: its counts, and the hash that confirms it."""
+    """An audience grants change's dry run: its counts, the rows it withholds, its hash."""
 
     # Send this back as `preview_sha256` to confirm; it changes when the change, the
     # grants on the repository or its stored audience grants do, never with the counts.
     preview_sha256: str
+    # A change that adds or drops `public`: each place the caller reads whose rows would
+    # be withheld from readers who cannot read a namespace they were written from, with
+    # their estimated count; empty for any other change.
+    withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `withheld` was cut at its first 200 places.
+    withheld_truncated: bool = False
 
 
 class CodeRepoSetAccessOutput(BaseModel):

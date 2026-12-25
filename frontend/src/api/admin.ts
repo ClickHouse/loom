@@ -582,6 +582,10 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
 export type RegisterResult = {
   writer_proposals?: string;
   registered: boolean;
+  /** True when the call created the namespace; false when it wrote a registered one's
+   *  settings or wrote nothing (`registered` false); absent from a server that does not
+   *  answer it. */
+  created?: boolean;
   namespace: string;
   updated_at: string;
   visibility?: string;
@@ -1246,6 +1250,25 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** What a user erasure erases, which no person erasure does: the same words on every
    *  person receipt. */
   user_erasure_sentence?: string | null;
+  /** The owners of the table and push sources whose copies the erasure reached, each told
+   *  the raw records it keeps are its own to erase; absent from a server a release behind. */
+  owner_notices?: OwnerNotice[];
+  /** The sources it reached past the notices one erasure sends, whose owners were not
+   *  told; absent from a server a release behind. */
+  owner_notices_cut?: number;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::OwnerNotice`. */
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  /** Why it failed; '' otherwise. */
+  reason: string;
+  /** The source's copies the erasure reached; null on a receipt whose counts are withheld. */
+  documents: number | null;
+  raw_copy: "owner_managed";
 }
 
 /** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */

@@ -30,6 +30,10 @@ const created = (over: Partial<TokenCreated> = {}): TokenCreated => ({
   ...over,
 });
 
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -46,7 +50,17 @@ vi.mock("../api", async (importOriginal) => {
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
   };
 });
-import { createToken, isAuthDisabled, listCodeRepos, listCollections, listMine, listTokens, storedToken } from "../api";
+import {
+  createToken,
+  isAuthDisabled,
+  listCodeRepos,
+  listCollections,
+  listMine,
+  listTokens,
+  registerNamespace,
+  storedToken,
+} from "../api";
+import { toast } from "../components/Toast";
 
 const ORG = "dev";
 function row(namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry {
@@ -419,6 +433,25 @@ describe("the token form", () => {
     await waitFor(() => expect(within(order).getAllByRole("listitem")).toHaveLength(3), WAIT);
     expect(within(order).getAllByRole("listitem")[2]).toHaveTextContent("nightly-bot");
     expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("only what you choose: a name created here that already existed says its settings were changed", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "ns-a",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+    await userEvent.type(screen.getByLabelText("New namespace name"), "ns-a");
+    await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+    await waitFor(
+      () =>
+        expect(toast).toHaveBeenCalledWith("ns-a already exists: its settings were changed", "info", { stays: true }),
+      WAIT,
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Created ns-a/), "ok");
   });
 
   it("only what you choose on a touch screen: no grip to drag, and the hint names the arrows", async () => {

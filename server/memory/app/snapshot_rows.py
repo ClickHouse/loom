@@ -292,7 +292,7 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     stays, as the restore leaves such a head's own name. Returns how many were
     tombstoned."""
     from server.memory.app.handlers import tombstone_unannounced
-    from server.memory.app.write import SUPERSEDED_TRACE
+    from server.memory.app.labels import SUPERSEDED_TRACE
 
     newest: dict[tuple[str, str, KeyInNamespace], Mapping[str, Any]] = {}
     for r in rows:
