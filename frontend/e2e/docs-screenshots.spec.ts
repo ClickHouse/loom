@@ -639,7 +639,7 @@ const SERVICE_ACCOUNTS = [
     ns_roles: {},
   },
   {
-    name: "support-bot",
+    name: "support",
     sa_subject: "sa:support-91c3e7",
     namespaces: [NS, NS_SUPPORT],
     roles: ["writer"],

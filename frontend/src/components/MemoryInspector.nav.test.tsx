@@ -446,16 +446,25 @@ describe("the drawer's provenance and source conversation", () => {
   // Fails when a memory with no source trace opens an empty Provenance, or says how it was
   // added in place of who wrote it.
   it.each([
-    ["a person and the class", "human:ana", "asserted", "ana · asserted"],
-    ["a service account as its bot name", "process:sa:reporter-a1b2c3", "observed", "Reporter bot · observed"],
-    ["an erased account as Someone", "human:<erased>", "asserted", "Someone · asserted"],
-    ["an erased service account as Someone", "process:<erased>", "observed", "Someone · observed"],
-    ["a Loom worker by its name", "worker:code-pr-decisions", "extracted", "Loom (code-pr-decisions) · extracted"],
-    ["the name alone for a row with no class", "human:ana", "", "ana"],
-  ])("a memory with no source trace shows who wrote it: %s", async (_case, actor, source_class, shown) => {
+    ["a person and the class", "human:ana", "asserted", "ana · asserted", true],
+    ["a service account as its bot name", "process:sa:reporter-a1b2c3", "observed", "Reporter bot · observed", true],
+    ["a pipeline by the name its actor holds", "process:consolidation", "derived", "consolidation · derived", true],
+    ["an erased account as Someone", "human:<erased>", "asserted", "Someone · asserted", false],
+    ["an erased service account as Someone", "process:<erased>", "observed", "Someone · observed", false],
+    [
+      "a Loom worker by its name",
+      "worker:code-pr-decisions",
+      "extracted",
+      "Loom (code-pr-decisions) · extracted",
+      false,
+    ],
+    ["the name alone for a row with no class", "human:ana", "", "ana", true],
+  ])("a memory with no source trace shows who wrote it: %s", async (_case, actor, source_class, shown, badge) => {
     await openProvenance({ ...untraced, actor, source_class });
     const writer = (await screen.findByText("Written by", { selector: "dt" })).nextElementSibling;
     expect(writer?.textContent).toBe(shown);
+    // An account's name sits in a badge; a worker and an erased writer are plain text.
+    expect(writer?.querySelector(".agent-badge") !== null).toBe(badge);
     expect(screen.queryByText("Source", { selector: "dt" })).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing recorded about where this memory came from.")).not.toBeInTheDocument();
   });
@@ -492,9 +501,9 @@ describe("the drawer's provenance and source conversation", () => {
     expect(screen.queryByText("Written by", { selector: "dt" })).not.toBeInTheDocument();
   });
 
-  // A badge is taller than a line of text: without the shared baseline the label sits above
-  // the name it labels.
-  it("the writer's label and name share a baseline", async () => {
+  // A badge is taller than a line of text: without the alignment the label sits above the
+  // name it labels. The layout itself is seen in the docs capture of the drawer.
+  it("the section's list aligns its rows on the baseline", async () => {
     await openProvenance({ ...untraced, actor: "human:ana" });
     const label = await screen.findByText("Written by", { selector: "dt" });
     expect(label.closest("dl")).toHaveClass("items-baseline");

@@ -3214,7 +3214,7 @@ function ProvenanceSection({
   if (!provenance || !provenance.found) return nothing;
   const p = provenance;
   // One of Loom's workers is no account a badge names: it reads as `writerLabel` names a
-  // worker, in plain text.
+  // worker that owns no source fields, in plain text.
   const worker = p.actor?.startsWith("worker:") ? `Loom (${p.actor.slice("worker:".length)})` : "";
   const writer = worker || (p.actor ? actorName(p.actor) : "");
   const showSource = !!p.source_kind && p.source_kind !== "manual";

@@ -1433,7 +1433,8 @@ export interface MemoryProvenance {
    *  `<erased>` once a user erasure reached them; `worker:<name>` for one of Loom's workers;
    *  "" for a row that records no writer. */
   actor: string;
-  /** How Loom came to hold the content: asserted | extracted | observed | derived | imported | external. */
+  /** How Loom came to hold the content: asserted | extracted | observed | derived | imported |
+   *  external; "" for a row that stores no class. */
   source_class: string;
   thread_id: string;
   thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
