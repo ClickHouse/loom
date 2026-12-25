@@ -31188,6 +31188,9 @@ type WorkingMemoryAppendInput struct {
 	BlockKey            *string            `json:"block_key,omitempty"`
 	Addition            string             `json:"addition"`
 	Separator           *string            `json:"separator,omitempty"`
+	OnOverflow          *string            `json:"on_overflow,omitempty"`
+	CompactSummary      *string            `json:"compact_summary,omitempty"`
+	TTLSeconds          *int64             `json:"ttl_seconds,omitempty"`
 }
 
 // WorkingMemoryAppendOutput is the response from working_memory.append.
@@ -31200,6 +31203,38 @@ type WorkingMemoryBlock struct {
 	CharLimit int64            `json:"char_limit"`
 	Version   int64            `json:"version"`
 	UpdatedAt Optional[string] `json:"updated_at,omitempty"`
+}
+
+// WorkingMemoryCompactInput is the request to working_memory.compact.
+type WorkingMemoryCompactInput struct {
+	Org                string           `json:"org"`
+	Namespace          string           `json:"namespace"`
+	Agent              string           `json:"agent"`
+	UserID             *string          `json:"user_id,omitempty"`
+	SessionID          *string          `json:"session_id,omitempty"`
+	RunID              *string          `json:"run_id,omitempty"`
+	BlockKey           *string          `json:"block_key,omitempty"`
+	ReplacePrefixChars Optional[int64]  `json:"replace_prefix_chars,omitempty"`
+	TargetText         Optional[string] `json:"target_text,omitempty"`
+	KeepTailChars      Optional[int64]  `json:"keep_tail_chars,omitempty"`
+	Summary            *string          `json:"summary,omitempty"`
+	TTLSeconds         *int64           `json:"ttl_seconds,omitempty"`
+}
+
+// WorkingMemoryCompactOutput is the response from working_memory.compact.
+type WorkingMemoryCompactOutput struct {
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	BlockKey        string             `json:"block_key"`
+	Version         int64              `json:"version"`
+	CharLimit       int64              `json:"char_limit"`
+	ValueLength     int64              `json:"value_length"`
+	FillRatio       *float64           `json:"fill_ratio,omitempty"`
+	ArchivedBlobKey *string            `json:"archived_blob_key,omitempty"`
+	ArchivedChars   *int64             `json:"archived_chars,omitempty"`
+	Pointer         *string            `json:"pointer,omitempty"`
 }
 
 // WorkingMemoryDeleteInput is the request to working_memory.delete.
@@ -31270,6 +31305,9 @@ type WorkingMemoryMutationOutput struct {
 	CharLimit            int64              `json:"char_limit"`
 	ValueLength          int64              `json:"value_length"`
 	FillRatio            *float64           `json:"fill_ratio,omitempty"`
+	ArchivedBlobKey      Optional[string]   `json:"archived_blob_key,omitempty"`
+	ArchivedChars        *int64             `json:"archived_chars,omitempty"`
+	Pointer              Optional[string]   `json:"pointer,omitempty"`
 }
 
 // WorkingMemoryRenderInput is the request to working_memory.render.

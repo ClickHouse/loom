@@ -705,6 +705,11 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
+    # `LABELLED_COMPACTION_UNSUPPORTED`: Server code
+    class LabelledCompactionUnsupported < Error
+      CODE = "LABELLED_COMPACTION_UNSUPPORTED"
+    end
+
     # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`): one written…
     class LabelledCopyRefused < Error
       CODE = "LABELLED_COPY_REFUSED"
@@ -1635,6 +1640,11 @@ module ClickHouse
       CODE = "WORKING_MEMORY_BLOCK_NOT_FOUND"
     end
 
+    # `WORKING_MEMORY_EMPTY`: Server code
+    class WorkingMemoryEmpty < Error
+      CODE = "WORKING_MEMORY_EMPTY"
+    end
+
     # `WORKING_MEMORY_LIMIT_EXCEEDED`: Server code
     class WorkingMemoryLimitExceeded < Error
       CODE = "WORKING_MEMORY_LIMIT_EXCEEDED"
@@ -1792,6 +1802,7 @@ module ClickHouse
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
+      "LABELLED_COMPACTION_UNSUPPORTED" => LabelledCompactionUnsupported,
       "LABELLED_COPY_REFUSED" => LabelledCopyRefused,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
@@ -1978,6 +1989,7 @@ module ClickHouse
       "VECTOR_INPUT_TOO_LARGE" => VectorInputTooLarge,
       "VIEWS_NOT_READABLE" => ViewsNotReadable,
       "WORKING_MEMORY_BLOCK_NOT_FOUND" => WorkingMemoryBlockNotFound,
+      "WORKING_MEMORY_EMPTY" => WorkingMemoryEmpty,
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,

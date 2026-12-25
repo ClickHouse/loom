@@ -360,6 +360,7 @@ _ACTS_AS_A_USER = [
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.replace",
     "working_memory.set",

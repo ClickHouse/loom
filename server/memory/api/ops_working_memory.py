@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
+    WorkingMemoryCompactInput,
+    WorkingMemoryCompactOutput,
     WorkingMemoryDeleteInput,
     WorkingMemoryDeleteOutput,
     WorkingMemoryGetInput,
@@ -16,6 +18,7 @@ from server.memory.api.models_working_memory import (
 )
 from server.memory.app.working_memory import (
     handle_working_memory_append_op,
+    handle_working_memory_compact_op,
     handle_working_memory_delete,
     handle_working_memory_get,
     handle_working_memory_render_op,
@@ -72,6 +75,17 @@ working_memory_replace = Operation(
     audit=False,
 )
 
+working_memory_compact = Operation(
+    name="working_memory.compact",
+    maturity="experimental",
+    input_model=WorkingMemoryCompactInput,
+    output_model=WorkingMemoryCompactOutput,
+    handler=handle_working_memory_compact_op,
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=False,
+)
+
 working_memory_delete = Operation(
     name="working_memory.delete",
     maturity="experimental",
@@ -99,6 +113,7 @@ OPERATIONS: list[Operation] = [
     working_memory_set,
     working_memory_append,
     working_memory_replace,
+    working_memory_compact,
     working_memory_delete,
     working_memory_render,
 ]

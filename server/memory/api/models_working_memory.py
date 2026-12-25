@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
+from server.memory.api.models_context_offload import DEFAULT_TTL_SECONDS
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -38,6 +39,15 @@ class WorkingMemoryAppendInput(_Identity, LabelFields):
     addition: str = Field(..., min_length=1, max_length=MAX_CHAR_LIMIT)
     # Put between the existing text and `addition`; unused when either is empty.
     separator: str = "\n"
+    # Behavior when appending would exceed `char_limit`: `"error"` (default) refuses
+    # with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`; `"compact"` archives the oldest prefix
+    # to `context.offload`, prepends its pointer bookmark, and appends atomically.
+    on_overflow: Literal["error", "compact"] = "error"
+    # Optional one-line summary for the archived prefix when `on_overflow="compact"` triggers.
+    compact_summary: str = Field(default="", max_length=2000)
+    # How long the archived blob stays fetchable when `on_overflow="compact"` triggers,
+    # in seconds (1 minute to 90 days).
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
 
 
 class WorkingMemoryReplaceInput(_Identity, LabelFields):
@@ -47,6 +57,40 @@ class WorkingMemoryReplaceInput(_Identity, LabelFields):
     old: str = Field(..., min_length=1)
     # Replacement text; empty deletes the occurrences of `old`.
     new: str = ""
+
+
+class WorkingMemoryCompactInput(_Identity):
+    """Archive a slice of a working-memory block to `context.offload` and replace it
+    with a deterministic pointer bookmark under the block's write lease."""
+
+    # The block to compact; a missing block is a 404.
+    block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
+    # Archive this many leading characters of the block (mutually exclusive with
+    # `target_text` and `keep_tail_chars`).
+    replace_prefix_chars: int | None = Field(default=None, ge=1, le=MAX_CHAR_LIMIT)
+    # Archive this exact substring of the block (mutually exclusive with
+    # `replace_prefix_chars` and `keep_tail_chars`).
+    target_text: str | None = Field(default=None, min_length=1, max_length=MAX_CHAR_LIMIT)
+    # Keep at most this many trailing characters in the block, archiving the oldest
+    # prefix (mutually exclusive with `replace_prefix_chars` and `target_text`).
+    keep_tail_chars: int | None = Field(default=None, ge=0, le=MAX_CHAR_LIMIT)
+    # Optional one-liner describing the archived slice; empty derives from the archived
+    # text. No LLM call is made.
+    summary: str = Field(default="", max_length=2000)
+    # How long the archived blob stays fetchable, in seconds (1 minute to 90 days).
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
+
+    @model_validator(mode="after")
+    def _check_slice_selector(self) -> WorkingMemoryCompactInput:
+        chosen = sum(
+            x is not None
+            for x in (self.replace_prefix_chars, self.target_text, self.keep_tail_chars)
+        )
+        if chosen != 1:
+            raise ValueError(
+                "specify exactly one of replace_prefix_chars, target_text, or keep_tail_chars"
+            )
+        return self
 
 
 class WorkingMemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
@@ -111,6 +155,31 @@ class WorkingMemoryMutationOutput(LabelReply):
     value_length: int
     # `value_length / char_limit`, to three places; a write that would pass 1.0 is refused.
     fill_ratio: float = 0.0
+    # When overflow compaction ran, the content-addressed key in `context.offload`.
+    archived_blob_key: str | None = None
+    # When overflow compaction ran, how many characters were archived.
+    archived_chars: int = 0
+    # When overflow compaction ran, the deterministic pointer line inserted into the block.
+    pointer: str | None = None
+
+
+class WorkingMemoryCompactOutput(BaseModel):
+    # The block that was compacted.
+    block_key: str
+    # Version of the row this compaction created (or existing version when no-op).
+    version: int
+    # The block's size cap in characters after the compaction.
+    char_limit: int
+    # Length of the block's content after the compaction, in characters.
+    value_length: int
+    # `value_length / char_limit`, to three places.
+    fill_ratio: float = 0.0
+    # Content-addressed key of the archived slice in `context.offload` (empty when no-op).
+    archived_blob_key: str = ""
+    # Number of characters archived to `context.offload` (0 when no-op).
+    archived_chars: int = 0
+    # Metadata-only offload bookmark (key and byte/line counts; no user text).
+    pointer: str = ""
 
 
 class WorkingMemoryDeleteOutput(BaseModel):

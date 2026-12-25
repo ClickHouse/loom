@@ -62,6 +62,7 @@ TARGETED_MEMORY = {
     "working_memory.get",
     "working_memory.append",
     "working_memory.replace",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.render",
     "session.brief_get",

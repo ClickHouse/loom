@@ -616,7 +616,8 @@ module ClickHouse
         "webhook.list" => OpSpec.new("webhook.list", "webhook", "list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "webhook.register" => OpSpec.new("webhook.register", "webhook", "register", true, false, "admin", "experimental", %w[org namespace url secret_ref events].freeze, %w[org namespace url secret_ref].freeze),
         "webhook.remove" => OpSpec.new("webhook.remove", "webhook", "remove", true, false, "admin", "experimental", %w[org namespace webhook_id].freeze, %w[org namespace webhook_id].freeze),
-        "working_memory.append" => OpSpec.new("working_memory.append", "working_memory", "append", false, false, "writer", "experimental", %w[derived_from_run labels derived_from_complete org namespace agent user_id session_id run_id block_key addition separator].freeze, %w[org namespace agent addition].freeze),
+        "working_memory.append" => OpSpec.new("working_memory.append", "working_memory", "append", false, false, "writer", "experimental", %w[derived_from_run labels derived_from_complete org namespace agent user_id session_id run_id block_key addition separator on_overflow compact_summary ttl_seconds].freeze, %w[org namespace agent addition].freeze),
+        "working_memory.compact" => OpSpec.new("working_memory.compact", "working_memory", "compact", false, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id block_key replace_prefix_chars target_text keep_tail_chars summary ttl_seconds].freeze, %w[org namespace agent].freeze),
         "working_memory.delete" => OpSpec.new("working_memory.delete", "working_memory", "delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id block_key].freeze, %w[org namespace agent].freeze),
         "working_memory.get" => OpSpec.new("working_memory.get", "working_memory", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id block_key include_per_item].freeze, %w[org namespace agent].freeze),
         "working_memory.render" => OpSpec.new("working_memory.render", "working_memory", "render", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id block_keys format limit include_per_item].freeze, %w[org namespace agent].freeze),
@@ -5268,6 +5269,13 @@ module ClickHouse
         # Required: org, namespace, agent, addition.
         def append(body = nil, request_options: nil, **fields)
           call_op("working_memory.append", body, fields, request_options)
+        end
+
+        # `working_memory.compact` (writer, experimental).
+        # Archive a slice of a working-memory block to `context.offload` and replace it
+        # Required: org, namespace, agent.
+        def compact(body = nil, request_options: nil, **fields)
+          call_op("working_memory.compact", body, fields, request_options)
         end
 
         # `working_memory.delete` (writer, Idempotency-Key, experimental).

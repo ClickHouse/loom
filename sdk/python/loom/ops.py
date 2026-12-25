@@ -663,6 +663,7 @@ OpName = Literal[
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -1274,6 +1275,7 @@ OP_NAMES: tuple[str, ...] = (
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -8594,6 +8596,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "working_memory.compact": OpSpec(
+        "working_memory.compact",
+        "WorkingMemoryCompactInput",
+        "WorkingMemoryCompactBody",
+        "WorkingMemoryCompactOutput",
+        False,
+        "writer",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
     "working_memory.delete": OpSpec(
         "working_memory.delete",
         "WorkingMemoryDeleteInput",
@@ -9891,6 +9905,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_webhook_register": "webhook.register",
     "loom_webhook_remove": "webhook.remove",
     "loom_working_memory_append": "working_memory.append",
+    "loom_working_memory_compact": "working_memory.compact",
     "loom_working_memory_delete": "working_memory.delete",
     "loom_working_memory_get": "working_memory.get",
     "loom_working_memory_render": "working_memory.render",
@@ -48700,6 +48715,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
 class WorkingMemoryAppendBody(TypedDict, total=False):
@@ -48717,6 +48735,9 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
@@ -48728,6 +48749,54 @@ class WorkingMemoryMutationOutput(TypedDict, total=False):
     char_limit: Required[int]
     value_length: Required[int]
     fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[Optional[str]]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[Optional[str]]
+
+
+class WorkingMemoryCompactInput(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactBody(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactOutput(TypedDict, total=False):
+    block_key: Required[str]
+    version: Required[int]
+    char_limit: Required[int]
+    value_length: Required[int]
+    fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[str]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[str]
 
 
 class WorkingMemoryDeleteInput(TypedDict, total=False):

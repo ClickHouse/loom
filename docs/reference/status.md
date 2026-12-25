@@ -87,7 +87,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 | `ui` | 0 | [`ui.vitals`](operations/ui.md#uivitals) |
 | `usage` | 0 | [`usage.month`](operations/usage.md#usagemonth) |
 | `webhook` | 0 | [`webhook.deliveries`](operations/webhook.md#webhookdeliveries), [`webhook.list`](operations/webhook.md#webhooklist), [`webhook.register`](operations/webhook.md#webhookregister), [`webhook.remove`](operations/webhook.md#webhookremove) |
-| `working_memory` | 2 | [`working_memory.append`](operations/working_memory.md#working_memoryappend), [`working_memory.delete`](operations/working_memory.md#working_memorydelete), [`working_memory.get`](operations/working_memory.md#working_memoryget), [`working_memory.replace`](operations/working_memory.md#working_memoryreplace) |
+| `working_memory` | 2 | [`working_memory.append`](operations/working_memory.md#working_memoryappend), [`working_memory.compact`](operations/working_memory.md#working_memorycompact), [`working_memory.delete`](operations/working_memory.md#working_memorydelete), [`working_memory.get`](operations/working_memory.md#working_memoryget), [`working_memory.replace`](operations/working_memory.md#working_memoryreplace) |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: status_ops -->
 

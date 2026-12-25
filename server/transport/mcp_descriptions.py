@@ -1620,6 +1620,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fails if the old text is not present; do not use as a durable "
         "memory correction."
     ),
+    "working_memory.compact": (
+        "WHAT: Archive a slice of a working-memory block to context.offload "
+        "and replace it with a deterministic pointer bookmark under the "
+        "block's write lease.\n"
+        "WHEN: `fill_ratio` is high and you want to shrink the scratchpad "
+        "without losing exact prior state — pass `replace_prefix_chars`, "
+        "`target_text`, or `keep_tail_chars` (plus an optional `summary`). "
+        "Recover archived text later with `context.fetch`.\n"
+        "WHEN NOT: Rewriting the whole block from scratch is working_memory.set."
+    ),
     "working_memory.delete": (
         "Delete one working-memory block. Use when the active scratchpad "
         "is obsolete or explicitly cleared. This does not delete durable "

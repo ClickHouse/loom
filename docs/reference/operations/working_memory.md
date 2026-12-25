@@ -28,6 +28,9 @@ Append text to a working-memory block, creating it when missing.
 | `block_key` | `str` | `'scratchpad'` | The block to append to; a missing block is created with the default size cap. |
 | `addition` | `str` | required | Text added at the end of the block. |
 | `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when either is empty. |
+| `on_overflow` | `Literal['error', 'compact']` | `'error'` | Behavior when appending would exceed `char_limit`: `"error"` (default) refuses with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`; `"compact"` archives the oldest prefix to `context.offload`, prepends its pointer bookmark, and appends atomically. |
+| `compact_summary` | `str` | `''` | Optional one-line summary for the archived prefix when `on_overflow="compact"` triggers. |
+| `ttl_seconds` | `int` | `604800` | How long the archived blob stays fetchable when `on_overflow="compact"` triggers, in seconds (1 minute to 90 days). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -39,6 +42,41 @@ Append text to a working-memory block, creating it when missing.
 | `char_limit` | `int` | The block's size cap in characters after the write. |
 | `value_length` | `int` | Length of the block's content after the write, in characters. |
 | `fill_ratio` | `float` | `value_length / char_limit`, to three places; a write that would pass 1.0 is refused. |
+| `archived_blob_key` | `str \| None` | When overflow compaction ran, the content-addressed key in `context.offload`. |
+| `archived_chars` | `int` | When overflow compaction ran, how many characters were archived. |
+| `pointer` | `str \| None` | When overflow compaction ran, the deterministic pointer line inserted into the block. |
+
+## `working_memory.compact`
+
+Archive a slice of a working-memory block to `context.offload` and replace it with a deterministic pointer bookmark under the block's write lease.
+
+`POST /v1/working_memory.compact` · MCP `loom_working_memory_compact` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `block_key` | `str` | `'scratchpad'` | The block to compact; a missing block is a 404. |
+| `replace_prefix_chars` | `int \| None` | `None` | Archive this many leading characters of the block (mutually exclusive with `target_text` and `keep_tail_chars`). |
+| `target_text` | `str \| None` | `None` | Archive this exact substring of the block (mutually exclusive with `replace_prefix_chars` and `keep_tail_chars`). |
+| `keep_tail_chars` | `int \| None` | `None` | Keep at most this many trailing characters in the block, archiving the oldest prefix (mutually exclusive with `replace_prefix_chars` and `target_text`). |
+| `summary` | `str` | `''` | Optional one-liner describing the archived slice; empty derives from the archived text. |
+| `ttl_seconds` | `int` | `604800` | How long the archived blob stays fetchable, in seconds (1 minute to 90 days). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `block_key` | `str` | The block that was compacted. |
+| `version` | `int` | Version of the row this compaction created (or existing version when no-op). |
+| `char_limit` | `int` | The block's size cap in characters after the compaction. |
+| `value_length` | `int` | Length of the block's content after the compaction, in characters. |
+| `fill_ratio` | `float` | `value_length / char_limit`, to three places. |
+| `archived_blob_key` | `str` | Content-addressed key of the archived slice in `context.offload` (empty when no-op). |
+| `archived_chars` | `int` | Number of characters archived to `context.offload` (0 when no-op). |
+| `pointer` | `str` | Metadata-only offload bookmark (key and byte/line counts; no user text). |
 
 ## `working_memory.delete`
 
@@ -157,6 +195,9 @@ Replace exact text inside a working-memory block.
 | `char_limit` | `int` | The block's size cap in characters after the write. |
 | `value_length` | `int` | Length of the block's content after the write, in characters. |
 | `fill_ratio` | `float` | `value_length / char_limit`, to three places; a write that would pass 1.0 is refused. |
+| `archived_blob_key` | `str \| None` | When overflow compaction ran, the content-addressed key in `context.offload`. |
+| `archived_chars` | `int` | When overflow compaction ran, how many characters were archived. |
+| `pointer` | `str \| None` | When overflow compaction ran, the deterministic pointer line inserted into the block. |
 
 ## `working_memory.set`
 
@@ -189,5 +230,8 @@ Overwrite one working-memory block.
 | `char_limit` | `int` | The block's size cap in characters after the write. |
 | `value_length` | `int` | Length of the block's content after the write, in characters. |
 | `fill_ratio` | `float` | `value_length / char_limit`, to three places; a write that would pass 1.0 is refused. |
+| `archived_blob_key` | `str \| None` | When overflow compaction ran, the content-addressed key in `context.offload`. |
+| `archived_chars` | `int` | When overflow compaction ran, how many characters were archived. |
+| `pointer` | `str \| None` | When overflow compaction ran, the deterministic pointer line inserted into the block. |
 
 <!-- prettier-ignore-end -->

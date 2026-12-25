@@ -1166,6 +1166,7 @@ Fields for every `working_memory` op: [operations/working_memory.md](operations/
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`working_memory.append`](operations/working_memory.md#working_memoryappend) | Append text to a working-memory block, creating it when missing. | writer | write | yes |  |
+| [`working_memory.compact`](operations/working_memory.md#working_memorycompact) | Archive a slice of a working-memory block to `context.offload` and replace it with a deterministic pointer bookmark under the block's write lease. | writer | write | no |  |
 | [`working_memory.delete`](operations/working_memory.md#working_memorydelete) | Delete one working-memory block. | writer | idempotent | no |  |
 | [`working_memory.get`](operations/working_memory.md#working_memoryget) | Fetch one working-memory block by key. | viewer | read | no |  |
 | [`working_memory.render`](operations/working_memory.md#working_memoryrender) | Render working-memory blocks as XML or markdown. context.pack already includes this section; direct render is mainly for SDK or custom orchestration code. | viewer | read | yes |  |
