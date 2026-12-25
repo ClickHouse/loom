@@ -10,7 +10,7 @@ import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -29,7 +29,7 @@ from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
-from server.memory.api.models_bulk import _BulkSetEntry
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
     UNLINKED_APART,
@@ -52,7 +52,12 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
-from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
+from server.memory.domain.conflicts import (
+    ConflictPeer,
+    ConflictResult,
+    conflict_date,
+    pinned_peer_text,
+)
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.memory_types import judged_alone
@@ -230,16 +235,18 @@ def set_peers(conflict_result: Any) -> list[Any]:
     return out
 
 
-def restore_calls(conflict_result: Any, row: Mapping[str, Any]) -> list[str]:
-    """The memory.restore call for each peer a `refines` verdict replaces with `row`. A
-    restore reads one exact identity, so the call names what the peer's differs in. A peer
-    outside the read scope, or in a label's shadow, which no call reaches, has none."""
+def restore_calls(
+    replaced: Iterable[ConflictPeer], input: MemorySetInput | MemoryBulkSetInput
+) -> list[str]:
+    """The memory.restore call for each peer the write of `input` `replaced`. A restore
+    reads one exact identity, so the call names what the peer's differs in. A peer outside
+    the read scope, or in a label's shadow, which no call reaches, has none."""
     calls = []
-    for p in getattr(conflict_result, "refined_peers", None) or []:
+    for p in replaced:
         if is_shadow(p.namespace) or not _peer_in_read_scope(p):
             continue
         held = {f: getattr(p, f) for f in ("agent", "user_id", "session_id")}
-        other = "".join(f", {f}={v!r}" for f, v in held.items() if v != row.get(f))
+        other = "".join(f", {f}={v!r}" for f, v in held.items() if v != getattr(input, f))
         calls.append(f"memory.restore(memory_key={p.memory_key!r}{other})")
     return calls
 
@@ -372,6 +379,8 @@ class _SetWrite:
     retired_embedding: list[float] = field(default_factory=list)
     # The (loser, winner) pairs this write retired, followed once its relations are in.
     follows: list[Follow] = field(default_factory=list)
+    # The peers of other keys its `refines` verdict retired: the ones its answer names.
+    replaced: list[ConflictPeer] = field(default_factory=list)
     # The ids its follow-ups flagged `conflicted`: its own when a conflict mark, a refused
     # substitution or a refused same-key retirement landed on it.
     flagged: set[str] = field(default_factory=set)
@@ -1303,6 +1312,8 @@ def _set_dry_run_answer(
     from server.observability import degradations as _degradations
 
     input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    # A proposal replaces nothing (`apply_refines`).
+    replaced = [] if input.proposed else conflict_result.refined_peers
 
     return MemorySetOutput(
         retyped_from=retyped_from,
@@ -1319,7 +1330,7 @@ def _set_dry_run_answer(
         next=set_next_hint(
             conflict_result.verdict,
             peers_out,
-            restore=restore_calls(conflict_result, w.memory_row),
+            restore=restore_calls(replaced, input),
         ),
         noop=True,
         dry_run=True,
@@ -1472,6 +1483,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 ch=ch,
                 follows=w.follows,
                 refused=refused,
+                replaced=w.replaced,
                 flagged=w.flagged,
             )
         conflict_result = refused_refines(conflict_result, refused)
@@ -1550,7 +1562,7 @@ async def _set_after_write(
         next=set_next_hint(
             conflict_result.verdict,
             peers_out,
-            restore=restore_calls(conflict_result, w.memory_row),
+            restore=restore_calls(w.replaced, input),
         ),
         chunks_written=chunks_written,
         status=_stored_status(w),

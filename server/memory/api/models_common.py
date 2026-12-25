@@ -202,25 +202,29 @@ def set_next_hint(
     why (`relations_unlinked`: `UNLINKED_NOT_YOURS`, `UNLINKED_APART`). A merge into
     another key names that key (`merged_into_key`), with the user that holds it when that
     is another than the caller's (`merged_into_user`): the key the call named holds no
-    row, so a read of it misses. A `refines` names the call that brings each replaced
-    memory back (`restore`): the writer may have meant both. A first merge into a row the
-    caller may not read, a duplicate, a clear write: empty.
+    row, so a read of it misses. A write that replaced memories of other keys names the call
+    that brings each back (`restore`): the writer may have meant both. That is a `refines`,
+    or a `conflict` with the peers of higher standing it left live. A first merge into a row
+    the caller may not read, a duplicate, a clear write: empty.
     """
+    undo = (
+        "this write replaces what another key held. If both are true, bring it back: "
+        f"{'; '.join(restore)}."
+        if restore
+        else ""
+    )
     if verdict == "conflict" and peers:
         p = peers[0]
         return (
             f"verdict=conflict: this write disagrees with {p.memory_key!r} "
             f"(similarity {p.similarity:.2f}). If the fact changed, revise that row: "
             f"memory.update(memory_key={p.memory_key!r}, value=...). "
-            "Writing a third copy will not settle it."
+            "Writing a third copy will not settle it." + (f" Also, {undo}" if undo else "")
         )
     if verdict == "rejected":
         return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
-    if verdict == "refines" and restore:
-        return (
-            "verdict=refines: this write replaces what another key held. If both are true, "
-            f"bring it back: {'; '.join(restore)}."
-        )
+    if verdict == "refines" and undo:
+        return f"verdict=refines: {undo}"
     if verdict != "merge":
         return ""
     hints = []

@@ -180,6 +180,12 @@ _MEMBERS = [
         "Alice is allergic to shellfish",
     ),
     (
+        "alice_symptom_headache",  # its plural reads "headach"
+        "Alice suffers from headaches",
+        "alice_symptom_migraine",
+        "Alice suffers from migraines",
+    ),
+    (
         "deps/billing/postgres",
         "The billing service depends on Postgres",
         "deps/billing/redis",
@@ -250,8 +256,25 @@ async def test_newest_wins_keeps_a_value_when_each_key_names_its_own(
     res = await _check(new, memory_key=new_key, resolved_policy="newest_wins")
     assert res.verdict == verdict and [p.memory_id for p in res.peers] == [_P1]
     assert res.review is (verdict == "conflict")  # the resolver judges a kept pair
-    batch = conflict_rules.intra_batch_supersessions([old, new], keys=[old_key, new_key])
+    batch = conflict_rules.intra_batch_supersessions([old, new], [old_key, new_key])
     assert batch == ([(0, 1)] if verdict == "refines" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept", [True, False])
+async def test_a_member_left_live_beside_a_replaced_row_is_owed_a_judgement(
+    env: NS, kept: bool
+) -> None:
+    """One write can replace one row and leave another, whose key names its own value. No
+    flag links that pair, so the resolver is asked to judge it."""
+    env.rows[:] = [_row(_P1, "storage_note", "The default storage is Redis", 0.02)]
+    if kept:
+        env.rows.append(_row("p2", "storage_sqlite", "The default storage is SQLite", 0.05))
+    res = await _check(
+        "The default storage is chDB", memory_key="storage_chdb", resolved_policy="newest_wins"
+    )
+    assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
+    assert res.review is kept
 
 
 def test_templated_substitution_shape() -> None:

@@ -407,7 +407,7 @@ def _word_stem(word: str) -> tuple[str, bool]:
     ("-eed" is read as "-ee": "agreed", "exceed").
     "save", "saves" and "saved" read "save"; "try", "tries" and "tried" read "try";
     "meeting" and "meetings" read "meet"; "created" reads "creat", which
-    `_content_word_sets` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
+    `_meet_cut_stems` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
     ending in "s" meets the same name without it ("Jens" / "Jen")."""
     w = _singular(word)
     if w in _WHOLE:
@@ -425,13 +425,10 @@ def _content_word_sets(
 ) -> tuple[set[str], set[str]]:
     """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
     function words and words under three letters dropped (a number of any length is a
-    content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
-    either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
-    otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
-    "plane"). With `negation_as_not` every negation word reads as "not", for the
-    duplicate test once the `negations` agree ("never skips" / "does not skip"); a
-    templated substitution keeps each word, so "Without … is None" / "Without … is 30"
-    holds two fills."""
+    content word: "26" vs "27"), the stems joined by `_meet_cut_stems`. With
+    `negation_as_not` every negation word reads as "not", for the duplicate test once the
+    `negations` agree ("never skips" / "does not skip"); a templated substitution keeps
+    each word, so "Without … is None" / "Without … is 30" holds two fills."""
     stems = [
         [
             ("not", False) if negation_as_not and "not" in negations(w) else _word_stem(w)
@@ -440,11 +437,17 @@ def _content_word_sets(
         ]
         for t in (a, b)
     ]
-    cut = {s for side in stems for s, was_cut in side if was_cut}
-    wa, wb = (
-        {s[:-1] if s.endswith("e") and s[:-1] in cut else s for s, _ in side} for side in stems
-    )
+    wa, wb = _meet_cut_stems(stems)
     return wa, wb
+
+
+def _meet_cut_stems(texts: list[list[tuple[str, bool]]]) -> list[set[str]]:
+    """The `_word_stem`s of each text as a set, where a word ending in "e" meets the stem a
+    cut tail left in any of them ("create" / "created" read "creat", "cache" / "caches"
+    read "cach"); otherwise a word and the same word plus "e" stay apart ("Simon" /
+    "Simone", "plan" / "plane")."""
+    cut = {s for text in texts for s, was_cut in text if was_cut}
+    return [{s[:-1] if s.endswith("e") and s[:-1] in cut else s for s, _ in text} for text in texts]
 
 
 def templated_substitution(a: str, b: str) -> bool:
@@ -468,16 +471,16 @@ def templated_substitution(a: str, b: str) -> bool:
 
 def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> bool:
     """Whether each key holds a word of its own value that the other key and the other
-    value lack ("allergy_peanuts" / "allergy_shellfish"). Words meet at their `_word_stem`
-    ("allergy_peanut" names "peanuts")."""
+    value lack ("allergy_peanuts" / "allergy_shellfish"). Words meet in the forms the
+    duplicate test folds ("allergy_peanut" names "peanuts")."""
     from server.memory.domain.graph_quality import fold_case
     from server.memory.domain.triples_follow_rows import split_words
 
-    def words(text: str) -> set[str]:
-        return {_word_stem(w)[0] for w in split_words(fold_case(text).replace("-", " "))}
-
-    old_words, new_words = words(readable_json(old)), words(readable_json(new))
-    in_old, in_new = words(old_key), words(new_key)
+    stems = [
+        [_word_stem(w) for w in split_words(fold_case(text).replace("-", " "))]
+        for text in (readable_json(old), readable_json(new), old_key, new_key)
+    ]
+    old_words, new_words, in_old, in_new = _meet_cut_stems(stems)
     names_old = (in_old & old_words) - in_new - new_words
     names_new = (in_new & new_words) - in_old - old_words
     return bool(names_old and names_new)
@@ -512,7 +515,7 @@ def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def intra_batch_supersessions(
-    values: list[str], types: list[str] | None = None, keys: list[str] | None = None
+    values: list[str], keys: list[str], types: list[str] | None = None
 ) -> list[tuple[int, int]]:
     """The value updates INSIDE one write (`updates_value`). A 35-statement chunk holds
     both "The capital of Soviet Union is Moscow" and "… is Russellville"; the
@@ -520,11 +523,9 @@ def intra_batch_supersessions(
     siblings, and the value-update linker skips same-day pairs — so both would
     land active and the reader could cite Moscow. Within a batch the later row
     is the newer statement of the attribute (the extractor keeps reading
-    order): returns (older index, newer index) pairs, same memory type only.
-    Without `keys`, no key names a value. Pure."""
+    order): returns (older index, newer index) pairs, same memory type only. Pure."""
     out: list[tuple[int, int]] = []
     n = len(values)
-    keys = keys or [""] * n
     for j in range(n):
         vj = values[j] or ""
         if not vj or (types and j < len(types) and types[j] in JUDGED_ALONE_TYPES):

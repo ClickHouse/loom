@@ -20,6 +20,7 @@ from server.core import usage_counters
 from server.memory.api.models_common import (
     UNLINKED_NOT_YOURS,
     MemorySetPeer,
+    proposal_next_hint,
     set_next_hint,
     set_peer_excerpt,
 )
@@ -30,6 +31,7 @@ from server.memory.app import set_commit as set_commit
 from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.app.bulk_verdicts import _stamp_result
+from server.memory.domain import protection
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.store import MemoryRow
 from server.memory.store import reads as memory_reads
@@ -263,7 +265,7 @@ async def test_a_rejection_names_the_pinned_peer_not_the_closest(monkeypatch, li
     refusal: Any = set_commit.pinned_peer_refusal(verdict).detail
     assert out.next == f"verdict=rejected: {refusal['message']}"
     result = NS()
-    _stamp_result(result, verdict, "rejected", {})
+    _stamp_result(result, verdict, "rejected")
     assert (result.next, result.pinned_blocker_id) == (out.next, _PEER_ID)
 
 
@@ -331,7 +333,7 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
 ) -> None:
     # Two refined peers: one retires, the other outranks the new row and is left live.
     kept_id = "44444444-4444-4444-4444-444444444444"
-    retired = _peer(similarity=0.97)
+    retired = _peer(similarity=0.97, agent="cursor", user_id="-", session_id="-")
     kept = _peer(memory_id=kept_id, memory_key="deploy_day_ops", similarity=0.9)
     _wire(
         monkeypatch,
@@ -339,9 +341,15 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
     )
 
     async def _refuse_one(
-        *, refused: list[str], flagged: set[str], new_memory_id: str, **_: Any
+        *,
+        refused: list[str],
+        replaced: list[ConflictPeer],
+        flagged: set[str],
+        new_memory_id: str,
+        **_: Any,
     ) -> int:
         refused.append(kept_id)
+        replaced.append(retired)
         flagged.add(new_memory_id)
         return 1
 
@@ -350,7 +358,9 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
     assert out.conflict_verdict == "conflict" and out.status == "conflicted"
     assert [p.memory_id for p in out.peers] == [kept_id]
     assert "memory.update(memory_key='deploy_day_ops'" in out.next
-    assert "'deploy_day'" not in out.next, "the retired row is not offered for an update"
+    # The retired row is offered for a restore, not for an update.
+    assert out.next.endswith("bring it back: memory.restore(memory_key='deploy_day').")
+    assert out.next.count("'deploy_day'") == 1
 
 
 @pytest.mark.asyncio
@@ -366,7 +376,8 @@ async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_
     peers = [own, other, hidden]
     _wire(monkeypatch, ConflictResult(verdict="refines", peers=peers, refined_peers=peers))
 
-    async def _retire_all(**_: Any) -> int:
+    async def _retire_all(*, replaced: list[ConflictPeer], **_: Any) -> int:
+        replaced.extend(peers)
         return len(peers)
 
     monkeypatch.setattr(cf, "apply_refines", _retire_all)
@@ -377,6 +388,53 @@ async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_
             "bring it back: memory.restore(memory_key='deploy_day'); "
             "memory.restore(memory_key='ops_day', agent='codex', session_id='s1')."
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sent", "hint"),
+    [
+        ({}, ""),  # every peer is locked, or only a person may retire it
+        ({"proposed": True}, proposal_next_hint("personal")),
+        ({"proposed": True, "dry_run": True}, ""),
+    ],
+)
+async def test_a_substitution_that_retired_nothing_names_no_restore(
+    monkeypatch, sent: dict[str, Any], hint: str
+) -> None:
+    peer = _peer()
+    _wire(monkeypatch, ConflictResult(verdict="refines", peers=[peer], refined_peers=[peer]))
+
+    async def _retire_none(**_: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cf, "apply_refines", _retire_none)
+    out = await write_mod.handle_memory_set(_input(**sent))
+    assert (out.conflict_verdict, out.next) == ("refines", hint)
+
+
+@pytest.mark.asyncio
+async def test_an_agents_pin_that_replaces_a_row_answers_both_hints(monkeypatch) -> None:
+    peer = _peer()
+    _wire(monkeypatch, ConflictResult(verdict="refines", peers=[peer], refined_peers=[peer]))
+
+    async def _retire(*, replaced: list[ConflictPeer], **_: Any) -> int:
+        replaced.append(peer)
+        return 1
+
+    async def _agent(_input: Any) -> str:
+        return protection.AGENT
+
+    async def _people_only(org: str, namespace: str, **_: Any) -> frozenset[tuple[str, str]]:
+        return frozenset({(org, namespace)})
+
+    monkeypatch.setattr(cf, "apply_refines", _retire)
+    monkeypatch.setattr(write_mod, "_pin_maker", _agent)
+    monkeypatch.setattr(write_mod.protection_gate, "own_call", lambda: False)
+    monkeypatch.setattr(write_mod.protection_gate, "of", _people_only)
+    out = await write_mod.handle_memory_set(_input(pinned=True))
+    assert "memory.restore(memory_key='deploy_day'" in out.next
+    assert out.next.endswith(protection.AGENTS_PIN)
 
 
 @pytest.mark.asyncio
@@ -662,8 +720,8 @@ def test_bulk_rows_carry_the_verdict_peers_and_next() -> None:
     assert (
         results[1].conflict_verdict == "merge" and results[1].version == 0 and results[1].next == ""
     )
-    assert results[2].conflict_verdict == "refines"
-    assert "memory.restore(memory_key='deploy_day'" in results[2].next
+    # Nothing is retired yet: `_answer_refines` names what was.
+    assert results[2].conflict_verdict == "refines" and results[2].next == ""
 
 
 def test_set_input_dry_run_defaults_off_and_output_defaults_are_empty() -> None:

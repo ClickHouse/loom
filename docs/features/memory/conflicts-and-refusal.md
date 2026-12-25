@@ -152,7 +152,19 @@ a duplicate and a pinned peer's refusal still apply. A row tagged `event` or
 source trace, and a writer that sets it opts only its own row out, as
 `decision:proposed` does.
 
-#### Members of a set under `newest_wins`
+No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
+judges flagged and nearby pairs afterwards.
+
+A pair on the namespace's allowlist is not flagged while both rows hold the text it was
+allowed for ([what an exception binds](#what-an-exception-binds)).
+
+**Thresholds.** The conflict threshold comes from, in order: the memory type's
+`dedup_threshold`, the namespace's `conflict_threshold`, the embedder calibration (with
+`LOOM_ADAPTIVE_THRESHOLDS` on, the default), then `LOOM_CONFLICT_THRESHOLD` (0.85). The
+duplicate threshold follows the same order without the type step, ending at
+`LOOM_DUPLICATE_THRESHOLD` (0.97).
+
+### Members of a set under `newest_wins`
 
 "Alice is allergic to peanuts" and "Alice is allergic to shellfish" have the words of an
 update, and both are true. The keys tell the two apart. A key names the subject and the
@@ -162,7 +174,9 @@ key holds a word of its own value, the new row's key holds a word of its own val
 neither word is in the other key or the other value.
 
 - Against a stored row the pair is a `conflict`: both rows are served, flagged for
-  review, and judged by the conflict resolver where it runs.
+  review, and judged by the conflict resolver where it runs. A write that also replaces
+  another row answers `refines` and flags no pair: its row is marked for the resolver, and
+  where the resolver is off nothing judges the pair.
 - Inside one `memory.bulk_set` both rows are stored `active`, and the later one is marked
   for the conflict resolver where it runs.
 
@@ -179,21 +193,12 @@ words only, so it has limits:
 - A key can name the value in its other number or tense (`allergy_peanut`, "peanuts"), but
   not in another language, spelling or abbreviation.
 
-A write that replaced a row says so in `next`, with the `memory.restore` call that brings
-it back. A `memory.bulk_set` entry that a later entry of the same call replaced names that
-entry in its own `next`, with the same call.
-
-No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
-judges flagged and nearby pairs afterwards.
-
-A pair on the namespace's allowlist is not flagged while both rows hold the text it was
-allowed for ([what an exception binds](#what-an-exception-binds)).
-
-**Thresholds.** The conflict threshold comes from, in order: the memory type's
-`dedup_threshold`, the namespace's `conflict_threshold`, the embedder calibration (with
-`LOOM_ADAPTIVE_THRESHOLDS` on, the default), then `LOOM_CONFLICT_THRESHOLD` (0.85). The
-duplicate threshold follows the same order without the type step, ending at
-`LOOM_DUPLICATE_THRESHOLD` (0.97).
+A `memory.set` or a `memory.bulk_set` entry that replaced a row the caller may read says so
+in `next`, with the `memory.restore` call that brings it back. It names no row left live,
+such as a locked one. A `memory.bulk_set` entry that a later entry of the same call replaced
+names that entry in its own `next`, with the same call. The answer of `memory.update` names
+no replaced row; [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
+lists what it retired.
 
 ### Verdicts
 

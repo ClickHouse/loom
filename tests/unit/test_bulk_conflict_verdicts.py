@@ -200,7 +200,7 @@ def test_only_the_version_a_key_keeps_settles_its_verdict() -> None:
         r = [NS(memory_key="alice", version=v, memory_id="a") for v in (1, 2)]
         return m, [], [], r
 
-    peer = _peer("p")
+    peer = NS(memory_id="p", pinned=False)
     for verdict in ("conflict", "refines"):
         v = NS(verdict=verdict, peers=[peer], refined_peers=[peer])
         m, e, ix, r = rows()

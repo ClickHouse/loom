@@ -879,8 +879,8 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.restore of each key a `refines` replaced, the key to read on a
-    # merge into another key, memory.set with pinned=true on a merge the store has seen
+    # conflict, memory.restore of each other key the write replaced, the key to read on
+    # a merge into another key, memory.set with pinned=true on a merge the store has seen
     # before, who decides a row stored as a proposal, who can protect an agent's pin where
     # only people change protected memories, "" otherwise.
     next: str = ""
