@@ -8,7 +8,9 @@ one, with `gen_random_bytes`, wrapped under the org's newest wrap key, numbered 
 address's last row, keyed or not. A head names the number of the key that wrapped its
 document key, so a read asks for keys by number and a key made after an erasure never
 stands in for an earlier one. A key row whose wrap is gone is an internal error, never a key
-erased: no write of Loom's deletes a wrap a key is still under.
+erased: while the org exists, no write of Loom's deletes a wrap a key is still under. The
+org's deletion deletes its wraps and keeps its key rows, so for a deleted org `read_keys`,
+`writer_keys` and `speaker_key` raise instead of answering empty.
 
 Two statements, as design section 2.4 splits them:
 - The read (`read_keys`): the unwrapped keys of the numbers a request's rows name. It makes

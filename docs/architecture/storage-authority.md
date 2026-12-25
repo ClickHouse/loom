@@ -883,13 +883,16 @@ none of this.
 A request or a batch reads its source keys in one statement. The read statement returns the
 keys of the numbers a request's heads name, unwrapped, and makes none; it takes no lock. A
 number it does not return was erased, so its rows answer as missing, never as an unwrap
-error under a newer key at the same address. A key row whose wrap is gone is an internal
-error, as for a content key: no write of Loom's deletes a wrap a key is still under. The
-writer's statement, once a batch, takes the org's content key lock shared, makes a key for
-each address whose last row holds none, and reads the keys back in a statement of its own,
-only for a namespace whose directory row is `active` or `moving` and a source that is direct
-or live in the source registry: a read never makes a key, and no key appears that an erasure
-does not track. A mirrored source's key is in the mirror namespace that holds its copies.
+error under a newer key at the same address. The writer's statement, once a batch, takes the
+org's content key lock shared, makes a key for each address whose last row holds none, and
+reads the keys back in a statement of its own, only for a namespace whose directory row is
+`active` or `moving` and a source that is direct or live in the source registry: a read
+never makes a key, and no key appears that an erasure does not track. A mirrored source's
+key is in the mirror namespace that holds its copies. A key row whose wrap is gone is an
+internal error to both statements and to the speaker key's read, as for a content key: while
+the org exists, no write of Loom's deletes a wrap a key is still under. The org's deletion
+deletes its wraps and keeps its key rows, so for a deleted org these statements raise
+instead of answering empty.
 
 **Where this departs from the rule above, and what it keeps.** The rule above is that
 Postgres alone makes a key and no process supplies a key's bytes or keeps them past its

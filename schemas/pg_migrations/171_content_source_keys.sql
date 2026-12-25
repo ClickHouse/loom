@@ -9,10 +9,10 @@
 -- past the address's last row, and a shard head names the number of the key that wrapped
 -- its document key. `wrapped` is the key encrypted under the org's wrap of generation
 -- `generation` (`loom.content_key_wraps`, as `loom.content_keys.key`). Deleting an
--- address's keys clears both in its last row, keeping it as the address's count, so a key
--- made after an erasure never takes an earlier key's number, and deletes its rows below
--- that one. The layout is `loom.content_keys`': hash partitions by org, fillfactor 50 so a
--- retirement's re-wrap stays on its page, and no statistics on the key.
+-- address's keys leaves only its last row, keyless, as the address's count, so a key made
+-- after an erasure never takes an earlier key's number. The layout is `loom.content_keys`':
+-- hash partitions by org, fillfactor 50 so a retirement's re-wrap stays on its page, and no
+-- statistics on the key.
 CREATE TABLE IF NOT EXISTS loom.content_source_keys (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
