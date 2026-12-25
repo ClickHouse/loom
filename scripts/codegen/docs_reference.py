@@ -439,6 +439,32 @@ def _parity_rows(op: Operation) -> list[str]:
     return [*out, ""]
 
 
+def _listing_rows(op: Operation) -> list[str]:
+    """For an op with a contract, the MCP listings that carry it, one row per tool and set
+    of options left out, with every toolset that lists it so: the options are
+    `mcp_parity.hidden_fields`, and a call that sends one is served. None for an op with no
+    contract or that no listing carries."""
+    if not op.contract:
+        return []
+    from server.transport.mcp_parity import PARITY_TOOLSETS, hidden_fields, listed_tool
+
+    rows: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    for toolset in PARITY_TOOLSETS:
+        if tool := listed_tool(op, toolset):
+            rows.setdefault((tool, tuple(sorted(hidden_fields(op, toolset)))), []).append(toolset)
+    if not rows:
+        return []
+    out = [
+        "The options each MCP listing of this op leaves out; a call that sends one is served:\n",
+        "| MCP toolset | Tool | Options not listed |",
+        "| --- | --- | --- |",
+    ]
+    for (tool, hidden), toolsets in rows.items():
+        names = ", ".join(_code(name) for name in hidden) or "none"
+        out.append(f"| {', '.join(_code(t) for t in toolsets)} | {_code(tool)} | {names} |")
+    return [*out, ""]
+
+
 def render_group(group: str, ops: list[Operation]) -> str:
     from server.transport.mcp_tools import _TOOL_DESCRIPTIONS
 
@@ -482,6 +508,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         out += _field_rows(op.input_model, with_default=True)
         out.append("")
         out += _parity_rows(op)
+        out += _listing_rows(op)
         out.append("| Output field | Type | Meaning |")
         out.append("| --- | --- | --- |")
         out += _field_rows(op.output_model, with_default=False)

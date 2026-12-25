@@ -195,7 +195,11 @@ class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The datasets the plan reads, each under its alias.
-    datasets: list[QueryDataset] = Field(min_length=1, max_length=MAX_DATASETS)
+    datasets: list[QueryDataset] = Field(
+        min_length=1,
+        max_length=MAX_DATASETS,
+        examples=[[{"source_uri": "reports/orders.csv", "dataset_id": "orders"}]],
+    )
     # The conditions every row read must meet, applied in each dataset before any join.
     where: list[QueryFilter] = Field(default_factory=list, max_length=MAX_FILTERS)
     # How the datasets past the first join one already in the plan: one join each.

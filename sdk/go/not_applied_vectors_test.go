@@ -21,7 +21,7 @@ type notAppliedVector struct {
 	Name     string                     `json:"name"`
 	Op       string                     `json:"op"`
 	ReadOnly bool                       `json:"read_only"`
-	Applied  appliedRow                 `json:"applied"`
+	Applied  *appliedRow                `json:"applied"`
 	Payload  map[string]json.RawMessage `json:"payload"`
 	Headers  map[string]string          `json:"headers"`
 	Answer   map[string]json.RawMessage `json:"answer"`
@@ -89,7 +89,12 @@ func TestNotAppliedVectors(t *testing.T) {
 				// As sent: a name keeps its case, which the check must not depend on.
 				header[name] = append(header[name], value)
 			}
-			fields := missingFields(sentFields(vector.Applied, vector.Payload, audienceSent(header)), vector.Answer)
+			// A null row is the op's row in the generated table, as a call checks it.
+			applied := appliedFieldOperations[vector.Op]
+			if vector.Applied != nil {
+				applied = *vector.Applied
+			}
+			fields := missingFields(sentFields(applied, vector.Payload, audienceSent(header)), vector.Answer)
 			if vector.Raises == nil {
 				if len(fields) != 0 {
 					t.Fatalf("missing = %v, want none", fields)

@@ -727,6 +727,13 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `explain` | `Literal['facets'] \| None` | `None` | `facets`: each of the item's facet values also names its rule and where it came from (a metadata path, the title or the text with its span, a map entry, a template generation or the facets it was derived from), in `facet_explain`. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served:
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_fetch` | `audience`, `include_hidden`, `include_per_item`, `known_as_of`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set`, `reply_unit`, `revision` |
+| `context`, `core+context`, `coding+context` | `loom_fetch` | `audience`, `draft`, `draft_id`, `explain`, `include_hidden`, `include_per_item`, `include_superseded`, `include_turns`, `known_as_of`, `machine_authored`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set`, `reply_unit`, `turns_cursor` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
@@ -1337,6 +1344,13 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 | `order_by` | `list[QueryOrder]` | *(computed)* | The result's order, by result column names; groups, or rows in source order, by default. |
 | `limit` | `int` | `100` | The result rows returned at most; `truncated` says when more matched. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served:
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `all` | `loom_knowledge_query` | `audience`, `include_per_item`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+| `assistant` | `loom_knowledge_query` | `audience`, `include_per_item`, `limit`, `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

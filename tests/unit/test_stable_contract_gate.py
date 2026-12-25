@@ -11,7 +11,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from scripts.gates.stable_contract_changelog import DEPRECATIONS, SNAPSHOT, main, read_rows
+from scripts.gates.stable_contract_changelog import (
+    DEPRECATIONS,
+    SNAPSHOT,
+    VECTORS,
+    main,
+    read_rows,
+)
+from server.core.paths import REPO_ROOT
 from server.operations.stable_contracts import flatten
 
 ROWS_FILE = """
@@ -212,3 +219,51 @@ def test_rows_are_read_without_importing_them() -> None:
     ]
     with pytest.raises(ValueError, match="no DEPRECATIONS"):
         read_rows("ROWS = ()\n")
+
+
+def _vectors(*requests: tuple[str, str, dict[str, Any]]) -> str:
+    ops: dict[str, list[dict[str, Any]]] = {}
+    for op, field, body in requests:
+        ops.setdefault(op, []).append({"field": field, "body": body})
+    return json.dumps({"ops": [{"op": op, "requests": rs} for op, rs in ops.items()]})
+
+
+def _base_requests(
+    capsys: pytest.CaptureFixture[str], vectors: str | None
+) -> tuple[int, list[str]]:
+    git = _Git(_files(_snap(), _snap()))
+    if vectors is not None:
+        git.files[("base", VECTORS)] = vectors
+    code = main(["--base", "base", "--head", "head", "--check-base-requests"], "", git)
+    out = capsys.readouterr()
+    return code, (out.err or out.out).splitlines()
+
+
+def test_the_base_requests_this_build_takes_pass(capsys: pytest.CaptureFixture[str]) -> None:
+    committed = (REPO_ROOT / VECTORS).read_text(encoding="utf-8")
+    assert _base_requests(capsys, committed) == (0, ["no stable contract change"])
+    # A base from before the vectors existed has no request to check.
+    assert _base_requests(capsys, None) == (0, ["no stable contract change"])
+
+
+def test_a_base_request_this_build_refuses_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    code, lines = _base_requests(
+        capsys,
+        _vectors(
+            ("search.query", "top_k", {"query": "x", "top_k": "many"}),
+            ("search.query", "query", {"query": "x"}),
+            ("x.read", "q", {"q": "a"}),
+        ),
+    )
+    assert code == 1
+    assert len(lines) == 2
+    assert lines[0].startswith(
+        "base request of search.query (field top_k) is refused by this build: top_k: "
+    )
+    assert (
+        lines[1] == "base request of x.read (field q) is refused by this build: it serves no x.read"
+    )
+    # Without the flag the gate reads no vectors.
+    git = _Git(_files(_snap(), _snap()))
+    git.files[("base", VECTORS)] = _vectors(("x.read", "q", {"q": "a"}))
+    assert main(["--base", "base", "--head", "head"], "", git) == 0

@@ -9,6 +9,12 @@ as the release tooling does (`scripts/release/prepare.py`), and reads
 `server/operations/deprecations.py` at the newest release tag with `ast`, so it runs on a
 checkout with no dependencies installed.
 
+With `--check-base-requests` it also validates each request of
+`sdk/testdata/stable_op_vectors.json` at the base, one per field of each pinned op, with
+the input models of the build checked out, which must be the head: a request an SDK a
+release behind sends is still taken. That check imports the build, so it needs the project
+installed.
+
     PR_BODY="$(gh pr view --json body -q .body)" \\
         python scripts/gates/stable_contract_changelog.py --base origin/main --head HEAD
 """
@@ -42,6 +48,7 @@ from server.operations.stable_contracts import (  # noqa: E402
 )
 
 SNAPSHOT = "tests/unit/snapshots/stable_op_contracts.json"
+VECTORS = "sdk/testdata/stable_op_vectors.json"
 DEPRECATIONS = "server/operations/deprecations.py"
 BREAKING = "Backward Incompatible Change"
 
@@ -191,17 +198,58 @@ def _released(
     return errors
 
 
+def base_request_errors(base: str, git: Git) -> list[str]:
+    """Each request of the stable-op vectors at `base` that the input model of the build
+    checked out refuses, sent beside the vectors' identity; none when `base` has no
+    vectors."""
+    text = git.show(base, VECTORS)
+    if text is None:
+        return []
+    from pydantic import ValidationError
+
+    from scripts.codegen.contract_vectors import IDENTITY
+    from server.operations.registry import ALL_OPERATIONS
+
+    ops = {op.name: op for op in ALL_OPERATIONS}
+    errors: list[str] = []
+    for vector in json.loads(text)["ops"]:
+        name = vector["op"]
+        for request in vector["requests"]:
+            refused = f"base request of {name} (field {request['field']}) is refused by this build"
+            op = ops.get(name)
+            if op is None:
+                errors.append(f"{refused}: it serves no {name}")
+                continue
+            try:
+                op.input_model.model_validate({**IDENTITY, **request["body"]})
+            except ValidationError as e:
+                why = "; ".join(
+                    f"{'.'.join(str(part) for part in error['loc']) or 'body'}: {error['msg']}"
+                    for error in e.errors()
+                )
+                errors.append(f"{refused}: {why}")
+    return errors
+
+
 def main(argv: Sequence[str] | None = None, body: str | None = None, git: Git | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", required=True, help="the pull request's base commit")
     parser.add_argument("--head", required=True, help="the pull request's head commit")
+    parser.add_argument(
+        "--check-base-requests",
+        action="store_true",
+        help="also validate the base's stable-op vectors with the build checked out",
+    )
     args = parser.parse_args(argv)
+    git = git or _Checkout(ROOT)
     errors, found = check(
         args.base,
         args.head,
         os.environ.get("PR_BODY", "") if body is None else body,
-        git or _Checkout(ROOT),
+        git,
     )
+    if args.check_base_requests:
+        errors += base_request_errors(args.base, git)
     for error in errors:
         print(error, file=sys.stderr)
     if not errors:

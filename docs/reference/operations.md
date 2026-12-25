@@ -147,6 +147,18 @@ registry differs from it or when a change breaks a contract without raising it, 
 released row. A read op with a contract answers the shared envelope: `coverage`, `applied`,
 `truncated`, `cut` and `ignored_args`, with every `next` a call to send as is.
 
+The Python, TypeScript, Ruby, Rust and Go SDKs check every input field of an op with a
+contract: when the answer names a field the call sent in `ignored_args`, the server is a
+release behind and answered without it, and the call raises the SDK's not-applied error. A
+field sent as null is not checked, and neither is a name the op does not have.
+`sdk/testdata/stable_op_vectors.json` holds, per op with a contract, one request per input
+field and one answer with every output field. Each SDK's tests send every request through its
+generated method and read every answer back, and
+`scripts/gates/stable_contract_changelog.py --check-base-requests` validates the requests of a
+pull request's base with the head's input models, so a build takes every request an SDK a
+release behind sends. Each group page lists, per MCP toolset, the options the op's listing
+leaves out; a call that sends one is served.
+
 The changes announced or made at a contract:
 
 <!-- BEGIN GENERATED: deprecations -->

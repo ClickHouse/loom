@@ -147,7 +147,8 @@ mod vectors {
         name: String,
         op: String,
         read_only: bool,
-        applied: Row,
+        /// `None`: the operation's row in the generated table, as a call checks it.
+        applied: Option<Row>,
         payload: Value,
         headers: HashMap<String, String>,
         answer: Value,
@@ -206,12 +207,18 @@ mod vectors {
                 "vector name {:?} is repeated",
                 vector.name
             );
-            let checked: Vec<(&str, &str)> = vector
-                .applied
-                .0
-                .iter()
-                .map(|(field, proof)| (field.as_str(), proof.as_str()))
-                .collect();
+            let checked: Vec<(&str, &str)> = match &vector.applied {
+                Some(row) => row
+                    .0
+                    .iter()
+                    .map(|(field, proof)| (field.as_str(), proof.as_str()))
+                    .collect(),
+                None => APPLIED_FIELDS
+                    .iter()
+                    .find(|(name, _)| *name == vector.op)
+                    .map(|(_, row)| row.to_vec())
+                    .unwrap_or_default(),
+            };
             let audience_header = vector.headers.iter().any(|(name, value)| {
                 name.eq_ignore_ascii_case("x-loom-audience") && !value.trim().is_empty()
             });

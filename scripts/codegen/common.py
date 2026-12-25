@@ -268,6 +268,22 @@ def reply_chars_max() -> int:
     return REPLY_CHARS_WIRE_MAX
 
 
+def contract_fields(op: Operation) -> tuple[str, ...]:
+    """The request fields of an op with a contract that a client checks against
+    `ignored_args`, sorted: every top-level input field but those `ignored_args` never
+    names (the identity and transport keys, `arguments.CARRIED_KEYS`) and those marked
+    deprecated, which a server accepts and may name while they go."""
+    from server.operations.arguments import CARRIED_KEYS
+
+    return tuple(
+        sorted(
+            info.alias or name
+            for name, info in op.input_model.model_fields.items()
+            if name not in CARRIED_KEYS and not info.deprecated
+        )
+    )
+
+
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
@@ -275,9 +291,12 @@ def applied_fields() -> dict[str, dict[str, str]]:
     since a server that does not know it drops it without naming it. ValueError names the
     first entry that is not so. After the table's rows, every op whose input takes
     `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
-    behind serves from the start names it in `ignored_args`), and every content read
+    behind serves from the start names it in `ignored_args`), every content read
     (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
-    audience it was read for)."""
+    audience it was read for), and every op with a contract gets each of its
+    `contract_fields` the row does not hold, with no proof: a server a release behind
+    names a field of a pinned op it does not know in `ignored_args`, so a client raises
+    for every field of a pinned op that went unapplied, whatever the server table says."""
     from server.operations.applied_fields import APPLIED_FIELDS
     from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -303,6 +322,10 @@ def applied_fields() -> dict[str, dict[str, str]]:
             table.setdefault(op.name, {})["reply_offset"] = ""
         if returns_content(op):
             table.setdefault(op.name, {})["audience"] = "audience"
+        if op.contract:
+            row = table.setdefault(op.name, {})
+            for field in contract_fields(op):
+                row.setdefault(field, "")
     return table
 
 
