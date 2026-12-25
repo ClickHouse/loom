@@ -52,6 +52,7 @@ unknown numbers null. Use `tool_prefix` for E and F to identify their tools.
   "instructions": "i",
   "oracle": "o",
   "long": false,
+  "known_site": true,
   "multi_file": true,
   "resolved": false,
   "wall_seconds": 42,
@@ -102,3 +103,15 @@ evidence or an unexpected setup under `treatment`. A clean check covers the
 observed fields only. Check tool permissions, the hook configuration and the
 frozen controls separately before publishing. A pointer can legitimately deliver
 nothing. A connected server can receive no calls. Both sessions count.
+
+Set `known_site` before the run. It means that the task gives the file and line or symbol.
+Leave it null if the task was never classified. A missing classification has its own group.
+Repeat the same task flags, revision, instructions and oracle for each repetition.
+Use a single client stream for each receipt. Concatenating streams would drop earlier charges.
+For B and C, load only the code tools and keep both listings and versions identical.
+The two arms use no plugin. C installs the pointer hook separately.
+
+Supply the spans in delivery order. Mark a source span delivered only when it reached the
+agent. Record the verified blob and the actual line interval. Add `{"kind":"reset"}` to
+clear prior delivery on a context reset. The overlap count cannot say whether the client
+required a local read before an edit. Leave spans null if delivery was unobserved.

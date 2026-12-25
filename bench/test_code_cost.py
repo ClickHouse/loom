@@ -44,7 +44,7 @@ def test_saved_timeline():
 
 
 def session(arm="B", paid=1, resolved=True, calls=True):
-    tool = "mcp__loom__code_read"
+    tool = "mcp__loom__loom_code_read"
     stream = [
         {"type": "system", "subtype": "init", "tools": [tool], "plugins": []},
         {
@@ -99,7 +99,7 @@ def session(arm="B", paid=1, resolved=True, calls=True):
 
 def test_failed_fix_pointer_only_and_overlapping_read():
     a, b = session(), session("C", 2, False, False)
-    assert a["tool_calls"] == {"mcp__loom__code_read": 1}
+    assert a["tool_calls"] == {"mcp__loom__loom_code_read": 1}
     assert a["rereads"] == 1 and a["answered_requests"] == 1
     assert a["cache_creation_input_tokens"] is None and a["cache_read_input_tokens"] == 40
     assert "private" not in json.dumps(a)
@@ -124,3 +124,64 @@ def test_incomplete_coverage_and_controls():
     with pytest.raises(ValueError, match="duplicate"):
         cost.report([a, a, b], "B", "C")
     assert cost.report([a], "B", "C")["excluded_pairs"] == {"unpaired": 1}
+
+
+def test_treatment_needs_the_same_plugins_and_an_observed_code_tool():
+    a, b = session(), session("C")
+    assert not cost.report([a, dict(b, plugins=["clickhouse-loom"])], "B", "C")["treatment"][
+        "verified"
+    ]
+    assert not cost.report([dict(r, listed=["mcp__bloom__decode"]) for r in [a, b]], "B", "C")[
+        "treatment"
+    ]["verified"]
+    with pytest.raises(ValueError, match="controls"):
+        cost.report(
+            [a, b, dict(a, repetition=2, model="other"), dict(b, repetition=2, model="other")],
+            "B",
+            "C",
+        )
+
+
+def test_truncated_and_concatenated_streams():
+    init = {"type": "system", "subtype": "init", "tools": [], "plugins": []}
+    result = {"type": "result", "total_cost_usd": 2, "usage": {"output_tokens": 10}}
+    row = cost.receipt([init, result], session())
+    assert row["dollars"] == 2 and not row["stream_complete"]
+    assert row["answered_requests"] is None and cost.stats([row])["no_calls"] == 0
+    with pytest.raises(ValueError, match="session"):
+        cost.receipt([init, result, init, result], session())
+    with pytest.raises(ValueError, match="session"):
+        cost.receipt([init, result, result], session())
+
+
+def test_unmatched_tool_result_is_incomplete():
+    from bench.agent_localization_ab import stream_trace
+
+    events = [
+        {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "unseen"}]},
+        },
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+        {"type": "result"},
+    ]
+    result, _, _ = stream_trace("\n".join(map(json.dumps, events)))
+    assert result["incomplete_tool_log"]
+
+
+def test_no_plugin_or_other_server_in_an_on_demand_session():
+    for update in ({"plugins": ["clickhouse-loom"]}, {"listed": ["mcp__other__loom_code_read"]}):
+        a, b = [dict(session(arm), **update) for arm in ("B", "C")]
+        assert not cost.report([a, b], "B", "C")["treatment"]["verified"]
+
+
+def test_reset_clears_delivered_source_and_site_is_an_assignment_control():
+    span = dict(repo="r", revision="v", path="a.py", blob="b", start=1, end=3)
+    assert (
+        cost.overlaps([dict(span, kind="delivered"), {"kind": "reset"}, dict(span, kind="read")])
+        == 0
+    )
+    a, b = [dict(session(arm), known_site=True) for arm in ("B", "C")]
+    assert cost.report([a, b], "B", "C")["groups"]["known_site"]["pairs"] == 1
+    with pytest.raises(ValueError, match="controls"):
+        cost.report([a, dict(b, known_site=False)], "B", "C")

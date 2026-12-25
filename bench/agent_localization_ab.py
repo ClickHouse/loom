@@ -268,7 +268,12 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
         except ValueError:
             incomplete |= bool(line.strip())
             continue
+        if not isinstance(event, dict):
+            incomplete = True
+            continue
         kind = event.get("type")
+        if result and kind in ("result", "user", "assistant"):
+            incomplete = True
         if kind == "assistant":
             message = event.get("message") or {}
             usage = message.get("usage") or {}
@@ -289,6 +294,8 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
                 if block.get("type") == "tool_use":
                     tools[block["name"]] = tools.get(block["name"], 0) + 1
                     call = {"tool": block["name"], "input": json.dumps(block.get("input"))[:160]}
+                    if not block.get("id") or str(block["id"]) in pending:
+                        incomplete = True
                     pending[str(block.get("id"))] = call
                     step["calls"].append(call)
             steps.append(step)
@@ -296,11 +303,13 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
             for block in (event.get("message") or {}).get("content") or []:
                 if block.get("type") == "tool_result":
                     call = pending.pop(str(block.get("tool_use_id")), None)
-                    if call is not None:
+                    if call is None:
+                        incomplete = True
+                    else:
                         call["result_tokens"] = len(json.dumps(block.get("content"))) // 4
         elif kind == "result":
             result = event
-    if result and (incomplete or not steps):
+    if result and (incomplete or pending or not steps):
         result["incomplete_tool_log"] = True
     return result, tools, steps
 
