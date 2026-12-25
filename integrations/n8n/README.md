@@ -49,6 +49,10 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
   Trigger. Workflow ID, user and session identify the history, so another workflow or
   user with the same session ID has its own history. Context Window Length controls
   how many previous interactions the agent sees; older messages stay stored until cleared.
+  Per-Item Content says which turns drawn from documents read through their own access
+  lists the history reads back: Own Only (the default) the ones this token saved, None
+  none, All Readable every one the token may read. A saved turn Loom kept in another
+  namespace, which the history does not read back, is written to the n8n log.
 - **Loom:** select Remember, Recall or Search Knowledge. Remember takes a memory key and
   text value; the searches take a query and result limit. Connect it as an agent tool
   or use it as an action in a workflow. A Loom refusal fails the node unless n8n's

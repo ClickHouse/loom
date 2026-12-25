@@ -8,9 +8,10 @@ import type {
   StorageResourceType,
 } from "@mastra/core/storage";
 import { MemoryStorage } from "@mastra/core/storage";
-import type { Agent, Body } from "../agent.js";
+import type { Agent, Body, PerItemOp } from "../agent.js";
 import { LoomError } from "../errors.js";
 import type { OpName } from "../generated/ops.js";
+import { PER_ITEM_FIELD, warnKept } from "../per-item.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
@@ -42,6 +43,10 @@ type StorageScope = Pick<CallOptions, "capture" | "observe">;
  * so user erasure includes every row without an ownership cache.
  * When capture is supplied, use one instance per complete logical conversation family;
  * thread and resource IDs identify rows and never restore protection authority.
+ * Every read of the rows is one the client makes on its own (`Agent.automaticRead`): it
+ * serves the rows this token kept or labelled as the client's `automaticPerItem` says
+ * (`per-item.ts`). A save kept outside the namespace, where the storage does not read it
+ * back, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomMemoryStorage extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
@@ -88,6 +93,12 @@ export class LoomMemoryStorage extends MemoryStorage {
     return this.client.call(op, { ...body, ...this.identity } as never, scope);
   }
 
+  // A read of the storage's own rows, one the client makes on its own (`Agent.automaticRead`).
+  private ownRead<K extends PerItemOp>(op: K, body: Body<K>, scope: StorageScope) {
+    const marked = { ...body, ...this.identity, [PER_ITEM_FIELD]: this.client.transport.automaticPerItem };
+    return this.client.call(op, marked as never, { ...scope, automaticRead: true });
+  }
+
   private belongs(resourceId?: string): boolean {
     return resourceId === undefined || resourceId === this.resourceId;
   }
@@ -102,7 +113,7 @@ export class LoomMemoryStorage extends MemoryStorage {
   }
 
   private async readKey<K extends Kind>(scope: StorageScope, kind: K, key: string): Promise<Stored<K> | null> {
-    const out = await this.call(
+    const out = await this.ownRead(
       "memory.get",
       {
         memory_key: key,
@@ -149,6 +160,7 @@ export class LoomMemoryStorage extends MemoryStorage {
       scope,
     );
     await this.allowed(scope);
+    warnKept(this, out, this.identity.namespace, this.client.transport.log);
     if (
       !(out.version > 0) ||
       out.duplicate_of ||
@@ -200,7 +212,7 @@ export class LoomMemoryStorage extends MemoryStorage {
     const rows: Stored<K>[] = [];
     const seen = new Set<string>();
     for (let offset = 0; ; ) {
-      const page = await this.call(
+      const page = await this.ownRead(
         "memory.list",
         {
           prefix: `${await this.prefix}${kind}/`,

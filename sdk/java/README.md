@@ -86,6 +86,9 @@ none; `ADMITTED` serves every one the caller's per-item check admits, within eac
 collection's `recall_per_item` limit
 ([which reads serve per-item
 content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
+`ConversationWindow`, which the Spring AI and LangChain4j chat memories keep their turns
+in, reads its thread through it (`conversation.get`, `conversation.threads`), so a chat
+memory reads back the turns its token kept or labelled as the setting says.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference

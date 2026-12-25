@@ -67,6 +67,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.integrations._session_protection import _CallbackProtection
+from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
 if TYPE_CHECKING:
@@ -416,6 +417,12 @@ class LoomStore(BaseStore):
     ``agent`` — a :class:`loom.Agent` (identity = org / namespace / agent).
     ``tags`` — extra tags on every write (a project, a tenant label).
     ``search_top_k_cap`` — the most rows one ranked search asks the server for.
+
+    Every read (``get``, ``search``, ``list_namespaces``) is a read the client makes on its
+    own (``Agent.automatic_read``): it serves the items this token kept or labelled as the
+    client's ``automatic_per_item`` says (``loom.per_item``). A ``put`` kept outside the
+    namespace, where the store does not read it back, warns with
+    ``loom.LoomKeptWriteWarning``.
     """
 
     supports_ttl = True
@@ -481,8 +488,10 @@ class LoomStore(BaseStore):
     # -- one op each --
 
     async def _get(self, op: Any) -> Any:
-        row = await self._agent.memory.get(memory_key_for(tuple(op.namespace), op.key))
-        if not row:
+        row = await self._agent.automatic_read(
+            "memory.get", {"memory_key": memory_key_for(tuple(op.namespace), op.key)}
+        )
+        if not row.get("found"):
             return None
         return self._item(tuple(op.namespace), op.key, row)
 
@@ -498,7 +507,8 @@ class LoomStore(BaseStore):
         }
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
-        await self._agent.memory.set(mk, dict(op.value), **kwargs)
+        answer = await self._agent.memory.set(mk, dict(op.value), **kwargs)
+        warn_kept(self, answer, self._agent.namespace)
         return None
 
     async def _search(self, op: Any) -> list[Any]:
@@ -508,15 +518,22 @@ class LoomStore(BaseStore):
         want = int(op.offset) + int(op.limit)
         if op.query:
             # Rank the rows bulk_get reads: the bound agent's, in this namespace.
-            res = await self._agent.memory.search(
-                op.query,
-                tags=tags,
-                top_k=min(want * 2, self._cap),
-                include_tags=False,
-                agent_id=self._agent.agent,
-                namespace_scope="this",
+            body: dict[str, Any] = {
+                "query": op.query,
+                "top_k": min(want * 2, self._cap),
+                "include_tags": False,
+                "namespace_scope": "this",
+            }
+            if tags:
+                body["tags"] = tags
+            res = await self._agent.automatic_read(
+                "memory.search", body, agent_id=self._agent.agent
             )
-            ranked = [(h.memory_key, h.similarity) for h in res if parse_memory_key(h.memory_key)]
+            ranked = [
+                (h["memory_key"], float(h["similarity"]))
+                for h in res.get("results", [])
+                if parse_memory_key(h["memory_key"])
+            ]
             return (await self._items(ranked, prefix, op.filter))[int(op.offset) : want]
         items: list[Any] = []
         pages = self._key_pages(_SEP.join((KEY_PREFIX, *prefix)) + _SEP, tags)
@@ -535,9 +552,15 @@ class LoomStore(BaseStore):
         """The store's memory keys under `prefix`, one `memory.list` page at a time."""
         offset = 0
         while True:
-            listed = await self._agent.memory.list(
-                prefix=prefix, tags=tags, limit=_LIST_PAGE, offset=offset, fields=["memory_key"]
-            )
+            body: dict[str, Any] = {
+                "prefix": prefix,
+                "limit": _LIST_PAGE,
+                "offset": offset,
+                "fields": ["memory_key"],
+            }
+            if tags:
+                body["tags"] = tags
+            listed = await self._agent.automatic_read("memory.list", body)
             entries = listed.get("entries", [])
             yield [e["memory_key"] for e in entries if parse_memory_key(e["memory_key"])]
             if not listed.get("truncated") or not entries:
@@ -551,7 +574,9 @@ class LoomStore(BaseStore):
         keys = [k for k, _ in ranked]
         if not keys:
             return []
-        fetched = (await self._agent.memory.bulk_get(keys)).get("results", {})
+        fetched = (await self._agent.automatic_read("memory.bulk_get", {"memory_keys": keys})).get(
+            "results", {}
+        )
         items: list[Any] = []
         for mk, score in ranked:
             row = fetched.get(mk)

@@ -15,7 +15,14 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
     apiKey: process.env.LOOM_API_KEY || undefined,
     logLevel: "off",
   });
-  const history = new LoomChatHistory(agent, "trip", "alice");
+  const reader = new Agent(org, "default", "n8n", {
+    baseUrl: process.env.LOOM_BASE_URL,
+    apiKey: process.env.LOOM_API_KEY || undefined,
+    logLevel: "off",
+    headers: { "X-Loom-Read": "automatic" },
+  });
+  const reads = { reader, perItem: "own", warn: (message) => assert.fail(message) };
+  const history = new LoomChatHistory(agent, "trip", "alice", reads);
   const memoryFor = async (userId) => {
     const context = {
       getCredentials: async () => ({ baseUrl: process.env.LOOM_BASE_URL, apiKey: process.env.LOOM_API_KEY || "" }),
@@ -29,12 +36,12 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
   try {
     await history.addMessage(new HumanMessage("I prefer an aisle seat"));
     await history.addMessage(new AIMessage("x".repeat(5000)));
-    const resumed = new LoomChatHistory(agent, "trip", "alice");
+    const resumed = new LoomChatHistory(agent, "trip", "alice", reads);
     assert.deepEqual(
       (await resumed.getMessages()).map((m) => m.content),
       ["I prefer an aisle seat", "x".repeat(5000)],
     );
-    assert.deepEqual(await new LoomChatHistory(agent, "trip", "bob").getMessages(), []);
+    assert.deepEqual(await new LoomChatHistory(agent, "trip", "bob", reads).getMessages(), []);
     await resumed.clear();
     assert.deepEqual(await history.getMessages(), []);
     for (const edge of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {

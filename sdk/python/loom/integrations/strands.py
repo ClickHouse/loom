@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import _search_result
+from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
 if TYPE_CHECKING:
@@ -74,6 +76,12 @@ class LoomMemoryStore:
     Bound and ambient protection contributors are retained across calls. An
     application-supplied automatic context guards these calls; direct calls
     remain explicit and observe responses.
+
+    ``search`` is a read the client makes on its own (``Agent.automatic_read``): it
+    serves the memories this token kept or labelled as the client's
+    ``automatic_per_item`` says (``loom.per_item``). An ``add`` kept outside the
+    namespace, where ``search`` does not read it back, warns with
+    ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -118,12 +126,13 @@ class LoomMemoryStore:
                 v = (metadata or {}).get(k)
                 if isinstance(v, str) and v and len(v) <= 64:
                     tags.append(f"{k}:{v}")
-            await self._agent.memory.set(
+            answer = await self._agent.memory.set(
                 _content_key(self._key_prefix, content),
                 content,
                 memory_type=self._memory_type,
                 tags=tags or None,
             )
+            warn_kept(self, answer, self._agent.namespace)
 
     async def search(
         self, query: str, options: Mapping[str, Any] | None = None
@@ -131,16 +140,18 @@ class LoomMemoryStore:
         with self._callback_scope():
             # Strands' SearchOptions TypedDict; the Memory Manager fills it per store
             top_k = int((options or {}).get("max_search_results") or self.max_search_results)
-            result = await self._agent.memory.search(
-                query,
-                top_k=top_k,
-                tags=self._tags or None,
-                memory_type=self._memory_type,
+            body: dict[str, Any] = {
+                "query": query,
+                "top_k": top_k,
+                "memory_type": self._memory_type,
                 # Pinned: the stored clip with no ranking terms, whatever the namespace's
                 # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
-            )
+                "bodies": "full",
+                "explain": False,
+            }
+            if self._tags:
+                body["tags"] = self._tags
+            result = _search_result(await self._agent.automatic_read("memory.search", body))
             hits = list(result)
             if self._honour_abstain:
                 if result.abstain:

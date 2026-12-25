@@ -18,6 +18,11 @@
  * batches of `flushEvery`, to `memory.set_from_messages`, where the server
  * extracts the facts worth keeping. `resume()` is `context.pack` for this
  * scope plus the transcript tail — the system prompt and the recent turns.
+ *
+ * `history()` reads the transcript as the client's `automaticPerItem` says
+ * (`per-item.ts`), so it holds the turns this token kept or labelled. A turn or a
+ * flush kept outside the namespace, where `history()` does not read it back, warns
+ * with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
@@ -33,6 +38,7 @@ import type {
   Message,
   OpName,
 } from "./generated/ops.js";
+import { warnKept } from "./per-item.js";
 import {
   AutomaticCaptureSuppressed,
   boundProtection,
@@ -43,7 +49,7 @@ import {
   type SessionProtection,
   SessionProtectionUnavailable,
 } from "./session-protection.js";
-import { randomId } from "./transport.js";
+import { type CallOptions, randomId } from "./transport.js";
 
 export interface SessionOptions {
   /** Immutable contributing conversation handles retained for this session. */
@@ -159,17 +165,19 @@ export class Session {
     }
   }
 
+  private control(automatic: boolean): CallOptions | undefined {
+    const control = this.producers.length ? new SessionCapture(this.producers) : undefined;
+    return control ? (automatic ? { capture: control } : { observe: control }) : undefined;
+  }
+
   private async call<K extends OpName>(name: K, body: Body<K>, automatic = false, write = false): Promise<OpOutput<K>> {
     this.rememberProducers();
-    const control = this.producers.length ? new SessionCapture(this.producers) : undefined;
     try {
-      const out = await this.agent.call(
-        name,
-        body,
-        this.scope(),
-        control ? (automatic ? { capture: control } : { observe: control }) : undefined,
-      );
-      if (write) await this.requireAllowed();
+      const out = await this.agent.call(name, body, this.scope(), this.control(automatic));
+      if (write) {
+        await this.requireAllowed();
+        warnKept(this, out, this.agent.namespace, this.agent.client.transport.log);
+      }
       return out;
     } finally {
       this.discardProtected();
@@ -207,18 +215,26 @@ export class Session {
     return { system: pack.rendered, pack, messages };
   }
 
-  /** The most recent transcript turns, oldest first; `[]` when the thread does not exist yet. */
+  /**
+   * The most recent transcript turns, oldest first; `[]` when the thread does not exist yet.
+   * The read is one the client makes on its own (`Agent.automaticRead`): it serves the turns
+   * this token kept or labelled as the client's `automaticPerItem` says.
+   */
   async history(limit = 20): Promise<ConversationEntry[]> {
+    this.rememberProducers();
     try {
-      const got = await this.call(
+      const got = await this.agent.automaticRead(
         "conversation.get",
         { thread_id: this.sessionId, include_messages: true, limit } as Body<"conversation.get">,
-        true,
+        this.scope(),
+        this.control(true),
       );
       return got.found ? (got.messages ?? []) : [];
     } catch (e) {
       if (e instanceof NotFound) return [];
       throw e;
+    } finally {
+      this.discardProtected();
     }
   }
 

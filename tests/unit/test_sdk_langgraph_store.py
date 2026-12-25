@@ -17,7 +17,6 @@ import httpx
 import pytest
 from loom.agent import Agent
 from loom.integrations import langgraph as lg
-from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -52,17 +51,6 @@ class _FakeMemory:
         self.deletes.append(key)
         return self.rows.pop(key, None) is not None
 
-    async def search(self, query: str, **kw: Any) -> MemorySearchResult:
-        self.searches.append({"query": query, **kw})
-        return MemorySearchResult(
-            [
-                MemorySearchHit(
-                    memory_key=k, memory_type="semantic", content_excerpt="", similarity=s
-                )
-                for k, s in self.ranked
-            ]
-        )
-
     async def list(self, **kw: Any) -> dict[str, Any]:
         self.lists.append(kw)
         prefix = kw.get("prefix") or ""
@@ -85,8 +73,24 @@ class _FakeAgent:
     def __init__(self, memory: _FakeMemory) -> None:
         self.memory = memory
         self.agent = "bot"
+        self.namespace = "support"
         self.transport = SimpleNamespace(session_protection=None)
         self.closed_on: asyncio.AbstractEventLoop | None = None
+
+    async def automatic_read(
+        self, op: str, body: dict[str, Any], **identity: Any
+    ) -> dict[str, Any]:
+        """Every read the store makes is one it makes on its own."""
+        mem = self.memory
+        if op == "memory.get":
+            return await mem.get(body["memory_key"]) or {"found": False}
+        if op == "memory.list":
+            return await mem.list(**body)
+        if op == "memory.bulk_get":
+            return await mem.bulk_get(body["memory_keys"])
+        assert op == "memory.search"
+        mem.searches.append({**body, **identity})
+        return {"results": [{"memory_key": k, "similarity": s} for k, s in mem.ranked]}
 
     async def close(self) -> None:
         self.closed_on = asyncio.get_running_loop()

@@ -13,12 +13,16 @@
  *     // new MemoryManager({ stores: [store] })
  *
  * Identity (org, namespace, agent) comes from the loom `Agent`; the Strands
- * side never sees a partition key.
+ * side never sees a partition key. `search` is a read the client makes on its own
+ * (`Agent.automaticRead`): it serves the memories this token kept or labelled as the
+ * client's `automaticPerItem` says (`per-item.ts`). An `add` kept outside the namespace,
+ * where `search` does not read it back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Scope } from "../agent.js";
 import { LoomError } from "../errors.js";
 import type { MemorySearchInput } from "../generated/ops.js";
+import { warnKept } from "../per-item.js";
 import { trimSlashes } from "../slashes.js";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -91,25 +95,30 @@ export class LoomMemoryStore {
       const v = metadata?.[k];
       if (typeof v === "string" && v && v.length <= 64) tags.push(`${k}:${v}`);
     }
-    await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
+    const out = await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
       ...this.scope,
       memory_type: this.memoryType,
       ...(tags.length ? { tags } : {}),
     });
+    warnKept(this, out, this.agent.namespace, this.agent.client.transport.log);
   }
 
   /** `memory.search` limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
   async search(query: string, options: SearchOptions = {}): Promise<MemoryEntry[]> {
     const topK = options.maxSearchResults ?? this.maxSearchResults;
-    const out = await this.agent.recall(query, {
-      ...this.scope,
-      top_k: topK,
-      // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
-      bodies: "full",
-      explain: false,
-      memory_type: this.memoryType,
-      ...(this.tags.length ? { tags: [...this.tags] } : {}),
-    });
+    const out = await this.agent.automaticRead(
+      "memory.search",
+      {
+        query,
+        top_k: topK,
+        // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
+        bodies: "full",
+        explain: false,
+        memory_type: this.memoryType,
+        ...(this.tags.length ? { tags: [...this.tags] } : {}),
+      },
+      this.scope,
+    );
     if (this.honourAbstain && out.abstain) return [];
     // A response that does not abstain can still carry rows below the floor; honouring abstention
     // drops them. Derived rows may come back above the top_k slice, so cut after filtering.

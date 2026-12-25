@@ -12,6 +12,11 @@ within each collection's `recall_per_item` limit.
 
 A reader of documents whose answer left out per-item documents the caller may read says
 so once per process (`warn_left_out`, `LoomPerItemWarning`).
+
+A framework store, session or chat memory reads back its own scope, which holds the rows
+its token kept or labelled. A save that drew on per-item content can be kept outside the
+namespace it wrote to, as the write's answer says (`withheld.kept_in`); the store does not
+read such a row back, so it warns of it (`warn_kept`, `LoomKeptWriteWarning`).
 """
 
 from __future__ import annotations
@@ -34,6 +39,11 @@ AUTOMATIC: Final = "automatic"
 class LoomPerItemWarning(UserWarning):
     """A reader left out per-item documents the caller may read, because the client's
     `automatic_per_item` is `"own"` or `False`."""
+
+
+class LoomKeptWriteWarning(UserWarning):
+    """A store's save was kept outside the namespace it wrote to, where the store does not
+    read it back."""
 
 
 def checked(value: object) -> AutomaticPerItem | None:
@@ -80,3 +90,50 @@ def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
         LoomPerItemWarning,
         stacklevel=3,
     )
+
+
+def kept_elsewhere(answer: Mapping[str, Any], namespace: str) -> list[Mapping[str, Any]]:
+    """The `withheld` of each row a write's answer kept outside `namespace` (its
+    `withheld.kept_in` names another namespace): the answer itself for a write of one row,
+    each row of its `written` for a write of many."""
+    kept: list[Mapping[str, Any]] = []
+    for row in (answer, *(answer.get("written") or ())):
+        withheld = row.get("withheld") if isinstance(row, Mapping) else None
+        if not isinstance(withheld, Mapping):
+            continue
+        kept_in = withheld.get("kept_in")
+        if isinstance(kept_in, Mapping) and kept_in.get("namespace") != namespace:
+            kept.append(withheld)
+    return kept
+
+
+def kept_message(writer: str, kept: list[Mapping[str, Any]], namespace: str) -> str:
+    """What `writer` says of the rows its save kept outside `namespace` (`kept_elsewhere`):
+    how many, where they are kept and the ways forward the answer offers."""
+    where = kept[0]["kept_in"]
+    ways = dict.fromkeys(
+        f"{way['route']} ({way.get('link') or way.get('change')})"
+        if way.get("link") or way.get("change")
+        else str(way["route"])
+        for withheld in kept
+        for way in withheld.get("ways_forward") or ()
+        if isinstance(way, Mapping) and way.get("route")
+    )
+    rows = "1 saved row was" if len(kept) == 1 else f"{len(kept)} saved rows were"
+    text = (
+        f"{writer}: {rows} kept in namespace {where.get('namespace')!r} under user "
+        f"{where.get('user_id')!r}, outside {namespace!r}, where it does not read them back"
+    )
+    return text + (f"; ways forward: {', '.join(ways)}" if ways else "")
+
+
+def warn_kept(writer: object, answer: Mapping[str, Any], namespace: str) -> None:
+    """Warn when `answer` kept rows of `writer`'s save outside `namespace`, the namespace
+    the store reads back (`kept_message`)."""
+    kept = kept_elsewhere(answer, namespace)
+    if kept:
+        warnings.warn(
+            kept_message(type(writer).__name__, kept, namespace),
+            LoomKeptWriteWarning,
+            stacklevel=3,
+        )

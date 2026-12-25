@@ -15,6 +15,9 @@ export const identityProperties: INodeProperties[] = [
   },
 ];
 
+/** The request header that marks a read the client made on its own. */
+const READ_HEADER = "X-Loom-Read";
+
 function trimUserId(value: string): string {
   // Server reads also strip NEL and the four information separators.
   const isWhitespace = (character: string) =>
@@ -37,12 +40,15 @@ export async function client(context: IExecuteFunctions | ISupplyDataFunctions, 
   if (!org || !namespace || !name || name === "-" || name === "*") {
     throw new Error("Organization, namespace and agent name must be set");
   }
+  const options = {
+    baseUrl: String(credentials.baseUrl),
+    apiKey: String(credentials.apiKey),
+    logLevel: "off" as const,
+  };
   return {
-    agent: new Agent(org, namespace, name, {
-      baseUrl: String(credentials.baseUrl),
-      apiKey: String(credentials.apiKey),
-      logLevel: "off",
-    }),
+    agent: new Agent(org, namespace, name, options),
+    // The same identity, each request marked as a read the client makes on its own.
+    reader: new Agent(org, namespace, name, { ...options, headers: { [READ_HEADER]: "automatic" } }),
     userId: userId || undefined,
   };
 }

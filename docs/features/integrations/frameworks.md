@@ -215,6 +215,42 @@ TypeScript emits a process warning of type `LoomPerItemWarning`, or logs one whe
 is no `process`. A caller whose access admits none of the documents left out is counted
 0 and not warned.
 
+### Stores, sessions and chat memories
+
+A framework store, session or chat memory reads back the rows it saved. Its reads are
+automatic reads as well, so the setting decides which per-item rows come back. Whose
+rows count as its own follows the token: the rows its token wrote or labelled. With
+`"own"`, the store reads back every per-item row its token saved and none that another
+writer kept in the same scope. `False` reads back none, and `True` reads every one the
+token's per-item check admits.
+
+| Adapter                              | Reads of its own rows                                                               |
+| ------------------------------------ | ----------------------------------------------------------------------------------- |
+| LangGraph and LangGraph.js           | `LoomStore` (`memory.get`, `memory.list`, `memory.bulk_get`, `memory.search`)       |
+| OpenAI Agents, Python and TypeScript | `LoomSession` (`memory.list`, `memory.get`)                                         |
+| Strands, Python and TypeScript       | `LoomMemoryStore.search` (`memory.search`)                                          |
+| Agno                                 | `LoomMemoryDb` (`memory.list`, `memory.get`)                                        |
+| Haystack                             | `LoomDocumentStore` (`knowledge.list`, `knowledge.get`)                             |
+| Mastra                               | `LoomMemoryStorage` (`memory.list`, `memory.get`)                                   |
+| `Session`, Python and TypeScript     | `history()`, and so `resume()` (`conversation.get`)                                 |
+| Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)  |
+| n8n                                  | Loom Chat Memory (`memory.list`, `memory.get`), as its Per-Item Content option says |
+
+A save that drew on per-item content can be kept outside the namespace the store writes
+to; the write's answer then names where in its `withheld.kept_in`. The store does not
+read such a row back, so it warns at each such save, naming how many rows were kept,
+the namespace and user they were kept under, and the ways forward the answer offers.
+Python issues `loom.LoomKeptWriteWarning`, a `UserWarning`. TypeScript emits a process
+warning of type `LoomKeptWriteWarning`, or logs one where there is no `process`. The n8n
+node writes it to the n8n log. A row kept in the store's own namespace is read back and
+not warned of.
+
+Once an answer carries `mirrored`, which Loom sets for per-item content the token did
+not write, a session's later automatic writes stop with `AutomaticCaptureSuppressed`
+([session protection](../../reference/python-sdk.md#session-protection)). The token's
+own kept or labelled rows never set it, so reading them back leaves the session free to
+write.
+
 ## LangChain
 
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
@@ -1470,9 +1506,11 @@ Set Organization, Namespace, Agent Name and User ID on each node. Connect Loom C
 Memory to the AI Agent's Memory input and set Session ID to the conversation identifier
 (such as the Chat Trigger's session ID). The workflow, user and session identify the
 history. Context Window Length limits the interactions sent to the agent; older
-messages stay in Loom until cleared. Remember stores durable facts separately from
-conversation history. Use separate namespaces and restricted tokens for mutually
-untrusted users.
+messages stay in Loom until cleared. The history's reads are
+[automatic reads](#stores-sessions-and-chat-memories): Per-Item Content says which turns
+drawn from per-item content they read back (Own Only, the default; None; All Readable).
+Remember stores durable facts separately from conversation history. Use separate
+namespaces and restricted tokens for mutually untrusted users.
 
 Without a community package, n8n's MCP Client Tool node can connect to Loom's MCP URL
 with `?toolset=core` and a bearer token, and expose `loom_memory_set` and `loom_search`

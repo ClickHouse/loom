@@ -361,17 +361,9 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/agno.py:memory.get:10f158d7573b01b79d19:1": {
+    "sdk/python/loom/integrations/agno.py:<dynamic>:fcb0d56054194cfe2754:1": {
       "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
-    },
-    "sdk/python/loom/integrations/agno.py:memory.get:288d54ab298f5fe2f760:1": {
-      "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
-    },
-    "sdk/python/loom/integrations/agno.py:memory.list:c7186ab0d61829bf0cf3:1": {
-      "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
+      "reason": "Reads stored records by their identity or prefix as a read the client makes on its own; automatic content writes remain classified."
     },
     "sdk/python/loom/integrations/claude_memory.py:knowledge.bulk_delete:81321ef24062c42f68cb:1": {
       "category": "explicit",
@@ -413,14 +405,6 @@
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
     },
-    "sdk/python/loom/integrations/haystack.py:knowledge.get:c4f93ae3d9062341e53f:1": {
-      "category": "explicit",
-      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
-    },
-    "sdk/python/loom/integrations/haystack.py:knowledge.list:d1658eb5e9e5fe7cc4cc:1": {
-      "category": "explicit",
-      "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
-    },
     "sdk/python/loom/integrations/haystack.py:knowledge.upsert:b9cdc7dcb6de95a64056:1": {
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
@@ -437,7 +421,7 @@
       "category": "delivery",
       "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
     },
-    "sdk/python/loom/integrations/langgraph.py:memory.bulk_get:81c52c6a3951e38b2e84:1": {
+    "sdk/python/loom/integrations/langgraph.py:memory.bulk_get:f2f1059fd82703572b96:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
@@ -445,11 +429,11 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/langgraph.py:memory.get:4bf9d8e3437682aa9ec3:1": {
+    "sdk/python/loom/integrations/langgraph.py:memory.get:27d95acbbbd14e6582ac:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/langgraph.py:memory.list:7a27f14c52b06a0f4cf5:1": {
+    "sdk/python/loom/integrations/langgraph.py:memory.list:38f9550f2a135bb94b93:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
@@ -465,11 +449,11 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/openai_agents.py:memory.get:b699b93b8aa8d43cd9aa:1": {
+    "sdk/python/loom/integrations/openai_agents.py:memory.get:78e71b0260fce899b4a3:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/python/loom/integrations/openai_agents.py:memory.list:b98fb22805514edacc52:1": {
+    "sdk/python/loom/integrations/openai_agents.py:memory.list:79bddf4e84e2b4be6707:1": {
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
@@ -529,9 +513,9 @@
       "category": "explicit",
       "reason": "Forwards the content, blob key or pattern supplied to the explicit session offload or fetch method."
     },
-    "sdk/python/loom/session.py:conversation.get:21fae2d860015a7cceb4:1": {
+    "sdk/python/loom/session.py:conversation.get:f233b4189a025817fc3e:1": {
       "category": "reference",
-      "reason": "Reads history using the thread identity and fixed limits, without sending transcript text."
+      "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
     },
     "sdk/typescript/src/integrations/claude-memory.ts:knowledge.bulk_delete:01ff45efaf6503464e25:1": {
       "category": "explicit",
@@ -573,13 +557,9 @@
       "category": "reference",
       "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
     },
-    "sdk/typescript/src/integrations/mastra-memory.ts:memory.get:47e2aa636d2314464a46:1": {
+    "sdk/typescript/src/integrations/mastra-memory.ts:<dynamic>:b158277c22431b57cdb2:1": {
       "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
-    },
-    "sdk/typescript/src/integrations/mastra-memory.ts:memory.list:c222b5596bfa1b84be91:1": {
-      "category": "reference",
-      "reason": "Reads or removes stored records by their identity, prefix or exact version; automatic content writes remain classified."
+      "reason": "Reads stored records by their identity or prefix as a read the client makes on its own; automatic content writes remain classified."
     },
     "sdk/typescript/src/integrations/openai-agents.ts:memory.delete:2867fea41a6f183773a4:1": {
       "category": "reference",
@@ -601,7 +581,7 @@
       "category": "scope",
       "reason": "Sends only identity scope and an empty operation catalogue request; retained SessionCapture contributors still guard discovery and append."
     },
-    "sdk/typescript/src/session.ts:<dynamic>:f81d27efc95e87cdbb46:1": {
+    "sdk/typescript/src/session.ts:<dynamic>:6900075eb1bf61d0c62e:1": {
       "category": "delivery",
       "reason": "Forwards the operation and body from separately scanned session capture producers without selecting additional content; this module pins transcript, carry-over, query and thread builders."
     },
@@ -613,9 +593,9 @@
       "category": "explicit",
       "reason": "Forwards the content, blob key or pattern supplied to the explicit session offload or fetch method."
     },
-    "sdk/typescript/src/session.ts:conversation.get:972c9a651a04c958355b:1": {
+    "sdk/typescript/src/session.ts:conversation.get:4f0475499f8aff4a0daf:1": {
       "category": "reference",
-      "reason": "Reads history using the thread identity and fixed limits, without sending transcript text."
+      "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
     }
   },
   "reviewed_source_sha256": {
@@ -683,25 +663,25 @@
     "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
     "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
-    "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
+    "sdk/python/loom/integrations/agno.py": "f95c6d325aa205ef1718d07dfb9262048e528241a2bf5f024dc971b306aae605",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
     "sdk/python/loom/integrations/dspy.py": "74da5ca994aae5b3f33d04f4627c53f5c32faa2bf3ec8a48677aafc2a0bcdeeb",
     "sdk/python/loom/integrations/google_adk.py": "4e24b56757d481228fd31cdb20e70a23c118a0002e71045c0ec1a71aaa7c2839",
-    "sdk/python/loom/integrations/haystack.py": "1e14bce0e3de77cd6d5ec05e85c696c98eeb44f0092a142e8af118ba541e2250",
+    "sdk/python/loom/integrations/haystack.py": "1adc3e71c25fb03994ca0da7d0ab1556803a94c05ecf3b98d38295c4df4bdf6e",
     "sdk/python/loom/integrations/langchain.py": "636e18b3233a535b840507b8283e67797d07da0b9e06a74774c414d2193ed24d",
-    "sdk/python/loom/integrations/langgraph.py": "94dc279ba3a4db51a117e8cc72f1d7112535e3c73800c84e8278950fa2c28233",
+    "sdk/python/loom/integrations/langgraph.py": "f3e8edda6a886102132cdd61521a9ab8117a49faab10e398e97692ef68a772ed",
     "sdk/python/loom/integrations/llamaindex.py": "14aea09256ce7af483a8e8e30ce7dfbff259264fda1934a03e638c592752a28e",
-    "sdk/python/loom/integrations/openai_agents.py": "860917aa822fd5a395568be4c3387fca1a1ac230e84cc54f66bf1b83011002d5",
+    "sdk/python/loom/integrations/openai_agents.py": "42ee15762a9e9ec32f876dd77000fd3f0769805b8b5a707bc6f2ffc7527a04b9",
     "sdk/python/loom/memory.py": "d5b287aee73c8d390a36ec632ca01413e900a5b31a4852ab06f16d05827fd6db",
     "sdk/python/loom/run.py": "26da81b6e4f5d389578359d1cca67346acc60abdaf00ec5489cb034f1657b975",
-    "sdk/python/loom/session.py": "57c50bd166731b2e3858b5ec0c747ca4d7dd51a809426e402dd314a8b9ee37b2",
+    "sdk/python/loom/session.py": "74a35aed302eaea00cf25619ce02caf9262775864d0ce00b428eafd29fd50edb",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "e6fb7d5149c5eed76fd2b51110c36f6bf50f545956cdbb5882d865f17bd68fc2",
     "sdk/typescript/src/integrations/langchain.ts": "5fd19bcf471036599ae7bef597008423499697a29bd59c68f884bf07ca58a1db",
-    "sdk/typescript/src/integrations/langgraph.ts": "0c9894e309a47df95f477302d3882be3210ca98c0a5ec60fe77039ea6a9356cf",
-    "sdk/typescript/src/integrations/mastra-memory.ts": "a0c21387e645579117bd00c4961efd1c65938c0a7128eb31c88256d49522710a",
-    "sdk/typescript/src/integrations/openai-agents.ts": "a63a2020932f2626df5b57ca32edf4701fe8784888958c7a4505161cb16bb166",
-    "sdk/typescript/src/session.ts": "abc34ac959c283cd0165a55bc07b902976e12cd8bebc2f7409b57e63d871664d",
+    "sdk/typescript/src/integrations/langgraph.ts": "8d0123c39547dcf10abb4802cc7b7b24864484c6d0058080c8dac0adda17b476",
+    "sdk/typescript/src/integrations/mastra-memory.ts": "c03742577de46bef23dde51627124131a41709287b0322f8fa00cb39ee9c7bf3",
+    "sdk/typescript/src/integrations/openai-agents.ts": "7ad53883dfa61c174bc1a6b32563c524f4decddbbfbbe2b2f1d5490ff9756bd0",
+    "sdk/typescript/src/session.ts": "c488913694542ae275de273f9ebfe3f9190949be767ad3a17f8a47b8fd9efa92",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
   }
 }

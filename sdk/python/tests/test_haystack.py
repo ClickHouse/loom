@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import warnings
 from pathlib import Path
 
 os.environ["HAYSTACK_TELEMETRY_ENABLED"] = "false"
@@ -18,6 +19,7 @@ from haystack.dataclasses import ByteStream
 from haystack.document_stores.errors import DuplicateDocumentError, MissingDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils import Secret
+from loom import LoomKeptWriteWarning
 from loom.integrations.haystack import LoomDocumentStore, LoomRetriever
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -162,13 +164,34 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
-    # The search and each get after it are the client's own reads; the writes are not.
-    first = next(i for i, (op, _, _) in enumerate(calls) if op == "knowledge.search")
-    assert all("read" not in body for _, body, _ in calls[:first])
-    assert [(op, body["read"]) for op, body, _ in calls[first:]] == [
+    # Every read is one the client makes on its own: the writer's duplicate check, the
+    # search and each get after it. The writes are not.
+    assert [(op, body.get("read")) for op, body, _ in calls] == [
+        ("knowledge.get", "automatic"),
+        ("knowledge.upsert", None),
+        ("knowledge.get", "automatic"),
+        ("knowledge.upsert", None),
         ("knowledge.search", "automatic"),
         ("knowledge.get", "automatic"),
     ]
+
+
+def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
+    kept = {"kept_in": {"namespace": "personal", "user_id": "alice"}, "ways_forward": []}
+    answers = {"knowledge.upsert": {"withheld": kept}}
+    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, op, **fields: {"found": False})
+    monkeypatch.setattr(LoomDocumentStore, "_call", lambda self, op, **fields: answers[op])
+    with pytest.warns(LoomKeptWriteWarning) as caught:
+        assert store().write_documents([Document(id="one", content="aisle")]) == 1
+    assert str(caught[0].message) == (
+        "LoomDocumentStore: 1 saved row was kept in namespace 'personal' under user 'alice', "
+        "outside 'n', where it does not read them back"
+    )
+    # Kept in the store's own namespace, it reads the document back: no warning.
+    answers["knowledge.upsert"] = {"withheld": {**kept, "kept_in": {"namespace": "n"}}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LoomKeptWriteWarning)
+        store().write_documents([Document(id="two", content="window")])
 
 
 def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):

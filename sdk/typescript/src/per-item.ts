@@ -15,6 +15,11 @@
  * A reader of documents whose answer left out per-item documents the caller may read says
  * so once per process (`warnLeftOut`): a `LoomPerItemWarning` process warning where the
  * runtime has one, else a line on the client's logger.
+ *
+ * A framework store, session or chat memory reads back its own scope, which holds the rows
+ * its token kept or labelled. A save that drew on per-item content can be kept outside the
+ * namespace it wrote to, as the write's answer says (`withheld.kept_in`); the store does not
+ * read such a row back, so it warns of it (`warnKept`, `LoomKeptWriteWarning`).
  */
 
 import type { Logger } from "./logging.js";
@@ -30,6 +35,8 @@ export const READ_HEADER = "X-Loom-Read";
 export const AUTOMATIC_READ = "automatic";
 /** The `type` of the process warning `warnLeftOut` emits. */
 export const PER_ITEM_WARNING = "LoomPerItemWarning";
+/** The `type` of the process warning `warnKept` emits. */
+export const KEPT_WRITE_WARNING = "LoomKeptWriteWarning";
 
 /** `value` as a setting of `automaticPerItem`, or `undefined` when it is not one. */
 export function checkedAutomaticPerItem(value: unknown): AutomaticPerItem | undefined {
@@ -71,7 +78,84 @@ export function warnLeftOut(reader: object, answer: unknown, log: Logger): void 
   const message =
     `${kind.name} left out ${count} documents read through their own access lists, which you may read: ` +
     "build the client with automaticPerItem: true to read them, within each collection's limit";
+  emit(message, PER_ITEM_WARNING, log);
+}
+
+function emit(message: string, type: string, log: Logger): void {
   const proc = (globalThis as { process?: { emitWarning?: EmitWarning } }).process;
-  if (typeof proc?.emitWarning === "function") proc.emitWarning(message, { type: PER_ITEM_WARNING });
+  if (typeof proc?.emitWarning === "function") proc.emitWarning(message, { type });
   else log.warn(message);
+}
+
+/** Where a write's answer kept a row it withheld from the namespace written to. */
+export interface KeptIn {
+  namespace?: string;
+  user_id?: string;
+}
+
+/** A way forward a write's answer offers for a row it kept elsewhere. */
+export interface WayForward {
+  route?: string;
+  change?: string;
+  link?: string;
+}
+
+/** What a write's answer says of a row it kept elsewhere. */
+export interface Withheld {
+  kept_in: KeptIn;
+  ways_forward?: WayForward[];
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * The `withheld` of each row a write's answer kept outside `namespace` (its
+ * `withheld.kept_in` names another namespace): the answer itself for a write of one row,
+ * each row of its `written` for a write of many.
+ */
+export function keptElsewhere(answer: unknown, namespace: string): Withheld[] {
+  const written = record(answer)?.written;
+  const rows = [answer, ...(Array.isArray(written) ? written : [])];
+  const kept: Withheld[] = [];
+  for (const row of rows) {
+    const withheld = record(record(row)?.withheld);
+    const keptIn = record(withheld?.kept_in);
+    if (withheld && keptIn && keptIn.namespace !== namespace) kept.push(withheld as unknown as Withheld);
+  }
+  return kept;
+}
+
+/**
+ * What `writer` says of the rows its save kept outside `namespace` (`keptElsewhere`): how
+ * many, where they are kept and the ways forward the answer offers.
+ */
+export function keptMessage(writer: string, kept: Withheld[], namespace: string): string {
+  const where = kept[0].kept_in;
+  const ways = new Set<string>();
+  for (const withheld of kept) {
+    for (const way of Array.isArray(withheld.ways_forward) ? withheld.ways_forward : []) {
+      if (!record(way)?.route) continue;
+      const how = way.link || way.change;
+      ways.add(how ? `${way.route} (${how})` : String(way.route));
+    }
+  }
+  const rows = kept.length === 1 ? "1 saved row was" : `${kept.length} saved rows were`;
+  const text =
+    `${writer}: ${rows} kept in namespace '${where.namespace}' under user '${where.user_id}', ` +
+    `outside '${namespace}', where it does not read them back`;
+  return ways.size ? `${text}; ways forward: ${[...ways].join(", ")}` : text;
+}
+
+/**
+ * Warn when `answer` kept rows of `writer`'s save outside `namespace`, the namespace the
+ * store reads back (`keptMessage`): a `LoomKeptWriteWarning` process warning where the
+ * runtime has one, else a line on `log`.
+ */
+export function warnKept(writer: object, answer: unknown, namespace: string, log: Logger): void {
+  const kept = keptElsewhere(answer, namespace);
+  if (kept.length) emit(keptMessage(writer.constructor.name, kept, namespace), KEPT_WRITE_WARNING, log);
 }

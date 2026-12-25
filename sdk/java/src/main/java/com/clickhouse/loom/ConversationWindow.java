@@ -3,6 +3,7 @@ package com.clickhouse.loom;
 import com.clickhouse.loom.Results.ConversationGetResult;
 import com.clickhouse.loom.Results.ConversationMessage;
 import com.clickhouse.loom.Results.ConversationThread;
+import com.clickhouse.loom.Results.ConversationThreadsResult;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,7 +47,10 @@ import java.util.UUID;
  * append answers {@code duplicate}, which counts as stored.
  *
  * <p>A read returns only the turns this class wrote under the thread's current log; other turns
- * in the thread are left alone.
+ * in the thread are left alone. Every read of the thread ({@code conversation.get}, {@code
+ * conversation.threads}) is one the client makes on its own ({@link LoomClient#automaticRead}):
+ * it serves the turns this token kept or labelled as the client's {@link
+ * LoomClient.Builder#automaticPerItem} says.
  *
  * <p>On a client built with a session protection store, the two calls that write ({@code
  * conversation.append} and {@code conversation.create}) go through {@link
@@ -178,7 +182,7 @@ public final class ConversationWindow {
     try {
       client.conversationDelete(requireId(threadId));
     } catch (LoomException e) {
-      if (e.status() != 404 || client.conversationGet(threadId, 1, 0).found()) {
+      if (e.status() != 404 || page(threadId, 1, 0).found()) {
         throw e;
       }
     }
@@ -197,7 +201,8 @@ public final class ConversationWindow {
               "limit", THREADS_PAGE,
               "offset", offset,
               "agent", client.agent());
-      List<ConversationThread> page = client.conversationThreads(asked).threads();
+      List<ConversationThread> page =
+          ConversationThreadsResult.of(client.automaticRead("conversation.threads", asked)).threads();
       for (ConversationThread t : page) {
         ids.add(t.threadId());
       }
@@ -244,11 +249,11 @@ public final class ConversationWindow {
 
   private State load(String threadId) {
     requireId(threadId);
-    ConversationGetResult first = client.conversationGet(threadId, PAGE, 0);
+    ConversationGetResult first = page(threadId, PAGE, 0);
     List<ConversationMessage> messages = new ArrayList<>(first.messages());
     ConversationGetResult page = first;
     for (int offset = PAGE; page.messages().size() == PAGE; offset += PAGE) {
-      page = client.conversationGet(threadId, PAGE, offset);
+      page = page(threadId, PAGE, offset);
       messages.addAll(page.messages());
     }
 
@@ -315,6 +320,13 @@ public final class ConversationWindow {
     s.window = window;
     s.nextPos = Math.max(maxPosition + 1, s.windowStart);
     return s;
+  }
+
+  /** One page of the thread's turns, oldest first: a read the client makes on its own. */
+  private ConversationGetResult page(String threadId, int limit, int offset) {
+    Map<String, Object> asked =
+        Map.of("thread_id", threadId, "include_messages", true, "limit", limit, "offset", offset);
+    return ConversationGetResult.of(client.automaticRead("conversation.get", asked));
   }
 
   /** The log and position of a message ID this class wrote in the thread, else null. */

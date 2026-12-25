@@ -314,7 +314,11 @@ Two request headers change how a call resolves:
   `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
   to the client's `automatic_per_item`, `"own"` by default; every framework adapter's
   recall callback and knowledge reader reads through it, which
-  `tests/unit/test_sdk_automatic_reads.py` checks in the adapters' sources.
+  `tests/unit/test_sdk_automatic_reads.py` checks in the adapters' sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks: with `"own"` it reads back the rows
+  its token kept or labelled, and it warns of a save the answer kept in another
+  namespace, which it does not read back.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

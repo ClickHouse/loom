@@ -5671,6 +5671,7 @@
     "LOOM_TOOL_SPECS",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
     "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",

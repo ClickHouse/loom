@@ -43,17 +43,36 @@ export class LoomMemory implements INodeType {
         typeOptions: { minValue: 1, maxValue: 1000 },
         description: "Number of previous interactions to send to the agent",
       },
+      {
+        displayName: "Per-Item Content",
+        name: "perItem",
+        type: "options",
+        default: "own",
+        options: [
+          { name: "All Readable", value: "all" },
+          { name: "None", value: "none" },
+          { name: "Own Only", value: "own" },
+        ],
+        description:
+          "Which turns drawn from documents served through their own access lists the history reads back: only the ones this token saved, none, or every one the token may read, within each collection's limit",
+      },
     ],
   };
 
   async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
-    const { agent, userId } = await client(this, itemIndex);
+    const { agent, reader, userId } = await client(this, itemIndex);
+    const setting = this.getNodeParameter("perItem", itemIndex, "own");
+    const perItem = setting === "all" ? true : setting === "none" ? false : "own";
     const rawSessionId = this.getNodeParameter("sessionId", itemIndex);
     if ((typeof rawSessionId !== "string" && typeof rawSessionId !== "number") || !String(rawSessionId).trim()) {
       throw new NodeOperationError(this.getNode(), "Session ID must be a non-empty string or number");
     }
     const sessionId = String(rawSessionId);
-    const history = new LoomChatHistory(agent, JSON.stringify([this.getWorkflow().id, sessionId]), userId);
+    const history = new LoomChatHistory(agent, JSON.stringify([this.getWorkflow().id, sessionId]), userId, {
+      reader,
+      perItem,
+      warn: (message) => this.logger.warn(message),
+    });
     return {
       response: new BufferWindowMemory({
         chatHistory: history,

@@ -8,19 +8,20 @@ const { LoomChatHistory } = require("../dist/nodes/LoomMemory/LoomChatHistory.js
 
 afterEach(() => mock.restoreAll());
 
-function harness({ unserved = 0, cap = 500 } = {}) {
+function harness({ unserved = 0, cap = 500, kept } = {}) {
   const rows = new Map();
   const calls = [];
+  const warnings = [];
   const key = (body) =>
     JSON.stringify([body.org, body.namespace, body.agent, body.user_id, body.session_id, body.memory_key]);
   const fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     const op = String(url).split("/v1/")[1];
-    calls.push({ op, body });
+    calls.push({ op, body, read: new Headers(options.headers).get("X-Loom-Read") });
     let output = {};
     if (op === "memory.set") {
       rows.set(key(body), { ...body, value: JSON.parse(body.value) });
-      output = { memory_id: key(body) };
+      output = { memory_id: key(body), ...(kept ? { withheld: kept } : {}) };
     } else if (op === "memory.list") {
       const mine = [...rows.values()].filter(
         (r) =>
@@ -59,6 +60,12 @@ function harness({ unserved = 0, cap = 500 } = {}) {
   };
   mock.method(globalThis, "fetch", fetch);
   const agent = new Agent("org", "ns", "n8n", { baseUrl: "http://loom.test", logLevel: "off" });
+  const reader = new Agent("org", "ns", "n8n", {
+    baseUrl: "http://loom.test",
+    logLevel: "off",
+    headers: { "X-Loom-Read": "automatic" },
+  });
+  const reads = (perItem = "own") => ({ reader, perItem, warn: (message) => warnings.push(message) });
   const context = (params = {}, overrides = {}) => ({
     getCredentials: async () => ({ baseUrl: "http://loom.test", apiKey: "test-token" }),
     getNodeParameter: (name) =>
@@ -75,17 +82,18 @@ function harness({ unserved = 0, cap = 500 } = {}) {
     getInputData: () => [{ json: {} }],
     getNode: () => ({ name: "Loom", typeVersion: 1 }),
     continueOnFail: () => false,
+    logger: { warn: (message) => warnings.push(message) },
     ...overrides,
   });
-  return { agent, rows, calls, context };
+  return { agent, reads, rows, calls, warnings, context };
 }
 
 test("history keeps repeats and long messages in order across server-capped filtered pages", async () => {
-  const { agent } = harness({ unserved: 3, cap: 2 });
-  const history = new LoomChatHistory(agent, "trip", "alice");
+  const { agent, reads } = harness({ unserved: 3, cap: 2 });
+  const history = new LoomChatHistory(agent, "trip", "alice", reads());
   const messages = [new HumanMessage("hi"), new AIMessage("x".repeat(5000)), new HumanMessage("hi")];
   for (const message of messages) await history.addMessage(message);
-  const resumed = new LoomChatHistory(agent, "trip", "alice");
+  const resumed = new LoomChatHistory(agent, "trip", "alice", reads());
   const got = await resumed.getMessages();
   assert.deepEqual(
     got.map((m) => [m.getType(), m.content]),
@@ -94,10 +102,10 @@ test("history keeps repeats and long messages in order across server-capped filt
 });
 
 test("clearing a conversation leaves other users and sessions intact", async () => {
-  const { agent } = harness();
-  const mine = new LoomChatHistory(agent, "trip", "alice");
-  const otherUser = new LoomChatHistory(agent, "trip", "bob");
-  const otherSession = new LoomChatHistory(agent, "another", "alice");
+  const { agent, reads } = harness();
+  const mine = new LoomChatHistory(agent, "trip", "alice", reads());
+  const otherUser = new LoomChatHistory(agent, "trip", "bob", reads());
+  const otherSession = new LoomChatHistory(agent, "another", "alice", reads());
   for (const history of [mine, otherUser, otherSession]) await history.addMessage(new HumanMessage("hi"));
   await mine.clear();
   assert.deepEqual(await mine.getMessages(), []);
@@ -122,6 +130,49 @@ test("the real framework memory saves turns and returns its configured window af
     0,
   );
   assert.deepEqual((await otherWorkflow.loadMemoryVariables({})).chat_history, []);
+});
+
+test("the history reads its own turns back as automatic reads and saves them unmarked", async () => {
+  const { context, calls } = harness();
+  const node = new LoomMemory();
+  for (const [perItem, sent] of [
+    [undefined, "own"],
+    ["own", "own"],
+    ["none", false],
+    ["all", true],
+  ]) {
+    calls.length = 0;
+    const { response: memory } = await node.supplyData.call(context({ perItem, sessionId: String(perItem) }), 0);
+    await memory.saveContext({ input: "x".repeat(5000) }, { output: "one" });
+    await memory.loadMemoryVariables({});
+    const marks = calls.map((c) => [c.op, c.read, c.body.include_per_item]);
+    assert.deepEqual(marks, [
+      ["memory.set", null, undefined],
+      ["memory.set", null, undefined],
+      ["memory.list", "automatic", sent],
+      ["memory.get", "automatic", sent],
+    ]);
+  }
+});
+
+test("a turn kept outside the namespace is reported, and one kept in it is not", async () => {
+  const kept = {
+    kept_in: { namespace: "personal", user_id: "alice" },
+    ways_forward: [{ route: "label_person_writes", change: "label the person's writes" }],
+  };
+  const { context, warnings } = harness({ kept });
+  const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
+  await memory.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(warnings.length, 2);
+  assert.equal(
+    warnings[0],
+    "Loom Chat Memory: a saved turn was kept in namespace 'personal' under user 'alice', outside 'ns', " +
+      "where the chat history does not read it back; ways forward: label_person_writes (label the person's writes)",
+  );
+  const here = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
+  const { response: same } = await new LoomMemory().supplyData.call(here.context(), 0);
+  await same.saveContext({ input: "first" }, { output: "one" });
+  assert.deepEqual(here.warnings, []);
 });
 
 test("the action node returns Loom search results and binds writes to the user", async () => {

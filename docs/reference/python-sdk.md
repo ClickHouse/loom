@@ -313,7 +313,8 @@ process.
   for a read no model or person chose, such as a recall before each turn: it fills the
   identity as `call` does, sends `include_per_item` with the client's
   `automatic_per_item` and the header `X-Loom-Read: automatic`, and returns the response
-  dict. The framework adapters' recall callbacks and knowledge readers read through it
+  dict. The framework adapters' recall callbacks and knowledge readers read through it,
+  and so do the stores, sessions and `Session.history` when they read back their own rows
   ([per-item content in automatic
   reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
   `loom.per_item.left_out(answer)` is how many per-item documents and rows the caller may
@@ -961,6 +962,11 @@ a knowledge reader whose answer left out per-item documents the caller may read 
 once per process with `loom.LoomPerItemWarning`
 ([per-item content in automatic
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
+store and `Session`) read back their own rows through it too, and warn with
+`loom.LoomKeptWriteWarning` at each save the answer kept outside the namespace, where
+they do not read it back
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 
