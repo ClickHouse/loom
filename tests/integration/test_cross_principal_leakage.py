@@ -62,6 +62,7 @@ from tests.integration._eventually import (
     wait_until,
 )
 from tests.integration._links import HUB_DEGREE, LinkOrg, hops
+from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
@@ -74,6 +75,7 @@ from tests.integration._resources import (
     unique_org,
 )
 from tests.integration.test_entity_catalog import live_catalogue_stub as live_catalogue_stub
+from tests.integration.test_label_lapse_reads import _ADOPTED_S as _REMOVALS_ADOPTED_S
 from tests.integration.test_private_notes import ANN, HOME, TEAM, _Team
 from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
@@ -5115,6 +5117,162 @@ def test_conflicts_resolve_cannot_reach_another_namespaces_rows(
         {**ident, "memory_id": target, "decision": "allow", "resolved_by": "vic"},
     )
     assert r.status_code == 200 and r.json()["resolved"] is True, r.text[:300]
+
+
+@pytest.mark.slow
+def test_older_lists_no_memory_of_another_user_namespace_or_label(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Five memories, each near enough to a new one and old enough for `memory.set` to list
+    it as `older` (a stored vector is of the key and the value, so the texts share more than
+    the similarity floor asks): the writer's own, and with the canary in key and text another user's,
+    another namespace's, one a bot derived from a namespace the writer cannot read, and one
+    whose label dropped a namespace that has since left the default label. A writer of the
+    whole namespace and a token pinned to the user are each listed the first alone. Positive
+    controls: the other user's memory is listed beside a write for that user, and the last
+    beside a write by a holder of the dropped namespace, who is still not listed the
+    derived one."""
+    org, tag, nonce = unique_org("leak-older"), uuid.uuid4().hex[:6], _canary()
+    ns, other, removed, secret = (f"{n}-{tag}" for n in ("team", "other", "removed", "secret"))
+
+    def minted(subject: str, *namespaces: str, **claims: Any) -> str:
+        return mint_test_token(
+            org=org, namespaces=list(namespaces), roles=["writer"], subject=subject, **claims
+        )
+
+    ann = minted("ann", ns, other)
+
+    def saved(token: str, key: str, value: str, **more: Any) -> httpx.Response:
+        body = {"org": org, "namespace": ns, "agent": "a", "user_id": "u-a", **more}
+        body |= {"memory_key": key, "value": value, "memory_type": "semantic"}
+        r = _post(control_plane_url, token, "memory.set", body | {"wait_for_verdict": True})
+        assert r.status_code == 200, r.text[:300]
+        assert (r.json()["status"], r.json()["conflict_verdict"]) == ("active", "clear"), r.text
+        return r
+
+    def listed(r: httpx.Response) -> set[str]:
+        return {note["memory_key"] for note in r.json().get("older", [])}
+
+    # The bot reads the secret namespace under a run, so what it writes under the run is
+    # stored apart, with its label.
+    bot, run = minted("sa:bot", ns, secret), f"run-{tag}"
+    saved(bot, "source", f"The {nonce} plan is drafted in the back office.", namespace=secret)
+    under = {"Authorization": f"Bearer {bot}", "X-Loom-Run-Id": run}
+    read = {"org": org, "namespace": secret, "agent": "a", "user_id": "u-a", "memory_key": "source"}
+    with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
+        begun = c.post(
+            "/v1/run.begin",
+            json={"org": org, "namespace": ns, "agent": "a", "goal": "summarise", "run_id": run},
+            headers=under,
+        )
+        assert begun.status_code == 200, begun.text[:300]
+        assert c.post("/v1/memory.get", json=read, headers=under).json()["found"] is True
+        derived = c.post(
+            "/v1/memory.set",
+            json={
+                **read,
+                "namespace": ns,
+                "memory_key": f"{nonce}/derived",
+                "memory_type": "semantic",
+                "value": f"Read access to the production database is logged, and the {nonce} team "
+                "reads the log each week",
+                "wait_for_verdict": True,
+            },
+            headers=under,
+        )
+    assert derived.json().get("input_namespaces") == [secret], derived.text[:300]
+
+    ticket = (
+        "Read access to the production database needs a ticket to the {} team, which takes a "
+        "day to approve it"
+    )
+    saved(ann, "mine", ticket.format("platform"))
+    saved(minted("bob", ns), f"{nonce}/user", ticket.format(nonce), user_id="u-b")
+    # Under a fresh token of the same claims: a write's answer is a read of its namespace,
+    # and would label Ann's later writes.
+    saved(minted("ann", ns, other), f"{nonce}/elsewhere", ticket.format(nonce), namespace=other)
+    lapsed = f"{nonce}/lapsed"
+    saved(
+        ann,
+        lapsed,
+        f"Since the {nonce} audit nobody gets read access to the production database from a "
+        "laptop: queries run in the review notebook",
+    )
+    make_older(ch_client, org, ns, "mine", f"{nonce}/user")
+    make_older(ch_client, org, f"{ns}~derived", f"{nonce}/derived")
+    make_older(ch_client, org, other, f"{nonce}/elsewhere")
+    entry = lapsed_removal(ch_client, org, ns, removed)
+    make_older(ch_client, org, ns, lapsed, removed=entry)
+    acl_change_adopted()  # the derived memory's label set
+
+    def hidden() -> bool:
+        at = {"org": org, "namespace": ns, "agent": "a", "user_id": "u-a", "memory_key": lapsed}
+        r = _post(control_plane_url, minted("dan", ns), "memory.get", at)
+        assert r.status_code == 200, r.text[:300]
+        return not r.json()["found"]
+
+    wait_until(hidden, max_wait=_REMOVALS_ADOPTED_S, description="the lapsed memory hidden")
+
+    pinned = minted("ann-pinned", ns, read_scope="own_user", read_user_id="u-a")
+    for token, key, value in (
+        (
+            ann,
+            "new/contractors",
+            "Read access to the production database ends at midnight for every contractor",
+        ),
+        (
+            pinned,
+            "new/copy",
+            "Every engineer has read access to a copy of the production database that holds no "
+            "personal data",
+        ),
+    ):
+        r = saved(token, key, value)
+        assert listed(r) == {"mine"}, r.text
+        assert nonce not in r.text
+
+    third = (
+        "The on-call engineer gives read access to the production database during an "
+        "incident, without a ticket"
+    )
+    theirs = saved(minted("bob", ns), "new/incident", third, user_id="u-b")
+    assert listed(theirs) == {f"{nonce}/user"}, theirs.text
+    holds = saved(minted("carol", ns, removed, secret), "new/incident", third)
+    assert listed(holds) == {"mine", lapsed}, holds.text
+
+
+async def test_older_lists_a_private_memory_beside_no_write_of_the_team_or_the_home(
+    team: _Team, ch_client: Any
+) -> None:
+    """Ann's private note about the team, near enough to a new memory and old enough to be
+    listed, is in no answer of `memory.set`: not hers or the team admin's in the team, nor
+    hers in her own namespace, which holds the note. Positive control: her own plain memory
+    there is listed."""
+    canary = _canary()
+    near = "The retry limit of the payment client is {}"
+    await team.note(memory_key=f"note/{canary}", value=near.format(f"five, says {canary}"))
+    plain = {"agent": "helper", "memory_type": "semantic", "wait_for_verdict": True}
+    await team.ok(
+        "ann",
+        "memory.set",
+        namespace=HOME,
+        memory_key="retry/plain",
+        value=near.format("the one the team agreed on in spring, never raised since"),
+        **plain,
+    )
+    await team.landed(HOME)
+    make_older(ch_client, team.org, HOME, f"note/{canary}", "retry/plain")
+    fresh = near.format("read from the configuration service when a worker starts")
+    for who, namespace, expected in (
+        ("ann", TEAM, []),
+        ("bob", TEAM, []),
+        ("ann", HOME, ["retry/plain"]),
+    ):
+        out = await team.ok(
+            who, "memory.set", namespace=namespace, memory_key=f"retry/{who}", value=fresh, **plain
+        )
+        assert [note["memory_key"] for note in out.get("older", [])] == expected, out
+        assert canary not in json.dumps(out)
 
 
 def test_mine_lists_and_counts_no_other_namespaces_captures(

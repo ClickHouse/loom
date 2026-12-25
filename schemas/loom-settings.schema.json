@@ -7530,6 +7530,13 @@
           "type": "integer",
           "description": "Max chunks per memory.set value (48 ≈ 34 KB); the tail is recorded in loom.memory_drops as chunk.split/truncated."
         },
+        "memory_set_older_max": {
+          "default": 5,
+          "maximum": 5,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Earlier notes near a new one that a memory.set waiting for its verdict (every call over MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none, and their read is not sent."
+        },
         "memory_set_verdict_steps_max": {
           "default": 64,
           "minimum": 0,

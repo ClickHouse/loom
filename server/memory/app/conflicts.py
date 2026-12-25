@@ -115,6 +115,22 @@ def renaming(memory_key: str) -> Iterator[None]:
         _renamed_key.reset(token)
 
 
+# Where the peer read leaves its nearest candidates, for a caller that lists the notes near a write.
+_nearest: ContextVar[list[Any] | None] = ContextVar("conflict_nearest", default=None)
+
+
+@contextmanager
+def nearest_noted(near: list[Any] | None) -> Iterator[None]:
+    """A verdict reached inside leaves the identity and similarity of its nearest candidates in
+    `near`, nearest first, whatever their distance and type. Each read replaces them: a commit
+    under Postgres can send the write back to its verdict. None notes nothing."""
+    token = _nearest.set(near)
+    try:
+        yield
+    finally:
+        _nearest.reset(token)
+
+
 def _own_keys(memory_key: str) -> dict[str, str]:
     """The key parameters of a write's peer statements: its own key (a re-write is
     last-writer-wins by version, not a conflict) and, inside `renaming`, the key it
@@ -349,6 +365,8 @@ async def nearest_peer_rows(
     label = await _peer_label(params, label_set_id)
     k = settings.memory_conflict_candidates_max
     cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
+    if (near := _nearest.get()) is not None:
+        near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
     rows: list[dict[str, Any]] = []
     if inside and from_heads:

@@ -99,6 +99,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
+            "own_document_counts",
             "owner_rows_at",
             "page_documents",
             "prefixes_owed",
@@ -446,6 +447,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
+    "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
     "knowledge.app.source_profile.known_numbers": "count",
     # the texts of the items `_readable` served the preview
@@ -844,6 +846,8 @@ TABLE_MODULES: dict[str, str] = {
     # each removal entry, and reads which entries they carry; it answers no row.
     "server/memory/store/label_removals.py": "count",
     "server/memory/store/learnings.py": "count",
+    # A derived shadow's served rows and current documents, counted by label set.
+    "server/memory/store/reads.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",
     "server/observability/state_inputs.py": "text",

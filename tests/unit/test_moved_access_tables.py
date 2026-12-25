@@ -441,7 +441,7 @@ GRANT_SITES = {
     "server/identity/store/grants.py::find_any_grant": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::granted_spelling": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::held_by_others": "ch_only: the head under Postgres",
-    "server/identity/store/grants.py::lineage_reach": "pg: the head, a collection lineage's live ranks",
+    "server/identity/store/grants.py::lineage_grants": "pg: the head, a collection lineage's live ranks",
     "server/identity/store/grants.py::list_active": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::live_rows_of": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::member_count": "ch_only: the head under Postgres",

@@ -2231,6 +2231,9 @@ type FamilySpec = wire.FamilySpec
 // FeedReference is a model used by Loom operations.
 type FeedReference = wire.FeedReference
 
+// FeedingSource is a model used by Loom operations.
+type FeedingSource = wire.FeedingSource
+
 // FetchItem is a model used by Loom operations.
 type FetchItem = wire.FetchItem
 
@@ -5018,6 +5021,9 @@ type ObserveRecordInput = wire.ObserveRecordInput
 // ObserveRecordOutput is the response from observe.record.
 type ObserveRecordOutput = wire.ObserveRecordOutput
 
+// OlderNote is a model used by Loom operations.
+type OlderNote = wire.OlderNote
+
 // OntologyDerivedRule is a model used by Loom operations.
 type OntologyDerivedRule = wire.OntologyDerivedRule
 
@@ -5695,6 +5701,15 @@ type ProtectedCounts = wire.ProtectedCounts
 
 // ProtectedPrefixOut is a model used by Loom operations.
 type ProtectedPrefixOut = wire.ProtectedPrefixOut
+
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts = wire.PublicGrantCounts
+
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened = wire.PublicGrantOpened
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview = wire.PublicGrantPreview
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput

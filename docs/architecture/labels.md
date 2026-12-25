@@ -314,11 +314,16 @@ one that does not exist, to a member too, as `namespace.list_mine` does not list
 Where only a check whose grant could not be read stands in the way
 (`namespace_labels.admits` answers None), the join and an org admin's erasure that names
 the namespace answer the gate's retryable 403 instead, never the answer for a missing
-name. Each
-of these reads the org's label state and is refused 503 when it cannot be read, never
-answered as if no namespace had a label. A label set that names a labelled namespace is
-held only with that namespace's label (`_admission`). With auth off every namespace is
-read, so the step admits each one and reads no label state.
+name. Each of these reads the org's label state and is refused 503 when it cannot be
+read, never answered as if no namespace had a label. Where `namespace_labels.admits`
+admits a labelled namespace, the stored answer of the join or of an org admin's erasure
+records the caller's read, at viewer, of each namespace the label names; an erasure of a
+namespace that is not a collection records the namespace itself instead where it is
+restricted or its label names a labelled namespace. A repeat of its key by a caller who
+stopped reading a recorded namespace has the call run ([security](security.md)). A label
+set that names a labelled namespace is held only with that namespace's label
+(`_admission`). With auth off every namespace is read, so the step admits each one and
+reads no label state.
 
 A fork is stored as a plain row of its destination and carries no label, and a moved
 document keeps its own label, which never names the namespace it leaves. So nothing is
@@ -752,10 +757,11 @@ evidence, so it adds no statement to the cached reads. An entry lapses when:
 The same rule over the primitives before and after a change (`label_scope.with_change`,
 `newly_lapsed`) names the entries the change would lapse. A dry run reads it
 (`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
-`public`, the default label's dry run, and `code.repo.set_access`'s dry run of a change
-that adds or drops `public` in a repository's audience grants, over the repository and
-each branch that takes its readers. A preview reads the summary entries that name
-the namespaces the change reaches, or those of the targets it changes, at most
+`public`, the dry run of a grant to `public`, whose confirm hashes the entries
+(`lapse_entries`), the default label's dry run, and `code.repo.set_access`'s dry run of
+a change that adds or drops `public` in a repository's audience grants, over the
+repository and each branch that takes its readers. A preview reads the summary entries
+that name the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org
 past `label_removals_max`, whose rows with an entry every read already hides, meets it.

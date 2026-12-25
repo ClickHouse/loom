@@ -448,25 +448,31 @@ async def preview_holds(
     namespaces: Sequence[str],
     values_of: Sequence[str],
     *,
+    flag: str = "",
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether a preview record holds a row of `kind` in one of `namespaces` whose
-    value's own `kind` is one of `values_of`: one statement for every namespace."""
+    value's own `kind` is one of `values_of` and, with `flag`, whose value sets that key
+    true: one statement for every namespace."""
     if not namespaces or not values_of:
         return False
+    params: dict[str, Any] = {
+        "org": org,
+        "id": preview_id,
+        "kind": kind,
+        "nss": sorted(set(namespaces)),
+        "kinds": list(values_of),
+    }
+    flagged = ""
+    if flag:
+        flagged, params["flag"] = " AND JSONExtractBool(value, {flag:String})", flag
     with sequential_reads():
         found = await (ch or _default_client()).query_all(
             f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
             " AND erasure_id = {id:UUID} AND kind = {kind:String}"
             " AND namespace IN {nss:Array(String)}"
-            " AND JSONExtractString(value, 'kind') IN {kinds:Array(String)} LIMIT 1",
-            {
-                "org": org,
-                "id": preview_id,
-                "kind": kind,
-                "nss": sorted(set(namespaces)),
-                "kinds": list(values_of),
-            },
+            f" AND JSONExtractString(value, 'kind') IN {{kinds:Array(String)}}{flagged} LIMIT 1",
+            params,
         )
     return bool(found)
 

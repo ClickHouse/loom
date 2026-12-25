@@ -14343,6 +14343,18 @@ pub struct MemorySetPeer {
     pub source_class: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OlderNote {
+    pub memory_key: String,
+    pub excerpt: String,
+    pub stated: String,
+    #[serde(default = "default_older_note_by")]
+    pub by: String,
+    #[serde(default = "default_older_note_source_class")]
+    pub source_class: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OntologyNoteKind {
@@ -14424,6 +14436,8 @@ pub struct MemorySetOutput {
     pub conflict_verdict: String,
     #[serde(default = "default_memory_set_output_peers")]
     pub peers: Vec<MemorySetPeer>,
+    #[serde(default = "default_memory_set_output_older")]
+    pub older: Vec<OlderNote>,
     #[serde(default = "default_memory_set_output_next")]
     pub next: String,
     #[serde(default = "default_memory_set_output_noop")]
@@ -31019,6 +31033,8 @@ pub struct WithheldTarget {
     pub rows: Integer,
     #[serde(default = "default_withheld_target_counted")]
     pub counted: bool,
+    #[serde(default = "default_withheld_target_by_rule")]
+    pub by_rule: std::collections::HashMap<String, Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49264,6 +49280,26 @@ pub struct WaitingOnHold {
     pub turns: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerReceiptMirrorChoice {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "leave")]
+    Leave,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerReceiptMirror {
+    pub code: String,
+    pub choice: SpeakerReceiptMirrorChoice,
+    #[serde(default = "default_speaker_receipt_mirror_count")]
+    pub count: Option<Integer>,
+    #[serde(default = "default_speaker_receipt_mirror_derived")]
+    pub derived: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ErasureListRow {
@@ -49305,6 +49341,8 @@ pub struct ErasureListRow {
     pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_list_row_derived_outside_scope")]
     pub derived_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_mirror_lines")]
+    pub mirror_lines: Option<Vec<SpeakerReceiptMirror>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49901,6 +49939,8 @@ pub struct SpeakerMirrorLine {
     pub retiring: Vec<String>,
     #[serde(default = "default_speaker_mirror_line_count")]
     pub count: Option<Integer>,
+    #[serde(default = "default_speaker_mirror_line_derived")]
+    pub derived: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50523,24 +50563,6 @@ pub struct SpeakerReceiptId {
     pub kind: String,
     pub id_sha256: String,
     pub step: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum SpeakerReceiptMirrorChoice {
-    #[serde(rename = "include")]
-    Include,
-    #[serde(rename = "leave")]
-    Leave,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct SpeakerReceiptMirror {
-    pub code: String,
-    pub choice: SpeakerReceiptMirrorChoice,
-    #[serde(default = "default_speaker_receipt_mirror_count")]
-    pub count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53080,16 +53102,80 @@ pub enum GrantsCreateOutputRole {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FeedingSource {
+    pub name: String,
+    pub kind: String,
+    pub sync_status: String,
+    #[serde(default = "default_feeding_source_last_synced_at")]
+    pub last_synced_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicGrantPreview {
+    pub items_without_removals: Integer,
+    #[serde(default = "default_public_grant_preview_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_preview_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+    pub items_readable: Integer,
+    pub rows_readable: Integer,
+    #[serde(default = "default_public_grant_preview_lapsed_withheld")]
+    pub lapsed_withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_public_grant_preview_lapsed_withheld_truncated")]
+    pub lapsed_withheld_truncated: bool,
+    pub shadow_rows_withheld: Integer,
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicGrantOpened {
+    pub items_without_removals: Integer,
+    #[serde(default = "default_public_grant_opened_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_opened_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicGrantCounts {
+    pub items_without_removals: Integer,
+    #[serde(default = "default_public_grant_counts_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_counts_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+    pub items_readable: Integer,
+    pub rows_readable: Integer,
+    #[serde(default = "default_public_grant_counts_lapsed_withheld")]
+    pub lapsed_withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_public_grant_counts_lapsed_withheld_truncated")]
+    pub lapsed_withheld_truncated: bool,
+    pub shadow_rows_withheld: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GrantsCreateOutput {
     pub org: String,
     pub namespace: String,
     pub subject: String,
     pub role: GrantsCreateOutputRole,
-    pub granted_at: String,
+    #[serde(default = "default_grants_create_output_granted")]
+    pub granted: bool,
+    #[serde(default = "default_grants_create_output_granted_at")]
+    pub granted_at: Option<String>,
     #[serde(default = "default_grants_create_output_field_classes")]
     pub field_classes: Vec<String>,
     #[serde(default = "default_grants_create_output_expires_at")]
     pub expires_at: Option<String>,
+    #[serde(default = "default_grants_create_output_preview")]
+    pub preview: Option<PublicGrantPreview>,
+    #[serde(default = "default_grants_create_output_previewed")]
+    pub previewed: Option<PublicGrantOpened>,
+    #[serde(default = "default_grants_create_output_applied")]
+    pub applied: Option<PublicGrantCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53150,6 +53236,18 @@ pub struct GrantsCreateInput {
         deserialize_with = "present_value"
     )]
     pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
 }
 impl GrantsCreateInput {
     pub fn new(subject: impl Into<String>, role: GrantsCreateInputRole) -> Self {
@@ -53163,6 +53261,8 @@ impl GrantsCreateInput {
             field_classes: None,
             expires_at: None,
             reason: None,
+            dry_run: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53202,6 +53302,14 @@ impl GrantsCreateInput {
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub async fn send(
@@ -159316,6 +159424,15 @@ fn default_memory_set_peer_source_class() -> String {
 fn default_memory_set_output_peers() -> Vec<MemorySetPeer> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_older_note_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_older_note_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_older() -> Vec<OlderNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -162424,6 +162541,9 @@ fn default_repo_audience_preview_rows() -> Integer {
 fn default_withheld_target_counted() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_withheld_target_by_rule() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_repo_audience_preview_withheld() -> Vec<WithheldTarget> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -165218,6 +165338,15 @@ fn default_erasure_list_row_derived_scrubbed() -> Option<std::collections::HashM
 fn default_erasure_list_row_derived_outside_scope() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_speaker_receipt_mirror_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_receipt_mirror_derived() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -165366,6 +165495,9 @@ fn default_speaker_mirror_line_retiring() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_speaker_mirror_line_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_mirror_line_derived() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
@@ -165589,9 +165721,6 @@ fn default_erasure_status_output_code_rows_stripped() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_matched_ids() -> Option<Vec<SpeakerReceiptId>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_speaker_receipt_mirror_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
@@ -165924,10 +166053,58 @@ fn default_facts_traverse_output_coverage() -> Option<Coverage> {
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_grants_create_output_granted() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_grants_create_output_granted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_grants_create_output_field_classes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_grants_create_output_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feeding_source_last_synced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_public_grant_preview_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_preview_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_public_grant_preview_lapsed_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_preview_lapsed_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_preview() -> Option<PublicGrantPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_public_grant_opened_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_opened_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_previewed() -> Option<PublicGrantOpened> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_public_grant_counts_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_counts_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_public_grant_counts_lapsed_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_counts_lapsed_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_applied() -> Option<PublicGrantCounts> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_invite_output_subject() -> String {

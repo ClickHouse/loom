@@ -304,11 +304,12 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
-    `grants.create`, `grants.approve`, `grants.invite` and an invitation's accept, a
-    namespace adoption, `namespace.join` (a join over a row held under `public`) and
-    `namespace.register` answer it with `reason` `public_reserved` for the reserved
-    subject `public`: no grant is written under it, which includes a grant to an email
-    whose account signs in under the handle `public`, and no new account takes it as its
+    `grants.approve`, `grants.invite` and an invitation's accept, a namespace adoption,
+    `namespace.join` (a join over a row held under `public`), `namespace.register` and a
+    `grants.create` to an email whose account signs in under the handle `public` answer it
+    with `reason` `public_reserved` for the reserved subject `public`: no grant is written
+    under it but a collection's confirmed public grant (`grants.create` of `public` with
+    its dry run's `preview_sha256`), and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
     `audit.reads` answers it with `reason` `window_invalid` for a window that ends at or
     before it starts once `since` is moved up to the receipt retention, or for a `since`
@@ -327,6 +328,11 @@ class ValidationError(LoomServerError):
     `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
     and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
     `mirror_purges` sent without `namespace`.
+    `grants.create` answers it with `reason` `nothing_to_preview` for `dry_run` or
+    `preview_sha256` sent with a subject other than `public`, whose grant has no dry run,
+    and with `public_grant_restricted`, `public_grant_role` or `public_grant_field_classes`
+    for a grant to `public` of a restricted collection, of a role above viewer or that
+    lists `field_classes`; nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -902,6 +908,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
+    `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
+    the collection who is not an org admin: only an org admin opens a collection to anyone.
     `delegation.consent_link` and `delegation.grant` answer it with `reason:
     delegation_disabled` where bots may not read as people (`auth_delegation_enabled`),
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
@@ -1311,7 +1319,12 @@ class PreconditionFailedError(LoomServerError):
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "preview_changed"` when the `preview_sha256` of a dry run no longer matches what the
     change of `default_label`, `working_for` or the attribution opt-out list does now:
-    show the new dry run and confirm its value.
+    show the new dry run and confirm its value. `grants.create` of `public` answers it with
+    `reason: "preview_changed"` when the collection's grants, its label settings or the
+    removals the grant lapses changed since its dry run, and with `reason:
+    "preview_required"` for a `preview_sha256` that no dry run of the caller's on the
+    collection answered within the last 24 hours: run the dry run again and confirm its
+    hash.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -2177,12 +2190,14 @@ class OverloadedError(LoomServerError):
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
     a `namespace.restore` whose snapshot's grants list one before every live replica
-    serves field classes, a live source's add, rotate or remove while a live replica
-    lacks the live source tables, a person erasure (`erasure.request`, scope `speaker`)
-    whose preview record holds a derived document, memory or shadow row, and a group consent
-    (`delegation.admin_consent.set`) or a member's opt-out of one (`delegation.revoke`); a
-    live source's add, rotate or remove while another change of the namespace's live
-    sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
+    serves field classes, a `grants.create` to `public` (its dry run too) while a live
+    replica does not read public grants, a live source's add, rotate or remove while a
+    live replica lacks the live source tables, a person erasure (`erasure.request`, scope
+    `speaker`) whose preview record holds a derived document, memory or shadow row, and a
+    group consent (`delegation.admin_consent.set`) or a member's opt-out of one
+    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); an archive import's undo while a document
     under the job's addresses still waits on its publication to ClickHouse (`reason:

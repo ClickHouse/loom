@@ -4012,7 +4012,9 @@
           "replace",
           "field_classes",
           "expires_at",
-          "reason"
+          "reason",
+          "dry_run",
+          "preview_sha256"
         ],
         "list": [
           "limit",
