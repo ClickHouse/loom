@@ -461,7 +461,11 @@ class AgentTools:
     async def _run(self, name: str, a: dict[str, Any]) -> Any:
         call = self._call
         if name == "loom_remember":
-            body: dict[str, Any] = {"memory_key": _str(a, "memory_key"), "value": _str(a, "value")}
+            body: dict[str, Any] = {
+                "memory_key": _str(a, "memory_key"),
+                "value": _str(a, "value"),
+                "wait_for_verdict": True,  # a model acts on the receipt and reads no row again
+            }
             if a.get("memory_type"):
                 body["memory_type"] = str(a["memory_type"])
             for field in ("files", "tags"):

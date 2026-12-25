@@ -20944,7 +20944,26 @@ in ClickHouse as before.
      sets that source's tier again. `scripts/gates/mixed_version.py` checks the gate
      (`live_tier_across`).
 
-865. **A knowledge read and a `memory.search` record hit name the class their text is
+865. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+     migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
+     gains `pending`). N answers the write of a new key that `set_after_answer` takes once
+     its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
+     and indexes the row after the answer; N-1 does all of that before it answers. N-1
+     ignores `wait_for_verdict`, names it in `ignored_args` and answers the verdict, as N
+     does when it is set, and as N does for every call over MCP that does not send it. While
+     both serve, a near duplicate or a close write against a pinned row is stored and
+     flagged when it reaches N over HTTP, and answered or refused when it reaches N-1. A
+     keyed call that sends no `wait_for_verdict`, over HTTP or MCP, has the same request
+     hash on both builds, so a resend to the other build gets the stored answer; one that
+     sends it true is another request to N-1 than to N, and its resend to the other build
+     answers `IDEMPOTENT_CONFLICT`. A row N answered whose step had not run when N stopped
+     is embedded by either build's embedding worker, with no verdict of its own, and a
+     rollback needs no step. `conflict_verdict` is a string in every SDK, so an older client
+     reads `pending` as it is. `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_mcp_defaults.py` check N's side; the mixed-version gate does not check
+     this rule.
+
+866. **A knowledge read and a `memory.search` record hit name the class their text is
      read by** (no migration; no wire field added or removed). N names the class a
      document stores, and `imported` for one that stores none, written before documents
      stored one, or a class N does not know (`provenance.fenced_class`), where it builds

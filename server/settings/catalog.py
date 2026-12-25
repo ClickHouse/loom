@@ -4728,6 +4728,11 @@ class MemorySettings(BaseModel):
     # Nearest vectors a write's conflict check reads before it reads their rows; it never
     # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
     memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
+    # How many writes of new keys a process may have answered, or be storing, before their
+    # verdict under ClickHouse alone: each counts from before its insert until its check
+    # ends. A write past it waits for its verdict, so a writer faster than the checks is
+    # slowed. 0: every write waits.
+    memory_set_verdict_steps_max: Annotated[int, LIVE] = Field(default=64, ge=0)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
     # flagged `conflicted`) against its nearest peers in one LLM call, then retires,
@@ -5380,7 +5385,8 @@ class MemorySettings(BaseModel):
     # stamps it failed and moves on.
     memory_entity_extract_parse_fail_max: Annotated[int, LIVE] = Field(default=3, ge=1)
     # Seconds facts.traverse waits, when it starts, for the graph projections of its
-    # namespace still in flight in this process and the others.
+    # namespace still in flight in this process and the others, and for the conflict
+    # verdicts this process reaches after its memory.set answers.
     memory_facts_projection_wait_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
     # Seconds after which a failed namespace-health lookup is retried (never later than
     # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on

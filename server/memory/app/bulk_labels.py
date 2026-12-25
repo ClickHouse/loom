@@ -249,13 +249,15 @@ def _alone_body(
     dry_run: bool,
     reinforce: bool,
 ) -> MemorySetInput:
-    """`entry` as the memory.set its write alone is, under `label`, audited as `op`; a
-    merge reinforces the row merged into only with `reinforce`."""
+    """`entry` as the memory.set its write alone is, under `label`, audited as `op`; a merge
+    reinforces the row merged into only with `reinforce`. It waits for its verdict, as every
+    entry of the batch does."""
     body = MemorySetInput.model_validate(
         {
             **input.model_dump(include=_CALL_FIELDS),
             **entry.model_dump(include=_ENTRY_FIELDS),
             "dry_run": dry_run,
+            "wait_for_verdict": True,
         }
     )
     body._grounding, body._evidence = entry.grounding, entry.evidence

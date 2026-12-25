@@ -56,7 +56,8 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
         200,
         "",
         {"status": "none"},
-        "a claim names no source: anyone but its assigned worker is answered as for none",
+        "a claim is answered by assignment: anyone but its assigned worker is answered as for "
+        "none, a source it names included",
     ),
 }
 # Op → the fields that make the body built from its input model one the op accepts: a list

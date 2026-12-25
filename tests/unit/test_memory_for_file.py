@@ -1341,9 +1341,9 @@ def test_an_own_superseded_row_is_left_out_with_the_row_that_supersedes_it() -> 
 
 
 def _chain() -> list[dict[str, Any]]:
-    """a <- b <- c linked by the conflict check, newest last, in the query's order:
-    `a` (pinned) first, so the chain has to be reordered newest first."""
-    a = _row("a", json.dumps("Keep 32."), namespace="me", pinned=1)
+    """a <- b <- c linked by the conflict check, newest last, in the query's order: `a`
+    first, so the chain has to be reordered newest first."""
+    a = _row("a", json.dumps("Keep 32."), namespace="me")
     b = _row("b", json.dumps("Keep 48."), namespace="me")
     c = _row("c", json.dumps("c" * 300), namespace="me")
     for day, row in enumerate([a, b, c], start=20):
@@ -1386,6 +1386,17 @@ def test_two_linked_definitions_are_two_terms() -> None:
     x["conflict_with"], y["conflict_with"] = ["id-2"], ["id-1"]
     rows = mff._supersede_order([x, y])
     assert [r["memory_key"] for r in rows] == ["definition/arr", "definition/mrr"]
+    assert not any(r.get("supersedes_key") for r in rows)
+
+
+def test_a_pinned_rule_is_not_placed_under_a_newer_row_nobody_pinned() -> None:
+    """A new key close to a pinned rule is stored and flagged conflicted with it after its
+    answer; the pin keeps the rule standing, so the new row is not placed above it."""
+    rule = _row("rules/team", json.dumps("Keep 32."), namespace="me", memory_id="id-1", pinned=1)
+    new = _row("rules/bot", json.dumps("Keep 64."), namespace="me", memory_id="id-2")
+    new["updated_at"] = datetime(2026, 9, 21, 12, 0)
+    rows = _conflicting(new, rule)
+    assert [r["memory_key"] for r in rows] == ["rules/team", "rules/bot"]
     assert not any(r.get("supersedes_key") for r in rows)
 
 

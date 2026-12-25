@@ -110,14 +110,29 @@ async def test_session_rows_end_after_their_lineage_idles(
     written = await _ok(
         client,
         "memory.set",
-        _here(me, memory_key="debug_logging", value=old_text, tags=SESSION, session_id=old),
+        _here(
+            me,
+            memory_key="debug_logging",
+            value=old_text,
+            tags=SESSION,
+            session_id=old,
+            wait_for_verdict=True,  # the searches below read it
+        ),
     )
     await _ok(
         client,
         "memory.set",
-        _here(me, memory_key="staging_url", value=open_text, tags=SESSION, session_id=open_),
+        _here(
+            me,
+            memory_key="staging_url",
+            value=open_text,
+            tags=SESSION,
+            session_id=open_,
+            wait_for_verdict=True,
+        ),
     )
-    await _ok(client, "memory.set", _here(me, memory_key="plain_rule", value="Logs rotate daily"))
+    plain = _here(me, memory_key="plain_rule", value="Logs rotate daily", wait_for_verdict=True)
+    await _ok(client, "memory.set", plain)
     now = _now()
     ch_client.insert(
         "loom.agent_runs",
@@ -269,7 +284,7 @@ async def test_a_narrowed_request_reads_a_sessions_end_from_its_own_runs(
         )
         async with acting(pinned) as c:
             body = _here(me, memory_key=key, value=text, tags=SESSION, session_id=shared)
-            await _ok(c, "memory.set", body | {"user_id": user})
+            await _ok(c, "memory.set", body | {"user_id": user, "wait_for_verdict": True})
             answers[user] = await reads(c, key, text)
     async with acting(me["token"]) as c:
         whole = [await reads(c, key, text) for key, text in texts.values()]

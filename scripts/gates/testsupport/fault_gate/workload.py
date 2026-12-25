@@ -992,7 +992,9 @@ class Workload:
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
         """Search visibility, sampled: 1,000 seeded keys and up to 1,000 writes acknowledged
-        within 60 s of a fault's start or heal, each found by a keyed search within 60 s."""
+        within 60 s of a fault's start or heal, each found by a keyed search within 60 s. A
+        write answered `pending` has longer, by the time the orphan scan takes to reach it,
+        since a fault can lose the step that stores its search document."""
         by_ident: dict[Ident, list[Write]] = defaultdict(list)
         for w in self.ledger.writes:
             if w.op in oracle.MEMORY_WRITES:
@@ -1025,15 +1027,18 @@ class Workload:
 
         async def find(w: Write) -> None:
             body = {"org": w.org, "namespace": w.namespace, "query": w.sentinel, "top_k": 10}
-            end = time.monotonic() + 60
-            async with gate:
-                while time.monotonic() < end:
+            bound = 60
+            if w.verdict == "pending":
+                bound += schedule.ORPHAN_GRACE_S + schedule.ORPHAN_SCAN_S
+            end = time.monotonic() + bound
+            while time.monotonic() < end:
+                async with gate:  # for the call alone: a row not found yet holds no turn
                     a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
-                    if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
-                        return
-                    await asyncio.sleep(5.0)
+                if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
+                    return
+                await asyncio.sleep(5.0)
             missed.append(
-                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in 60 s"
+                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in {bound} s"
             )
 
         await asyncio.gather(*(find(w) for w in sample + near))
