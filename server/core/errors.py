@@ -1917,10 +1917,11 @@ class LegalHoldError(LoomServerError):
     document the call moved stays moved (`moved` names them). It names every held
     document of the call (`held`, `held_count`) and their namespace (`namespace`, a
     move's destination for a deleted document there); a namespace admin's answer also
-    names the holds (`hold_ids`), anyone else's none. Leave the documents out and call
-    again; a namespace admin releases a hold when its matter closes. namespace.delete,
-    collection.delete and code.repo.remove refuse the same way while a legal hold is active
-    on the namespace (`hold_ids` names the holds); nothing is removed."""
+    names the holds (`hold_ids`), anyone else's, and that of a request narrowed to an
+    audience, none. Leave the documents out and call again; a namespace admin releases a
+    hold when its matter closes. namespace.delete, collection.delete and code.repo.remove
+    refuse the same way while a legal hold is active on the namespace (`hold_ids` names
+    the holds); nothing is removed."""
 
     code = "LEGAL_HOLD"
     status_code = 423
