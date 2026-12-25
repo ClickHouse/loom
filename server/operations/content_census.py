@@ -1572,6 +1572,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_clean_up:MemoryCleanUpOutput.receipts_since": "time",
     "server.memory.api.models_clean_up:MemoryCleanUpOutput.why_not": "server_text",
     "server.memory.api.models_common:ChecksHeld.suite": "own_name",
+    "server.memory.api.models_common:OlderNote.by": "id",
+    "server.memory.api.models_common:OlderNote.stated": "time",
     "server.memory.api.models_common:PrivateNoteOptional.private_to": "id",
     "server.memory.api.models_conflicts:ConflictsListOutput.keys": "id",
     "server.memory.api.models_conflicts:ConflictsProposeRevisionOutput.note": "server_text",

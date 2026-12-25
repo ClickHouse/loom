@@ -20645,6 +20645,7 @@ type MemorySetOutput struct {
 	RetypedFrom              *string            `json:"retyped_from,omitempty"`
 	ConflictVerdict          *string            `json:"conflict_verdict,omitempty"`
 	Peers                    *[]MemorySetPeer   `json:"peers,omitempty"`
+	Older                    *[]OlderNote       `json:"older,omitempty"`
 	Next                     *string            `json:"next,omitempty"`
 	Noop                     *bool              `json:"noop,omitempty"`
 	DryRun                   *bool              `json:"dry_run,omitempty"`
@@ -22818,6 +22819,15 @@ type ObserveRecordOutput struct {
 	HasError          *bool              `json:"has_error,omitempty"`
 	NarrativeChars    *int64             `json:"narrative_chars,omitempty"`
 	SkippedReason     *string            `json:"skipped_reason,omitempty"`
+}
+
+// OlderNote is a model used by Loom operations.
+type OlderNote struct {
+	MemoryKey   string  `json:"memory_key"`
+	Excerpt     string  `json:"excerpt"`
+	Stated      string  `json:"stated"`
+	By          *string `json:"by,omitempty"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // OntologyDerivedRule is a model used by Loom operations.

@@ -14340,6 +14340,18 @@ pub struct MemorySetPeer {
     pub source_class: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OlderNote {
+    pub memory_key: String,
+    pub excerpt: String,
+    pub stated: String,
+    #[serde(default = "default_older_note_by")]
+    pub by: String,
+    #[serde(default = "default_older_note_source_class")]
+    pub source_class: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OntologyNoteKind {
@@ -14421,6 +14433,8 @@ pub struct MemorySetOutput {
     pub conflict_verdict: String,
     #[serde(default = "default_memory_set_output_peers")]
     pub peers: Vec<MemorySetPeer>,
+    #[serde(default = "default_memory_set_output_older")]
+    pub older: Vec<OlderNote>,
     #[serde(default = "default_memory_set_output_next")]
     pub next: String,
     #[serde(default = "default_memory_set_output_noop")]
@@ -159506,6 +159520,15 @@ fn default_memory_set_peer_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_set_output_peers() -> Vec<MemorySetPeer> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_older_note_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_older_note_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_older() -> Vec<OlderNote> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_set_output_next() -> String {

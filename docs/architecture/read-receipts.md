@@ -78,7 +78,7 @@ one branch of an op that answers item text: the dry run of a source's profile ch
 | `run.get`                                                                 | each decision recorded under the run                                                                                                                       | none: each carries the version of the live row it was read from, 0 where none was read          |
 | `memory.timeline`, `memory.related`                                       | each event, or each related row                                                                                                                            | the statement, which selects the version and no hash                                            |
 | `memory.inspect`                                                          | the newest rows each view lists                                                                                                                            | none: each row carries its version                                                              |
-| `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included                                                                                  | none: the check reads no version                                                                |
+| `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included, and the earlier memories `memory.set` lists as `older`                          | the read by key, for `older`; none for `peers`: the check reads no version                      |
 | `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | the listing, as it reads each document's title (`resting_documents`)                            |
 
 An answer that names a stored row by key alone (a decision, an event, a related row, a
@@ -87,8 +87,9 @@ noted, and where none did, a receipt at version 0 with no hash: the row was serv
 revision not recorded (`keyed_items`). A decision a brief stored, or a decision record
 read for a block, holds no version of its row. A write's receipts name what its answer
 showed the caller beside the write, not the row it wrote: the close rows its conflict
-check served, or, for `decision.record`, which runs no conflict check, the documents
-resting on the decision it changed.
+check served and the earlier memories it listed, or, for `decision.record`, which runs no
+conflict check, the documents resting on the decision it changed. A caller whose reads must
+store their receipts first (`audit_reads_required`) gets no `older`: a write only queues them.
 
 A served definition that is disputed carries the other definitions of its name in its
 guidance

@@ -99,6 +99,7 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `older`            | Earlier memories near this one that it may have made untrue, nearest first, at most five: key, 160-character excerpt, date (`stated`), and `by` when someone else wrote it. Most still hold. Only for a caller that waits for the verdict, as every call over MCP does ([below](#earlier-memories-near-a-new-one)). Absent when empty.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row, and `next` names the key to read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -133,6 +134,77 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   answers each entry on its own: `proposed` lists the keys stored as a proposal and
   `skipped_review_required` the keys that hold a fact, whose results have `version: 0`
   and `conflict_verdict: review_required`.
+
+### Earlier memories near a new one
+
+An agent that saves "the database moved to the new cluster" seldom knows that a memory from
+last month names the old one. The answer of a `memory.set` that waits for its verdict lists
+up to five such memories in `older`, and `next` says what to do with them:
+
+```json
+{
+  "status": "active",
+  "conflict_verdict": "clear",
+  "older": [
+    {
+      "memory_key": "access/ticket",
+      "excerpt": "Read access to the production database needs a ticket to the platform team, ...",
+      "stated": "2026-10-02"
+    }
+  ],
+  "next": "`older`: earlier notes near this one; most still hold. Only if the user or a source ..."
+}
+```
+
+The server judges nothing here: which of them the new memory ends is the agent's to say, and
+only when the user or a source it read said so. A memory with `by` is someone else's: the
+agent tells the user and leaves it as it is.
+
+A memory is listed when it:
+
+- is served now, in the same namespace, for the same `user_id`, `memory_type`, scope
+  ([session, branch or person](#undecided-or-only-for-this-session-or-branch)) and `repo:`
+  tags, and the caller may read it;
+- is a text and not `high`, is decided, and has no `valid_to`, a future one included;
+- is not pinned, protected or locked;
+- was last written at least an hour ago, so the memories of the task at hand do not fill the
+  list, and is dated no later than the new one;
+- is at least as similar to the new one as a search needs to answer
+  ([abstain](../../concepts/retrieval-and-ranking.md#abstain)).
+
+No list is made for a private save, a dry run, a proposal, a `memory_type` other than
+`semantic` and `preference`, a value that is not a text, a write declared `derived`,
+`external` or `imported`, one that is undecided, ended or stored apart by its label, or an
+answer that has another verdict than `clear` or already has a `next`. Nor is one made while
+history rules are on (`LOOM_POLICY_MODE`), for a caller whose reads must store their
+[receipts](../../architecture/read-receipts.md) first (`LOOM_AUDIT_READS_REQUIRED`), or for a
+request that names an audience narrower than the caller. `memory.bulk_set` and `memory.pin`
+make none.
+
+The list costs one read by key after the write, of the nearest candidates the verdict already
+found. It is cut at 0.3 seconds: a read that fails or takes longer leaves the list out and
+names `memory.set: older_unread` in `degraded`, and the save stands.
+`LOOM_MEMORY_SET_OLDER_MAX=0` stops the list and its read.
+
+To end a listed memory, the agent reads it and gives its key the text it just saved:
+
+1. `memory.get` with the listed `memory_key`, which answers `content_sha256`.
+2. `memory.update` of that key with the saved text, word for word, as `value`, and the hash as
+   `if_match_sha256`. A memory changed since the read answers 409, a locked one 423.
+
+When the memory also says something that still holds, that part alone is the `value`. A text
+that holds both the old and the new fact keeps the old one in search.
+
+What a reader then sees:
+
+- `memory.search` serves the new memory alone. `memory.get` of the old key answers the new
+  text with `status: duplicate`, and `canonical_key` names the new memory.
+- `memory.history` of the old key holds the old text, and a search with `known_as_of` before
+  the update returns it. A read of the old key at a past world time (`as_of`) answers the new
+  text, as after any update.
+- One `memory.update` of the old key with the old text brings it back.
+- The pair is in the administrator's duplicate list (`memory.dedup_list`).
+- The old key holds a copy of the new text. To remove that text, delete both keys.
 
 ## The checks, in order
 
@@ -2400,6 +2472,7 @@ sweep, the `delete_version` check).
 | ------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_MEMORY_VALUE_ADVISORY_CHARS`   | 30000   | Size past which a value earns the oversized advisory. 0 disables.                                                             |
 | `LOOM_MEMORY_SENSITIVITY_AUTODETECT` | true    | Detect credential, card, SSN and PIN shapes (`high`) and email, phone and IBAN shapes (`medium`) when `sensitivity` is unset. |
+| `LOOM_MEMORY_SET_OLDER_MAX`          | 5       | Most [earlier memories](#earlier-memories-near-a-new-one) a `memory.set` lists in `older`, 5 at most. 0 stops the list.       |
 | `LOOM_MAX_REQUEST_BYTES`             | 32 MiB  | Request-body cap.                                                                                                             |
 
 Change webhook settings (`LOOM_MEMORY_WEBHOOK_*`, including

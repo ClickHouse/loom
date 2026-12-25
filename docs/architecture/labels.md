@@ -314,11 +314,16 @@ one that does not exist, to a member too, as `namespace.list_mine` does not list
 Where only a check whose grant could not be read stands in the way
 (`namespace_labels.admits` answers None), the join and an org admin's erasure that names
 the namespace answer the gate's retryable 403 instead, never the answer for a missing
-name. Each
-of these reads the org's label state and is refused 503 when it cannot be read, never
-answered as if no namespace had a label. A label set that names a labelled namespace is
-held only with that namespace's label (`_admission`). With auth off every namespace is
-read, so the step admits each one and reads no label state.
+name. Each of these reads the org's label state and is refused 503 when it cannot be
+read, never answered as if no namespace had a label. Where `namespace_labels.admits`
+admits a labelled namespace, the stored answer of the join or of an org admin's erasure
+records the caller's read, at viewer, of each namespace the label names; an erasure of a
+namespace that is not a collection records the namespace itself instead where it is
+restricted or its label names a labelled namespace. A repeat of its key by a caller who
+stopped reading a recorded namespace has the call run ([security](security.md)). A label
+set that names a labelled namespace is held only with that namespace's label
+(`_admission`). With auth off every namespace is read, so the step admits each one and
+reads no label state.
 
 A fork is stored as a plain row of its destination and carries no label, and a moved
 document keeps its own label, which never names the namespace it leaves. So nothing is
