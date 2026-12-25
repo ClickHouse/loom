@@ -71,6 +71,8 @@ async def test_returns_entity_summary_source_hits() -> None:
     assert h.valid_at == "2023-01-05 00:00:00"  # label parsed through, not a sort key
     assert abs(h.rank_score - 0.77) < 1e-9
     assert abs((1.0 - h.distance) - 0.77) < 1e-9
+    # the summary keeps no memory it was drawn from, any of which may be copied
+    assert h.source_class == "imported"
 
 
 def test_entity_summary_is_a_dense_source() -> None:

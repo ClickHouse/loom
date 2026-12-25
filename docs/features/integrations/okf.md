@@ -121,9 +121,11 @@ without what an import wrote:
   row's own agent. A row written with `memory.set` under an import's agent carries its
   writer's trace, so it is this Loom's own.
 - **Raw chunks.** A chunk an import wrote carries the mark as its `source_url` and stays
-  home, as every chunk `memory.import_evidence` writes does. So does every chunk of a
-  `memory.set:` session, the chunks `memory.set` derives from a long value, a copy's value
-  included: the importing Loom derives them again when it writes the row.
+  home, as every chunk `memory.import_evidence` writes does. So does a chunk whose
+  `source_url` is exactly `okf-import`, the source some stored imported chunks carry,
+  which the evidence export names `imported`. So does every chunk of a `memory.set:`
+  session, the chunks `memory.set` derives from a long value, a copy's value included:
+  the importing Loom derives them again when it writes the row.
 - **Session digests.** A digest repeats the rows it was built from: those under its own
   agent, user and session at the keys its `derived_from` names. The export writes it
   only when each of them is a row this Loom wrote, and a digest that names no row stays

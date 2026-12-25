@@ -359,8 +359,8 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; `imported` for a row that stores no class or an unknown one
-    # (`provenance.fenced_class`); '' when not found.
+    # imported | external; `imported` for a row that stores none or an unknown one; for a
+    # `chunk:` key its copied class, '' for Loom's own text; '' when not found.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.

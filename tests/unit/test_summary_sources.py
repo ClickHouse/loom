@@ -13,6 +13,7 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.memory import store
 from server.memory.app.retrieval.summaries import fetch_session_summaries
+from server.memory.app.search.assemble import _summary_hit_to_wire
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
 from server.memory.store.summary_sources import current_summary_sources
@@ -261,3 +262,114 @@ async def test_many_sources_are_qualified_in_one_exact_key_read(monkeypatch, cou
     expected = [] if retired_last else [row]
     assert await current_summary_sources(None, [row], org="o", namespace="ns") == expected
     assert len(calls) == 1 and len(calls[0]) == count
+
+
+@pytest.mark.parametrize(
+    ("other", "served"),
+    [("asserted", ""), ("extracted", ""), ("external", "external"), ("imported", "imported")],
+)
+async def test_a_digest_hit_names_the_copied_class_of_its_strictest_source(
+    sources: Any, other: str, served: str
+) -> None:
+    """A digest repeats its memories word for word, so its hit names the copied class of the
+    strictest memory its text was checked against, `""` when Loom wrote every one."""
+    source = sources["source"] = sources["source"].model_copy(update={"source_class": "asserted"})
+    second = sources["other"] = _row(value="another fact", memory_key="other").model_copy(
+        update={"source_class": other}
+    )
+    row = digest(
+        source,
+        derived_from=["source", "other"],
+        key_facts=[source.value, second.value],
+        summary_text=f"{source.value}\n{second.value}",
+    )
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [row]
+
+    where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": source.user_id}
+    (hit,) = await fetch_session_summaries(
+        Shortlist(), **where, query_vec=[0.1], embedding_model="m"
+    )
+    assert (hit.memory_key, hit.source_class) == (f"summary:{source.session_id}", served)
+    assert _summary_hit_to_wire("ns", hit).source_class == served
+
+
+def _attested(row: Any) -> Any:
+    return row.model_copy(update={"verified_by": "user:ana", "verified_sha256": row.content_sha256})
+
+
+@pytest.mark.parametrize(
+    ("other", "attested", "served", "held"),
+    [
+        ("external", (), "external", True),
+        ("external", ("source",), "external", True),
+        ("external", ("source", "other"), "external", False),
+        # a mixed session: the attested external memory beside an unattested one of Loom's
+        ("asserted", ("source",), "external", False),
+        ("asserted", (), "external", True),
+        # an external memory beside an imported one names `imported`, and is still held
+        # while the external one is unattested
+        ("imported", (), "imported", True),
+        ("imported", ("other",), "imported", True),
+        ("imported", ("source",), "imported", False),
+    ],
+)
+async def test_a_digest_of_external_memories_speaks_to_memory_ask_when_every_one_is_attested(
+    sources: Any, other: str, attested: tuple[str, ...], served: str, held: bool
+) -> None:
+    """A digest hit is held when an `external` memory its text repeats does not attest its
+    content, so memory.ask's probation holds a digest of an unattested external memory out
+    of its pool as it holds the memory, whatever class the digest names, and keeps one
+    whose external memories all attest, whatever the attestation of the memories of other
+    classes beside them."""
+    from server.core.hashing import sha256_value
+    from server.memory.domain.probation import is_probationary
+
+    for key, value, cls in (
+        ("source", "current fact", "external"),
+        ("other", "another fact", other),
+    ):
+        row = _row(value=value, memory_key=key).model_copy(
+            update={"source_class": cls, "content_sha256": sha256_value(value)}
+        )
+        sources[key] = _attested(row) if key in attested else row
+    row = digest(
+        sources["source"],
+        derived_from=["source", "other"],
+        key_facts=["current fact", "another fact"],
+        summary_text="current fact\nanother fact",
+    )
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [row]
+
+    where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": sources["source"].user_id}
+    (hit,) = await fetch_session_summaries(
+        Shortlist(), **where, query_vec=[0.1], embedding_model="m"
+    )
+    wire = _summary_hit_to_wire("ns", hit)
+    assert (wire.source_class, wire.verified) == (served, False)
+    assert wire._repeats_unattested_external is held and is_probationary(wire) is held
+
+
+def test_an_entity_summary_hit_keeps_its_class_on_the_wire() -> None:
+    from server.memory.domain.search_types import SearchHit
+
+    hit = SearchHit(
+        memory_key="entity_summary:acme",
+        memory_type="semantic",
+        content_excerpt="t",
+        distance=0.1,
+        rank_score=0.9,
+        source="entity_summary",
+        source_class="imported",
+    )
+    wire = _summary_hit_to_wire("ns", hit)
+    assert (wire.source, wire.source_class, wire._repeats_unattested_external) == (
+        "entity_summary",
+        "imported",
+        None,
+    )
