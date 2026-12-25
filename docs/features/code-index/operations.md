@@ -288,8 +288,11 @@ model or retrieving history or memory.
   spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
 - For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
-  `same_endpoint` indicates a single definition. On `drift` the index has no
-  published head or changed during the read. Retry against a settled index.
+  `same_endpoint` indicates a single definition. On `drift`, check `stop`.
+  The index can lack a published head or change during the read.
+  `repair_pending` means callers can still change at the same commit.
+  `repair_state_unread` means Loom could not check for pending repairs.
+  Retry against a settled index.
 
 `flow.head` names the indexed head. Each symbol gives its own file's
 `indexed_commit`. Its `source` prefixes each physical line with its one-based

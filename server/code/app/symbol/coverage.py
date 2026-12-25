@@ -137,15 +137,23 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
         return {MARKS_UNREAD}
 
 
-async def repair_gap(repo: CodeRepo, org: str, ns: str) -> RepairGap:
-    """An unchanged file can gain or lose a call while its targets are being repaired.
-    Read only the counters. The queue can drain without the indexed commit moving."""
+async def repair_state(
+    repo: CodeRepo, org: str, ns: str, *, with_head: bool
+) -> tuple[str, RepairGap]:
+    """A target can change while the caller and the indexed commit stay the same."""
+    keys = [*REPAIR_KEYS, "git_head"] if with_head else list(REPAIR_KEYS)
     try:
-        counts = await repo.get_states(org, ns, list(REPAIR_KEYS))
-        return "repair_pending" if any(n not in ("", "0") for n in counts.values()) else ""
-    except Exception as e:  # noqa: BLE001 — return the graph as a lower bound
+        state = await repo.get_states(org, ns, keys)
+    except Exception as e:  # noqa: BLE001 — withhold proof when freshness is unknown
         degradations.partial("code_index", "repair_state_unread", e)
-        return "repair_state_unread"
+        return "", "repair_state_unread"
+    pending = any(state.get(k, "") not in ("", "0") for k in REPAIR_KEYS)
+    return state.get("git_head", ""), "repair_pending" if pending else ""
+
+
+async def repair_gap(repo: CodeRepo, org: str, ns: str) -> RepairGap:
+    _, gap = await repair_state(repo, org, ns, with_head=False)
+    return gap
 
 
 async def _coverage_and_marks(
