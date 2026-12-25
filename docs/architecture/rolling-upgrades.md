@@ -20188,6 +20188,7 @@ in ClickHouse as before.
      `tests/unit/test_live_query_budget.py`, `tests/unit/test_live_query_reduce.py` and
      `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
      check this rule.
+
 835. **Code search's text index split on spaces** (`413_code_chunks_lexeme_tokens.sql`): the
      migration drops the `splitByNonAlpha` text index on `loom.code_chunks.lexemes` and adds
      `idx_code_chunks_lexeme_tokens`, which splits on spaces, since a column takes one text
