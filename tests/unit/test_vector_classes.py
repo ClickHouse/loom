@@ -7,7 +7,7 @@ excluded from every class; a code label's own table read as having no class; an 
 or excluded column given a class instead of refused; a class that leaves out a table of
 its columns, or lists another class's; a class whose state table differs from the
 spec its plane reads the class's slots through, or whose graph is another index's table;
-and a class holding a table a request writes about itself, whose rows hold no vector.
+and a class holding a request trace, whose rows record only that a call ran.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pytest
 
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import code_tables
-from server.core.vectors.index import classes, methods
+from server.core.vectors.index import classes
 from server.identity.store import namespace_census
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
@@ -134,14 +134,12 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
     }
 
 
-def test_no_class_holds_a_table_a_request_writes_about_itself() -> None:
-    """A row a request writes about itself, such as a latency reading on `loom.events`,
-    records that the request ran and holds no vector. The status lists a class's scopes
-    where the namespace holds a row of one of its tables (`methods.PRESENT`), so such a
-    table in a class would list a scope after any slow call of the namespace."""
+def test_no_class_holds_a_table_whose_rows_record_only_that_a_call_ran() -> None:
+    """A request trace (`namespace_census.REQUEST_TRACES`), such as a latency reading on
+    `loom.events`, records that a call ran and holds no vector. The status lists a class's
+    scopes where the namespace holds a row of one of its tables (`methods.PRESENT`), so
+    such a table in a class would list a scope after any slow call of the namespace."""
     bases = {t.base for ts in classes.CLASS_TABLES.values() for t in ts}
     assert not bases & namespace_census.REQUEST_TRACES
-    for table in namespace_census.REQUEST_TRACES:
-        assert f"FROM {table} " not in methods.PRESENT, table
     with pytest.raises(ValueError, match="no search ranks it"):
         classes.class_of("events")

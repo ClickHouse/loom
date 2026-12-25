@@ -54,14 +54,14 @@ default, a later change of it included. A method a class does not serve is refus
 Each class has a default method, the live platform setting
 `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
 other class, which reads a table whose column carries no codec (`code_chunks_prefix`,
-`query_nodes`, or every table of an install without the codec) exactly. A
-setting admits only the methods its class serves. A default is reported: no build begins
-for a scope whose row does not name `hnsw` or `ivf`, and such a scope is read by its
-class's scan. The memory default sets the method of a write's conflict check candidate
-read in a namespace with no `method` row. Only a platform admin changes a default
-(`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that names the
-setting as a platform setting, and so is one who asks to change the memory budget, the
-org share or any other deployment setting.
+`query_nodes`, or every table of an install without the codec) exactly. A setting admits
+only the methods its class serves. A default is reported: no build begins for a scope
+whose row does not name `hnsw` or `ivf`, and such a scope is read by its class's scan. The
+memory default sets the method of a write's conflict check candidate read in a namespace
+with no `method` row. Only a platform admin changes a default (`/v1/admin/settings.set`);
+an org admin who asks is refused with a 403 that names the setting as a platform setting,
+and so is one who asks to change the memory budget, the org share or any other deployment
+setting.
 
 ## Scopes and their state rows
 
@@ -94,16 +94,16 @@ order of the table above, each with its `default`, `exact_tables` (the tables a
 with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
-the `(org, namespace)` key prefix) or a `method` or `build` row of it; the
-whole-namespace scope comes first. No class holds a table a call writes a row about
-itself in, such as the latency readings on `events`, so how long a call took lists no
-scope (`tests/unit/test_vector_classes.py`). While the existence read fails, every class
-lists its scopes. A call that names a class in `vector_class` answers that class alone, with
-its scopes whatever the namespace holds. Beside the classes it answers
-`can_change_defaults` (the caller is a platform admin) and, for a namespace admin,
-`org_budget`: the loaded bytes of the org's graphs over its share of the memory budget
-(`memory_share`, null with the budget at `0`). An `ivf` router is not counted there, nor
-in the budget a change is weighed against.
+the `(org, namespace)` key prefix) or a `method` or `build` row of it; the whole-namespace
+scope comes first. No class holds a request trace, a table whose rows record only that a
+call ran, such as the latency readings on `events`: how long a call took lists no scope
+(`tests/unit/test_vector_classes.py`). While the existence read fails, every class lists
+its scopes. A call that names a class in `vector_class` answers that class alone, with its
+scopes whatever the namespace holds. Beside the classes it answers `can_change_defaults`
+(the caller is a platform admin) and, for a namespace admin, `org_budget`: the loaded
+bytes of the org's graphs over its share of the memory budget (`memory_share`, null with
+the budget at `0`). An `ivf` router is not counted there, nor in the budget a change is
+weighed against.
 
 A scope answers `configured` (its method, or the class default) and `source` (`default`,
 `override` or `upgrade`), `serving` (what a search reads now) and `phase` (`ready`,

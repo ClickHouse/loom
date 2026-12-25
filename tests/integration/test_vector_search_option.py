@@ -27,8 +27,10 @@ from server.core.ch import get_client
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.observability import events_stream
 from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import overrides_adopted
 from tests.integration._vector_search import (
@@ -221,8 +223,6 @@ async def test_a_call_over_its_budget_lists_no_scope(
     (`events_stream`), which records that the call ran and holds no vector. A namespace
     that holds nothing else lists no scope of any class; fails when a class counts the
     reading as a row of its vectors."""
-    from server.observability import events_stream
-
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
         ns = Namespace(c, "vs-slow-call", mint_test_token)
         reading = events_stream.to_event(
@@ -231,4 +231,4 @@ async def test_a_call_over_its_budget_lists_no_scope(
         )
         ch_client.insert("loom.events", [list(reading.values())], column_names=list(reading))
         status = await ns.op("knowledge.vector_search_status")
-    assert [c["scopes"] for c in status["classes"]] == [[]] * len(status["classes"]), status
+    assert [c["scopes"] for c in status["classes"]] == [[]] * len(VECTOR_CLASSES), status
