@@ -14,10 +14,11 @@ the rules below hold for every statement; no claim, setting or variable relaxes 
   and any value but 2 ends it. The turn then checks the table contract before its first
   read (`table_kit`): a user that holds any grant but a reader's, itself or through a
   role, ends it `tool_not_allowed`, and so does an access column on a namespace
-  profile's table; a mapped column that is missing or of a type the contract does not
-  admit, or a column the field profile keeps that is missing, ends it `mapping_changed`,
-  and a row whose `updated_at` is ahead of the table server's clock `protocol`. A full
-  listing that starts a walk first checks that no two rows share an id.
+  profile's table; a mapped column that is missing, not granted to the user or of a
+  type the contract does not admit, or a column the field profile keeps that is missing
+  or not granted to the user, ends it `mapping_changed`, and a row whose `updated_at` is
+  ahead of the table server's clock `protocol`. A full listing that starts a walk first
+  checks that no two rows share an id.
 - After that read, the session sends `SHOW GRANTS` and `SHOW GRANTS FINAL` and fixed
   reads of `system.enabled_roles` and `system.columns`; every other statement is a
   `SELECT` built from the profile's names alone. Each has a time limit and bounds on its
