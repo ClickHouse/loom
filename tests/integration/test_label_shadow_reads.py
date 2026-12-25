@@ -6,7 +6,8 @@ label `labelled` (docs/architecture/security.md#result-labels). A later write th
 cites it carries its label on; a citation spelled with the shadow's name is refused; a
 parked page withholds it once its reader loses one of the namespaces it came from; another
 org with the same names reads none of it; a key the target holds locked takes no labelled
-write (docs/architecture/labels.md).
+write; and `memory.copy_to` and `memory.cross_promote` refuse to copy it into another
+namespace, whose reads check no label (docs/architecture/labels.md).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
 stored skip under the Postgres authority, whose heads live in Postgres.
@@ -257,6 +258,50 @@ def test_a_locked_key_of_the_target_takes_no_labelled_write(world: World, ch_cli
     assert (got["found"], got["value"]) == (True, VALUE)
     if not _postgres(w.base):
         assert _stored(ch_client, w.org, f"{w.c}{SHADOW}", "held") == []
+
+
+@pytest.mark.slow
+def test_a_labelled_row_is_not_copied_into_another_namespace(world: World) -> None:
+    """A copy lands in the destination itself, whose reads check no label, so it would be
+    served to every reader there: `memory.copy_to` and `memory.cross_promote` refuse the
+    labelled row with their own code, and a reader of the destination alone finds no copy.
+    The same calls copy an unlabelled row of the same namespace."""
+    w = world
+    x, _ = _summary(w)
+    both = w.token(w.c, w.r1, role="viewer")
+    memory_id = w.get(both, w.c, "summary")["memory_id"]
+    admin = w.token(w.r1, w.c, w.d, role="admin")
+    copies = {
+        "memory.copy_to": (x, {"memory_key": "summary"}),
+        "memory.cross_promote": (admin, {"from_memory_id": memory_id}),
+    }
+    for op, (token, source) in copies.items():
+        body = {"from_org": w.org, "from_namespace": w.c, "to_namespace": w.d, **source}
+        refused = w.post(token, op, body)
+        assert refused.status_code == 422, f"{op}: {refused.text[:300]}"
+        assert refused.json()["detail"]["code"] == "LABELLED_COPY_REFUSED", op
+        assert SHADOW not in refused.text, op
+    only_d = w.token(w.d, role="viewer")
+    for agent in ("-", "x"):
+        got = w.ok(
+            only_d, "memory.get", {"namespace": w.d, "agent": agent, "memory_key": "summary"}
+        )
+        assert got["found"] is False, got
+    # The same tokens copy an unlabelled row of c, so the refusals above are the label's.
+    w.set(w.token(w.c), w.c, "plain", value=OWN_VALUE)
+    plain_id = w.get(both, w.c, "plain")["memory_id"]
+    copied = {
+        "memory.copy_to": (x, {"memory_key": "plain"}),
+        "memory.cross_promote": (
+            admin,
+            {"from_memory_id": plain_id, "target_key": "plain_promoted"},
+        ),
+    }
+    for op, (token, source) in copied.items():
+        w.ok(token, op, {"from_org": w.org, "from_namespace": w.c, "to_namespace": w.d, **source})
+    for key in ("plain", "plain_promoted"):
+        got = w.ok(only_d, "memory.get", {"namespace": w.d, "agent": "-", "memory_key": key})
+        assert got["found"] is True, (key, got)
 
 
 QUERY = "harbor ledger"

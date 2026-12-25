@@ -258,6 +258,21 @@ class HashedPerson:
         )
 
     @classmethod
+    def of_clear(cls, org: str, person: ClearPerson) -> HashedPerson:
+        """`person` as a preview record keeps them: `person_hash` of each identifier."""
+
+        def hashes(kind: str, values: Iterable[str]) -> frozenset[str]:
+            return frozenset({_hashed(org, kind, v) for v in values} - {""})
+
+        return cls(
+            org,
+            hashes("email", person.emails),
+            hashes("slack_id", person.slack_ids),
+            hashes("name", person.names),
+            uids=hashes("uid", person.uids),
+        )
+
+    @classmethod
     def of_request(cls, org: str, scope: SpeakerScope) -> HashedPerson:
         """The person a request's scope names, hashed as its stored form will hold them."""
         ids = hashed_identifiers(org, scope)
