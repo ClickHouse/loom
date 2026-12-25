@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import json
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -14,6 +15,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
+from server.core.hashing import sha256_value
 from server.memory.app import after_write, embed_queue, learnings, set_after_answer
 from server.memory.app import conflicts as cf
 from server.memory.app import write as write_mod
@@ -566,10 +568,11 @@ async def test_a_head_replaced_before_its_document_is_owed_nothing(monkeypatch, 
     await write_mod.handle_memory_set(_new())
     if head == "deleted":
         _change(ch, tombstoned_at=_NOW)
+    elif head == "revised":
+        value = "Deploys happen on Monday"
+        _change(ch, value=json.dumps(value), content_sha256=sha256_value(value))
     else:
-        _change(
-            ch, **({"content_sha256": "f" * 64} if head == "revised" else {"sensitivity": "high"})
-        )
+        _change(ch, sensitivity="high")
     await _steps_ran()
     assert calls.check == [] and queued == []
     assert _tables(ch) == ["loom.memory"]
@@ -610,6 +613,31 @@ async def test_a_row_attested_while_its_document_is_written_is_searched_as_revie
     assert (first["verified"], second["verified"]) == (0, 1)
     assert first["version"] < second["version"] == row["version"]
     assert len(calls.check) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_attestation_of_a_value_served_in_another_form_keeps_what_the_row_is_owed(
+    monkeypatch,
+) -> None:
+    """The JSON column drops a null member, so memory.verify stores another hash of the same
+    value: the row gets its document, flagged reviewed, and its verdict."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
+    out = await write_mod.handle_memory_set(_new(value={"limit": 5, "owner": None}))
+    served = {"limit": 5}
+    sha = sha256_value(served)
+    _change(
+        ch,
+        value_json=json.dumps(served),
+        content_sha256=sha,
+        verified_by="human:ann",
+        verified_sha256=sha,
+    )
+    await _steps_ran()
+    assert sha != out.content_sha256
+    [document] = _documents(ch)
+    assert (document["verified"], document["content_sha256"]) == (1, sha)
+    assert len(calls.check) == 1
+    assert [mark["expected_sha256"] for mark in calls.marked] == [sha]
 
 
 @pytest.mark.asyncio

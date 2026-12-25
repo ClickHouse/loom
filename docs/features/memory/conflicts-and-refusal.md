@@ -298,10 +298,10 @@ another write retired or marked a duplicate gets its document too, so a search w
 another value or made `high` meanwhile is owed neither.
 
 A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
-`LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before then, or a process
-that stops first, leaves the row to the embedding worker, which embeds it with no verdict; a
-later write close to it is judged against it. After a hard stop, or while ClickHouse is down,
-nothing queues the row, so the worker takes it once it is older than
+`LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
+document is stored, or a process that stops first, leaves the row to the embedding worker, which
+embeds it with no verdict; a later write close to it is judged against it. After a hard stop, or
+while ClickHouse is down, nothing queues the row, so the worker takes it once it is older than
 `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then `memory.get`
 reads it and `memory.search` does not find it. A step that fails records a `set.verdict` drop
 (`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest

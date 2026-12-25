@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import Context
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -310,35 +312,64 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("op", ["verify", "delete"])
+@pytest.mark.parametrize(
+    ("op", "value"),
+    [
+        ("verify", FIRST),
+        # The JSON column drops the null member, so an attestation stores another hash.
+        ("verify", {"limit": 5, "owner": None}),
+        ("withdraw", FIRST),
+    ],
+    ids=["verify", "verify_served_in_another_form", "withdraw"],
+)
 async def test_an_op_that_found_no_document_reaches_the_one_stored_after_it(
-    monkeypatch: pytest.MonkeyPatch, op: str
+    monkeypatch: pytest.MonkeyPatch, op: str, value: Any
 ) -> None:
-    """The op runs between the step's read of the row and the insert of its document, so it
-    has none to mirror its change onto: the one stored is flagged reviewed, or none is live."""
+    """The op has no document to mirror its change onto: an attestation between the step's
+    read of the row and its insert, or a withdrawal between the insert's own read of the row
+    and its rows. The document stored is flagged reviewed, or none is live. memory.delete
+    waits for an insert in flight, so it never lands there."""
     from server.core.ch import get_client
-    from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput, MemoryVerifyInput
+    from server.memory.api.models_crud import (
+        MemoryDeleteVersionInput,
+        MemorySetInput,
+        MemoryVerifyInput,
+    )
     from server.memory.app import after_write, conflicts
-    from server.memory.app.handlers import handle_memory_delete
+    from server.memory.app.handlers import handle_memory_delete_version
     from server.memory.app.verify import handle_memory_verify
     from server.memory.app.write import handle_memory_set
     from server.memory.store.embeddings import live_embedding_rows_for_key
 
-    await get_client().connect()
+    ch = get_client()
+    await ch.connect()
     ns = f"after-{uuid.uuid4().hex[:6]}"
     key = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "style"}
-    same_key_mark = conflicts.same_key_mark
+    same_key_mark, insert = conflicts.same_key_mark, ch.insert
+    ran: list[Any] = []
 
-    async def op_first(*args: Any, **kwargs: Any) -> Any:
-        if op == "verify":
-            await handle_memory_verify(MemoryVerifyInput(**key, actor="process:ci"))
-        else:
-            await handle_memory_delete(MemoryDeleteInput(**key))
+    async def verified_first(*args: Any, **kwargs: Any) -> Any:
+        ran.append(await handle_memory_verify(MemoryVerifyInput(**key, actor="process:ci")))
         return await same_key_mark(*args, **kwargs)
 
-    monkeypatch.setattr(conflicts, "same_key_mark", op_first)
-    out = await handle_memory_set(MemorySetInput(**key, value=FIRST))
+    async def withdrawn_first(table: str, *args: Any, **kwargs: Any) -> Any:
+        if table == "loom.memory_embeddings" and not ran:
+            ran.append(None)  # the withdrawal's own inserts pass
+            withdrawal = handle_memory_delete_version(
+                MemoryDeleteVersionInput(**key, version=out.version, withdraw_version=True)
+            )
+            # Another request's: it takes fences of its own beside the insert's.
+            ran[0] = await asyncio.create_task(withdrawal, context=Context())
+        return await insert(table, *args, **kwargs)
+
+    if op == "verify":
+        monkeypatch.setattr(conflicts, "same_key_mark", verified_first)
+    else:
+        monkeypatch.setattr(ch, "insert", withdrawn_first)
+    out = await handle_memory_set(MemorySetInput(**key, value=value))
     assert out.conflict_verdict == "pending"
     await after_write.drain()
-    documents = await live_embedding_rows_for_key(get_client(), **key, user_id="-", session_id="-")
+    [answer] = ran
+    assert answer.changed if op == "verify" else answer.tombstoned
+    documents = await live_embedding_rows_for_key(ch, **key, user_id="-", session_id="-")
     assert [d["verified"] for d in documents] == ([1] if op == "verify" else [])

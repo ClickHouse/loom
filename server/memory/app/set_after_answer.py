@@ -73,6 +73,7 @@ from server.memory.app.set_commit import (
 from server.memory.domain import memory_stage
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
@@ -218,7 +219,7 @@ async def judge_after_answer(
         created_s = calendar.timegm(w.memory_row["created_at"].utctimetuple())
         _, result = await conflict_check(w, cfg_task, inserted=(created_s, w.version))
         with traced("memory.set.late_verdict", verdict=result.verdict):
-            outcome = await _land_verdict(w, ch, cfg, result)
+            outcome = await _land_verdict(w, ch, cfg, result, judged=str(head["content_sha256"]))
         if not marked and conflicts.resolver_mark(result) is not None:
             with sequential_reads():  # the vector row the verdict's status mirror wrote
                 await stamp_judged(head, mark=OWED_MARK, ch=ch)
@@ -250,9 +251,9 @@ async def judge_after_answer(
             count_write(outcome)
 
 
-async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
-    """Land the check's `result` on the row it judged; returns the write's outcome
-    (`count_write`)."""
+async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged: str) -> str:
+    """Land the check's `result` on the row while it holds the hash `judged`; returns the
+    write's outcome (`count_write`)."""
     input = w.input
     if result.verdict == "conflict":
         landed = await conflicts.mark_peers_conflicted(
@@ -260,7 +261,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
             new_memory_id=w.memory_id,
             peer_ids=[p.memory_id for p in result.peers],
             namespace=input.namespace,
-            expected_sha256=w.new_sha,
+            expected_sha256=judged,
         )
         return "conflicted" if landed == "conflict" else "created"
     if result.verdict == "refines" and result.refined_peers:
@@ -273,7 +274,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
             new_memory_key=input.memory_key,
             refined_peers=result.refined_peers,
             ch=ch,
-            expected_sha256=w.new_sha,
+            expected_sha256=judged,
             follows=follows,
             flagged=flagged,
         )
@@ -288,7 +289,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
         return "conflicted" if w.memory_id in flagged else "created"
     canonical = str(result.duplicate_of_id or result.existing_memory_id or "")
     if result.verdict in ("duplicate", "merge") and canonical:
-        return await _land_duplicate(w, ch, cfg, result, canonical)
+        return await _land_duplicate(w, ch, cfg, result, canonical, judged=judged)
     # A close pinned row flags the row conflicted with it, and stays as it is.
     blocker = str(result.pinned_blocker_id or "")
     if result.verdict == "rejected" and blocker:
@@ -303,14 +304,16 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
             org=input.org,
             namespace=input.namespace,
             memory_id=w.memory_id,
-            expected_sha256=w.new_sha,
+            expected_sha256=judged,
             update=flagged_by_pin,
         )
         return "conflicted" if pinned_flag else "created"
     return "created"
 
 
-async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonical: str) -> str:
+async def _land_duplicate(
+    w: _SetWrite, ch: Any, cfg: Any, result: Any, canonical: str, *, judged: str
+) -> str:
     """Mark the row a duplicate of `canonical`, or of the row that one was itself marked a
     duplicate of since the check. It stays as it is when that row is no longer served (its
     end passed since the check included), is the row itself, or is an idea nobody decided
@@ -334,7 +337,7 @@ async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonica
         org=input.org,
         namespace=input.namespace,
         memory_id=w.memory_id,
-        expected_sha256=w.new_sha,
+        expected_sha256=judged,
         update=lambda _row: {"status": "duplicate", "duplicate_of": canonical},
     )
     if not landed:
@@ -355,11 +358,13 @@ async def _document_head(w: _SetWrite, ch: Any) -> dict[str, Any] | None:
     if (
         row is None
         or str(row.memory_id) != w.memory_id
-        or str(row.content_sha256 or "") != w.new_sha
         or not is_embedded(row.memory_type, row.sensitivity)
     ):
         return None
-    return build_memory_version_row(row)
+    head = build_memory_version_row(row)
+    # By the value, as the document's insert compares it: an attestation stores the hash of
+    # the value as served, which differs from the one sent for a null member or a whole float.
+    return head if refusals.holds(head, w.new_sha) else None
 
 
 async def _stored(w: _SetWrite, memory_id: str) -> MemoryRow | None:
