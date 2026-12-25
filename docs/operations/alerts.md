@@ -691,13 +691,15 @@ FROM loom.item_links GROUP BY org, namespace ORDER BY deleted DESC LIMIT 20
 
 Then the derivation counts of that namespace's sources (`links_written` and
 `links_retracted` in `loom.item_derivations`): a source that retracts about as many as it
-writes on every pass churns, and its rule or upstream is the fix. A share left by a bulk
-retraction does not fall by itself: Loom removes a link, alias or facet tombstone only in
-a privacy purge of its document or an erasure, and a retired entity record only in an
-erasure. The link, alias and facet rows of documents removed for privacy (retention, a
-delete in their store, an exclusion rule, an opt-out) go within the purge's 24 hours
-([LoomDocumentPurgeBehind](#loomdocumentpurgebehind)), so the share they leave falls by
-itself; the share of `entity_records` falls only when an erasure runs. Raise
+writes on every pass churns, and its rule or upstream is the fix. Loom removes a link,
+alias or facet tombstone only in a privacy purge of its document or an erasure, and a
+retired entity record only in an erasure. The link, alias and facet rows of documents
+removed for privacy (a source removed with its documents, a source whose credential stayed
+revoked, retention, a delete in their store, an exclusion rule, an opt-out) go within the
+purge's 24 hours ([LoomDocumentPurgeBehind](#loomdocumentpurgebehind)), so the share a
+removed source leaves falls by itself. The share a bulk retraction leaves stays until its
+documents are purged or erased, and the share of `entity_records` after a catalogue's
+records are retired stays until an erasure runs. Raise
 `knowledge_derived_deleted_share_alert` with `loom settings set` when a share is expected
 to stay.
 

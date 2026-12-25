@@ -35,8 +35,8 @@ async def run_pass() -> dict[str, float | int]:
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
         threshold = float(settings.knowledge_derived_deleted_share_alert)
-        # No key ends in `rows`, `deleted` or `items`: the status row adds such keys into
-        # its written and done counts, so the tombstone counts are on the gauge alone.
+        # Only tables_checked ends in a suffix status_store counts (_DONE_KEYS,
+        # _WRITTEN_KEYS): the tombstone counts are on the gauge alone.
         outcome: dict[str, float | int] = {}
         checked = over = failed = 0
         for table in derived_share.DERIVED_TABLES:

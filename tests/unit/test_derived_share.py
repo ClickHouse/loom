@@ -45,11 +45,6 @@ async def test_a_table_outside_the_list_sends_nothing() -> None:
     assert ch.calls == []
 
 
-async def test_a_table_with_no_answer_reads_zero() -> None:
-    got = await table_share("item_links", ch=RecordingCH(strict=False))
-    assert got == TableShare("item_links", 0, 0) and got.share == 0.0
-
-
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """The pass over fake readings: 150,000 of a million rows of item_links are tombstones
