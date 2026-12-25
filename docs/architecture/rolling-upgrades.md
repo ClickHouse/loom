@@ -20300,6 +20300,7 @@ in ClickHouse as before.
      so no N-1 process serves on migration 416. A grant written with no expiry admits on N
      as on N-1. A rollback is the full stop's restore. No gate holds the rollout.
      `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 841. **The fence reads a record of class `unknown` by the record that holds it** (no
      migration; no wire field added or removed). A use guidance names `unknown`
@@ -20334,7 +20335,6 @@ in ClickHouse as before.
      that scope or section fenced from N and as written from N-1. Nothing is stored in
      another form, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_memory_stack.py` and `tests/unit/test_context_pack_copied.py` check
-
      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
