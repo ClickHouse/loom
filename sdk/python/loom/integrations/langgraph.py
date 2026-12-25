@@ -39,7 +39,9 @@ Mapping:
   prefix), so a prefix search is one tag filter.
 - ``value`` (a JSON object) is stored as the memory's value; ``index=False``
   becomes ``memory_type="episodic"`` (kept, not ranked); ``ttl`` (minutes)
-  becomes ``ttl_seconds``.
+  becomes ``ttl_seconds``. A ``put`` refused because the agent's run read
+  nothing in Loom and it declares nothing goes once more with ``labels=[]``,
+  as from outside Loom.
 - ``search(query=…)`` ranks with ``memory.search`` (``similarity`` is the
   ``SearchItem.score``) then fetches the values in one ``bulk_get``;
   ``search()`` without a query lists by recency. ``filter`` applies to the
@@ -66,6 +68,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom.integrations._outside import awrite
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -499,7 +502,7 @@ class LoomStore(BaseStore):
         }
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
-        await self._agent.memory.set(mk, dict(op.value), **kwargs)
+        await awrite(self._agent.memory.set, mk, dict(op.value), **kwargs)
         return None
 
     async def _search(self, op: Any) -> list[Any]:

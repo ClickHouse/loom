@@ -1425,7 +1425,12 @@ refused this way as a write that changed nothing, with no error. Upgrade such a 
 this release's SDK before the server, or build its `Agent` with `coalesce_sets=False`, so
 each refused set raises. The Dify, n8n, Langflow and Hermes integrations send such a
 write once more with `labels: []`, the text they write coming from outside Loom, so a
-token of theirs whose first call is a write counts one refusal.
+token of theirs whose first call is a write counts one refusal. So do the SDK framework
+adapters that write `memory.set`, from this release's SDKs: in Python, CrewAI's
+`remember`, AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`, LangGraph's
+`put` and Strands' `add`; in TypeScript, LangGraph.js's `put`, Mastra's
+`LoomMemoryStorage` and Strands' `add`. An adapter of an earlier SDK has each such write
+refused, so upgrade the SDK of a bot that uses one before the server.
 
 Three changes to bot writes reach every bot, each applied by the release named:
 

@@ -23,7 +23,7 @@ from crewai.llms.base_llm import BaseLLM
 from crewai.memory.unified_memory import Memory
 from crewai.tools.memory_tools import RecallMemoryTool, RememberTool
 from loom import Agent, SyncAgent
-from loom.errors import BackendUnavailable
+from loom.errors import BackendUnavailable, from_response
 from loom.integrations.crewai import LoomCrewMemory
 from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
@@ -135,6 +135,31 @@ def test_remember_writes_one_content_keyed_memory() -> None:
         (first.id, "Alice prefers aisle seats"),
         {"tags": ["crew", "travel"], "user_id": "alice", "wait_for_verdict": True},
     )
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return super().set(key, value, **kw)
+
+
+def test_remember_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    fake = _RefusingMemory()
+    record = _memory(fake, user_id="alice").remember("Alice prefers aisle seats")
+    assert record is not None
+    kw = {"tags": None, "user_id": "alice"}
+    assert fake.calls == [
+        ("refused", (record.id, "Alice prefers aisle seats"), kw),
+        ("set", (record.id, "Alice prefers aisle seats"), {**kw, "labels": []}),
+    ]
 
 
 def test_remember_many_sends_the_texts_for_extraction() -> None:

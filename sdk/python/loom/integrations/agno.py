@@ -20,6 +20,7 @@ except ImportError:
 
 from loom import Agent, SyncAgent
 from loom.errors import LoomError
+from loom.integrations._outside import write
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -39,7 +40,9 @@ class LoomMemoryDb(BaseDb):
 
     Give a MemoryManager this database, rather than making it the Agent's session
     database. UserMemory values are episodic Loom rows so native identifiers and
-    metadata survive without fact extraction or semantic duplicate merging.
+    metadata survive without fact extraction or semantic duplicate merging. A write
+    refused because the agent's run read nothing in Loom and it declares nothing goes
+    once more with ``labels=[]``.
 
     Use one database per conversation's application-owned logical session
     family. Constructor and callback contributors remain bound after client
@@ -126,7 +129,8 @@ class LoomMemoryDb(BaseDb):
         data["updated_at"] = (
             data["updated_at"] if preserve_updated_at and data["updated_at"] is not None else now
         )
-        self._call(
+        write(
+            self._call,
             "memory.set",
             memory_key=self._key(memory.memory_id),
             value=json.dumps(data),

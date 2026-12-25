@@ -220,6 +220,11 @@ An agent that remembers what a user said, recalls it by meaning, answers with ci
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python agent_memory.py
 ```
 
+The script declares what the user said as content from outside Loom (`labels=[]`). A bot
+token whose earlier run read another namespace, such as an earlier run's throwaway one, is
+refused that declaration, with the namespace named: run each new namespace on a newly
+minted token, or set `LOOM_NAMESPACE` to the namespace the refusal names.
+
 `Agent(org, namespace, agent)` stamps the identity tuple on every call; `user_id` is the per-call scope.
 
 1. `Agent.probe()` — the deployment serves `memory.set/search/ask/outcome`, and whether it has ops this SDK version does not know.
@@ -313,6 +318,10 @@ Per-user memory for a support agent: two customers kept apart, a fact revised, a
 ```bash
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python support_agent_memory.py
 ```
+
+It declares what the customers said as agent_memory.py does, so a token whose earlier run
+read another namespace is refused here too: mint a new token for each run, or set
+`LOOM_NAMESPACE` to the namespace the refusal names.
 
 Erasing a `user_id` takes an org admin. `loom mint-token --roles` takes `viewer`, `writer` or `admin` only, so on a local server with auth on, mint a short-lived platform-admin service token for the run:
 

@@ -26,11 +26,21 @@ from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, OntologyNote
 from server.memory.app import bulk_labels, labels, write
 from server.memory.app.write_notes import Noted
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import (
+    Claims,
+    Evidence,
+    LabelSet,
+    Pair,
+    TargetFacts,
+    principal_of,
+)
 from server.memory.domain.suite_gate import Held
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
+BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
+# The label computation the `calls` fixture replaces, for a case that runs it.
+COMPUTED = labels.entry_label, labels.WriteContext.__dict__["current"]
 
 
 class Calls:
@@ -308,20 +318,29 @@ async def test_a_dry_run_writes_each_entry_alone_as_a_dry_run(calls: Calls) -> N
     assert calls.alone[0].dry_run is True
 
 
-@pytest.mark.parametrize("dry_run", [False, True])
-async def test_each_entry_is_labelled_as_a_dry_run_when_the_call_is_one(
-    calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+@pytest.mark.parametrize(("dry_run", "counted"), [(True, []), (False, ["memory.import"])])
+async def test_an_undeclared_entry_is_counted_only_when_the_import_is_no_dry_run(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool, counted: list[str]
 ) -> None:
-    """Fails when a dry run's entries are labelled as writes, so the refusal of an entry that
-    declares nothing after reading nothing counts as a refused write it never was."""
-    asked: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: asked.append(kw))
-    )
-    await bulk_labels.write_labelled(
+    """Fails when the refusal of a dry run's entry that declares nothing after its bot read
+    nothing counts on loom.write.derivation_missing as a refused write it never was:
+    `loom memory import --dry-run` comes before the import, which would count it twice."""
+
+    async def read_nothing(ctx: labels.WriteContext, *_: Any) -> tuple[Evidence, TargetFacts]:
+        return Evidence(), TargetFacts(ctx.target)
+
+    missing: list[str] = []
+    entry_label, current = COMPUTED
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    monkeypatch.setattr(labels.WriteContext, "current", current)
+    monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)
+    monkeypatch.setattr(labels, "_evidence", read_nothing)
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
+    out, found = await bulk_labels.write_labelled(
         _input({"memory_key": "k", "value": "one"}), op="memory.import", dry_run=dry_run
     )
-    assert asked == [{"dry_run": dry_run}]
+    assert ([r.conflict_verdict for r in out.written], found) == (["derivation_required"], [None])
+    assert missing == counted
 
 
 async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(

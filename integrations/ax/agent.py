@@ -10,7 +10,7 @@ import signal
 import sys
 from typing import Literal
 
-from loom import Agent
+from loom import Agent, ValidationError
 
 # A time budget only: a cost budget needs a session whose turns Loom records,
 # which a sandboxed agent without the Claude Code or Codex plugin does not have.
@@ -19,13 +19,26 @@ BUDGET_SECONDS = 30 * 60
 
 async def step(agent: Agent, n: int) -> bool:
     """One unit of the agent's work; True when the task is done. Inside the run
-    scope, the write carries the run's id. The run reads nothing in Loom, so the write
-    declares its text as from outside Loom (`labels=[]`): a bot's write that declares
-    nothing after reading nothing is refused."""
-    await agent.memory.set(
-        f"ax/fix-flaky-test/step-{n}", f"step {n} ran in the AX sandbox", labels=[]
-    )
+    scope, the write carries the run's id."""
+    await remember(agent, f"ax/fix-flaky-test/step-{n}", f"step {n} ran in the AX sandbox")
     return n >= 3
+
+
+async def remember(agent: Agent, memory_key: str, value: str) -> None:
+    """`memory.set` of a step's note. The run reads nothing in Loom, so a server that
+    refuses a bot's write declaring nothing after reading nothing (422
+    `derivation_required`, naming no namespace and no setting) is sent it once more
+    with `labels: []`, text from outside Loom. A server that never refuses it is never
+    sent the field, and `agent.call` sends it from any 1.x SDK."""
+    body = {"memory_key": memory_key, "value": value}
+    try:
+        await agent.call("memory.set", body)
+        return
+    except ValidationError as error:
+        d = error.detail
+        if d.get("reason") != "derivation_required" or d.get("namespaces") or d.get("setting"):
+            raise
+    await agent.call("memory.set", {**body, "labels": []})
 
 
 async def work(agent: Agent, run_id: str) -> Literal["completed", "cancelled"]:
