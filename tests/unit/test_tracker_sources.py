@@ -506,6 +506,12 @@ async def test_frames_leg_says_not_provided_when_the_source_has_no_incidents(mon
     assert status["frames"] == "empty"
 
 
+def test_a_registry_key_is_told_from_an_operator_source_s_name() -> None:
+    key = qs.registry_key("acme", "code")
+    assert qs.is_registry_key(key) and qs.key_name(key) == "code"
+    assert not qs.is_registry_key("qa") and qs.key_name("qa") == "qa"
+
+
 # ---------------------------------------------------------------- a binding on Loom's store
 
 
@@ -548,6 +554,11 @@ async def test_the_check_of_a_binding_on_loom_s_store_reports_its_health(monkeyp
     tl.bind(monkeypatch, tl.loom_row(spec=spec))
     tl.reach(monkeypatch, {"team": True})
     statements: list[tuple[str, str]] = []
+
+    async def active_store(org: str, name: str) -> Any:
+        return registry_sources.ActiveStore("loom", store_loom.spec_json(spec), True)
+
+    monkeypatch.setattr(registry_sources, "active_store", active_store)
 
     async def query_rows(sql: str, params: Any, *, scope: Any, tag: str, **kw: Any) -> Any:
         statements.append((sql, tag))

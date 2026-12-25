@@ -363,7 +363,7 @@ async def _attach_links(
         src = tsource.tracker_source(org, ns)
         if not src.known:
             return
-        repos = src.repos()
+        repos = await src.repos()
         only = repos[0] if len(repos) == 1 else ""
         keys = {(dl.repo_of(r, only), int(r.get("number") or 0)) for r in group}
         found = await src.fix_prs_of_issues(org, ns, sorted(keys))

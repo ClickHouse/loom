@@ -10,6 +10,7 @@
 - The tracker record's own vectors: the pass's digest scan
   and keyed rows, the leg's stored-vector point read, the cosine scan with its
   wall and exclusion, and the namespace stats.
+- The tracker registry: the keyed read of the store a binding reads now.
 
 - A tracker binding on Loom's store: an item read by ref over both families with their
   facets, a derived table read by a facet value, a list read by one facet column, and a
@@ -33,6 +34,7 @@ LINKS_MODULE = "server.tracker.store.links"
 DAILY_MODULE = "server.tracker.store.daily"
 GAPS_MODULE = "server.code.store.backport_gaps"
 EMBED_MODULE = "server.tracker.store.embed"
+REGISTRY_MODULE = "server.tracker.app.registry_sources"
 
 
 async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -102,6 +104,17 @@ async def _embed(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.namespace_stats(ORG, NS)
 
 
+async def _active_store(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.tracker.app import registry_sources
+
+    # past this process's copy, and none left behind
+    registry_sources.forget_active(ORG, "issues")
+    try:
+        await registry_sources.active_store(ORG, "issues")
+    finally:
+        registry_sources.forget_active(ORG, "issues")
+
+
 async def _feed_clock(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core.rmt_carry import measure_send_clock
     from server.tracker.store.github_feed import clock
@@ -161,6 +174,9 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
     from server.tracker.store.source import base
 
     class Gate(_AppGate):
+        async def active_binding(self, cfg: Any) -> Any:
+            return cfg  # the keyed read of the binding's store is its own case
+
         async def relations(self, org: str, namespace: str) -> RelationNames:
             return RelationNames.of(relations.index(()))
 
@@ -256,6 +272,7 @@ def cases() -> list[Case]:
         Case("tracker_embed", EMBED_MODULE, _embed, {"walled": (False, True)}),
         Case("code_backport_gaps", GAPS_MODULE, _gaps, {"wanted": (False, True)}),
         Case("tracker_daily_repo.readers", DAILY_MODULE, _readers, {"hours": (False,)}),
+        Case("tracker_registry.active_store", REGISTRY_MODULE, _active_store),
         Case(
             "tracker_feed.receiving_clock",
             "server.tracker.store.github_feed",

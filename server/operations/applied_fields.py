@@ -506,6 +506,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names it in `ignored_args`.
     "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
+    # A server a release behind serves a store switch as a mapping change with no
+    # `mapping`, which returns the binding to Loom's views, and names the switch fields in
+    # `ignored_args`; one that switches answers the store the binding reads in `store`.
+    "tracker.source.set_mapping": {
+        "allow_address_ids": "store",
+        "store": "store",
+        "store_spec": "store",
+    },
     # A server that labels working-memory blocks answers `label_checked`; one a release
     # behind names these fields in `ignored_args` and stores the block unlabelled.
     "working_memory.append": _RUN_LABEL_FIELDS,

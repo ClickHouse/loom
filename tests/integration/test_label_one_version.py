@@ -27,7 +27,7 @@ from fastapi import HTTPException
 
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, naming, pg, request_work
-from server.core.errors import LoomServerError, ValidationError
+from server.core.errors import LabelledCopyRefusedError, LoomServerError
 from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeGetInput
 from server.knowledge.app import document_reads, writes
@@ -375,11 +375,11 @@ async def test_a_labelled_row_is_never_promoted(
     """Fails when a row of the shadow reaches loom.shared, which carries no label."""
     _reader(monkeypatch, holds=True)
     await _set(org, "k", "built from r1", label=LABELLED)
-    with pytest.raises(ValidationError) as refused:
+    with pytest.raises(LabelledCopyRefusedError) as refused:
         await promote.handle_memory_promote(
             MemoryPromoteInput(org=org, namespace=NS, memory_key="k", **WHO)
         )
-    assert refused.value.extra.get("reason") == "labelled_row"
+    assert refused.value.code == "LABELLED_COPY_REFUSED"
     shared = await ch.query_all(
         "SELECT count() AS n FROM loom.shared WHERE org = {org:String}"
         " SETTINGS select_sequential_consistency = 1",
