@@ -104,6 +104,9 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Trusting the org's directory for a source's groups widens who reads its copies.
     if input.group_evidence is not None:
         named.append("group_evidence")
+    # Why a source of another tier than the deployment's belongs here is an admin's word.
+    if input.tier_override_reason is not None:
+        named.append("tier_override_reason")
     return tuple(named)
 
 

@@ -76,7 +76,15 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
 )
-from server.knowledge.app import catalog_tags, extractors, screening, source_push_turns, writes
+from server.knowledge.app import (
+    catalog_tags,
+    extractors,
+    item_links_write,
+    screening,
+    source_profile,
+    source_push_turns,
+    writes,
+)
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
@@ -85,6 +93,7 @@ from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
 from server.knowledge.store import documents as documents_repo
@@ -109,6 +118,12 @@ _DEPENDENCY = (
     ProviderUnavailableError,
     PostgresUnavailableError,
     HoldsUnreadableError,
+)
+# The results that count no declared link or facet value of their entry: a failed or
+# unattempted one is sent again and counts them then, and one whose text was not read,
+# too large or with no extraction, stores no copy for them, as a put's `too_large`.
+_UNCOUNTED = frozenset(
+    {"failed", "not_attempted", "too_large", "no_extractor", "extraction_failed"}
 )
 
 
@@ -166,6 +181,9 @@ class _Lane:
             *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
         ]
         self.home = ""  # where the copies live, once `enter` took it
+        # Whether an entry set the mirror latch, or made the mirror, for the call: the
+        # latch is checked once per call, before its first write to the mirror.
+        self.latched = False
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
         self.now = utc_now()
@@ -174,6 +192,10 @@ class _Lane:
         self.withheld: list[tuple[int, str]] = []
         self.admitted: list[str] = []  # the documents answered as their puts admit them
         self.held_back: list[HeldDocument] = []  # the one a required suite held
+        # Each checked entry's declared links and facet values its copy does not keep, and
+        # the counts of each copy the write derived, by its address.
+        self.invalid: dict[int, tuple[int, int]] = {}
+        self.derive_counts: dict[str, WriteCounts] = {}
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -227,12 +249,19 @@ class _Lane:
         return self._wanted
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
-        return KnowledgeSourceWorkerPutBatchOutput(
-            results=[
-                r if r is not None and i <= self.stop else Result(status="not_attempted")
-                for i, r in enumerate(self.results)
-            ]
-        )
+        """One result an entry. An entry answered once its upload was checked counts what
+        of it its copy does not keep and its copy's derive did not store
+        (`turns.upload_counts`), unless its result is `_UNCOUNTED`, and one answered
+        before (such as `access_missing`) counts none."""
+        results = []
+        for i, r in enumerate(self.results):
+            if r is None or i > self.stop:
+                r = Result(status="not_attempted")
+            elif r.status not in _UNCOUNTED and i in self.invalid:
+                counts = self.derive_counts.get(r.source_uri)
+                r = r.model_copy(update=turns.upload_counts(*self.invalid[i], counts))
+            results.append(r)
+        return KnowledgeSourceWorkerPutBatchOutput(results=results)
 
 
 async def handle_knowledge_source_worker_put_batch(
@@ -324,13 +353,17 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
-        turn, permissions, _home = await turns.upload_home(lane.turn, entry, lane.now)
+        turn, permissions, _home = await turns.upload_home(
+            lane.turn, entry, lane.now, latched=lane.latched
+        )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
         raise Answered("access_missing", reason=e.reason) from None
+    lane.latched = lane.latched or permissions is not None
     if turn.home != lane.home:
         await lane.enter(turn)
     upload = turns.checked_upload(entry)
+    lane.invalid[i] = (upload.links_invalid, upload.facets_invalid)
     address = assigned_uri(src.source_id, entry.document_id)
     hidden: hidden_text.HiddenMarks | None = None
     textual = entry.mime_type in observations.MIME_TYPES
@@ -512,8 +545,8 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
     with its code. When the model gateway refuses the embedding call, each entry before
-    that one answers `over_budget`. Any other failure of the write ends the batch at its
-    first entry."""
+    that one answers `over_budget`. Any other failure of the write, a call not sent for
+    its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.i
     entries = []
@@ -539,24 +572,28 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     src.org, lane.home, uris, include_superseded=True
                 )
             }
-        done = await writes.store_source_batch(
-            KnowledgeBulkAddInput(
-                org=src.org, namespace=lane.home, source_class="imported", entries=entries
-            ),
-            writes.SourceBatch(
-                author=src.worker_subject,
-                review_route=turns.WORKER_PUT_BATCH,
-                commit_guard=functools.partial(turns.commit_guard, turn),
-                priors=priors,
-                screens={w.p.uri: w.seen for w in to_write},
-                access_json={
-                    w.p.uri: access_list.to_json(w.p.permissions)
-                    for w in to_write
-                    if w.p.permissions is not None
-                },
-                hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
-            ),
-        )
+        with (
+            item_links_write.counts_into(lane.derive_counts),
+            source_profile.pass_profiles(turns.turn_profiles(turn)),
+        ):
+            done = await writes.store_source_batch(
+                KnowledgeBulkAddInput(
+                    org=src.org, namespace=lane.home, source_class="imported", entries=entries
+                ),
+                writes.SourceBatch(
+                    author=src.worker_subject,
+                    review_route=turns.WORKER_PUT_BATCH,
+                    commit_guard=functools.partial(turns.commit_guard, turn),
+                    priors=priors,
+                    screens={w.p.uri: w.seen for w in to_write},
+                    access_json={
+                        w.p.uri: access_list.to_json(w.p.permissions)
+                        for w in to_write
+                        if w.p.permissions is not None
+                    },
+                    hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
+                ),
+            )
     except EmbedderInputTooLarge as failure:
         # The provider does not say which window it refused: a smaller batch finds it.
         if len(to_write) > 1:

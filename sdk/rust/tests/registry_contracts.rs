@@ -6676,6 +6676,31 @@ fn knowledge_source_worker_put() {
         "knowledge.source.worker.put:reason"
     );
     assert_eq!(
+        encoded["links_invalid"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:links_invalid"
+    );
+    assert_eq!(
+        encoded["facets_invalid"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:facets_invalid"
+    );
+    assert_eq!(
+        encoded["links_refused"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.worker.put:links_refused"
+    );
+    assert_eq!(
+        encoded["links_capped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:links_capped"
+    );
+    assert_eq!(
+        encoded["facets_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:facets_dropped"
+    );
+    assert_eq!(
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.put:budget"
@@ -6829,6 +6854,11 @@ fn knowledge_source_list() {
         encoded["slack_private_channels"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.list:slack_private_channels"
+    );
+    assert_eq!(
+        encoded["slack_private_channel_members"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.list:slack_private_channel_members"
     );
     assert_eq!(
         encoded["linear_private_team_members"],
@@ -7240,6 +7270,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:contract"
     );
     assert_eq!(
+        encoded["table_contract"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:table_contract"
+    );
+    assert_eq!(
         encoded["rate_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:rate_budget"
@@ -7283,6 +7318,16 @@ fn knowledge_source_inspect() {
         encoded["derivation"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:derivation"
+    );
+    assert_eq!(
+        encoded["tier"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:tier"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:tier_check"
     );
 }
 #[test]
@@ -7388,6 +7433,11 @@ fn knowledge_source_add() {
         encoded["transcription_unread"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.add:transcription_unread"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:tier_check"
     );
 }
 #[test]
@@ -7561,6 +7611,11 @@ fn knowledge_source_update() {
         encoded["derivation"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:derivation"
+    );
+    assert_eq!(
+        encoded["tier_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:tier_check"
     );
 }
 #[test]
@@ -11316,6 +11371,16 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:user_erasure_sentence"
     );
+    assert_eq!(
+        encoded["owner_notices"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.status:owner_notices"
+    );
+    assert_eq!(
+        encoded["owner_notices_cut"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.status:owner_notices_cut"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -12744,6 +12809,11 @@ fn namespace_register() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["created"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.register:created"
+    );
     assert_eq!(
         encoded["visibility"],
         serde_json::from_str::<serde_json::Value>("\"private\"").unwrap(),
@@ -14239,6 +14309,11 @@ fn ops_capabilities() {
         "ops.capabilities:access_lists"
     );
     assert_eq!(
+        encoded["mirrored_sources"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "ops.capabilities:mirrored_sources"
+    );
+    assert_eq!(
         encoded["bot_flags"],
         serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
         "ops.capabilities:bot_flags"
@@ -14436,6 +14511,21 @@ fn grants_revoke() {
         encoded["revoked_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.revoke:revoked_at"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.revoke:dry_run"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.revoke:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "grants.revoke:withheld_truncated"
     );
 }
 #[test]

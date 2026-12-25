@@ -170,7 +170,7 @@ _HISTORY_COLUMNS = (
     "options_json, registrant_subject, approval_enc, crawl_generation, "
     "crawl_customer_id, crawl_credential_hash, worker_subject, "
     "created_by, active, pending_delete, created_at, "
-    "updated_at"
+    "updated_at, tier, tier_override"
 )
 _COLUMNS = f"{_HISTORY_COLUMNS}, version"
 # What a read's coverage judges and lists a source by (`coverage_state.source_state`):
@@ -495,6 +495,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         created_at=created if isinstance(created, datetime) else None,
         updated_at=updated if isinstance(updated, datetime) else None,
         version=int(row.get("version") or 0),
+        tier=str(row.get("tier") or ""),
+        tier_override=str(row.get("tier_override") or ""),
     )
 
 
@@ -642,6 +644,25 @@ async def source_kinds(
     return [
         (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in rows
     ]
+
+
+async def latest_by_id(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The latest row of each name that holds one of `source_ids`, active or not, by
+    namespace and name: an id whose name was assigned again since is absent. One
+    statement, the ids bound as `names_by_id` binds them."""
+    if not source_ids:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.by_ids(org, source_ids)]
+    ids, bound = ch_params.one_of("toString(source_id)", source_ids, "ids")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND {ids} "
+        "ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
+    return [_source(r) for r in rows]
 
 
 async def active_sources_in(
@@ -1674,6 +1695,8 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
         "pending_delete": src.pending_delete,
         "created_at": src.created_at or now,
         "updated_at": now,
+        "tier": src.tier,
+        "tier_override": src.tier_override,
     }
 
 
@@ -3725,6 +3748,7 @@ __all__ = [
     "insert_source",
     "insert_worker_registration",
     "is_agent_home",
+    "latest_by_id",
     "latest_source",
     "lent_by",
     "list_sources",

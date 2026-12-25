@@ -882,6 +882,21 @@ async def test_a_replacement_plans_the_next_generation_under_the_held_id(
 
 
 @pytest.mark.asyncio
+async def test_a_replacement_keeps_the_held_tier(setup, monkeypatch) -> None:
+    """Fails when a replacement, which encodes the row from its plan, drops the tier a
+    namespace admin set and so lets a held source sync."""
+    first = await setup.register(await setup.preview())
+    override = '{"reason":"kept for a drill"}'
+    _held(setup, monkeypatch, tier="staging", tier_override=override)
+    selection = [_SELECTION[1], _THIRD]
+    previewed = await setup.preview(replaces=str(first.source_id), selection=selection)
+    result = await setup.register(previewed, replaces=str(first.source_id), selection=selection)
+    assert result.status == "ok", result
+    row = setup.inserted[-1]
+    assert (row["tier"], row["tier_override"]) == ("staging", override)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "held",
     [

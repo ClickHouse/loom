@@ -32,6 +32,10 @@ from tests.integration._indexed_repo import Repo, index_commit
 from tests.integration._resources import unique_org
 from tests.unit.code_fixtures import repo_config
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/fixtures/edit_drift"
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/edit-drift.mjs"

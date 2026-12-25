@@ -361,6 +361,7 @@ export function SourceDetailsDialog({
                   org={org}
                   namespace={namespace}
                   name={name}
+                  contract={detail.table_contract}
                   rolling={isRolling(detail)}
                   headingId={`${sectionsId}-contract`}
                   onChanged={() => {
@@ -388,6 +389,11 @@ export function SourceDetailsDialog({
                     setDetail((d) =>
                       d?.access_rule ? { ...d, access_rule: { ...d.access_rule, recheck_after_s } } : d,
                     );
+                    onChanged();
+                  }}
+                  onTierSaved={() => {
+                    // Read again: the check and a held source's sync state follow the tier.
+                    setNonce((n) => n + 1);
                     onChanged();
                   }}
                 />

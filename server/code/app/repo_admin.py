@@ -3037,7 +3037,8 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
     """The repository's audience grants (`repo_audience`), under the account claim of
     the namespace every writer of its access holds, read with its classification as it
     stands. Adding `public` answers the dry run unless the call confirms its
-    `preview_sha256`; a `dry_run` answers it for any change. Nothing else of the access
+    `preview_sha256`; a `dry_run` answers it for any change, with the rows a change of
+    `public` would withhold (`repo_audience.withheld`). Nothing else of the access
     changes, and the answer carries it as the call read it. The branches that take the
     trunk's readers read its grants; the others keep their own."""
     from server.code.app.index import maintainers
@@ -3070,7 +3071,13 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
                 repo_audience.require_confirmed(input.preview_sha256, digest)
             counted = await repo_audience.counts(cfg.org, cfg.namespace, branches[0])
             if previews:
-                shown = RepoAudiencePreview(**counted.model_dump(), preview_sha256=digest)
+                withheld, cut = await repo_audience.withheld(cfg.org, cfg.namespace, change)
+                shown = RepoAudiencePreview(
+                    **counted.model_dump(),
+                    preview_sha256=digest,
+                    withheld=withheld,
+                    withheld_truncated=cut,
+                )
                 return await _audience_answer(
                     cfg, access, change, branches, preview=shown, stored=False
                 )

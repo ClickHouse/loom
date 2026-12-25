@@ -8824,6 +8824,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "facts.related": {"neighbor_type": "", "reply_offset": "", "audience": "audience"},
     "facts.traverse": {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"},
     "grants.create": {"field_classes": ""},
+    "grants.revoke": {"dry_run": "dry_run"},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
     "namespace.register": {
         "archived_down_rank_factor": "",
@@ -8888,6 +8889,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
         "profile": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
         "audience": "audience",
     },
     "knowledge.source.list": {"unresolved": "", "reply_offset": "", "audience": "audience"},
@@ -8918,6 +8921,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "profile": "",
         "dry_run": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
@@ -14605,13 +14610,21 @@ class InheritancePreview(TypedDict, total=False):
 
 
 class RepoAudiencePreview(TypedDict, total=False):
-    "An audience grants change's dry run: its counts, and the hash that confirms it."
+    "An audience grants change's dry run: its counts, the rows it withholds, its hash."
 
     namespaces: NotRequired[list[str]]
     chunks: NotRequired[int]
     files: NotRequired[int]
     rows: NotRequired[int]
     preview_sha256: Required[str]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
+    counted: NotRequired[bool]
 
 
 class RepoAudienceCounts(TypedDict, total=False):
@@ -15268,6 +15281,7 @@ class CodeSearchInput(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     query: Required[str]
+    delivered_ranges: NotRequired[list["CodeDeliveredRange"]]
     report: NotRequired[str]
     top_k: NotRequired[int]
     token_budget: NotRequired[Optional[int]]
@@ -15304,6 +15318,16 @@ class CodeSearchInput(TypedDict, total=False):
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
+class CodeDeliveredRange(TypedDict, total=False):
+    "One inline source range the caller still has in its current session."
+
+    path: Required[str]
+    start_line: Required[int]
+    end_line: Required[int]
+    commit: Required[str]
+    blob_sha: Required[str]
+
+
 class CodeSearchBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -15316,6 +15340,7 @@ class CodeSearchBody(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     query: Required[str]
+    delivered_ranges: NotRequired[list["CodeDeliveredRange"]]
     report: NotRequired[str]
     top_k: NotRequired[int]
     token_budget: NotRequired[Optional[int]]
@@ -20473,6 +20498,8 @@ class ErasureStatusOutput(TypedDict, total=False):
     outside_left: NotRequired[Optional[int]]
     outside_line: NotRequired[Optional[str]]
     user_erasure_sentence: NotRequired[Optional[str]]
+    owner_notices: NotRequired[list["OwnerNotice"]]
+    owner_notices_cut: NotRequired[int]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -20512,6 +20539,16 @@ class AddedOutcome(TypedDict, total=False):
     repo_file: NotRequired[bool]
     follow_up: NotRequired[str]
     source: NotRequired[str]
+
+
+class OwnerNotice(TypedDict, total=False):
+    source: Required[str]
+    namespace: Required[str]
+    channel: Required[Literal["webhook", "mail", "none"]]
+    state: Required[Literal["pending", "enqueued", "delivered", "failed"]]
+    reason: NotRequired[str]
+    documents: NotRequired[Optional[int]]
+    raw_copy: NotRequired[Literal["owner_managed"]]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):
@@ -21331,17 +21368,22 @@ class GrantsRevokeInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeOutput(TypedDict, total=False):
     revoked: Required[bool]
     revoked_at: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):
@@ -27510,6 +27552,8 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
     profile: NotRequired[Optional["SourceProfile"]]
+    tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -27973,6 +28017,8 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
     profile: NotRequired[Optional["SourceProfile"]]
+    tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -28000,6 +28046,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     profile: NotRequired[Optional["ProfileAnswer"]]
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
     transcription_unread: NotRequired[bool]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -28113,6 +28160,25 @@ class KnowledgeSourceTranscription(TypedDict, total=False):
     backfill_cost_usd: NotRequired[Optional[float]]
     route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
     meeting_transcripts: NotRequired[bool]
+
+
+class TierCheckView(TypedDict, total=False):
+    "A source's tier check. `unchecked`: this deployment sets no tier; `inherited`: the"
+
+    state: Required[Literal["unchecked", "inherited", "match", "override", "mismatch"]]
+    tier: Required[str]
+    deployment_tier: Required[str]
+    override: NotRequired[Optional["TierOverrideView"]]
+
+
+class TierOverrideView(TypedDict, total=False):
+    "An override as a read shows it."
+
+    tier: Required[str]
+    deployment_tier: Required[str]
+    by: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    reason: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -28447,6 +28513,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     decisions: NotRequired["SourceDecisions"]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
+    table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
@@ -28456,6 +28523,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     profile_version: NotRequired[Optional[int]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
+    tier: NotRequired[Optional[str]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -28892,6 +28961,18 @@ class SourceDecisions(TypedDict, total=False):
     frozen: NotRequired[int]
 
 
+class KnowledgeSourceTableContract(TypedDict, total=False):
+    contract: Required[int]
+    kind: Required[str]
+    access: Required[str]
+    deletion_mode: Required[str]
+    permission_lag_s: NotRequired[Optional[int]]
+    checked_at: NotRequired[str]
+    kit_passed: NotRequired[Optional[bool]]
+    kit_check: NotRequired[str]
+    kit_detail: NotRequired[str]
+
+
 class KnowledgeSourceDerivation(TypedDict, total=False):
     "The source's re-derivation of its stored items: current, a backfill after a"
 
@@ -28941,6 +29022,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
+    slack_private_channel_members: NotRequired[bool]
     linear_private_team_members: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
@@ -29013,6 +29095,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     cascade: NotRequired[Optional["CascadeCounts"]]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
+    table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -29020,6 +29103,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     extractors: NotRequired[list["SourceExtractor"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
     unresolved: NotRequired[Optional["KnowledgeSourceUnresolved"]]
+    tier: NotRequired[Optional[str]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class SourceExtractor(TypedDict, total=False):
@@ -29632,6 +29717,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -29720,6 +29807,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -29758,6 +29847,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     preview: NotRequired[Optional["ProfilePreview"]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidencePreview"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
 
 
 class ReadsAsLabel(TypedDict, total=False):
@@ -30056,6 +30146,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     link_pattern: NotRequired[Optional[str]]
     link_pattern_check: NotRequired[Optional["KnowledgeSourceWorkerLinkPatternCheck"]]
     revision_contract: NotRequired[Optional["DeclaredContract"]]
+    table_contract: NotRequired[Optional["KnowledgeSourceWorkerTableContract"]]
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
@@ -30083,6 +30174,11 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     redactions_mask: NotRequired[int]
     redactions_drop: NotRequired[int]
     profile_refused: NotRequired[int]
+    links_invalid: NotRequired[int]
+    facets_invalid: NotRequired[int]
+    links_refused: NotRequired[dict[str, int]]
+    links_capped: NotRequired[int]
+    facets_dropped: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -30160,6 +30256,25 @@ class KnowledgeSourceWorkerLinkPatternCheck(TypedDict, total=False):
     fixture: NotRequired[str]
 
 
+class KnowledgeSourceWorkerTableContract(TypedDict, total=False):
+    "The table contract a table or push source's reader declares, and what its contract"
+
+    contract: Required[Literal[1]]
+    kind: NotRequired[Literal["table", "push"]]
+    access: Required[Literal["namespace", "per_document"]]
+    deletion_mode: Required[Literal["column", "snapshot", "listing"]]
+    permission_lag_s: NotRequired[Optional[int]]
+    kit: NotRequired[Optional["KnowledgeSourceWorkerTableKit"]]
+
+
+class KnowledgeSourceWorkerTableKit(TypedDict, total=False):
+    "What a table reader's contract checks found at the turn's start."
+
+    passed: Required[bool]
+    check: NotRequired[str]
+    detail: NotRequired[str]
+
+
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
     "One upstream answer that limited the turn's calls: its status and its rate-limit"
 
@@ -30197,6 +30312,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     link_pattern: NotRequired[Optional[str]]
     link_pattern_check: NotRequired[Optional["KnowledgeSourceWorkerLinkPatternCheck"]]
     revision_contract: NotRequired[Optional["DeclaredContract"]]
+    table_contract: NotRequired[Optional["KnowledgeSourceWorkerTableContract"]]
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
@@ -30238,6 +30354,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    links: NotRequired[list[dict[str, Any]]]
+    facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -30265,6 +30383,8 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    links: NotRequired[list[dict[str, Any]]]
+    facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -30274,6 +30394,11 @@ class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     status: Required[str]
     source_uri: NotRequired[str]
     reason: NotRequired[str]
+    links_invalid: NotRequired[int]
+    facets_invalid: NotRequired[int]
+    links_refused: NotRequired[dict[str, int]]
+    links_capped: NotRequired[int]
+    facets_dropped: NotRequired[int]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
@@ -30305,6 +30430,8 @@ class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    links: NotRequired[list[dict[str, Any]]]
+    facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
 
 
@@ -30328,6 +30455,11 @@ class KnowledgeSourceWorkerBatchResult(TypedDict, total=False):
     reason: NotRequired[str]
     error_code: NotRequired[str]
     retry_after_s: NotRequired[int]
+    links_invalid: NotRequired[int]
+    facets_invalid: NotRequired[int]
+    links_refused: NotRequired[dict[str, int]]
+    links_capped: NotRequired[int]
+    facets_dropped: NotRequired[int]
 
 
 class KnowledgeSourceWorkerPutIdentitiesInput(TypedDict, total=False):
@@ -41282,6 +41414,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
 
 class NamespaceRegisterOutput(TypedDict, total=False):
     registered: Required[bool]
+    created: NotRequired[bool]
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     visibility: NotRequired[Literal["private", "public"]]
@@ -42532,6 +42665,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
     access_lists: NotRequired[Literal["pending", "enforced"]]
+    mirrored_sources: NotRequired[Optional[bool]]
     bot_flags: NotRequired[Literal["pending", "enforced"]]
     audience: NotRequired[Literal["pending", "enforced"]]
     assistant_audience: NotRequired[Literal["unsupported", "enforced"]]
@@ -48912,6 +49046,7 @@ class WebhookInfo(TypedDict, total=False):
             ]
         ]
     ]
+    require_tag: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     secret_present: NotRequired[bool]
 
@@ -48924,18 +49059,28 @@ class WebhookRegisterInput(TypedDict, total=False):
     url: Required[str]
     secret_ref: Required[str]
     events: NotRequired[
-        list[
-            Literal[
-                "memory.written",
-                "memory.revised",
-                "memory.tombstoned",
-                "memory.restored",
-                "memory.redacted",
-                "memory.erased",
-                "source.erasure_notice",
-            ]
+        Union[
+            list[
+                Literal[
+                    "memory.written",
+                    "memory.revised",
+                    "memory.tombstoned",
+                    "memory.restored",
+                    "memory.redacted",
+                    "memory.erased",
+                    "source.erasure_notice",
+                ]
+            ],
+            "TaggedEvents",
         ]
     ]
+
+
+class TaggedEvents(TypedDict, total=False):
+    "Only send writes and revisions whose new version includes this exact tag."
+
+    types: Required[list[Literal["memory.written", "memory.revised"]]]
+    require_tag: Required[str]
 
 
 class WebhookRegisterBody(TypedDict, total=False):
@@ -48946,16 +49091,19 @@ class WebhookRegisterBody(TypedDict, total=False):
     url: Required[str]
     secret_ref: Required[str]
     events: NotRequired[
-        list[
-            Literal[
-                "memory.written",
-                "memory.revised",
-                "memory.tombstoned",
-                "memory.restored",
-                "memory.redacted",
-                "memory.erased",
-                "source.erasure_notice",
-            ]
+        Union[
+            list[
+                Literal[
+                    "memory.written",
+                    "memory.revised",
+                    "memory.tombstoned",
+                    "memory.restored",
+                    "memory.redacted",
+                    "memory.erased",
+                    "source.erasure_notice",
+                ]
+            ],
+            "TaggedEvents",
         ]
     ]
 

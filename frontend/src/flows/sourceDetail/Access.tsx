@@ -43,6 +43,7 @@ import { CutList } from "./CutList";
 import { ExplainAccess } from "./ExplainAccess";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
+import { TierSetting } from "./TierSetting";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, an assigned
  *  source's first-run window, the deletions that wait, what removals did to the decisions
@@ -82,7 +83,8 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * `letInButton`. The place's administrator, and a platform administrator, ask there why a
  * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
  * the age past which a per-item source's copies are rechecked with the source before they
- * are shown (`RecheckAge`).
+ * are shown (`RecheckAge`), and the source's environment tier with the override a namespace
+ * admin recorded, whose reason the server shows them alone (`TierSetting`).
  */
 export function Access({
   org,
@@ -99,6 +101,7 @@ export function Access({
   onOpenRule,
   onOpenOptout,
   onRecheckSaved,
+  onTierSaved,
 }: {
   org: string;
   namespace: string;
@@ -120,6 +123,8 @@ export function Access({
   onOpenOptout: () => void;
   /** The server stored a new recheck age: its seconds. */
   onRecheckSaved: (seconds: number) => void;
+  /** The server stored a new tier. */
+  onTierSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -218,6 +223,16 @@ export function Access({
       </MetaList>
       {caller.admin && recheck != null && (
         <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
+      )}
+      {caller.admin && (
+        <TierSetting
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          tier={detail.tier ?? ""}
+          check={detail.tier_check}
+          onSaved={onTierSaved}
+        />
       )}
       <ExplainAccess place={{ org, namespace }} caller={caller} />
       {takesRetention(detail) ? (

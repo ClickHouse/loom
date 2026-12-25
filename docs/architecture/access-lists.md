@@ -370,9 +370,15 @@ live process, in every deployment, to run the migration (`machines.fleet_at` of
   `access_missing`, and its turn ends at the first one, storing nothing.
 - `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
 
-The dashboard offers the mirrored choice only while `ops.capabilities` answers
-`enforced`, and `loom knowledge source assign` exits 1 when the server names `access` in
-`ignored_args`.
+With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, `knowledge.source.worker_assign` and
+its preview refuse a new `access: mirrored` assignment, or a switch of a namespace source
+to it, with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`, and write nothing; a
+resent mirrored assignment is taken, so its worker keeps its turns. `ops.capabilities`
+answers `mirrored_sources: false` then.
+
+The dashboard offers the mirrored choice only while `ops.capabilities` answers `enforced`
+and does not answer `mirrored_sources: false`, and `loom knowledge source assign` exits 1
+when the server names `access` in `ignored_args`.
 
 A second gate, `DISCOVERABILITY_MIGRATION` (`310_discoverability_gate.sql`), covers the
 class and the switch, which a build before it does not read: it reads a list with a key

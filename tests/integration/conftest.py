@@ -8,7 +8,8 @@ drives a failure and the path back from it.
 
 Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server.py`),
 a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
-not have by design.
+not have by design. A test marked `undeclared` skips there too: Lite boots with mirrored
+sources on, which sets the mirror latch.
 
 A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
 release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
@@ -29,6 +30,12 @@ whatever store listens on localhost.
 On failure, the report carries the last Loom requests the test made (method,
 path, status, X-Request-Id, latency) with credentials redacted, so a server
 log line can be found by its request id.
+
+Every request a test sends to a Loom route declares session protection, as does a `loom`
+command it starts: once a mirror exists the deployment refuses an undeclared
+session-content call. A case or file marked `undeclared` declares nothing and needs a
+deployment without the latch: `make test` and CI run those cases before any mirror is made
+(`-m undeclared`), then the rest (`-m "not undeclared"`) (`_session_protection`).
 
 At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
@@ -64,7 +71,7 @@ import pytest_asyncio
 
 from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
-from tests.integration import _moved_tables
+from tests.integration import _moved_tables, _session_protection
 from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
@@ -85,6 +92,7 @@ from tests.integration._resources import (
     purge,
     purge_pg,
     remove_worker_sources,
+    require_mirrored_sources,
     unique_org,
 )
 from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
@@ -129,6 +137,12 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+_LITE_LATCHED = (
+    "Loom Lite: boots with mirrored sources on, which sets the mirror latch an undeclared "
+    "client needs absent"
+)
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     # Under the Lite harness, a test that needs what Lite does not have by design
     # (another ClickHouse user, a second writer killed mid-insert) skips with its reason.
@@ -139,6 +153,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 item.add_marker(tier)
         if lite and (differs := item.get_closest_marker("lite_differs")):
             item.add_marker(pytest.mark.skip(reason=f"Loom Lite: {differs.args[0]}"))
+        elif lite and item.get_closest_marker("undeclared"):
+            item.add_marker(pytest.mark.skip(reason=_LITE_LATCHED))
 
 
 @pytest.fixture(scope="session")
@@ -251,6 +267,13 @@ def ch_client() -> Iterator[Any]:
 
 
 @pytest.fixture
+def mirrored_sources(control_plane_url: str, mint_test_token: Any) -> None:
+    """Skip unless the server takes new mirrored sources (`require_mirrored_sources`)."""
+    token = mint_test_token(org=unique_org("capabilities"), roles=["viewer"])
+    require_mirrored_sources(control_plane_url, token)
+
+
+@pytest.fixture
 def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
     """Call it with each org the test writes a worker-marked source row in, by an op or
     by an insert; it answers the org. The rows are deleted when the test ends, passed
@@ -304,11 +327,14 @@ def _entry(request: httpx.Request, response: httpx.Response | None, started: flo
 
 @pytest.fixture(scope="session", autouse=True)
 def _record_loom_requests() -> Iterator[None]:
-    """Wrap httpx's send so every request a test makes lands in a short ring."""
+    """Wrap httpx's send so every request a test makes lands in a short ring, and a
+    request to a Loom route declares session protection (`_session_protection`), as does
+    a `loom` command a test starts."""
     sync_send, async_send = httpx.Client.send, httpx.AsyncClient.send
 
     def send(self: httpx.Client, request: httpx.Request, **kw: Any) -> httpx.Response:
         started, response = time.monotonic(), None
+        _session_protection.declare(request)
         try:
             response = sync_send(self, request, **kw)
             return response
@@ -317,6 +343,7 @@ def _record_loom_requests() -> Iterator[None]:
 
     async def asend(self: httpx.AsyncClient, request: httpx.Request, **kw: Any) -> httpx.Response:
         started, response = time.monotonic(), None
+        _session_protection.declare(request)
         try:
             response = await async_send(self, request, **kw)
             return response
@@ -326,10 +353,32 @@ def _record_loom_requests() -> Iterator[None]:
     mp = pytest.MonkeyPatch()
     mp.setattr(httpx.Client, "send", send)
     mp.setattr(httpx.AsyncClient, "send", asend)
+    mp.setenv(_session_protection.ENV, "v1")
     try:
         yield
     finally:
         mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _undeclared_mark(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A case marked `undeclared` tests a client that declares no session protection: none
+    of its requests declares but one that names the header itself, and a `loom` command it
+    starts does not either.
+
+    The mark reaches the case and its function-scoped fixtures alone: a module- or
+    session-scoped fixture is set up before this one, so its own httpx requests and a
+    command it starts with this process's environment declare. The marked files' module
+    fixtures start the plugin under test with an environment they build, which holds no
+    `LOOM_SESSION_PROTECTION`, and the plugin's requests leave from its own process, never
+    through this one's httpx: what they send undeclared is the client under test, and
+    what they send themselves is setup."""
+    if request.node.get_closest_marker("undeclared") is None:
+        yield
+        return
+    with _session_protection.undeclared(), pytest.MonkeyPatch.context() as mp:
+        mp.delenv(_session_protection.ENV, raising=False)
+        yield
 
 
 @pytest.fixture(autouse=True)

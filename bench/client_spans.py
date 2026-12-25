@@ -86,7 +86,19 @@ class Spans:
         self.rereads = 0
         self._files: dict[str, str] = {}
         self._blobs: dict[str, str] = {}
-        self._shown: dict[str, list[tuple[int, int]]] = {}
+        self._shown: dict[str, list[tuple[int, int, int]]] = {}
+        self.turn = 1
+        self.same_turn_rereads = 0
+        self.prior_turn_rereads = 0
+
+    def next_turn(self) -> None:
+        """Keep verified aliases and visible ranges. Each receipt owns its event list."""
+        self.turn += 1
+        self.events = []
+        self.rereads = 0
+        self.unknown = 0
+        self.same_turn_rereads = 0
+        self.prior_turn_rereads = 0
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
@@ -146,9 +158,16 @@ class Spans:
             }
         )
         if local:
-            self.rereads += any(start <= hi and lo <= end for lo, hi in self._shown.get(file, []))
+            overlaps = {
+                turn == self.turn
+                for lo, hi, turn in self._shown.get(file, [])
+                if start <= hi and lo <= end
+            }
+            self.rereads += bool(overlaps)
+            self.same_turn_rereads += True in overlaps
+            self.prior_turn_rereads += False in overlaps
         else:
-            self._shown.setdefault(file, []).append((start, end))
+            self._shown.setdefault(file, []).append((start, end, self.turn))
 
     def _check_scope(self, source: Row) -> None:
         if source.get("namespaces") or any(

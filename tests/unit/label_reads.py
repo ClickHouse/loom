@@ -4,7 +4,8 @@ condition from `label_scope`.
 
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
-module's or one it imports), or through a module-level string it uses that does. It also
+module's or one it imports), or through a module-level string it uses that does, or a
+module-level tuple or list of such strings' names (`STATEMENTS = (_ONE, _TWO)`). It also
 reads the tables of each statement builder it calls (a function `analyse` is told builds a
 statement around the condition its caller hands it), so a caller that hands a builder the
 plain namespace term is a read without the condition. A function is guarded when it calls
@@ -129,6 +130,18 @@ def _part(node: ast.AST) -> str | None:
     return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node)
 
 
+def _listed(node: ast.AST) -> str | None:
+    """A tuple or list of strings and names as one text, each name as the `{name}` field
+    it stands for, so a read through the tuple reads what each name's string reads; None
+    for any other node, or one holding something else."""
+    if not isinstance(node, ast.Tuple | ast.List):
+        return None
+    parts = [_part(element) for element in node.elts]
+    if not parts or None in parts:
+        return None
+    return " ".join(part for part in parts if part is not None)
+
+
 def _strings(node: ast.AST) -> Iterator[str]:
     """Every string node under `node`, an f-string as one text."""
     for child in ast.walk(node):
@@ -164,7 +177,7 @@ def parse(name: str, path: str, source: str) -> Module:
             value = stmt.value
             text = _text(value) if value is not None else None
             if text is None and value is not None:
-                text = " ".join(_strings(value)) or None
+                text = _listed(value) or " ".join(_strings(value)) or None
             for target in targets:
                 if isinstance(target, ast.Name) and text is not None:
                     module.constants[target.id] = text

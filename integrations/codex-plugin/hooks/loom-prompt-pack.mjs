@@ -17,8 +17,9 @@
 // callers or impact for a clear named target, otherwise search. Self-contained
 // and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
 // allows recent files to break ties and a verified inline read to retire
-// its exact location pointer. LOOM_PROMPT_CONNECTIVITY selects a graph
-// ranker for a structural search. Both are off by default. Each unit of
+// its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
+// ties locally. LOOM_PROMPT_CONNECTIVITY selects a graph ranker for
+// structural searches. All three are off by default. Each unit of
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
@@ -319,7 +320,7 @@ async function main() {
   }
 
   const focus =
-    lookup.compact && process.env.LOOM_PROMPT_FOCUS === "on"
+    lookup.compact && (process.env.LOOM_PROMPT_FOCUS === "on" || process.env.LOOM_PROMPT_OVERLAP === "on")
       ? (await import("../lib/prompt-focus.mjs")).promptFocus(payload, view, root, repo, lookup, token, until)
       : {};
   if (focus.visible) {
@@ -328,6 +329,7 @@ async function main() {
   }
   const body = lookupBody(repo, lookup, { topK: TOP_K, token });
   if (lookup.compact && lookup.op === "code.search") {
+    if (focus.overlap) body.top_k = 2;
     if (focus.paths?.length) body.focus_paths = focus.paths;
     const method = process.env.LOOM_PROMPT_CONNECTIVITY;
     if (["support", "pagerank", "weighted"].includes(method) && structuralQuestion(body.query))
@@ -347,7 +349,11 @@ async function main() {
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
     lookup.op === "code.search"
-      ? pointerBlock(body, res, prompt, { topK: lookup.compact ? 1 : TOP_K, minConfidence: MIN_CONF })
+      ? pointerBlock(body, res, prompt, {
+          topK: lookup.compact ? 1 : TOP_K,
+          minConfidence: MIN_CONF,
+          overlap: focus.overlap,
+        })
       : null;
   let text = sent ? sent.text : renderLookup(lookup, body, res, repo);
   if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;

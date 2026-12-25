@@ -51,7 +51,7 @@ function classified(classification: "standard" | "restricted") {
   >);
 }
 
-function open(slackPrivateChannels: boolean) {
+function open(slackPrivateChannels: boolean, slackPrivateChannelMembers = slackPrivateChannels) {
   render(
     <AddSourceDialog
       open
@@ -61,6 +61,7 @@ function open(slackPrivateChannels: boolean) {
       noun="namespace"
       onAdded={vi.fn()}
       slackPrivateChannels={slackPrivateChannels}
+      slackPrivateChannelMembers={slackPrivateChannelMembers}
     />,
   );
   fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
@@ -128,6 +129,34 @@ describe("private channels on a slack add", () => {
     await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
     expect(sentOptions(0)).toEqual({ private_channels: { access: "members" } });
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when member access is offered where the list does not, which the server refuses
+  // with mirrored sources off, or the place's readers are not the one choice left.
+  it("offers every reader of the place alone where the list offers no member access", async () => {
+    classified("restricted");
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
+    open(true, false);
+    fireEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.queryByRole("radio", { name: SLACK_PRIVATE_WORDS.members })).toBeNull();
+    expect(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Research") })).toBeChecked();
+    expect(screen.getByText(SLACK_PRIVATE_WORDS.membersOff)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: SLACK_PRIVATE_WORDS.attest("Research") }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(sentOptions(0)).toEqual({ private_channels: { access: "namespace" }, audience_attested: true });
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a deployment without sign-in is told its mirrored sources are off, which the
+  // list cannot say: there the missing sign-in is why member access is not offered.
+  it("names sign-in as what member access needs where the deployment runs without it", async () => {
+    useStore.setState({ whoami: { authenticated: false, subject: "ada", org: "acme", roles: ["admin"] } });
+    classified("restricted");
+    open(true, false);
+    fireEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.getByText(SLACK_PRIVATE_WORDS.membersSignInOff)).toBeInTheDocument();
+    expect(screen.queryByText(SLACK_PRIVATE_WORDS.membersOff)).toBeNull();
   });
 
   it("sends namespace access with the audience statement only once a person ticks it", async () => {

@@ -446,6 +446,16 @@ operation.
   `loom call knowledge.source.update` with `profile`; over MCP, an update through
   `loom_op`. Links to those schemes are counted apart and never looked up
   ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
+- A source's environment tier (`tier` and `tier_override_reason` on
+  `knowledge.source.add` and `update`, answered with `tier_check`; `tier` and
+  `tier_check` on `knowledge.source.list` and `knowledge.source.inspect`): in the
+  dashboard, the **Environment tier** of Add a source, and the source's details, whose Access section
+  changes the tier for a namespace admin; `loom knowledge source add` or `update` with
+  `--tier` (`update --tier inherit` takes the deployment's) and `--tier-override-reason`,
+  and `loom knowledge source list` prints a `TIER` line for a source whose sync the
+  mismatch stopped; `loom call knowledge.source.update`. Over MCP an update that sends
+  `tier_override_reason` is refused: only a namespace admin, a person, gives it
+  ([environment tiers](../architecture/security.md#environment-tiers)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -1585,6 +1595,14 @@ prints "This server cannot preview; nothing was written." and exits 2.
 - Another `access` switches a held source
   ([switching who reads a source](#switching-who-reads-a-source)); an assignment that
   leaves `access` out keeps the source's access and bound.
+- A `table` source answers `table_contract` in `knowledge.source.list` and `inspect`,
+  as the last turn on the assignment's profile reported it: the contract, its `access`,
+  `deletion_mode` and `permission_lag_s`, `checked_at`, and `kit_passed`, whether the
+  turn's contract checks passed. The failed check and what it found (`kit_check`,
+  `kit_detail`) are answered to a namespace admin alone, and the source's Contract
+  section in the dashboard shows them. It is null before the first such turn, once the
+  profile changes and for any other source
+  ([check the table](../guides/document-worker-as-a-service.md#check-the-table)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -1724,7 +1742,8 @@ Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
 [`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
-[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+[`group_evidence`](#org-identity-source), its [link profile](#link-profiles) and, on a
+mirrored source, its `reads_as`. A
 source worker's own registration takes only `paused`, its card and its secret policy and
 allow patterns. Any other change is refused: with the field's own refusal where one
 answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
@@ -1813,6 +1832,24 @@ one `not_attempted`. A call sent again with its idempotency key answers what the
 answered and writes nothing
 ([a worker subject's turn](../architecture/document-sources.md#a-worker-subjects-turn)).
 
+A `put` or a `put_batch` entry may carry the links the document declares, up to 200
+objects of a `relation`, a `target` and optional string `attributes`, and its facets, up
+to 32 fields of string values. The copy's document row keeps each well-formed link and
+up to 50 values a field in its metadata, as `entry_links` and `entry_facets`, within 64
+KiB of links and 16 KiB of facets; its chunk rows keep neither. The answer counts what
+was left out in `links_invalid` and `facets_invalid`, and the document is stored either
+way; an answer that stores no copy, such as `too_large`, counts none. Under the source's
+profile, the copy's derive states each link as a `declared` link (asserter
+`field:links`, trust origin `entry` and field `links`), checked against the relation
+registry, and reads each facet field by the facet rule of its id. The answer counts what
+that derive did not store too: `links_invalid` adds the links it held back, for a target
+that holds a contact, a person while `person_edges` is off or an entry that names no
+link, and those of a mistyped attribute or address; `links_refused` counts by reason the
+links the registry refused, `links_capped` those past the item's link cap, and
+`facets_dropped` the facet values it dropped. The worker adds them to its turn's counts,
+and the source's sync block shows them
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
+
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409
 `CHECKS_REQUIRED` and stores nothing. The worker counts the document `failed` and goes
@@ -1897,19 +1934,19 @@ The last turn ran out of time before it checked them, so an acceptance it starte
 
 An assigned source's `sync.status` says who acts next:
 
-| `status`            | `reason`                                                                  | Meaning and remedy                                                                                                                                                                                                                                                     |
-| ------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                |                                                                           | The last turn listed everything. `unconverted_reasons` counts documents left out: `over_cap` (the source is at `max_documents`: raise it where the source was assigned) and `over_budget` (the model gateway refused the embedding call for the namespace's identity). |
-| `importing`         |                                                                           | A listing stopped part-way; the next turn goes on at once. Nothing to do.                                                                                                                                                                                              |
-| `needs_reconnect`   |                                                                           | Reconnect the account where it was connected, then assign the source again or run `sync_now`.                                                                                                                                                                          |
-| `blocked`           | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
-| `blocked`           | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
-| `blocked`           | `api_version_changed`                                                     | The upstream reports another API version than the mapping was reviewed against (`sync.api_version_held`): mount the profile reviewed for it beside the assigned one, qualify it with `sync_now` (`qualify`, `profile_digest`), then assign the source its digest.      |
-| `blocked`           | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
-| `blocked`           | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                |
-| `failed`            | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
-| `upstream_disabled` | `upstream_disabled`                                                       | The upstream's admin turned its API off; `sync.disabled.action` says what to do. No turn starts until `sync_now` after the API is back on.                                                                                                                             |
-| `revoked`           |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                              |
+| `status`            | `reason`                                                                  | Meaning and remedy                                                                                                                                                                                                                                                                                         |
+| ------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                |                                                                           | The last turn listed everything. `unconverted_reasons` counts documents left out: `over_cap` (the source is at `max_documents`: raise it where the source was assigned) and `over_budget` (the model gateway refused the embedding call for the namespace's identity).                                     |
+| `importing`         |                                                                           | A listing stopped part-way; the next turn goes on at once. Nothing to do.                                                                                                                                                                                                                                  |
+| `needs_reconnect`   |                                                                           | Reconnect the account where it was connected, then assign the source again or run `sync_now`.                                                                                                                                                                                                              |
+| `blocked`           | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                                                             |
+| `blocked`           | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                                                               |
+| `blocked`           | `api_version_changed`                                                     | The upstream reports another API version than the mapping was reviewed against (`sync.api_version_held`): mount the profile reviewed for it beside the assigned one, qualify it with `sync_now` (`qualify`, `profile_digest`), then assign the source its digest.                                          |
+| `blocked`           | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                                                               |
+| `blocked`           | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-documents-from-a-source).                                                                                                                                                    |
+| `failed`            | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once. An `internal` that repeats can be an embedding call Loom does not send for its endpoint: see `model_endpoint_insecure` in `/v1/health` ([monitoring](../operations/monitoring.md#v1health)). |
+| `upstream_disabled` | `upstream_disabled`                                                       | The upstream's admin turned its API off; `sync.disabled.action` says what to do. No turn starts until `sync_now` after the API is back on.                                                                                                                                                                 |
+| `revoked`           |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                                                                  |
 
 `sync.verified_at` is when the worker subject last read the source without an error, and
 `sync.next_due_at` when its next turn is due, empty while the source waits for a person
@@ -2162,7 +2199,9 @@ The bound covers three cases:
 
 An agent that is parked, or a source that is paused, for longer than the bound loses its
 copies the same way. A source at its document limit whose turns end without an error
-keeps them: `over_cap` and `over_budget` are counts, not errors.
+keeps them: `over_cap` and `over_budget` are counts, not errors. An embedding call not
+sent for its endpoint is an error (`MODEL_ENDPOINT_INSECURE`): a source whose turns keep
+ending on it loses its copies the same way.
 
 What an expiry costs is one import: the worker subject's next turn lists everything, and
 each document is converted and embedded again. Nothing else is lost, and nobody has to
@@ -3297,11 +3336,16 @@ profile that fails once the source is stored leaves `profile` out of the answer,
 `knowledge.source.inspect` answers the stored `profile` with every default and its
 `profile_version`, the form `--profile-file` takes; a stored row it cannot decode, or a
 read that fails, leaves both out, and `degraded` names `profile_unread`. A dry run or an
-apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A worker
-source takes no profile. The dashboard edits
-it in a source's details → **Content** → **Link profile**, and the server CLI with
-`loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
-rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
+apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A source
+worker's own registration takes no profile; a source assigned to a worker subject does,
+with no backfill: each copy takes it when it is next written, with the links and facets
+its row declares. Its put stores the text it was sent, so such a profile refuses strip
+rules and extractors with a key output (`worker_source_rule`)
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)). The
+dashboard edits a profile in a source's details → **Content** → **Link profile**, and
+the server CLI with `loom knowledge source update --profile-file <file>` (a dry run
+unless `--apply`). The rules, the preview and recipes are in
+[source profiles](../guides/source-profiles.md).
 
 A profile's `facets` are rules that read typed field values of each item (a keyword,
 enum, number, version, datetime, duration, boolean, person or address) from a metadata
@@ -5511,7 +5555,8 @@ caller knows whom to invite. A source that reads private channels
 `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private scope set,
 answers `channel_public` for a channel that is public and `not_a_channel` for a group
 message, and keeps member access copies in the namespace's mirror, each readable by the
-channel's current members only
+channel's current members only; member access also needs
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`
 ([private channels](../guides/slack-channels.md#private-channels)).
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update

@@ -174,7 +174,8 @@ def _kind_contribution(inp: DeriveInput) -> Contribution:
 # The writers a derive runs over each stored source item, in rule order: the links the
 # source profile's field rules declare, the URLs the text states, the matches of the
 # profile's reference extractors, the links and aliases the source's kind derives, the
-# profile's facet values, which assert no link, then the links its machine blocks state.
+# profile's facet values, which assert no link, the links its machine blocks state, then
+# the links a worker's row declares itself.
 _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), declared_links.declared),
     Contributor("links", ("stated:",), declared_links.stated),
@@ -182,6 +183,7 @@ _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), _kind_contribution),
     Contributor("facets", (), facet_rules.facets_contributor),
     Contributor("blocks", ("block:",), machine_blocks.block_links),
+    Contributor("links", (declared_links.ENTRY_LINKS_ASSERTER,), declared_links.entry_links),
 )
 # The profile classes only the write path brings current: they change the stored chunks,
 # which a derive from a stored row does not rewrite. A derive stamps one from the write
@@ -209,8 +211,9 @@ State = Literal["current", "retracted", "pending"]
 
 # The profile of an item no stored profile governs: the defaults.
 _DEFAULT_PROFILE: Final = StoredProfile(SourceProfile())
-# The profile of a worker's copy: its source takes none (`sources._set_profile`) and its
-# items are its worker's, so no link of theirs is derived from their fields or text.
+# The profile of a worker's copy while its source has none stored: its items are its
+# worker's, so no link of theirs is derived from their fields or text until a namespace
+# admin applies one (`sources._set_profile`).
 _WORKER_COPY_PROFILE: Final = StoredProfile(SourceProfile(link_edges=False))
 # The columns of a stored row whose values a moved item's aliases carry, and its pending
 # record with the row's label columns too.
@@ -226,6 +229,8 @@ _MOVED_HEAD: Final = (
 # namespace and name by its id (one read a pass), while a sync turn runs.
 _TALLY: ContextVar[LinkTally | None] = ContextVar("link_tally", default=None)
 _REGISTRY: ContextVar[dict[str, tuple[str, str]] | None] = ContextVar("link_registry", default=None)
+# Each written item's counts by its stored address, while a worker's upload is stored.
+_OWNERS: ContextVar[dict[str, WriteCounts] | None] = ContextVar("link_owners", default=None)
 
 
 def owned_classes() -> tuple[str, ...]:
@@ -300,6 +305,17 @@ def tally_into(tally: LinkTally) -> Iterator[None]:
     finally:
         _REGISTRY.reset(registry)
         _TALLY.reset(token)
+
+
+@contextlib.contextmanager
+def counts_into(owners: dict[str, WriteCounts]) -> Iterator[None]:
+    """Keep the counts of each item the block's link writes wrote, its child tasks'
+    included, in `owners` by the item's stored address: the last write's of each."""
+    token = _OWNERS.set(owners)
+    try:
+        yield
+    finally:
+        _OWNERS.reset(token)
 
 
 # ---- planning a write ----
@@ -844,14 +860,16 @@ async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = 
 
 
 def _counted(p: Plan) -> None:
-    """The plan's counts into the bound sync tally and the link and extractor metrics,
-    the extractors' by (origin, outcome): `matched`, or the reason a match or output was
-    not asserted."""
-    tally = _TALLY.get()
+    """The plan's counts into the bound sync tally, the bound item counts
+    (`counts_into`) and the link and extractor metrics, the extractors' by (origin,
+    outcome): `matched`, or the reason a match or output was not asserted."""
+    tally, owners = _TALLY.get(), _OWNERS.get()
     written: Counter[tuple[str, str]] = Counter()
     refused: Counter[str] = Counter()
     matches: Counter[tuple[str, str]] = Counter()
     for o in p.owners:
+        if owners is not None:
+            owners[o.entry.item.owner_uri] = o.counts
         if tally is not None:
             tally.add(o.counts)
             tally.add_extractors(o.entry.extractors)
@@ -1198,6 +1216,12 @@ async def _contribute_beside[T](
     return await anchoring.off_loop(sum(len(i.title) + len(i.text) for i in inputs), every)
 
 
+def _worker_profile(stored: StoredProfile | None) -> StoredProfile:
+    """The profile a worker's copy derives under: its source's, once a namespace admin
+    stored one, else `_WORKER_COPY_PROFILE`."""
+    return stored if stored is not None and stored.version else _WORKER_COPY_PROFILE
+
+
 def _with_blocks(inp: DeriveInput) -> DeriveInput:
     """`inp` with its machine blocks read under its profile's block rules, once for every
     contributor that reads them; as it is for a profile with none. They are read over
@@ -1293,9 +1317,12 @@ def owner_address(source_uri: str) -> str:
 async def item_source(
     org: str, namespace: str, source_uri: str, tags: Sequence[str]
 ) -> NamedItem | None:
-    """How a derive names a sync's item at `source_uri` with `tags` in `namespace`
-    (`_named`, at revision 0). None for an item no source profile governs: a worker's
-    copy, one with neither tag, and a mirrored copy no active registration holds."""
+    """How a write that keys its chunks names a sync's item at `source_uri` with `tags` in
+    `namespace` (`_named`, at revision 0). None for an item no profile's write rules
+    govern: a worker's copy, whose source's profile holds none, since its put stores the
+    text and chunks it sent (`source_profile.validate_worker_rules`), and its derive
+    reads the profile apart (`_worker_profile`); one with neither tag; and a mirrored copy
+    no active registration holds."""
     if is_copy_address(source_uri):
         return None
     sid = source_id(source_uri, tags)
@@ -1421,7 +1448,8 @@ async def _derive(
     """Derive the source items of `pairs` (row, actor) from the text a read serves of each
     stored row (`served_text`) under their source's profile, a namespace at a time, with
     `current` records that hold the profile's version and class digests; a worker's
-    copy, at an assigned source's address, under `_WORKER_COPY_PROFILE`. `keyed`: the
+    copy, at an assigned source's address, under its source's stored profile alone, with
+    no kind rule (`_worker_profile`). `keyed`: the
     `keys` digest each item's stored chunks were keyed or checked under, by (namespace,
     source_uri); an item it does not name keeps its record's `keys` part. The sources
     derived, (registration namespace, name), for the caller's `_after_removal` once its
@@ -1438,7 +1466,7 @@ async def _derive(
     # a mirrored copy's registration id is known, so only a name-keyed one's is read
     ids = {d.source: d.source_id for d in items if d.source_id}
     # a profile is read only for a registered contributor to apply
-    stored = await source_profile.for_sources(org, named - workers, ids=ids) if classes else {}
+    stored = await source_profile.for_sources(org, named, ids=ids) if classes else {}
     # with its kind's default rules and own derive: one row a source names the kind its
     # sync wrote, and each kind's gate read once, its one answer for both
     rows = {d.source: d.row for d in items}
@@ -1448,7 +1476,7 @@ async def _derive(
         # a derive under either answer would retract what the other asserts
         raise rollout_refusal()
     rules = {
-        s: source_profile.KindRules(_WORKER_COPY_PROFILE)
+        s: source_profile.KindRules(_worker_profile(stored.get(s)))
         if s in workers
         else source_profile.kind_rules(
             stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]] is True

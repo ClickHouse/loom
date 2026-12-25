@@ -599,7 +599,7 @@ async def _check_authorized_claims(
     (`working.working_admits`), or else the caller's own (`_check_caller`) and then the
     request's audience (`_audience_step`); then, on both paths, the namespace's default
     label (`namespace_labels.filter_reach`), always last. Every request form reaches it,
-    auth off too; an authority Loom keeps (`claims_reach`) takes the caller's alone."""
+    auth off too; `claims_reach` takes the caller's alone."""
     if not await working.working_admits(auth, required_role, org, namespace):
         await _check_caller(auth, required_role, org, namespace, **kw)
         await _audience_step(auth, required_role, org, namespace)
@@ -2201,16 +2201,20 @@ async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str
     return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
 
 
-# An authority Loom keeps for an owner takes branch inheritance, never the request's
-# audience.
+# The caller's own check, branch inheritance included, with a refusal after a failed
+# read marked unverified.
 _check_claims = marks_unverified(_check_caller)
 
 
 async def claims_reach(
     claims: AuthorizationClaims, org: str, namespace: str, required_role: Role = Role.VIEWER
 ) -> bool | None:
-    """`row_reach`'s answer for `claims` no request carries: an authority Loom kept
-    and decides again by the law a request takes. Any other error is raised."""
+    """`row_reach`'s answer for `claims` without the working rule, the request's audience
+    or a namespace's default label: for a copy rule owner's kept claims, and for the
+    request's own caller at the label step and on a lapsed removal entry's namespace
+    (`namespace_labels._caller_reads`, `_gate_reads`). It notes no admission
+    (`note_admitted`); a read it needed that failed stays noted (`note_unreadable`), and a
+    refusal after one answers None (`marks_unverified`). Any other error is raised."""
     from server.core.errors import IdentityIncompleteError
 
     try:

@@ -570,3 +570,165 @@ def test_a_syntax_error_does_not_end_the_extraction(
 def test_a_call_with_type_arguments_is_a_call() -> None:
     [fact] = _facts('function f() {}\nbus.on<Paid>("k", f as Handler);\n', "src/a.ts")
     assert (fact.role, fact.key, fact.symbol) == ("on", "k", "src.a::f")
+
+
+@pytest.mark.parametrize(
+    ("path", "statement"),
+    [
+        ("src/pay.py", "if enabled: bus.on('k', bill)"),
+        ("src/pay.py", "if enabled: pass\nelse: bus.on('k', bill)"),
+        ("src/pay.py", "enabled and bus.on('k', bill)"),
+        ("src/pay.py", "bus.on('k', bill) if enabled else None"),
+        ("src/pay.py", "if enabled: bus.connect(bill)"),
+        ("src/pay.py", "if enabled:\n    @receiver(bus)\n    def refund(): pass"),
+        ("src/pay.js", "if (enabled) bus.on('k', bill);"),
+        ("src/pay.js", "enabled || bus.on('k', bill);"),
+        ("src/pay.ts", "enabled ? bus.on('k', bill) : null;"),
+        ("src/pay.ts", "bus?.on('k', bill);"),
+        ("src/pay.ts", "for (const item of items) bus.on('k', bill);"),
+    ],
+)
+def test_a_conditional_handler_keeps_the_emitter_as_evidence(path: str, statement: str) -> None:
+    top = (
+        "from .bus import bus\ndef bill(): pass\n"
+        if path.endswith(".py")
+        else "import {bus} from './bus';\nfunction bill() {}\n"
+    )
+    [fact] = _facts(top + statement, path)
+    assert fact.role == "on" and fact.receiver == f"conditional:{BUS}"
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        (
+            "src/pay.py",
+            """from .bus import bus
+def bill(): pass
+if bus.on('a', bill): pass
+bus.on('b', bill) and setup()
+if enabled:
+    def start():
+        bus.on('c', bill)
+""",
+        ),
+        (
+            "src/pay.js",
+            """import {bus} from './bus';
+function bill() {}
+if (bus.on('a', bill)) setup();
+bus.on('b', bill) && setup();
+if (enabled) {
+    const start = () => bus.on('c', bill);
+}
+""",
+        ),
+    ],
+)
+def test_an_evaluated_condition_and_a_nested_function_are_unguarded(path: str, source: str) -> None:
+    assert _receivers(source, path) == [BUS, BUS, BUS]
+
+
+def test_only_an_optional_access_before_registration_can_skip_the_call() -> None:
+    source = """import * as api from './bus';
+function bill() {}
+api?.bus.on('paid', bill);
+(api.bus)?.on('paid', bill);
+(api.bus as Bus)?.on('paid', bill);
+(api.bus as Bus).on('paid', bill)?.enable();
+"""
+    assert _receivers(source, "src/pay.ts") == [f"conditional:{BUS}"] * 3 + [BUS]
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+def test_only_short_circuit_assignments_can_skip_a_handler(path: str) -> None:
+    source = """import {bus} from './bus';
+function bill() {}
+ready &&= bus.on('k', bill);
+ready ||= bus.on('k', bill);
+ready ??= bus.on('k', bill);
+total += bus.on('k', bill);
+"""
+    assert _receivers(source, path) == [f"conditional:{BUS}"] * 3 + [BUS]
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+def test_a_loop_can_skip_its_increment_after_evaluating_its_condition(path: str) -> None:
+    source = """import {bus} from './bus';
+function bill() {}
+for (bus.on('a', bill); bus.on('b', bill); bus.on('c', bill)) { break; }
+"""
+    assert _receivers(source, path) == [BUS, BUS, f"conditional:{BUS}"]
+
+
+class _Checkout:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def bill(self) -> None:
+        pass
+
+    def on(self, key: str, callback: object) -> None:
+        self.calls.append(key)
+
+    def start(self, enabled: bool) -> None:
+        self.on("opened", self.bill)
+        if not enabled:
+            return
+        self.on("paid", self.bill)
+
+
+def test_the_handler_skipped_at_runtime_has_a_conditional_receiver() -> None:
+    import inspect
+
+    disabled, enabled = _Checkout(), _Checkout()
+    disabled.start(False)
+    enabled.start(True)
+    facts = [f for f in _facts(inspect.getsource(_Checkout), "pay.py") if f.role == "on"]
+    assert disabled.calls == ["opened"]
+    assert enabled.calls == ["opened", "paid"]
+    assert [f.key for f in facts] == enabled.calls
+    assert [f.key for f in facts if f.receiver == "type:_Checkout"] == disabled.calls
+    assert facts[-1].receiver == "conditional:type:_Checkout"
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+def test_an_exit_guards_later_siblings_in_the_same_function(path: str) -> None:
+    source = """import {bus} from './bus';
+function bill() {}
+function start() {
+    const check = () => { if (ready) return; throw Error(); };
+    if (paused) log("return");
+    try { if (paused) throw Error(); } catch (e) { log(e); }
+    bus.on('opened', bill);
+    if (disabled) { if (silent) return; }
+    bus.on('paid', bill);
+}
+function register() { if (!enabled) throw Error(); bus.on('k', bill); }
+function finish() { return bus.on('done', bill); }
+"""
+    guarded = f"conditional:{BUS}"
+    assert _receivers(source, path) == [BUS, guarded, guarded, BUS]
+
+
+def test_an_exit_in_a_try_does_not_skip_finally_or_an_unrelated_registration() -> None:
+    source = """from .bus import bus
+def bill(): pass
+def start():
+    try:
+        if disabled: return
+    finally:
+        bus.on("opened", bill)
+    bus.connect(bill)
+def install():
+    try:
+        if disabled: raise ValueError()
+    except:
+        bus.on("error", bill)
+    bus.on("loaded", bill)
+    if disabled: raise RuntimeError()
+    @bus.on("paid")
+    def notify(): pass
+"""
+    guarded = f"conditional:{BUS}"
+    assert _receivers(source, "src/pay.py") == [BUS, guarded, guarded, BUS, guarded]

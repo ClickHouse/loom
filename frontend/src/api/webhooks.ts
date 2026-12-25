@@ -37,6 +37,7 @@ export interface Webhook {
   /** The environment variable holding the signing secret, never the secret. */
   secret_ref: string;
   events: WebhookEvent[];
+  require_tag?: string;
   created_at: string;
   /** Whether the answering server holds the secret `secret_ref` names. */
   secret_present: boolean;
@@ -50,7 +51,7 @@ export async function registerWebhook(
   id: Scope,
   url: string,
   secretRef: string,
-  events: WebhookEvent[],
+  events: WebhookEvent[] | { types: WebhookEvent[]; require_tag: string },
 ): Promise<{ webhook: Webhook }> {
   return post("/v1/webhook.register", { org: id.org, namespace: id.namespace, url, secret_ref: secretRef, events });
 }

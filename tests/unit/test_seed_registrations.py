@@ -780,3 +780,131 @@ async def test_the_copy_names_what_holds_the_function(
 ) -> None:
     found = await _of(_Repo(files), function, linked=())
     assert [f.text for f in found.facts] == [text]
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "guard", "line"),
+    [
+        (
+            "src/pay.py",
+            """from .bus import bus
+def bill(): pass
+class Worker:
+    def start(self):
+        %sbus.on('paid', bill)
+def pay(): bus.emit('paid')
+""",
+            "if enabled: ",
+            5,
+        ),
+        (
+            "src/pay.ts",
+            """import {bus} from './bus';
+function bill() {}
+class Worker {
+    start() { %sbus.on('paid', bill); }
+}
+function pay() { bus.emit('paid'); }
+""",
+            "enabled && ",
+            4,
+        ),
+    ],
+)
+async def test_conditional_registration_keeps_its_place_without_a_link(
+    path: str, source: str, guard: str, line: int
+) -> None:
+    repo = _Repo({path: source % ""})
+    assert [s["caller"] for s in (await _of(repo, "bill")).sites] == ["src.pay::pay"]
+    assert [s["callee_text"] for s in (await _of(repo, "pay", up=False)).sites] == ["src.pay::bill"]
+
+    edited, _ = _parsed({path: source % guard})[path]
+    sent = {path: edited}
+    up = await _of(repo, "bill", sent=sent, linked=served.LINKED)
+    assert not up.sure and not up.sites
+    assert _texts(up) == [f"conditionally handles `'paid'` on `bus` at `{path}:{line}`"]
+    down = await _of(repo, "pay", sent=sent, up=False, linked=served.LINKED)
+    assert not down.sites
+    assert down.note == f"conditional registration at `{path}:{line}`"
+    assert not (await _of(repo, "pay", sent={path: ()}, up=False)).note
+
+
+async def test_only_unguarded_handlers_count_and_only_the_matching_bus_has_a_note() -> None:
+    repo = _Repo(
+        {
+            "src/pay.ts": """import { orders, refunds } from './bus';
+function bill() {}
+function notify() {}
+orders.on("paid", bill);
+if (enabled) orders.on("paid", notify);
+if (enabled) refunds.on("paid", notify);
+function pay() { orders.emit("paid"); }
+"""
+        }
+    )
+    up = await _of(repo, "bill", linked=served.LINKED)
+    assert up.sure and not up.note
+    assert [(s["caller"], s["candidates"]) for s in up.sites] == [("src.pay::pay", 1)]
+    down = await _of(repo, "pay", up=False, linked=served.LINKED)
+    assert [(s["callee_text"], s["candidates"]) for s in down.sites] == [("src.pay::bill", 1)]
+    assert down.note == "conditional registration at `src/pay.ts:5`"
+
+
+@pytest.mark.parametrize(
+    ("path", "start", "guard", "line"),
+    [
+        (
+            "src/billing.js",
+            "function start() { %sbus.on('order.created', bill); }",
+            "if (!ready) return; ",
+            3,
+        ),
+        (
+            "src/billing.ts",
+            "function start() { %sbus.on('order.created', bill); }",
+            "if (paused) throw Error(); ",
+            3,
+        ),
+        (
+            "src/billing.py",
+            "def start():\n    %sbus.on('order.created', bill)",
+            "if not ready: return\n    ",
+            5,
+        ),
+    ],
+)
+async def test_an_exit_masks_the_indexed_handler_in_both_directions(
+    path: str, start: str, guard: str, line: int
+) -> None:
+    if path.endswith(".py"):
+        prefix = "from .bus import bus\ndef bill(): pass\n"
+        calls = {"src/pay.py": "from .bus import bus\ndef pay(): bus.emit('order.created')\n"}
+    else:
+        prefix = BILLING[: BILLING.index("bus.on")]
+        calls = {"src/pay.js": CHECKOUT}
+    repo = _Repo({path: prefix + start % "", **calls})
+    guarded, _ = _parsed({path: prefix + start % guard})[path]
+    for sent, linked in (({}, True), ({path: guarded}, False), ({}, True)):
+        up = await _of(repo, "bill", sent=sent, linked=served.LINKED)
+        down = await _of(repo, "pay", sent=sent, up=False, linked=served.LINKED)
+        assert bool(up.sites) == up.sure == bool(down.sites) == linked
+        if not linked:
+            assert _texts(up) == [
+                f"conditionally handles `'order.created'` on `bus` at `{path}:{line}`"
+            ]
+            assert down.note == f"conditional registration at `{path}:{line}`"
+
+
+async def test_a_guarded_list_add_keeps_the_site_but_proves_no_callback() -> None:
+    files, _ = LINKS["list_add Class.F"]
+    path = "feed.py"
+    repo = _Repo(
+        {path: files[path].replace("self.readers.append", "if ready: self.readers.append")}
+    )
+    found = await _of(repo, "read")
+    assert not found.sure and not found.sites
+    assert _texts(found) == ["conditionally added to `Feed.readers` at `feed.py:8`"]
+
+    feed = FEED.replace("this.readers.push", "if (!ready) return; this.readers.push")
+    observer = await _of(_Repo({"src/feed.js": feed, "src/reader.js": READER}), "read")
+    assert observer.sure and not observer.sites
