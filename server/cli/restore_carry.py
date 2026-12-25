@@ -431,12 +431,13 @@ _REDACTIONS = (
 # Calls of one key in one second share the time, and a call that names a version another
 # marked in that second marks it again, so a version's text, and that of the version a row
 # names, is the last call's. A version takes the first row that names it whose actor its
-# text ends with. One that has none takes, of the rows that name a version with its text,
-# or that name one marked again since (another row names it, or its text ends with another
-# actor) and whose actor its own text ends with, the first whose actor its text ends with,
-# then the first naming it, then one whose version holds its text, then one whose version
-# holds its hash, as the copies a call scrubs do. So it takes no row of a call with another
-# text on another version, as one whose own call stopped before its row would. The rows
+# text ends with. One that has none takes another row that names it, or one that names a
+# version of its hash, as the copies a call scrubs share it (a placeholder is every
+# text's): with its text, or marked again since (another row names it, or its text ends
+# with another actor) by an actor its own text ends with. Of those it takes the first whose
+# actor its text ends with, then the first naming it, then one whose version holds its
+# text, then one of its very hash. So it takes no row of a call on another value, nor of
+# one with another text, as one whose own call stopped before its row would. The rows
 # that name each version are read first, since an apply writes one for every version it
 # marks: of the versions of a key that share a mark, only those without their own are then
 # compared with every row of it. A row names its
@@ -449,6 +450,7 @@ _MARKED_VERSIONS = (
     "toStringCutToZero(content_sha256) AS sha, redacted_at AS mark, redaction_reason AS text "
     "FROM loom.memory_versions WHERE org = {org:String} AND redacted_at IS NOT NULL"
 )
+_COPIES = "(c.sha = w.sha OR c.sha IN ('', '0') OR w.sha IN ('', '0'))"
 _ENDS_WITH = "endsWith({text}, concat('|', substringUTF8({by}, 1, {{by_max:UInt32}})))"
 # Each row with the version it names: whether that version's text ends with its actor
 # (`own`), and how many rows name the version from its mark on (`named`).
@@ -482,8 +484,8 @@ _REDACTION_ENDS = (
     f"INNER JOIN ({_NAMING_ROWS}) AS c ON w.namespace = c.namespace AND w.agent = c.agent "
     "AND w.user_id = c.user_id AND w.session_id = c.session_id "
     "AND w.memory_key = c.memory_key AND w.memory_id = c.memory_id AND w.mark = c.mark "
-    "WHERE c.version = w.version OR c.text = w.text OR ((c.named > 1 OR NOT c.own) "
-    f"AND {_ENDS_WITH.format(text='w.text', by='c.by')})) "
+    f"WHERE c.version = w.version OR ({_COPIES} AND (c.text = w.text OR "
+    f"((c.named > 1 OR NOT c.own) AND {_ENDS_WITH.format(text='w.text', by='c.by')})))) "
     "GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id, version, mark"
 )
 # The namespace the row an apply's audit row `a` names is stored under: its label's, since
@@ -2674,7 +2676,7 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
     if uncarried:
         print(
             f"loom restore-carry: {uncarried} erasures are not carried: send "
-            "`erasure.request` for each one named",
+            "`erasure.request` for each one named, after what its line says to do first",
             file=sys.stderr,
         )
     if run.respelled:
@@ -5331,7 +5333,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             + await _repinned(e)
             + await _unpinned(e)
         )
-    # Read before the run, whose `personal.retire` unties them.
+    # Read before the run, whose steps may change the directory.
     unpinned = await _unpinned(e)
     verified_at = None if unproven else census
     if not run.apply:
@@ -5509,12 +5511,15 @@ def _to_tie(gaps: _Gaps) -> str:
 
 def _tie_first(gaps: _Gaps) -> str:
     """What a line not carried for `gaps` adds: the copy's directory is put right with
-    every process still stopped, and the apply run again, whose check holds until the
+    every process still stopped, once the apply carried what it could by the directory as
+    it is (another erasure of the user may pin those spellings, and a link refuses while a
+    grant the apply revokes is live), and the apply run again, whose check holds until the
     spellings are the same. A request sent instead has no such check."""
     return (
-        f"; with every server and worker still stopped, {_to_tie(gaps)}, then run the apply "
-        "again, which checks it again; an `erasure.request` sent before deletes by the "
-        "spellings the copy's directory ties when it runs"
+        "; once the apply ran with `--apply`, and with every server and worker still "
+        f"stopped, {_to_tie(gaps)}, then run the apply again, which checks it again; an "
+        "`erasure.request` sent before deletes by the spellings the copy's directory ties "
+        "when it runs"
     )
 
 

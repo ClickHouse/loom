@@ -2179,8 +2179,9 @@ takes too, the redaction's time and the store's mark as it is (its `memory.redac
 the reason and the actor, split by the actor the store's row names, the row of the same
 call for a profile version the call marked; two calls that redacted versions of one memory
 in one second mark them with one time, and each version takes the row of its own call. When
-that call stopped before it wrote one, it takes that of another call that named the version
-in that second, or none; a mark whose call the audit log no longer holds
+that call stopped before it wrote one, it takes that of another call that named the version,
+or that redacted the same value for the same reason as the same actor, in that second, or
+none; a mark whose call the audit log no longer holds
 is split at its one separator, or kept whole as the reason when it
 holds more, with no actor), naming in its trace the record schemas of the
 version's typed records and the shared copies of its key the file names, with the store's
@@ -2330,7 +2331,10 @@ spellings than the store's did when the saga ran. Its line counts the spellings 
 store tied and those only the copy ties, and names none: the file holds their hashes
 alone. An `erasure.request` sent for the user has no such check. It deletes by the
 spellings the copy ties when it runs, so while the copy ties one more, it deletes rows the
-store kept. With every server and worker still stopped, as for the apply:
+store kept. First run the apply with `--apply`: it carries every other entry by the
+directory as it is, another erasure of the same user that pinned those spellings among
+them, and revokes the grants whose live rows would refuse the link below. Then, with every
+server and worker still stopped:
 
 1. Find the account that differs. A user's spellings are the user id and, of each active
    account whose owner or email is that id, the owner and the email, verified or not. A
@@ -2339,7 +2343,7 @@ store kept. With every server and worker still stopped, as for the apply:
 
    ```sql
    SELECT namespace, owner_email, contact_email FROM loom.namespaces FINAL
-   WHERE org = '<org>' AND ifNull(active, true) AND contact_email != ''
+   WHERE org = '<org>' AND ifNull(active, true)
      AND (lower(owner_email) = lower('<user id>') OR lower(contact_email) = lower('<user id>'))
    ```
 
