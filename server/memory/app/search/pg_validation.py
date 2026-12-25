@@ -25,6 +25,7 @@ from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
+from server.memory.domain.context_block import without_held_values
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, hit_row_key, is_shared_row
 from server.memory.store import pg_memory
@@ -263,21 +264,24 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
-    `stale_dropped` and `stale_versions` on `ctx`. The page as it is without the Postgres
+    `stale_dropped` and `stale_versions` on `ctx`. A replaced row whose text its key still
+    holds fills no place and stays in the remainder. The page as it is without the Postgres
     authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
-    tail = ctx.page_tail[: len(page)]
+    on_page = {id(h) for h in page}
+    ranked = without_held_values([*page, *ctx.page_tail])
+    tail = [h for h in ranked if id(h) not in on_page][: len(page)]
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, page + tail)
     flagged = list(zip(page + tail, stale, strict=True))
     kept = [h for h, s in flagged[: len(page)] if not s]
     live_tail = [h for h, s in flagged[len(page) :] if not s]
-    room = len(page) - len(kept)
-    kept += live_tail[:room]
-    # The remainder a next page serves: the checked rows past those used, then the rest.
-    ctx.page_tail = live_tail[room:] + ctx.page_tail[len(tail) :]
+    kept += live_tail[: len(page) - len(kept)]
     gone_hits = [h for h, s in flagged if s]
+    # The remainder a next page serves: the rows neither used nor found stale.
+    left = {id(h) for h in (*kept, *gone_hits)}
+    ctx.page_tail = [h for h in ctx.page_tail if id(h) not in left]
     ctx.final_hits = kept
     ctx.stale_dropped += len(gone_hits)
     # `candidates_total` counts distinct rows: a row goes when none of its hits is left.

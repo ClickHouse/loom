@@ -20,6 +20,7 @@ from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.answer_first import answer_first, cap_chunks_behind_fact
+from server.memory.app.search import pg_validation
 from server.memory.app.search.scoring import one_per_key
 from server.memory.app.search_pages import split_tail
 from server.memory.domain.context_block import (
@@ -29,6 +30,7 @@ from server.memory.domain.context_block import (
     next_rows,
 )
 from server.memory.domain.fact_quality import drop_junk_and_restatements
+from server.settings import settings
 from server.transport import mcp_tools
 from server.transport.lean_results import lean_search_result
 
@@ -277,5 +279,35 @@ def test_replaced_rows_are_capped_apart_from_the_rows_of_their_key_that_hold() -
     new = _row("chDB", 0.5, valid_at="2026-08-01")
     assert cap_rows_per_key([*old, new], 1) == [old[0], new]
     assert cap_rows_per_key([*old, new], 2) == [*old, new]
-    assert next_rows([old[1], new], [old[0]], 2, HOME) == [old[1], new]
-    assert next_rows([old[0]], [new], 1, HOME) == []
+    assert next_rows([new], [old[0]], 2, HOME) == [new]
+
+
+async def test_a_stale_rows_place_goes_to_the_row_that_holds_not_to_the_one_it_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the page Postgres checked is refilled with the replaced row the page left
+    out: before the row that holds its text, or beside it. It stays for a later page."""
+    old, new = _row("chDB", 0.6, "superseded"), _row("chDB", 0.5)
+    gone, other = _row("gone", 0.9, version=1), _row("SQLite", 0.4)
+
+    async def stale(_org: str, _namespace: str, hits: list[Any]) -> list[bool]:
+        return [h is gone for h in hits]
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_validation, "stale_flags", stale)
+    monkeypatch.setattr(pg_validation, "record_page", lambda _ctx: None)
+    for page, tail, served, later in (
+        ([gone], [old, new, other], [new], [old, other]),
+        ([new, gone], [old, other], [new, other], [old]),
+        ([gone], [old, other], [old], [other]),
+    ):
+        ctx: Any = SimpleNamespace(
+            input=SimpleNamespace(org="o", namespace=HOME),
+            final_hits=page,
+            page_tail=tail,
+            candidates_total=4,
+            candidate_notes=set(),
+            stale_dropped=0,
+        )
+        assert await pg_validation.validate(ctx) == served
+        assert ctx.page_tail == later

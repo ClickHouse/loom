@@ -246,8 +246,9 @@ repository ([headers](../reference/http-api.md#headers)).
 
 With a small `top_k` the memory that should rise can stand just past the results. So when the
 results hold a memory of these kinds, the search ranks the next 3 settled rows of its pool
-with them, each at or above the similarity floor and the abstain threshold, and cuts the
-results back to their length. The rows it cuts come first on the next page.
+with them, each at or above the similarity floor and the abstain threshold and none
+`superseded`, and cuts the results back to their length. The rows it cuts come first on the
+next page.
 
 A search that asks for such memories ranks them as any other:
 

@@ -292,7 +292,7 @@ def cap_chunk_share(
     outnumbered facts, and about a third of the misses with the gold in a
     stored fact row would have shown it in a facts-first top ten. Tier-0 rows and
     period digests are never displaced or admitted here, nor is a replaced row the block
-    left to the row that holds its text (`_without_held_values`). Returns
+    left to the row that holds its text (`without_held_values`). Returns
     (block, rows_replaced); the block keeps its rank order."""
     k = max(1, int(top_k))
     allowed = int(k * max(0.0, min(1.0, float(max_share))))
@@ -302,7 +302,7 @@ def cap_chunk_share(
     in_block = {id(h) for h in final}
     candidates = [
         h
-        for h in _without_held_values(pool)
+        for h in without_held_values(pool)
         if id(h) not in in_block and not is_chunk_hit(h) and not is_period_hit(h)
     ]
     if not candidates:
@@ -379,7 +379,7 @@ def _holds_newest_seat(hit: Any) -> bool:
     return NEWEST_OF_KEY in (getattr(hit, "score_components", None) or {})
 
 
-def _without_held_values(ranked: list[Any]) -> list[Any]:
+def without_held_values(ranked: list[Any]) -> list[Any]:
     """`ranked` without the replaced rows whose text their key still holds: the value is
     served from the row that holds it, not as history. A chunk names no status, so it does
     not say what holds."""
@@ -446,7 +446,7 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
 def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -> list[Any]:
     """The first `count` rows of `ranked` that repeat neither the memory (`hit_row`, in a read
     of `namespace`) nor the text of a row of `block` or of one taken before it. A replaced
-    row of either keeps no row out."""
+    row of `block` keeps no row out."""
 
     def names(hit: Any) -> set[tuple[str, ...]]:
         return {hit_row(hit, namespace), (_norm(hit.content_excerpt),)}
@@ -457,8 +457,7 @@ def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -
         if len(out) >= count:
             break
         if seen.isdisjoint(names(h)):
-            if not is_replaced(h):
-                seen |= names(h)
+            seen |= names(h)
             out.append(h)
     return out
 
@@ -571,7 +570,7 @@ def assemble_context_block(
     if summaries:
         _calibrate_digests(summaries, facts)
     ranked = sorted(_bound_lifts(rest, bound_component_lifts), key=_rank_of, reverse=True)
-    ranked = _without_held_values(ranked)
+    ranked = without_held_values(ranked)
 
     # Per-key cap: the (k+1)-th row of a key steps aside for the next key, and the key's
     # newest row is one of those kept.
