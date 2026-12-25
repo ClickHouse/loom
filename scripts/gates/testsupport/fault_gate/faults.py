@@ -255,7 +255,7 @@ class Runner:
             " WHERE deadline_ms > 0 AND start_ms > deadline_ms"
         )
         for replica in (1, 2):
-            self.d.ch_command(replica, "SYSTEM FLUSH LOGS")
+            self.d.ch_command(replica, "SYSTEM FLUSH LOGS query_log")
             [(late,)] = self.d.ch_query(replica, sql)
             self.fact(f"late_sends_replica_{replica}", int(late))
             if late:

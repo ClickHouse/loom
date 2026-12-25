@@ -19069,6 +19069,7 @@ export interface EvidenceChunk {
   line_end?: number;
   created_at?: string;
   source_url?: string;
+  source_class?: string;
 }
 
 export interface EvidenceDigest {
@@ -19080,6 +19081,7 @@ export interface EvidenceDigest {
   derived_from?: string[];
   valid_at?: string;
   created_at?: string;
+  source_class?: string;
 }
 
 export interface EvidenceEdge {
@@ -19089,6 +19091,7 @@ export interface EvidenceEdge {
   confidence?: number;
   explanation?: string;
   created_at?: string;
+  source_class?: string;
 }
 
 export interface MemoryExportEvidenceOutput {
@@ -19294,6 +19297,7 @@ export interface CheckoutLinesOut {
 }
 
 export interface HookMarkRow {
+  source_class?: string;
   location: string;
   section: string;
   section_path?: string[];
@@ -19926,6 +19930,14 @@ export interface InstructionRefusal {
   detail?: string;
 }
 
+export interface InstructionCopied {
+  memory_id: string;
+  key: string;
+  namespace: string;
+  source_class: string;
+  reason?: string;
+}
+
 export interface InstructionsScanned {
   namespaces?: string[];
   repo_tagged?: number;
@@ -19957,6 +19969,7 @@ export interface MemoryInstructionsPlanOutput {
   already_stated?: InstructionLine[];
   close?: InstructionLine[];
   refused?: InstructionRefusal[];
+  copied?: InstructionCopied[];
   reason?: "" | "no_namespace" | "not_readable" | "no_repo_tagged_memories" | "none_eligible" | "no_room" | "only_close" | "all_stated";
   refused_namespace?: string;
   scanned?: InstructionsScanned;

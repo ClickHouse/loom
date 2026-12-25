@@ -1566,8 +1566,9 @@ ClickHouse outage keeps the last good copy.
 1. `loom signing-key rotate [--algorithm HS256|RS256]` writes a new key to ClickHouse. It
    starts signing `--activate-in` seconds later (300 by default). It refuses a value under
    twice the slowest `LOOM_JWT_KEYRING_REFRESH_SECONDS` a process recorded in the last two
-   hours (this host's own when none did), so every process verifies the key before any
-   token carries it. Old tokens still verify by their header `kid`. No restart.
+   hours, a run of `loom knowledge sync` among them (this host's own when none did), so
+   every process verifies the key before any token carries it. Old tokens still verify by
+   their header `kid`. No restart.
 2. Re-mint the tokens you want to keep.
 3. `loom signing-key retire <kid>` stops the old key verifying, within one refresh
    interval. `default` can be retired too, for example in an RS256-only deployment; a
