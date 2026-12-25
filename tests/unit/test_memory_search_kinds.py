@@ -281,6 +281,9 @@ def _svc(key: str, sim: float, *tags: str, text: str = "") -> SearchHit:
         distance=1.0 - sim,
         rank_score=sim,
         tags=list(tags),
+        # written in Loom: a row that stores no class is read as copied text, which the
+        # reader block fences under a nonce it draws for each block
+        source_class="asserted",
     )
 
 
