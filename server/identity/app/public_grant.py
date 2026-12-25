@@ -23,7 +23,6 @@ first refuses the grant.
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import Coroutine
 from typing import Any, NamedTuple
 
@@ -63,6 +62,12 @@ from server.memory.app.query import memory_tally
 from server.memory.app.records import record_tally
 from server.memory.app.search import pg_validation
 from server.observability import audit
+
+# Why a confirm without its caller's dry run is refused `preview_required`.
+_PREVIEW_NEEDED = (
+    "no dry run of yours on this collection with this preview_sha256 in the last 24 hours: "
+    "run it again and confirm its preview_sha256"
+)
 
 
 async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
@@ -113,23 +118,16 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     # is counted: a hash of no dry run of the caller's costs no count.
     previewed = await find_preview(org, ns, input.preview_sha256, actor)
     if previewed is None:
-        raise PreconditionFailedError(
-            "no dry run of yours on this collection with this preview_sha256 in the last "
-            "24 hours: run it again and confirm its preview_sha256",
-            reason="preview_required",
-        )
+        raise PreconditionFailedError(_PREVIEW_NEEDED, reason="preview_required")
     # Counted before the claim: the confirm checks no count, and counting a large
     # collection could outlast the claim's bound.
     counted = await counts(org, ns)
     async with account_change(org, ns):
         if await stored_restricted(org, ns):
             raise _restricted()
-        if not hmac.compare_digest(input.preview_sha256, await stored_hash(org, ns)):
-            raise PreconditionFailedError(
-                "the collection's grants, label settings or lapsing removals changed since "
-                "the dry run: run it again and confirm its preview_sha256",
-                reason="preview_changed",
-            )
+        widening.require_preview(
+            input.preview_sha256, await stored_hash(org, ns), needs=_PREVIEW_NEEDED
+        )
         granted = await store_grant(input.model_copy(update={"subject": PUBLIC}), public_grant=True)
     return GrantsCreateOutput(
         org=org,

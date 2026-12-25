@@ -6,13 +6,13 @@ nothing; the confirm with the dry run's hash grants, answering the dry run's cou
 those taken again; a new grant on P, a removal that starts to lapse or another admin's dry
 run refuses the confirm, and so does a restriction of P. The grant opens P alone to a read
 for the audience `public`, and to a child token of an org member, never C until C is
-granted itself, and a collection moved under P stays closed to it. A collection detached
-from P withholds the rows its parent's `everyone` lent their removals. An admin of a
-collection who is not an org admin is refused, an org admin with no grant on P is answered
-as for a missing collection, and a dry run reads alike whatever a place its caller cannot
-read holds. The command line's pair answers as the HTTP calls do. What a move or the
-confirm journals is in `test_governance_routes.py`, which reads the journal in its own
-process.
+granted itself, and a collection moved under P stays closed to it; a read for an audience
+counts the matches it withheld. A collection detached from P withholds the rows its
+parent's `everyone` lent their removals. An admin of a collection who is not an org admin
+is refused, an org admin with no grant on P is answered as for a missing collection, and a
+dry run reads alike whatever a place its caller cannot read holds. The command line's pair
+answers as the HTTP calls do. What a move or the confirm journals is in
+`test_governance_routes.py`, which reads the journal in its own process.
 
 The delegated child token's case skips on a server with delegation off, and the strict
 one where the server does not trust `gateway`; the cases that seed a ClickHouse table
@@ -160,8 +160,9 @@ def _searched(namespace: str) -> dict[str, Any]:
     return {"namespace": namespace, "namespace_scope": "this", "query": PHRASE, "top_k": 10}
 
 
-def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> set[str]:
-    """The collections of the case a search for `audience` serves."""
+def _search_for(org: Org, token: str, case: Case, audience: str) -> httpx.Response:
+    """A search for `audience` of every collection the caller reads, from P, whose
+    coverage counts the matches the audience withheld."""
     body = {
         "namespace": case.p,
         "namespace_scope": "all_mine",
@@ -172,7 +173,17 @@ def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> se
     }
     answer = org.post(token, "knowledge.search", body)
     assert answer.status_code == 200, answer.text[:400]
+    return answer
+
+
+def _served(case: Case, answer: httpx.Response) -> set[str]:
+    """The collections of the case whose word `answer` holds."""
     return {ns for ns, word in case.words.items() if word in answer.text}
+
+
+def _served_to(org: Org, token: str, case: Case, audience: str = "public") -> set[str]:
+    """The collections of the case a search for `audience` serves."""
+    return _served(case, _search_for(org, token, case, audience))
 
 
 def _group(org: Org, members: tuple[str, ...]) -> str:
@@ -310,11 +321,18 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert _served_to(org, ana, case) == {case.p, case.c}
 
 
-def test_each_audience_is_served_what_it_reads_of_a_public_collection(org: Org, ana: str) -> None:
+def test_each_audience_is_served_what_it_reads_of_a_public_collection(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     """W is granted to everyone, P to the public, and C, P's child, to no one. Fails when a
-    read for the audience `public` serves W or C, when one for `everyone` or for a group
-    does not serve P and W or serves C, or when an org member with no grant of their own is
-    not served P, or is answered on C other than as for a collection that does not exist."""
+    read for the audience `public` serves W or C, or counts as withheld other matches than
+    W's and C's, when one for `everyone` or for a group does not serve P and W or serves C,
+    when the one for `everyone` counts other matches than C's, or when an org member with
+    no grant of their own is not served P, or is answered on C other than as for a
+    collection that does not exist."""
+    # An org of its own: the matches an audience withholds are then this case's alone.
+    org = Org(base=control_plane_url, org=unique_org("public-audience"), mint=mint_test_token)
+    ana = org.token("ana", "org_admin", "admin", "writer")
     case = _case(org, ana)
     tag = uuid.uuid4().hex[:6]
     w, word = f"col-w-{tag}", f"zqpub{uuid.uuid4().hex[:10]}"
@@ -328,9 +346,21 @@ def test_each_audience_is_served_what_it_reads_of_a_public_collection(org: Org, 
     org.ok(ana, "grants.create", {"namespace": w, "subject": "everyone", "role": "viewer"})
     group = _group(org, ("bob",))
     _granted(org, ana, case.p)
-    assert _served_to(org, ana, case) == {case.p}
-    for audience in ("everyone", f"group:{group}"):
-        assert _served_to(org, ana, case, audience) == {case.p, w}, audience
+    answers = {a: _search_for(org, ana, case, a) for a in ("public", "everyone", f"group:{group}")}
+    served = {a: _served(case, answer) for a, answer in answers.items()}
+    assert served == {
+        "public": {case.p},
+        "everyone": {case.p, w},
+        f"group:{group}": {case.p, w},
+    }, served
+    # Each page is shorter than the search asks for, so every match of a collection the
+    # caller reads and the audience does not is counted: W's and C's for the public, C's
+    # alone for everyone.
+    withheld = {
+        a: answers[a].json()["coverage"].get("withheld", {}).get("audience", 0)
+        for a in ("public", "everyone")
+    }
+    assert withheld == {"public": 2, "everyone": 1}, withheld
     eve = org.token(f"eve-{tag}", "writer")
     read = org.post(eve, "knowledge.search", _searched(case.p))
     assert read.status_code == 200 and case.words[case.p] in read.text, read.text[:400]
