@@ -76,6 +76,8 @@ log = logging.getLogger(__name__)
 
 # The labeler kinds a label row counts as; a judge row counts as the judge's.
 _LABELER_KINDS: frozenset[str] = frozenset(get_args(LabelerKind))
+# A run's answer row as the list reads it, and its citations.
+type _Answer = tuple[Mapping[str, Any], list[CitedItem]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,21 +307,21 @@ async def handle_assistant_feedback_list(
         retention=retention,
     )
     by_run: dict[str, list[dict[str, Any]]] = {}
-    # Only the answer row stores citations.
-    cited_by_run: dict[str, list[CitedItem]] = {}
+    # Each run's answer row, the one row that stores citations, with its citations read.
+    answers: dict[str, _Answer] = {}
     for row in rows:
         run_id = str(row["run_id"])
         by_run.setdefault(run_id, []).append(row)
         if row["kind"] == "answer":
-            cited_by_run[run_id] = [_cited(c) for c in row["citations"]]
-    names = {c.namespace for cited in cited_by_run.values() for c in cited}
+            answers[run_id] = (row, [_cited(c) for c in row["citations"]])
+    names = {c.namespace for _, cited in answers.values() for c in cited}
     if input.include_notes:
         names.update(str(n) for row in rows for n in row["namespaces_read"])
     reach = await _reach_of(input.org, names)
     items: list[AnswerFeedbackItem] = []
     for p in page:
         run_id = str(p["run_id"])
-        item = _item(p, by_run.get(run_id, []), cited_by_run.get(run_id, []), reach, input)
+        item = _item(p, by_run.get(run_id, []), answers.get(run_id), reach, input)
         if item is not None:
             items.append(item)
     if None in reach.values():
@@ -395,16 +397,16 @@ def _cited_items(
 def _item(
     page_row: Mapping[str, Any],
     rows: Sequence[Mapping[str, Any]],
-    citations: Sequence[CitedItem],
+    answer: _Answer | None,
     reach: Mapping[str, bool | None],
     input: AssistantFeedbackListInput,
 ) -> AnswerFeedbackItem | None:
-    """One run of the page from its page row, its rows and its answer's `citations`; None
-    when the label it counts no longer passes the call's `labels` and `labeler_kind`
-    (either unset keeps any), or none counts: a label or a retraction landed between the two
-    reads. The answer row gives the namespaces read; with it gone (its asker erased), the
-    newest label gives them and no item is cited. A note shown is noted as served from
-    every namespace the answer read."""
+    """One run of the page from its page row, its rows and its `answer`; None when the
+    label it counts no longer passes the call's `labels` and `labeler_kind` (either unset
+    keeps any), or none counts: a label or a retraction landed between the two reads. The
+    answer row gives the namespaces read and the citations; with it gone (its asker
+    erased), the newest label gives the namespaces and no item is cited. A note shown is
+    noted as served from every namespace the answer read."""
     labelled = sorted(
         ((row, label) for row in rows if (label := _label(row)) is not None),
         key=lambda pair: (pair[1].recorded_at, pair[1].version),
@@ -417,8 +419,8 @@ def _item(
         or input.labeler_kind not in (None, effective.labeler_kind)
     ):
         return None
-    answer = next((r for r in rows if r["kind"] == "answer"), None)
-    read = [str(n) for n in (answer or labelled[0][0])["namespaces_read"]]
+    answer_row, citations = answer or (labelled[0][0], [])
+    read = [str(n) for n in answer_row["namespaces_read"]]
     cited, hidden = _cited_items(citations, reach)
     shows = input.include_notes and note_visible(
         admin_of_home=True, reach=reach, namespaces_read=read

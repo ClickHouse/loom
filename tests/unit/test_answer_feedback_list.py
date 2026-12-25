@@ -424,20 +424,24 @@ def _literal(at: datetime) -> str:
     return f"'{at:%Y-%m-%d %H:%M:%S}.{at.microsecond // 1000:03d}'"
 
 
-def _seed(runs: dict[str, tuple[datetime, list[LabelRow]]], *, kind: str = "") -> list[str]:
-    """The table and an insert of each run: its answer row and its labels as given, each a
-    judge row when the judge gave it and a label row otherwise, or all of `kind`."""
+def _seed(
+    runs: dict[str, tuple[datetime, list[LabelRow]]], *, kind: str = "", retention_days: int = 365
+) -> list[str]:
+    """The table and an insert of each run, kept `retention_days`: its answer row and its
+    labels as given, each a judge row when the judge gave it and a label row otherwise, or
+    all of `kind`."""
     values = []
     for run, (at, labels) in runs.items():
         values.append(
             f"({_literal(at)}, {_literal(at)}, '{ORG}', '{HOME}', '{run}', 'answer', '', '', "
-            f"'', '', 1, ['{HOME}', '{READ}'], [('memory', '{READ}', 'k', 3, -1, 1, '')], 365)"
+            f"'', '', 1, ['{HOME}', '{READ}'], [('memory', '{READ}', 'k', 3, -1, 1, '')], "
+            f"{retention_days})"
         )
         values += [
             f"({_literal(at)}, {_literal(r.recorded_at)}, '{ORG}', '{HOME}', '{run}', "
             f"'{kind or ('judge' if r.labeler_kind == 'judge' else 'label')}', "
             f"'{r.labeler}', '{r.labeler_kind}', '{r.label}', '{r.note}', "
-            f"{r.version}, ['{HOME}', '{READ}'], [], 365)"
+            f"{r.version}, ['{HOME}', '{READ}'], [], {retention_days})"
             for r in labels
         ]
     return [
@@ -550,6 +554,31 @@ async def test_the_page_counts_a_label_row_only_as_a_persons_or_automations(
     seeded = _seed({RUN_A: (now - timedelta(minutes=10), [stray])}, kind="label")
     monkeypatch.setattr(ch, "get_client", lambda: clickhouse_local.LocalCH(*seeded))
     assert await _page_of(now) == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(("retention_days", "retention"), [(1, 365), (365, 1)])
+async def test_a_run_past_either_retention_bound_is_neither_paged_nor_read(
+    monkeypatch: pytest.MonkeyPatch, retention_days: int, retention: int
+) -> None:
+    """A run answered three days ago is past its own stamp's retention or the live
+    setting's, and neither statement returns it; a run of the hour is within both."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    old, fresh = now - timedelta(days=3), now - timedelta(minutes=10)
+    seeded = _seed(
+        {
+            RUN_A: (old, [_row("ada@example.com", "person", "wrong", old + timedelta(minutes=1))]),
+            RUN_B: (fresh, [_row("ada@example.com", "person", "wrong", fresh)]),
+        },
+        retention_days=retention_days,
+    )
+    monkeypatch.setattr(ch, "get_client", lambda: clickhouse_local.LocalCH(*seeded))
+    page = await _page_of(now, since=now - timedelta(days=7), retention=retention)
+    assert [p["run_id"] for p in page] == [RUN_B]
+    rows = await feedback_store.rows_of_runs(
+        ORG, HOME, [RUN_A, RUN_B], oldest=old, newest=now, include_notes=False, retention=retention
+    )
+    assert {r["run_id"] for r in rows} == {RUN_B}
 
 
 @needs_clickhouse

@@ -53,12 +53,13 @@ def seed_answer(
 def answer_row_of(
     answer: FinishedAnswer, *, asker: str, ago: timedelta = timedelta(0)
 ) -> dict[str, Any]:
-    """`answer`'s row as person `asker` asked it `ago`, not inserted."""
+    """`answer`'s row as person `asker` asked it `ago`, not inserted. The time is aware,
+    since the raw client would read a naive one in the host's zone."""
     return feedback_store.answer_row(
         answer,
         user_id=asker,
         actor=actor_for(asker, is_service_account=False),
-        answered_at=datetime.now(UTC).replace(tzinfo=None) - ago,
+        answered_at=datetime.now(UTC) - ago,
         retention_days=RETENTION_DAYS,
     )
 
