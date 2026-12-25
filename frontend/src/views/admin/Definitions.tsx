@@ -663,14 +663,18 @@ function Decisions({
 }: {
   dispute: DefinitionDispute;
   withdrawReason: string | null;
-  onWithdrawn: (line: HTMLElement) => void;
+  onWithdrawn: (button: HTMLElement) => void;
 }) {
   const identity = useIdentity();
   const exceptions = dispute.exceptions ?? [];
   const confirmations = dispute.confirmations ?? [];
   if (exceptions.length + confirmations.length === 0) return null;
   const named = dispute.claims.length > 2;
-  const withdraw = async (decision: Decision, { memory_key_a, memory_key_b, current }: Recorded, line: HTMLElement) => {
+  const withdraw = async (
+    decision: Decision,
+    { memory_key_a, memory_key_b, current }: Recorded,
+    button: HTMLElement,
+  ) => {
     const { title, removed } = WITHDRAWALS[decision];
     // Removing a record sends its name to review only when the record still holds and a
     // recorded decision holds the name's state. What the definitions apply to holds
@@ -688,7 +692,7 @@ function Decisions({
       // The pair alone names the record, whichever decision it holds.
       await removeAllowlist({ org: identity.org, namespace: identity.namespace }, memory_key_a, memory_key_b);
       toast("Withdrawn", "ok");
-      onWithdrawn(line);
+      onWithdrawn(button);
     } catch (e) {
       toastError("Couldn't withdraw it", e);
     }
@@ -823,10 +827,10 @@ function DisputesSection({
   // pressed, kept because an answer asked for earlier still draws it. The read that removes
   // the button drops the focus it held to the page: that focus goes to the first button
   // left in the name's panel, or to the page's heading when the name is not drawn.
-  const withdrawn = useRef<{ from: string; line: HTMLElement } | null>(null);
+  const withdrawn = useRef<{ from: string; button: HTMLElement } | null>(null);
   useLayoutEffect(() => {
     const pending = withdrawn.current;
-    if (pending === null || pending.line.isConnected) return;
+    if (pending === null || pending.button.isConnected) return;
     withdrawn.current = null;
     if (document.activeElement !== document.body) return;
     const panels = [...(section.current?.querySelectorAll<HTMLElement>("section[aria-label]") ?? [])];
@@ -924,9 +928,9 @@ function DisputesSection({
                   <Decisions
                     dispute={d}
                     withdrawReason={withdrawReason}
-                    onWithdrawn={(line) => {
+                    onWithdrawn={(button) => {
                       decided();
-                      withdrawn.current = { from: d.names.join(", "), line };
+                      withdrawn.current = { from: d.names.join(", "), button };
                     }}
                   />
                   <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
