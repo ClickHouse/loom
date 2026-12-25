@@ -140,7 +140,9 @@ class Exposure:
     other: int  # pages under no root
     counted: int  # every page counted, roots included
     complete: bool  # False when the reading stopped short of everything
-    roots_digest: str  # of every root's id, named or past the cap
+    # Of every root's id, named or past the cap; '' when the reading stopped short of some
+    # roots, so the ones it reached follow the order it read in, not what is exposed.
+    roots_digest: str
     # Whether the upstream reports which roots fewer people can open than the source's
     # credential: `not_reported` when it cannot tell.
     narrower: Literal["not_reported", "flagged"] = "not_reported"
@@ -148,11 +150,12 @@ class Exposure:
 
     def hash_parts(self) -> tuple[str, ...]:
         """What an acknowledgement's confirmation must match: every root's id, named or
-        past the cap (`roots_digest`), and the narrower flags. The page counts are shown,
-        not hashed, and neither is which roots they name, so a page added between a dry
-        run and its confirmation does not refuse it."""
+        past the cap (`roots_digest`), else that the roots are known in part, and the
+        narrower flags. The page counts are shown, not hashed, and neither is which roots
+        they name nor which roots a reading that stopped short reached, so a page added
+        or edited between a dry run and its confirmation does not refuse it."""
         return (
-            f"roots:{self.roots_digest}",
+            f"roots:{self.roots_digest or 'partial'}",
             f"narrower:{self.narrower}",
             *sorted(f"flagged:{i}" for i in self.flagged),
         )
@@ -164,18 +167,25 @@ class Exposure:
 
 
 def exposure_of(
-    roots: Iterable[ExposureRoot], *, other: int, counted: int, complete: bool
+    roots: Iterable[ExposureRoot],
+    *,
+    other: int,
+    counted: int,
+    complete: bool,
+    every_root: bool,
 ) -> Exposure:
     """An exposure of `roots`, the largest first (ties by id), at most EXPOSURE_ROOTS_MAX
-    of them, with a digest of every root's id and no narrower root reported."""
+    of them, with no narrower root reported, and a digest of every root's id when
+    `every_root` says the roots are all known."""
     ranked = sorted(roots, key=lambda r: (-(r.items or 0), r.id))
+    digest = sha256_text("\n".join(sorted(r.id for r in ranked))) if every_root else ""
     return Exposure(
         roots=tuple(ranked[:EXPOSURE_ROOTS_MAX]),
         more_roots=max(0, len(ranked) - EXPOSURE_ROOTS_MAX),
         other=other,
         counted=counted,
         complete=complete,
-        roots_digest=sha256_text("\n".join(sorted(r.id for r in ranked))),
+        roots_digest=digest,
     )
 
 

@@ -483,8 +483,8 @@ def exposure_tree(
     the page or data source holding it, '' at the workspace's top): the objects at the top
     are its roots, and each page under one, at any depth, counts under it. A page whose
     chain of holders leaves what was read, or loops, counts under none (`other`); one
-    under an id of `excluded`, which the source does not read, counts nowhere. The roots
-    are untitled (`Exposure.titled`)."""
+    under an id of `excluded`, which the source does not read, counts nowhere. Only a
+    `complete` reading knows every root. The roots are untitled (`Exposure.titled`)."""
     top = _tops({**data_sources, **pages}, excluded)
     under = Counter(top[p] for p, held_by in pages.items() if held_by and top[p] is not None)
     roots = [
@@ -498,7 +498,9 @@ def exposure_tree(
         if not held_by and top[i] == i
     ]
     counted = sum(1 for p in pages if top[p] is not None)
-    return exposure_of(roots, other=under[""], counted=counted, complete=complete)
+    return exposure_of(
+        roots, other=under[""], counted=counted, complete=complete, every_root=complete
+    )
 
 
 def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
@@ -521,11 +523,11 @@ def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
 
 
 def items_exposure(items: list[dict[str, Any]]) -> Exposure:
-    """What a source that names its pages and databases exposes: each of them, with what
-    it holds, uncounted."""
+    """What a source that names its pages and databases exposes: each of them, every root
+    it has, with what it holds uncounted."""
     roots = [ExposureRoot(i, "", "page", None) for i in item_ids(items, "page")]
     roots += [ExposureRoot(i, "", "database", None) for i in item_ids(items, "database")]
-    return exposure_of(roots, other=0, counted=0, complete=False)
+    return exposure_of(roots, other=0, counted=0, complete=False, every_root=True)
 
 
 # What an id pass may spend: a share of the source's rate, the lookups it expects for the

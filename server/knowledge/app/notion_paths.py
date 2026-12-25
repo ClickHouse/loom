@@ -35,6 +35,11 @@ EXPOSURE_TITLE_READS: Final = 20  # not a setting: a bound on one exposure's req
 _Read = Callable[[Credential, str], Awaitable[dict[str, Any]]]
 
 
+class NoText(notion.VendorError):
+    """A page that holds no text, of which the sync writes no copy: an answer about the
+    page, not a failed request."""
+
+
 async def exposure(src: KnowledgeSource, credential: Credential) -> Exposure:
     """What a stored source exposes: a workspace source's roots and the pages under each
     as its sync state tells (`kinds.notion.exposure_from_state`), else the pages and
@@ -65,10 +70,13 @@ async def preview(items: Sequence[Mapping[str, Any]], credential: Credential) ->
     EXPOSURE_PREVIEW_PAGES result pages in all and titled as the search answers them. A
     root is an object at the workspace's top, and a page whose parents the preview did
     not reach counts under none. What the source's exclusions keep out, and what sits
-    under it, counts nowhere. Complete once both searches ended inside the bound with no
-    result page the store says left results out; the reading goes on past such a page, so
-    the counts hold what the bound let in. A source that names its pages and databases
-    exposes those (`kinds.notion.items_exposure`)."""
+    under it, counts nowhere, judged on what the search answers: a creator exclusion
+    keeps out only an object answered whole, since a partial one carries no creator and
+    the preview reads no page for it, so the counts may hold pages it keeps out. Complete
+    once both searches ended inside the bound with no result page the store says left
+    results out; the reading goes on past such a page, so the counts hold what the bound
+    let in. A source that names its pages and databases exposes those
+    (`kinds.notion.items_exposure`)."""
     listed = [dict(i) for i in items]
     if not kind.reads_workspace(listed):
         return kind.items_exposure(listed)
@@ -92,6 +100,7 @@ async def preview(items: Sequence[Mapping[str, Any]], credential: Credential) ->
                 object_id = str(obj.get("id") or "")
                 if not notion.valid_id(object_id) or kind.is_gone(obj):
                     continue
+                # A partial object, with no creator, is kept out by its data source alone.
                 if kind.excluded(obj, ex):
                     excluded.add(object_id)
                     continue
@@ -132,11 +141,10 @@ async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
         if found.incomplete:
             raise notion.VendorError("search page: incomplete")
         for listed in found.results:
-            partial = not listed.get("url")
             page = (
-                await _read(presenter_conn, notion.page, str(listed.get("id") or ""))
-                if partial
-                else listed
+                listed
+                if listed.get("url")
+                else await _read(presenter_conn, notion.page, str(listed.get("id") or ""))
             )
             if page is None or kind.is_gone(page):
                 continue
@@ -192,8 +200,8 @@ async def fetch(presenter_conn: Credential, address: str) -> NativeDocument:
     sync composes its copy (`kinds.notion.page_document`), unwritten. ValueError for an
     address of no page, before any request. A page `lookup` answers False for raises
     `notion.NotFound`, and one the sync writes no copy of (`source_sync_notion.unwritten`)
-    `notion.TooLarge` past the size bound, else `notion.VendorError`; the client's other
-    errors raise as they are."""
+    `notion.TooLarge` past the size bound, else `NoText`; the client's other errors raise
+    as they are."""
     page_id = _page_id(address)
     if page_id is None:
         raise ValueError("not a page address")
@@ -205,7 +213,7 @@ async def fetch(presenter_conn: Credential, address: str) -> NativeDocument:
     uri = sync.source_uri_of(item)
     doc = kind.page_document(item, read.blocks, read.markdown, read.spans, uri=uri)
     if reason := pages.unwritten(doc):
-        error = notion.TooLarge if reason == "too_large" else notion.VendorError
+        error = notion.TooLarge if reason == "too_large" else NoText
         raise error(f"page {page_id}: {reason}")
     return doc
 
@@ -213,6 +221,7 @@ async def fetch(presenter_conn: Credential, address: str) -> NativeDocument:
 __all__ = [
     "EXPOSURE_PREVIEW_PAGES",
     "EXPOSURE_TITLE_READS",
+    "NoText",
     "exposure",
     "fetch",
     "list_for",

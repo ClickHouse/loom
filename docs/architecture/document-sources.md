@@ -6649,14 +6649,18 @@ A person's own source is read by its owner alone and is offered no path.
   (`kinds.EXPOSURE_ROOTS_MAX`). What an acknowledgement confirms is a digest of every
   root's id, named or not, and the narrower flags (`Exposure.hash_parts`): the page
   counts, and so which roots are named, are shown, not confirmed, so a page added
-  between the two does not refuse it.
+  between the two does not refuse it. A reading that stopped short confirms only that
+  it did, not its roots: which roots a bounded reading reaches moves with each page
+  added or edited.
 - **A source being added** (`notion_paths.preview`) is read from the search before
   anything is stored: its data sources, then its pages, at most 20 result pages in all
-  (`EXPOSURE_PREVIEW_PAGES`), with the source's exclusions applied as the sync applies
-  them. A page whose parents the preview did not reach counts under no root. The preview
-  is complete only when both searches ended inside the bound and no result page said the
-  store left results out; it reads on past such a page, so its counts hold what the bound
-  let in.
+  (`EXPOSURE_PREVIEW_PAGES`), with the source's exclusions judged on what the search
+  answers. A partial object carries no creator, and the preview reads no page for one,
+  so a creator exclusion keeps out only what the search answers whole and the counts may
+  hold pages it keeps out; an excluded data source keeps out its rows either way. A page
+  whose parents the preview did not reach counts under no root. The preview is complete
+  only when both searches ended inside the bound and no result page said the store left
+  results out; it reads on past such a page, so its counts hold what the bound let in.
 - **A person's own listing** (`notion_paths.list_for`) is every page the search lists to
   that person's account, at the address the sync writes and with its last edit; a page
   the search answers without its link is read for it, and a page in the trash or
@@ -6666,10 +6670,11 @@ A person's own source is read by its owner alone and is offered no path.
   not found or refused, or in the trash or archived, being one the person cannot open.
   `fetch` composes a page the account opens as the sync composes its copy
   (`kinds.notion.page_document`) without writing it. It raises not found for a page
-  `lookup` answers no for, and raises for a page the sync writes no copy of (no text, or
-  past the size bound, `source_sync_notion.unwritten`). Whether only one person may open
-  a listed page cannot be told (`private_to_one` answers unknown). Every request draws on
-  the caller's upstream budget scope.
+  `lookup` answers no for; for a page the sync writes no copy of
+  (`source_sync_notion.unwritten`) it raises `NoText` when the page holds no text and
+  `TooLarge` past the size bound. Whether only one person may open a listed page cannot
+  be told (`private_to_one` answers unknown). Every request draws on the caller's
+  upstream budget scope.
 
 ## Surfaces
 
