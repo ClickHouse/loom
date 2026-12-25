@@ -5300,6 +5300,7 @@
     "AssistantCitation",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AuthInsufficient",
     "AuthInvalid",
     "BackendUnavailable",

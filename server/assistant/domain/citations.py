@@ -16,9 +16,10 @@ from typing import Final, Literal
 # The longest quote a marker parses: a longer one is no quote. A quote verifies only within
 # the narrower folded bounds in `quotes`, so one past them is reported, not ignored.
 QUOTE_PARSE_CHARS: Final = 2000
-# The quoted kinds bound every repeat, so a long unterminated marker is cheap to reject. A
-# quote holds no `"`, `]` or newline, so a marker never spans lines.
-_QUOTE = rf'(?:\s*\|\s*"(?P<quote>[^"\]\n]{{1,{QUOTE_PARSE_CHARS}}})")?'
+# Every repeat in a bracket marker is bounded, so a run of unterminated markers is cheap to
+# reject. A quote holds no `"`, square bracket or newline, so a marker never spans lines and
+# a quote never holds the start of another marker.
+_QUOTE = rf'(?:\s*\|\s*"(?P<quote>[^"\[\]\n]{{1,{QUOTE_PARSE_CHARS}}})")?'
 # A key may hold `@` (an email): it runs to the last `@v<version>` before the quote or `]`.
 _MEMORY = re.compile(
     r"\[memory:(?P<key>[^\]\s]{1,1024})@v(?P<version>\d{1,20})" + _QUOTE + r"\s*\]"
@@ -28,8 +29,10 @@ _DOC = re.compile(
     r"\[doc:(?P<uri>[^\]§\n]{1,2048}?)(?:\s*§\s*(?P<section>[^\]\n]{1,512}?))?\s*"
     r"(?:,\s*revision\s+(?P<revision>\d{1,20}))?" + _QUOTE + r"\s*\]"
 )
-_HELP = re.compile(r"\[help:(?P<path>[^\]§\s]+?)(?:\s*§\s*(?P<section>[^\]]+?))?\s*\]")
-_CODE = re.compile(r"\[code:(?P<path>[^\]\s]+?):(?P<line>\d+)\]")
+_HELP = re.compile(
+    r"\[help:(?P<path>[^\]§\s]{1,512}?)(?:\s*§\s*(?P<section>[^\]\n]{1,512}?))?\s*\]"
+)
+_CODE = re.compile(r"\[code:(?P<path>[^\]\s]{1,2048}?):(?P<line>\d{1,20})\]")
 # Twelve hex digits at least: a shorter marker stays plain text.
 _LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})" + _QUOTE + r"\s*\]")
 _SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)

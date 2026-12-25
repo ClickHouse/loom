@@ -1,7 +1,7 @@
 """Why a citation failed its check, in one table of fixed reasons, and the message an
 answer's one correction turn sends the model: each failed citation or unknown name with
-its reason. Host text with a fixed shape: it quotes the answer's own citations and names,
-never what a read returned. Pure."""
+its reason. Host text with a fixed shape: it holds the answer's own failed citations and
+names, each with a fixed reason, and nothing else a read returned. Pure."""
 
 from __future__ import annotations
 
@@ -35,19 +35,27 @@ UNKNOWN_NAME_TEXT: Final = "not an operation or setting this build serves or doc
 # The most items one correction message lists, and how much of a citation each shows.
 MAX_LINES: Final = 20
 CITED_CHARS: Final = 300
-_LEAD: Final = (
-    "Some citations or names in your answer could not be checked. Write the whole answer "
-    "again: fix or remove each item below. You may read again first."
+_LEAD: Final = "Some citations or names in your answer could not be checked."
+_READ_AGAIN: Final = (
+    "Write the whole answer again: fix or remove each item below. You may read again first."
+)
+# For a correction turn with no turn or tool call left to read in.
+_NO_READ: Final = (
+    "Write the whole answer again from what you have read, calling no tool: fix or remove "
+    "each item below."
 )
 
 
-def message(failures: Sequence[tuple[str, Failure]], unknown_names: Sequence[str]) -> str:
-    """The correction turn's message: the lead, then one line per failed citation (its
-    text, cut to CITED_CHARS, and its reason) and per unknown name, at most MAX_LINES,
-    then how many more were left out."""
+def message(
+    failures: Sequence[tuple[str, Failure]], unknown_names: Sequence[str], *, reads: bool = True
+) -> str:
+    """The correction turn's message: the lead, which invites the model to read again
+    when it `reads`, then one line per failed citation (its text, cut to CITED_CHARS, and
+    its reason) and per unknown name, at most MAX_LINES, then how many more were left
+    out."""
     items = [f"- {text[:CITED_CHARS]}: {REASON_TEXT[failure]}" for text, failure in failures]
     items += [f"- `{name}`: {UNKNOWN_NAME_TEXT}" for name in unknown_names]
-    lines = [_LEAD, *items[:MAX_LINES]]
+    lines = [f"{_LEAD} {_READ_AGAIN if reads else _NO_READ}", *items[:MAX_LINES]]
     if len(items) > MAX_LINES:
         lines.append(f"- and {len(items) - MAX_LINES} more")
     return "\n".join(lines)

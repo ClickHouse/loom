@@ -18,6 +18,7 @@ import (
 
 const (
 	assistantDelta = "data: {\"object\":\"chat.completion.chunk\",\"id\":\"answer-1\",\"model\":\"test-model\",\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\n"
+	assistantRetry = "data: {\"object\":\"loom.text_retry\",\"id\":\"answer-1\",\"choices\":[]}\n\n"
 	assistantFinal = "data: {\"object\":\"loom.citations\",\"id\":\"answer-1\",\"citations\":[],\"steps\":[]}\n\n"
 	assistantDone  = "data: [DONE]\n\n"
 	assistantRoute = "/v1/assistant/chat/completions"
@@ -218,6 +219,37 @@ func TestAssistantStreamReadsDeltasWithoutCompletionObject(t *testing.T) {
 	}
 	if stream.Next() || stream.Err() != nil {
 		t.Fatalf("unexpected event after final answer: %+v, %v", stream.Event(), stream.Err())
+	}
+}
+
+func TestAssistantStreamTextRetryVoidsTheTextBeforeIt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeAssistantEvent(w,
+			"data: {\"object\":\"chat.completion.chunk\",\"id\":\"answer-1\",\"choices\":[{\"delta\":{\"content\":\"Deploys never freeze.\"}}]}\n\n",
+			assistantRetry,
+			"data: {\"object\":\"chat.completion.chunk\",\"id\":\"answer-1\",\"choices\":[{\"delta\":{\"content\":\"Deploys freeze on Fridays.\"}}]}\n\n",
+			assistantFinal,
+			assistantDone,
+		)
+	}))
+	defer server.Close()
+	stream, err := assistantTestClient(server).Assistant.Stream(context.Background(), "Question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	for _, want := range []AssistantEvent{
+		{Text: "Deploys never freeze."}, {TextRetry: true}, {Text: "Deploys freeze on Fridays."},
+	} {
+		if !stream.Next() || stream.Event() != want {
+			t.Fatalf("wanted %+v, got %+v, %v", want, stream.Event(), stream.Err())
+		}
+	}
+	if !stream.Next() || stream.Event().Answer == nil {
+		t.Fatalf("missing final answer: %v", stream.Err())
+	}
+	if text := stream.Event().Answer.Text; text != "Deploys freeze on Fridays." {
+		t.Fatalf("answer text = %q", text)
 	}
 }
 
@@ -648,6 +680,7 @@ func TestAssistantStreamProtectsBeforeReturningText(t *testing.T) {
 		{"mirrored", marker + assistantDelta + assistantFinal + assistantDone, false, true, true, true, false},
 		{"unconfirmed mark", marker + assistantDelta + assistantFinal + assistantDone, true, false, false, true, true},
 		{"late mark", assistantDelta + marker + assistantFinal + assistantDone, false, true, false, true, true},
+		{"late mark after a text retry", assistantDelta + assistantRetry + marker + assistantFinal + assistantDone, false, true, false, true, true},
 		{"unreadable", "data: {\"mirrored\":null}\n\n" + assistantDelta, false, false, false, true, true},
 		{"truncated", assistantDelta + "data: {\"mirrored\":true}", false, true, false, true, true},
 	} {

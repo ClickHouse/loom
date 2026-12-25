@@ -381,8 +381,9 @@ call ([steps](../architecture/assistant.md#steps); empty from an older server, a
 the server could not read the run (a run that made no call has none either)), with
 `steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones.
 The live `loom.step` events and `loom.text_done` are skipped. A citation or name that
-fails its check gets the answer one correction turn, whose `loom.text_retry` event voids
-the text yielded so far: the `AssistantAnswer`'s `text` holds only the corrected one
+fails its check gets the answer one correction turn, whose `loom.text_retry` event yields
+an `AssistantTextRetry`: the text yielded so far is void, and the `AssistantAnswer`'s
+`text` holds only the pieces after it
 ([the correction turn](../architecture/assistant.md#the-correction-turn));
 `citation_retry=False` turns it off. `require_quotes=True` refuses an answer whose doc,
 memory or live citation carries no verified quote, and an answer from a server that did

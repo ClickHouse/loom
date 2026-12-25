@@ -18,6 +18,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print!("{text}");
                 io::stdout().flush()?;
             }
+            // The text printed so far is void: the answer writes it again.
+            AssistantEvent::TextRetry => println!("\n(rewriting)"),
             AssistantEvent::Answer(answer) => {
                 println!(
                     "\n{} citations, {} tokens",

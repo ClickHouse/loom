@@ -23,10 +23,13 @@ type AssistantStreamInput struct {
 	History []AssistantMessage
 }
 
-// AssistantEvent holds either provisional Text or the final Answer.
+// AssistantEvent holds provisional Text, a TextRetry or the final Answer.
 type AssistantEvent struct {
-	Text   string
-	Answer *AssistantAnswer
+	Text string
+	// TextRetry reports that the text yielded so far is void: a citation or name failed
+	// its check, and the answer writes its text again from the Text that follows.
+	TextRetry bool
+	Answer    *AssistantAnswer
 }
 
 // AssistantAnswer is the completed answer and its checked evidence.
@@ -157,10 +160,12 @@ type AssistantStream struct {
 	answer       AssistantAnswer
 	text         strings.Builder
 	hasCitations bool
+	// Whether any text was yielded, which a protection marker must precede.
+	texted bool
 }
 
-// Next advances to the next text or answer event. When it returns false, Err reports
-// whether the stream failed. A failed stream may already have yielded text.
+// Next advances to the next text, text retry or answer event. When it returns false, Err
+// reports whether the stream failed. A failed stream may already have yielded text.
 func (s *AssistantStream) Next() bool {
 	s.event = AssistantEvent{}
 	for s.body != nil {
@@ -203,7 +208,7 @@ func (s *AssistantStream) Next() bool {
 			s.stop(terminal, err)
 			return false
 		}
-		if s.event.Text != "" {
+		if s.event.Text != "" || s.event.TextRetry {
 			return true
 		}
 	}
@@ -285,7 +290,7 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 	case "true":
 		if !s.answer.Mirrored {
 			s.answer.Mirrored = true
-			if s.text.Len() > 0 {
+			if s.texted {
 				return false, s.protocolError(errors.New("Assistant protection marker followed answer text"))
 			}
 		}
@@ -308,12 +313,18 @@ func (s *AssistantStream) fold(data []byte) (terminal bool, err error) {
 	if raw := fields["object"]; raw != nil && json.Unmarshal(raw, &object) != nil {
 		return false, s.protocolError(errors.New("invalid Assistant event kind"))
 	}
+	retry := object == "loom.text_retry"
 	// A delta or usage chunk can arrive without a completion object label.
-	chunk := object == "chat.completion.chunk" || object != "loom.step" && (fields["choices"] != nil || fields["usage"] != nil)
-	if s.hasCitations && (object == "loom.citations" || chunk) {
+	chunk := object == "chat.completion.chunk" ||
+		object != "loom.step" && !retry && (fields["choices"] != nil || fields["usage"] != nil)
+	if s.hasCitations && (object == "loom.citations" || retry || chunk) {
 		return false, s.protocolError(errors.New("Assistant event followed final citations"))
 	}
 	switch {
+	case retry:
+		// The corrected text follows: no earlier piece is part of the answer.
+		s.text.Reset()
+		s.event.TextRetry = true
 	case object == "loom.citations":
 		var final struct {
 			ID           string               `json:"id"`
@@ -367,5 +378,6 @@ func (s *AssistantStream) foldChunk(data []byte) error {
 		s.text.WriteString(choice.Delta.Content)
 	}
 	s.event.Text = s.text.String()[start:]
+	s.texted = s.texted || s.event.Text != ""
 	return nil
 }

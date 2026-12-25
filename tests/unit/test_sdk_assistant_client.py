@@ -13,7 +13,13 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import AssistantAnswer, AssistantCitation, AssistantStep, AssistantText
+from loom import (
+    AssistantAnswer,
+    AssistantCitation,
+    AssistantStep,
+    AssistantText,
+    AssistantTextRetry,
+)
 from loom.agent import Agent
 from loom.errors import (
     AuthInsufficient,
@@ -610,12 +616,13 @@ def test_a_correction_turn_voids_the_text_yielded_before_it() -> None:
         {"object": "loom.citations", "id": "chatcmpl-1", "citations": [QUOTED]},
     )
     events = _collect(_agent(lambda r: httpx.Response(200, content=stream)))
-    assert events[:2] == [
+    assert events[:3] == [
         AssistantText("Deploys never freeze."),
+        AssistantTextRetry(),
         AssistantText("Deploys freeze on Fridays."),
     ]
     answer = events[-1]
-    assert isinstance(answer, AssistantAnswer) and len(events) == 3
+    assert isinstance(answer, AssistantAnswer) and len(events) == 4
     assert answer.text == "Deploys freeze on Fridays."
 
 

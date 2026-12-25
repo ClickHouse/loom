@@ -175,6 +175,7 @@ def test_a_quote_holding_a_bracket_a_double_quote_or_a_newline_or_past_its_bound
     for text in (
         '[doc:a.md | "Deploys [freeze] on Fridays at noon"]',
         '[doc:a.md | "Deploys "freeze" on Fridays at noon"]',
+        '[doc:a.md | "Deploys freeze on [help:guides/deploys.md"]',
         '[doc:a.md | "Deploys freeze\non Fridays at noon"]',
         '[doc:a.md | "' + "a" * 2001 + '"]',
         '[memory:a@b.org@v1 | "Deploys [freeze] on Fridays at noon"]',
@@ -199,7 +200,16 @@ def test_two_quoted_citations_on_one_line_stay_apart() -> None:
 
 
 def test_a_long_unterminated_marker_is_rejected_quickly() -> None:
-    for text in ("[doc:" + "a" * 100_000, "[memory:" + "x@" * 50_000, "[live:" + "a" * 100_000):
+    for text in (
+        "[doc:" + "a" * 100_000,
+        "[memory:" + "x@" * 50_000,
+        "[live:" + "a" * 100_000,
+        # A run of unclosed markers, as long as an answer's text may be.
+        "[help:" * 3_400,
+        "[help:a § " * 2_000,
+        "[code:" * 3_400,
+        "[code:a:1" * 2_200,
+    ):
         started = time.perf_counter()
         assert parse(text) == []
-        assert time.perf_counter() - started < 0.5
+        assert time.perf_counter() - started < 0.5, text[:12]

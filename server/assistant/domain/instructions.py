@@ -73,3 +73,6 @@ SQL_INSTRUCTION = (
 )
 INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION)
 INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="")
+# The `require_quotes` rule, sent after the caller context, so the instructions before it
+# stay the same for every answer.
+QUOTES_REQUIRED = "Every doc, memory and live citation in this answer must carry a quote."

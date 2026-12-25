@@ -948,6 +948,32 @@ async fn unknown_objects_and_support_are_additive() {
     assert!(answer.steps.is_empty());
 }
 
+#[tokio::test]
+async fn a_text_retry_voids_the_text_before_it() {
+    let body = format!(
+        "{}{}{}{}data: [DONE]\n\n",
+        delta("Deploys never freeze."),
+        event(json!({"object": "loom.text_retry", "id": "run-1", "choices": []})),
+        delta("Deploys freeze on Fridays."),
+        event(json!({"object": "loom.citations", "citations": []}))
+    );
+    let server = Server::new(vec![sse(&body)]);
+    let client = server.client();
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    for expected in [
+        AssistantEvent::Text("Deploys never freeze.".into()),
+        AssistantEvent::TextRetry,
+        AssistantEvent::Text("Deploys freeze on Fridays.".into()),
+    ] {
+        assert_eq!(stream.next().await.unwrap().unwrap(), expected);
+    }
+    let AssistantEvent::Answer(answer) = stream.next().await.unwrap().unwrap() else {
+        panic!()
+    };
+    assert_eq!(answer.text, "Deploys freeze on Fridays.");
+    assert!(stream.next().await.is_none());
+}
+
 fn flagged_stream() -> String {
     sse(&format!(
         "{}{}data: [DONE]\n\n",
@@ -1412,6 +1438,36 @@ async fn a_stream_mark_that_is_not_a_boolean_or_arrives_late_protects() {
     assert!(store.is_protected());
     assert_eq!(store.marks(), 1);
     assert!(stream.next().await.is_none());
+
+    // A mark after a text retry is late too: the text before the retry was yielded.
+    let body = format!(
+        "{}{}{}{}data: [DONE]\n\n",
+        delta("first"),
+        event(json!({"object": "loom.text_retry", "id": "run-1", "choices": []})),
+        event(json!({"mirrored": true})),
+        delta("private-text")
+    );
+    let server = Server::new(vec![sse(&body)]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("first".into())
+    );
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::TextRetry
+    );
+    let failure = stream.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            Error::Stream(AssistantStreamError::LateMirrored)
+        ),
+        "{failure}"
+    );
+    assert!(store.is_protected());
 
     // A stream without the mark leaves the store untouched.
     let body = format!("{}data: [DONE]\n\n", delta("ok"));

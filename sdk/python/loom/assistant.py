@@ -12,6 +12,8 @@ verified quote.
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
             print(event.text, end="")
+        elif isinstance(event, AssistantTextRetry):
+            print("\n(rewriting)")  # the text printed so far is void
         else:  # the AssistantAnswer, last
             print(event.support, [c.text for c in event.citations if c.verified])
 
@@ -117,6 +119,12 @@ class AssistantText:
     """The next piece of the answer's text."""
 
     text: str
+
+
+@dataclass(frozen=True)
+class AssistantTextRetry:
+    """The text yielded so far is void: a citation or name failed its check, and the answer
+    writes its text again from the pieces that follow."""
 
 
 @dataclass(frozen=True)
@@ -301,7 +309,7 @@ class AssistantClient:
         citation_retry: bool | None = None,
         require_quotes: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
-    ) -> AsyncIterator[AssistantText | AssistantAnswer]:
+    ) -> AsyncIterator[AssistantText | AssistantTextRetry | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
         the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
@@ -309,8 +317,9 @@ class AssistantClient:
         out and counted); `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
         or `public`) narrows what it reads to what that reader may read too; `live=False`
         runs no live operation. A citation or name that fails its check gets the answer
-        one correction turn, which voids the text yielded so far: the answer's text holds
-        only the corrected one. `citation_retry=False` turns it off. `require_quotes=True`
+        one correction turn, which yields an `AssistantTextRetry`: the text yielded so far
+        is void, and the answer's text holds only the pieces after it.
+        `citation_retry=False` turns it off. `require_quotes=True`
         refuses an answer whose doc, memory or live citation carries no verified quote.
         A refusal before the answer starts raises its typed error; a failure once it
         has started (The native assistant failing, the answer limit) raises the same way, after
@@ -347,6 +356,8 @@ class AssistantClient:
                 text = _read(event, reading)
                 if text:
                     yield AssistantText(text)
+                elif event.get("object") == "loom.text_retry":
+                    yield AssistantTextRetry()
         if not reading.run_id:
             err = LoomError(f"{ROUTE}: the stream ended before the answer began")
             err.request_id = request_id
@@ -465,4 +476,5 @@ __all__ = [
     "AssistantClient",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
 ]

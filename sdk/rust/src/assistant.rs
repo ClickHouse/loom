@@ -85,6 +85,9 @@ pub struct AssistantAnswer {
 #[non_exhaustive]
 pub enum AssistantEvent {
     Text(String),
+    /// The text yielded so far is void: a citation or name failed its check, and the
+    /// answer writes its text again from the `Text` that follows.
+    TextRetry,
     Answer(AssistantAnswer),
     /// The server has marked this generation private to a protected session.
     /// A client with a session protection store has marked the store before this
@@ -332,6 +335,8 @@ struct Reading {
     metadata: CallMetadata,
     max_text: usize,
     finished: bool,
+    /// Whether any text was yielded, which a protection marker must precede.
+    texted: bool,
     protection: Option<Arc<SessionProtection>>,
     /// Armed until the stream ends where nothing of the answer is left unchecked.
     unchecked: Unchecked,
@@ -486,6 +491,7 @@ impl AssistantStream {
             metadata: metadata.clone(),
             max_text: options.max_text_bytes,
             finished: false,
+            texted: false,
             unchecked: Unchecked::armed(protection.as_ref()),
             protection,
         };
@@ -677,7 +683,7 @@ impl Reading {
             if self.answer.mirrored {
                 return Ok(None);
             }
-            if !self.answer.text.is_empty() {
+            if self.texted {
                 return Err(Error::Stream(AssistantStreamError::LateMirrored));
             }
             self.answer.mirrored = true;
@@ -689,6 +695,11 @@ impl Reading {
                 Ok(None)
             }
             Some("chat.completion.chunk") => self.delta(value),
+            Some("loom.text_retry") => {
+                // The corrected text follows: no earlier piece is part of the answer.
+                self.answer.text.clear();
+                Ok(Some(AssistantEvent::TextRetry))
+            }
             _ => Ok(None),
         }
     }
@@ -766,6 +777,7 @@ impl Reading {
             return Ok(None);
         }
         self.answer.text.push_str(&text);
+        self.texted = true;
         Ok(Some(AssistantEvent::Text(text)))
     }
 }

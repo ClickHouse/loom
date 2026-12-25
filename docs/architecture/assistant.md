@@ -170,20 +170,29 @@ no ledger row, log line or table holds them.
 When the check of an answer's final text finds a citation that failed or a name the
 build neither serves nor documents, the answer gets one correction turn, unless the
 request sets `citation_retry` (an `assistant.ask` field and the chat route's
-`loom.citation_retry`; true by default) to false or no model turn is left under
-`assistant_max_steps`. The stream sends `loom.text_retry`, which voids the text streamed
-so far, and the model gets its text back with one message listing each failed citation,
-cut to 300 characters, and each unknown name with its fixed reason, at most 20 lines. The
-message is host text: it holds nothing a read returned. The model may read again, and
-the turn counts against the step, tool, token and cost budgets as any turn does. Its
-text then streams, and the answer's text (the whole response, `assistant.ask`'s
-`answer`, the SDKs' answers and Ask AI's) holds only the corrected one. There is one
-correction turn at most, and its check is final. Its log line carries the run id, the
-failure names and how many names were unknown, never a citation's text.
+`loom.citation_retry`; true by default) to false or the answer has no room for the turn.
+Room means a model turn left under `assistant_max_steps`, a request with the voided text
+and the message within the token, context and cost bounds, and time before the answer's
+deadline for a turn as long as the one that wrote the text. The stream sends
+`loom.text_retry`, which voids the text streamed so far, and the model gets its text back
+with one message listing each failed citation, cut to 300 characters, and each unknown
+name with its fixed reason, at most 20 lines. The message holds the answer's own failed
+citations and names, each with a fixed reason, and nothing else from a read. It invites
+the model to read again when two model turns and a tool call are left, and otherwise asks
+for the answer from what it has read. The turn counts against the step, tool, token and
+cost budgets as any turn does. A correction turn can end without new text: when it asks
+to read with no turn left to write in, asks for more tool calls than are left, or reads
+until the next request has no room. The answer then ends with its first text, sent again
+after `loom.text_retry`, and that text's citations stay marked. Otherwise the corrected
+text streams, and the answer's text (the whole response, `assistant.ask`'s `answer`, the
+SDKs' answers and Ask AI's) holds only that text. There is one correction turn at most,
+and its check is final. Its log line carries the run id, the failure names and how many
+names were unknown, never a citation's text.
 
 A streamed answer with a correction turn sends its text, `loom.text_retry`, the corrected
-text, `loom.text_done`, `loom.citations` and `[DONE]`. A client that posts only after
-`loom.citations` shows one text.
+text (or the first text again), `loom.text_done`, `loom.citations` and `[DONE]`. A client
+clears the text it has shown or buffered on `loom.text_retry`. A client that buffers and
+posts after `loom.citations` then posts one text.
 
 ### Citation fields
 
