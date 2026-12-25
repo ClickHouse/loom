@@ -335,7 +335,7 @@ async def test_a_file_pin_stores_the_indexed_commit_and_drifts_when_the_blob_cha
 
 
 @pytest.mark.asyncio
-async def test_items_are_read_in_bounded_batches_one_at_a_time(
+async def test_commit_pins_are_one_read_and_other_kinds_bounded_batches_one_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a batch is cut past the bound, when the commit pins, whose file rows take
