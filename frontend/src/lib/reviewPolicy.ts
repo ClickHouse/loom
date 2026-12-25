@@ -11,8 +11,8 @@ export function reviewOn(stored: string | null | undefined): boolean {
   return !!stored && stored !== "off";
 }
 
-/** Whether the caller is known not to be a person: a token with no subject, or one the
- *  server does not name a person's. False while whoami is unread. */
+/** A bot working on a person's behalf needs independent review too.
+ *  False while whoami is unread. */
 export function notAPerson(whoami: WhoAmI | null): boolean {
-  return !!whoami && (!whoami.subject || whoami.is_service_account !== false);
+  return !!whoami && (!whoami.subject || whoami.is_service_account !== false || whoami.acting_for_mode === "delegated");
 }

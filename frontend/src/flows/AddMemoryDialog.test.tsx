@@ -95,6 +95,30 @@ describe("AddMemoryDialog", () => {
     },
   );
 
+  it.each(["delegated", "own"] as const)("checks an independent rule for a caller in %s mode", async (mode) => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "writer@example.com",
+        is_service_account: false,
+        delegated: true,
+        acting_for_mode: mode,
+      },
+    });
+    vi.mocked(getNamespace).mockResolvedValueOnce({
+      writer_proposals: "off",
+      review_policy: "independent",
+    } as NamespaceInfo);
+    render(<AddMemoryDialog open onOpenChange={vi.fn()} identity={identity} onAdded={vi.fn()} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Key"), "billing/checks");
+    await user.type(screen.getByLabelText("Value"), "Read the invoice status.");
+    const held = mode === "delegated";
+    const button = screen.getByRole("button", { name: held ? "Submit proposal" : "Add memory" });
+    expect(button).toBeEnabled();
+    expect(!!screen.queryByRole("switch", { name: "Request review" })).toBe(!held);
+  });
+
   it("never asks for review on a personal save", async () => {
     signedIn(AVAILABLE);
     vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });

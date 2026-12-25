@@ -227,6 +227,8 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
+  /** Whether a bot is acting for the caller on this request. */
+  acting_for_mode?: "own" | "delegated" | "strict" | "attribution";
   /** A token scoped per namespace: its role on each, as minted (the gate caps each at a grant
    *  the subject holds there); absent for a flat token and from an older replica. */
   ns_roles?: Record<string, string>;

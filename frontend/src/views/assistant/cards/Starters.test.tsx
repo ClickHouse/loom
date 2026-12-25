@@ -6,8 +6,10 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../../../api";
 import type {
   MyNamespaceEntry,
+  NamespaceInfo,
   NamespaceAuditResult,
   NamespaceGuide,
   NamespaceTune,
@@ -154,7 +156,6 @@ const guide = (revision: number): NamespaceGuide => ({
 const auditNamespace = vi.fn(async () => AUDIT);
 const tuneNamespace = vi.fn(async () => TUNE);
 const getNamespaceGuide = vi.fn(async () => guide(2));
-const getNamespace = vi.fn(async () => ({ writer_proposals: "off", writer_proposals_exempt: false }));
 vi.mock("../../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../api")>();
   return {
@@ -168,7 +169,6 @@ vi.mock("../../../api", async (importOriginal) => {
       throw new ApiError({ status: 404, code: "UNKNOWN_OP" });
     },
     tuneNamespace: () => tuneNamespace(),
-    getNamespace: () => getNamespace(),
     getNamespaceGuide: () => getNamespaceGuide(),
   };
 });
@@ -864,6 +864,13 @@ describe("a card of another namespace than the header's", () => {
 });
 
 describe("the tune card's actions", () => {
+  beforeEach(() => {
+    vi.spyOn(api, "getNamespace").mockResolvedValue(null);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   async function openTune() {
     render(<Panel cannotAnswer="model calls are off" />);
     await userEvent.click(await screen.findByRole("button", { name: TUNE_STARTER }));
@@ -924,7 +931,10 @@ describe("the tune card's actions", () => {
   });
 
   it("keeps the guide read-only when the writer needs admin review", async () => {
-    getNamespace.mockResolvedValueOnce({ writer_proposals: "required", writer_proposals_exempt: false });
+    vi.mocked(api.getNamespace).mockResolvedValueOnce({
+      writer_proposals: "required",
+      writer_proposals_exempt: false,
+    } as NamespaceInfo);
     const review = await openTune();
     await userEvent.click(within(review).getByRole("button", { name: "Review in the guide editor" }));
     expect(await screen.findByText("guide at 2")).toBeVisible();
