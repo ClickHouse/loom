@@ -74,7 +74,8 @@ export const unsharedNotice = (session) => ({
   key: `session-protection-unshared:${String(session ?? "").toLowerCase()}`,
   text:
     "Loom could not write CLAUDE_ENV_FILE, so a `claude -p` started from this session's shell does not " +
-    "share this session's rule: once this session keeps nothing automatically, such a child still may.",
+    "share this session's rule: once this session keeps nothing automatically, such a child may still " +
+    "send what it reads.",
   once: true,
   machine: true,
 });

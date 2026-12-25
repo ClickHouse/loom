@@ -1628,8 +1628,9 @@ def test_session_state_names_the_first_root_entry_the_hooks_read_as_damaged(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
 def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> None:
-    """Fails when an alias or a `root.json` whose content the hooks read as damaged
-    passes, or the line does not name it and what to delete."""
+    """Fails when an alias or a `root.json` whose content the hooks read as damaged, or a
+    root missing its `state` or `root.json`, passes, or the line does not name it and what
+    to delete."""
     state = tmp_path / ".loom" / "session-protection" / "v1"
     aliases = state / "aliases"
     root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
@@ -1674,6 +1675,14 @@ def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> 
         assert grade == "FAIL"
         assert detail.startswith(f"{dc.tilde(manifest)} is not a root record the hooks can read: ")
         assert detail.endswith(f"delete {dc.tilde(root)}.")
+    # Left out by a start stopped between making the root and its files.
+    for file in (manifest, root / "state"):
+        file.unlink()
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL" and detail.startswith(f"{dc.tilde(file)} cannot be read (")
+        assert detail.endswith(
+            f"Fix: once the sessions it serves are over, delete {dc.tilde(root)}."
+        )
 
 
 @pytest.mark.skipif(

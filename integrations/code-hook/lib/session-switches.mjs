@@ -313,13 +313,13 @@ export const SWITCHES_LINE =
  *  and the person's notice, `compose`d (lib/attention.mjs). `notice` is the
  *  session rule's line where its state could not be kept, which stands for its
  *  flagged line and follows the off-the-record one, so a session the person
- *  switched off still says why. `also`, a further notice, comes at a start where
- *  the session's own line is not due. */
+ *  switched off still says why. `also`, a further notice, comes at a start of a
+ *  session the rule alone holds once its flagged line is said: the off-the-record
+ *  line and `notice` are said at every start, so no other notice is due beside them. */
 export function offStartAnswer(view, { systemMessage = false, notice, also = null } = {}) {
-  const more = also ? [also] : [];
   // The session rule alone: the agent's own calls go on, so the agent gets no line.
   if (view.protected && !view.offRecord)
-    return compose({ notices: [notice ?? protectedNotice(view.session), ...more], systemMessage });
+    return compose({ notices: notice ? [notice] : [protectedNotice(view.session), also], systemMessage });
   const off = view.unreadable
     ? UNREAD_NOTICE
     : view.durableFail
@@ -331,7 +331,7 @@ export function offStartAnswer(view, { systemMessage = false, notice, also = nul
   const text = notice ? `${off} ${notice.text}` : off;
   return compose({
     items: [{ slot: 1, key: "off-record", line: A_OFF, noun: "off-the-record session" }],
-    notices: [{ priority: 2, key: "off-record", always: true, text }, ...more],
+    notices: [{ priority: 2, key: "off-record", always: true, text }],
     systemMessage,
   });
 }

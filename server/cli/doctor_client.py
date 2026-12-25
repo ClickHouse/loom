@@ -2035,24 +2035,28 @@ def _session_state_entries(state: Path) -> Iterator[tuple[Path, bool, int]]:
             yield state / name / "root.json", False, os.R_OK
 
 
-def _session_state_fault(path: Path, *, directory: bool, access: int) -> str:
+def _session_state_fault(path: Path, *, directory: bool, access: int) -> tuple[str, Path | None]:
     """Why the hooks read `path` as damaged state, as `privateDirectory`, `privateText`
-    and `readPrivateFile` check it; '' when they do not."""
+    and `readPrivateFile` check it, with the root to delete once the sessions it serves
+    are over where a root's `state` or `root.json` is not there, as a start stopped
+    between making the root and its files leaves it: no mode or owner brings it back.
+    ('', None) when they read it."""
     try:
         st = path.lstat()
     except OSError as e:
-        return f"{tilde(path)} cannot be read ({e.strerror})"
+        unfinished = isinstance(e, FileNotFoundError) and _SESSION_ROOT.fullmatch(path.parent.name)
+        return f"{tilde(path)} cannot be read ({e.strerror})", path.parent if unfinished else None
     if not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)):
-        return f"{tilde(path)} is not a {'directory' if directory else 'regular file'}"
+        return f"{tilde(path)} is not a {'directory' if directory else 'regular file'}", None
     if st.st_uid != os.getuid():
-        return f"{tilde(path)} belongs to another user"
+        return f"{tilde(path)} belongs to another user", None
     if st.st_mode & 0o077:
-        return f"{tilde(path)} has mode {stat.S_IMODE(st.st_mode):o}"
+        return f"{tilde(path)} has mode {stat.S_IMODE(st.st_mode):o}", None
     if not directory and st.st_nlink != 1:
-        return f"{tilde(path)} has other hard links"
+        return f"{tilde(path)} has other hard links", None
     if not os.access(path, access):
-        return f"{tilde(path)} is not {'writable' if access & os.W_OK else 'readable'} by you"
-    return ""
+        return f"{tilde(path)} is not {'writable' if access & os.W_OK else 'readable'} by you", None
+    return "", None
 
 
 def _session_record(path: Path, keys: frozenset[str]) -> dict[str, Any] | None:
@@ -2125,9 +2129,9 @@ def session_state_check(home: Path) -> Check:
     damaged: Path | None = None
     try:
         for path, directory, access in _session_state_entries(state):
-            if fault := _session_state_fault(path, directory=directory, access=access):
-                break
-            fault, damaged = _session_record_fault(state, path)
+            fault, damaged = _session_state_fault(path, directory=directory, access=access)
+            if not fault:
+                fault, damaged = _session_record_fault(state, path)
             if fault:
                 break
     except OSError as e:

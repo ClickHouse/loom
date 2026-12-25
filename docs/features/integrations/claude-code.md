@@ -573,8 +573,8 @@ neither, so the server's defaults apply to them.
 Set it with the option, with `"automatic_per_item": "<value>"` in `~/.loom/config.json`,
 which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, which
 outranks both. Name the same value as `include_per_item` in `server_url`, beside `toolset`,
-for the MCP connection, which reads it with the server release that reads `include_per_item`
-from the MCP URL: the plugin cannot change the URL Claude Code connects to, so where
+for the MCP connection; a server that does not read `include_per_item` from the MCP URL
+ignores it there. The plugin cannot change the URL Claude Code connects to, so where
 `server_url` names another value than the option (none counts as `own`), the SessionStart
 primer says so.
 

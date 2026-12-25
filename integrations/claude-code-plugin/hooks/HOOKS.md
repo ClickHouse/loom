@@ -467,9 +467,8 @@ the hooks do (`hostRunsThisProcess`).
 - **The MCP endpoint.** When `server_url` names another `include_per_item`
   than `automatic_per_item`, or none while the option is not `own`, the
   SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot
-  change the URL Claude Code connects to. The value applies to the
-  connection with the server release that reads `include_per_item` from the
-  MCP URL.
+  change the URL Claude Code connects to. A server that does not read
+  `include_per_item` from the MCP URL ignores it there.
 
 ## Events, in firing order
 
