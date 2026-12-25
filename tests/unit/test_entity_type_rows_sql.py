@@ -1,6 +1,7 @@
 """The entity type statements on clickhouse-local, against the tables as schema.sql has
-them: the writer's rows read back column by column, and the count by entity over the rows
-that hold their value (`TYPE_HOLDER_SQL`), at most `VOTE_SAMPLE` of them per entity."""
+them: the writer's rows read back column by column, the count by entity over the rows
+that hold their value (`TYPE_HOLDER_SQL`), at most `VOTE_SAMPLE` of them per entity and
+of the accepted types alone, the entities of a type set, and the entities of each type."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import pytest
 
 from server.identity.app import namespace_ontology
 from server.identity.domain.ontology_layers import OntologyEntry
+from server.identity.domain.type_tree import TypeEntry, build
 from server.identity.store import ontology as ontology_store
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app.identity import EntityIdentity
@@ -46,17 +48,6 @@ def _row(
         "session_id": "-",
         "memory_key": key or f"k/{memory_id}",
     }
-
-
-def _accept(
-    *names: str, status: str = "accepted", at: str = "now()", org: str = "o", ns: str = "n"
-) -> str:
-    """`loom.namespace_ontology` entries of `names` as entity types of namespace (org, ns)."""
-    values = ", ".join(f"('{org}', '{ns}', 'entity_type', '{n}', '{status}', {at})" for n in names)
-    return (
-        "INSERT INTO loom.namespace_ontology (org, namespace, kind, name, status, updated_at) "
-        f"VALUES {values}"
-    )
 
 
 def _memory(memory_id: str, sha: str, version: int = 1, **state: str) -> str:
@@ -115,8 +106,6 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
-        _accept("person", "team", "service"),
         _memory(A, SHA[A]),
         _memory(B, SHA[B]),
         _memory(C, SHA[C], tombstoned_at="now()"),  # deleted
@@ -145,8 +134,10 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
     )
     entities = ["maria", "billing api", "atlas", "ledger", "nobody"]
 
-    async def types() -> dict[str, str]:
-        return await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=entities)
+    async def types(accepted: tuple[str, ...] = ("person", "team", "service")) -> dict[str, str]:
+        return await entity_type_rows.entity_types(
+            ch, org="o", namespace="n", entities=entities, accepted=accepted
+        )
 
     # One vote each for `person` and `team`: the deleted, revised, retired, 'high' and
     # expired rows do not count, the replay counts once, and the first by name wins the
@@ -156,14 +147,12 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
         "billing api": "service",
         "ledger": "service",
     }
-    # A tombstoned type is not served, though another namespace and another org accept it.
-    await ch.execute(_accept("service", ns="elsewhere"))
-    await ch.execute(_accept("service", org="other"))
-    await ch.execute(_accept("person", "service", status="tombstoned", at="now() + 1"))
-    assert await types() == {"maria": "team"}
+    # A type the snapshot does not accept is not served and takes no vote.
+    assert await types(("team",)) == {"maria": "team"}
+    assert await types(()) == {}
     # Restoring the value that typed `atlas` brings its vote back.
     await ch.execute(_memory(D, SHA[D], version=2))
-    assert await types() == {"maria": "team", "atlas": "team"}
+    assert await types(("team",)) == {"maria": "team", "atlas": "team"}
 
 
 @pytest.mark.asyncio
@@ -176,8 +165,6 @@ async def test_an_entity_typed_in_more_rows_than_the_sample_is_voted_on_the_samp
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
-        _accept("person", "team"),
         *(_memory(m, SHA[m]) for m in ids),
     )
     await ch.insert(
@@ -190,7 +177,7 @@ async def test_an_entity_typed_in_more_rows_than_the_sample_is_voted_on_the_samp
 
     async def types() -> dict[str, str]:
         return await entity_type_rows.entity_types(
-            ch, org="o", namespace="n", entities=["maria", "atlas"]
+            ch, org="o", namespace="n", entities=["maria", "atlas"], accepted=("person", "team")
         )
 
     assert await types() == {"maria": "person", "atlas": "team"}
@@ -210,8 +197,6 @@ async def test_a_revised_rows_older_types_take_no_place_in_the_sample(
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
-        _accept("person", "team"),
         *(_memory(m, SHA[m]) for m in ids),
     )
     await ch.insert(
@@ -225,7 +210,9 @@ async def test_a_revised_rows_older_types_take_no_place_in_the_sample(
     )
 
     async def types() -> dict[str, str]:
-        return await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["maria"])
+        return await entity_type_rows.entity_types(
+            ch, org="o", namespace="n", entities=["maria"], accepted=("person", "team")
+        )
 
     assert await types() == {"maria": "person"}
     # The three rows are D, B and H, each once: `team` two votes to one. Taking type rows
@@ -243,8 +230,6 @@ async def test_a_row_whose_value_was_given_two_types_votes_once(tmp_path: Path) 
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
-        _accept("service", "team"),
         _memory(A, SHA[A]),
         _memory(B, SHA[B]),
     )
@@ -252,7 +237,9 @@ async def test_a_row_whose_value_was_given_two_types_votes_once(tmp_path: Path) 
         "loom.entity_type_rows",
         [_row("ledger", "team", A), _row("ledger", "service", A), _row("ledger", "team", B)],
     )
-    got = await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["ledger"])
+    got = await entity_type_rows.entity_types(
+        ch, org="o", namespace="n", entities=["ledger"], accepted=("service", "team")
+    )
     assert got == {"ledger": "service"}  # counting A for both would give `team` two votes
 
 
@@ -267,16 +254,14 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
-        _accept("person"),
         *(_memory(m, SHA[m]) for m in (A, B, C)),
     )
     await ch.insert("loom.entity_type_rows", [_row("maria", "person", m) for m in (A, B, C)])
 
-    async def accepts(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
-        return (OntologyEntry("entity_type", "person", "", ""),)
+    async def accepts(org: str, namespace: str) -> SimpleNamespace:
+        return SimpleNamespace(types=build([TypeEntry("person", "accepted")]))
 
-    monkeypatch.setattr(namespace_ontology, "load_ontology", accepts)
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", accepts)
     noted: list[str] = []
     monkeypatch.setattr(facts.degradations, "partial", lambda op, reason, *_a: noted.append(reason))
     scope = SimpleNamespace(org="o", namespace="n")
@@ -294,17 +279,14 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
 async def test_a_type_no_longer_accepted_counts_toward_no_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`entity_type` follows `entity` in the sort key, so the accepted types' subquery skips
-    the granules that hold only a tombstoned type's rows: they count toward no cap."""
+    """`entity_type` follows `entity` in the sort key, so the test of the accepted types
+    skips the granules that hold only another type's rows: they count toward no cap."""
     retired = [f"00000000-0000-0000-0001-{n:012x}" for n in range(1000)]
     ch = KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
-        _accept("person"),
-        _accept("service", status="tombstoned"),
         _memory(A, SHA[A]),
     )
     await ch.insert(
@@ -314,9 +296,10 @@ async def test_a_type_no_longer_accepted_counts_toward_no_cap(
     # Read three times, the 1,001 type rows alone would pass the cap; the accepted one's
     # 128-row granule does not.
     monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 1000)
-    assert await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["maria"]) == {
-        "maria": "person"
-    }
+    got = await entity_type_rows.entity_types(
+        ch, org="o", namespace="n", entities=["maria"], accepted=("person",)
+    )
+    assert got == {"maria": "person"}
 
 
 @pytest.mark.asyncio
@@ -328,7 +311,6 @@ async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Pat
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
-        ddl("namespace_ontology"),
         _memory(A, SHA[A]),
     )
     await ch.insert("loom.entity_type_rows", [_row("maria", "person", A)])
@@ -339,7 +321,9 @@ async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Pat
             sent.append((sql, params))
             return []
 
-    await entity_type_rows.entity_types(Spy(), org="o", namespace="n", entities=["maria"])
+    await entity_type_rows.entity_types(
+        Spy(), org="o", namespace="n", entities=["maria"], accepted=("person",)
+    )
     ((sql, params),) = sent
     # EXPLAIN does not expand an IN subquery's plan: explain the `loom.memory` one itself,
     # under the statement's `WITH`.
@@ -379,3 +363,61 @@ async def test_the_ontology_read_cuts_a_types_description_on_a_character(
         OntologyEntry("entity_type", "team", "é" * 160, ""),
         OntologyEntry("relation_verb", "own_by", "", ""),
     )
+
+
+@pytest.mark.asyncio
+async def test_a_type_set_holds_the_entities_its_types_type_at_most_most_a_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every entity a row of the namespace gives one of the set's types, once; none of
+    another namespace, another org or another type. Past `most` the read stops; past its
+    row cap it fails (code 158), as `type_filter.entity_set` reads it."""
+    ch = KeptCH(tmp_path, "SET enable_quantized_codec = 1", ddl("entity_type_rows"))
+    await ch.insert(
+        "loom.entity_type_rows",
+        [
+            _row("checkout", "service", A),
+            _row("checkout", "service", B),
+            _row("ledger", "api", C),
+            _row("maria", "person", A),
+            _row("billing", "service", A, org="other"),
+            {**_row("search", "service", A), "namespace": "elsewhere"},
+        ],
+    )
+
+    async def entities(most: int) -> list[tuple[str, str]]:
+        sql, params = entity_type_rows.type_set_sql("o", {"n": {"service", "api"}}, most=most)
+        rows = await ch.query_all(sql, params=params)
+        return sorted((r["namespace"], r["entity"]) for r in rows)
+
+    assert await entities(10) == [("n", "checkout"), ("n", "ledger")]
+    assert len(await entities(1)) == 1
+    monkeypatch.setattr(entity_type_rows, "TYPE_SET_ROWS_MAX", 2)
+    with pytest.raises(Exception, match="Code: 158"):
+        await entities(10)
+
+
+@pytest.mark.asyncio
+async def test_each_entity_counts_once_under_the_type_most_of_its_rows_give_it(
+    tmp_path: Path,
+) -> None:
+    """`maria` is a person in two rows and a team in one; `atlas` a team and a service in
+    one row each, the first by name winning the tie; `ghost` only a type no longer
+    accepted, so it counts nowhere."""
+    ch = KeptCH(tmp_path, "SET enable_quantized_codec = 1", ddl("entity_type_rows"))
+    await ch.insert(
+        "loom.entity_type_rows",
+        [
+            _row("maria", "person", A),
+            _row("maria", "person", B),
+            _row("maria", "person", B),  # a replay
+            _row("maria", "team", C),
+            _row("atlas", "team", A),
+            _row("atlas", "service", B),
+            _row("ghost", "retired", A),
+            _row("maria", "team", D, org="other"),
+        ],
+    )
+    sql, params = entity_type_rows.type_counts_sql("o", "n", {"person", "team", "service"})
+    rows = await ch.query_all(sql, params=params)
+    assert {r["entity_type"]: int(r["n"]) for r in rows} == {"person": 1, "service": 1}

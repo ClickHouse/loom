@@ -193,7 +193,7 @@ def test_a_grant_on_a_new_name_of_another_alphabet_is_refused(
 
     async def _write(inp: GrantsCreateInput, *_a: Any, **_k: Any) -> grants.Granted:
         written.append(inp.namespace)
-        return grants.Granted(datetime(2026, 1, 1), "bob", [])
+        return grants.Granted(datetime(2026, 1, 1), "bob", [], None)
 
     _ch().install(monkeypatch)
     monkeypatch.setattr(grants, "_enforce_code_ceiling", _nothing)

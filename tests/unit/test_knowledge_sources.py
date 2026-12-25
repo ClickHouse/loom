@@ -4453,6 +4453,9 @@ class _Governed:
             "secret_policy": "",
             "secret_allow_patterns": [],
             "exclude_authors": ["answer_app"],
+            "bot_threads_exclude": 0,
+            "bot_threads_keep_channels": [],
+            "bot_threads_keep_authors": [],
             "version": 3,
             **over,
         }
@@ -5119,6 +5122,9 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
         "version": 1,
     }
 

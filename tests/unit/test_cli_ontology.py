@@ -286,6 +286,56 @@ def test_list_prints_one_line_per_term_of_every_status(
     assert refused.value.code == 2
 
 
+def test_list_counts_prints_about_how_many_entities_each_type_holds(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(CUSTOMER, _term("account"), BLOCKS)
+    real = server._list
+    server._list = lambda body: real(body) | {"type_counts": {"customer": 120, "account": 0}}  # type: ignore[method-assign]
+    code, out, err = _run(capsys, "list", "--counts")
+    assert (code, err) == (0, "")
+    assert _sent(server.bodies(LIST)[0]) == {"status": None, "counts": True}
+    header, *rows = out.splitlines()
+    assert header.split()[-3:] == ["STATE", "ENTITIES", "WARN"]
+    at = header.index("ENTITIES")
+    # An entity type's count, and - for a relation.
+    assert [row[at : at + len("about 120")].strip() for row in rows] == [
+        "about 120",
+        "about 0",
+        "-",
+    ]
+
+
+def test_a_count_the_server_could_not_make_prints_a_dash_and_says_so(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(CUSTOMER)
+    real = server._list
+    server._list = lambda body: real(body) | {"type_counts": None}  # type: ignore[method-assign]
+    code, out, err = _run(capsys, "list", "--counts")
+    header, row = out.splitlines()
+    assert code == 0 and row[header.index("ENTITIES") :].split()[0] == "-"
+    assert err.splitlines() == ["Could not count entities per type."]
+    # Without --counts there is no ENTITIES column and nothing is said.
+    code, out, err = _run(capsys, "list")
+    assert "ENTITIES" not in out and err == ""
+
+
+def test_list_counts_on_a_server_that_does_not_count_says_so_and_fails(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A server a release behind lists every term and names `counts` as ignored: the list
+    # must not print as if counted.
+    server = wired(CUSTOMER)
+    real = server._list
+    server._list = lambda body: real(body) | {"ignored_args": ["counts"]}  # type: ignore[method-assign]
+    code, out, err = _run(capsys, "list", "--counts")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom ontology: not applied by this server: counts; try again after the upgrade"
+    ]
+
+
 def test_list_escapes_the_origin_of_a_copy_as_every_other_cell() -> None:
     """Fails when a server's origin reaches the terminal raw in a `seed copy` cell."""
     copy = HIDDEN_COPY | {"origin": "seed\x1b[2J"}

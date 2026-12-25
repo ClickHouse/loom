@@ -63,7 +63,11 @@ from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RP
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
-from server.knowledge.domain.slack import EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
+from server.knowledge.domain.slack import (
+    BOT_THREAD_KEEPS_MAX,
+    EXCLUDE_AUTHOR_RE,
+    EXCLUDE_AUTHORS_MAX,
+)
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -88,6 +92,7 @@ from server.knowledge.domain.sources import (
     MAX_SLACK_CHANNELS,
     MAX_TEAMS,
     MAX_WALK_FOLDERS,
+    PRIVATE_CHANNEL_ID_RE,
     READS_AS_MAX_PRINCIPALS,
 )
 from server.operations.arguments import PerItemInput
@@ -369,6 +374,35 @@ _EXCLUDE_AUTHORS_VIEW = (
     "Namespace admins only, for a chat source: the authors its copies leave out, member "
     "and bot ids and `answer_app` for posts marked `loom_answer`; null for others."
 )
+_BOT_THREADS_VIEW = (
+    "Namespace admins only, for a chat source: whether it leaves out the threads no person "
+    "wrote in, and the channels and authors whose such threads it keeps; null for others."
+)
+
+
+class KnowledgeSourceBotThreads(ClosedModel):
+    """A chat source's rule for threads no person wrote in, set by a namespace admin."""
+
+    exclude: bool = Field(
+        False,
+        description="Leave out of the copies each thread whose every message a bot, app, "
+        "integration or webhook wrote; a person's reply has the thread copied on the next "
+        "pass. Off by default.",
+    )
+    keep_channels: list[Annotated[str, Field(pattern=f"^{PRIVATE_CHANNEL_ID_RE.pattern}$")]] = (
+        Field(
+            default_factory=list,
+            max_length=BOT_THREAD_KEEPS_MAX,
+            description="Channel ids (C…, G…) whose bot-only threads are kept, such as a "
+            "channel where people read an alerting bot's posts; none by default.",
+        )
+    )
+    keep_authors: list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern)]] = Field(
+        default_factory=list,
+        max_length=BOT_THREAD_KEEPS_MAX,
+        description="Bot and member ids, as `exclude_authors` names them, whose threads are "
+        "kept in any channel; none by default.",
+    )
 
 
 class KnowledgeSourceSetRetentionOutput(BaseModel):
@@ -598,7 +632,8 @@ class ProfilePreview(BaseModel):
     them, read as the caller may read them, and nothing written."""
 
     # The readable items previewed, at most 200; an item the caller cannot read is
-    # neither listed nor counted.
+    # neither listed nor counted, nor a mirrored copy search and listing leave out for
+    # the caller.
     sampled: int
     # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
@@ -2004,6 +2039,19 @@ class KnowledgeSourceSync(BaseModel):
         "credential-shaped value and the source's secret policy is `refuse`; each is given "
         "up on its revision and tried again when it changes.",
     )
+    bot_threads_left_out: int = Field(
+        default=0,
+        description="slack only, with `bot_threads.exclude`: the threads the last sync pass "
+        "did not copy because no person wrote in them, each also counted in `skipped`. 0 "
+        "otherwise.",
+    )
+    bot_threads_forgotten: int = Field(
+        default=0,
+        description="slack only, with `bot_threads.exclude`: the threads the last sync pass "
+        "stopped remembering as left out because the source's memory of them passed "
+        "`knowledge_source_max_documents`; the next listing of each reads it again. 0 "
+        "otherwise.",
+    )
     links_written: int = Field(
         default=0,
         description="The link rows the last sync pass's writes stored: new links and links "
@@ -2737,6 +2785,9 @@ class KnowledgeSourceEntry(BaseModel):
     secret_policy: str = Field(default="", description=_SECRET_POLICY)
     secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
     exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
+    bot_threads: KnowledgeSourceBotThreads | None = Field(
+        default=None, description=_BOT_THREADS_VIEW
+    )
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     missing_scopes: list[KnowledgeSourceMissingScope] = Field(
@@ -3487,28 +3538,38 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     secret_policy: Literal["", "redact", "hold", "refuse"] | None = Field(
         None,
         description="Namespace admins only, sent with no other change but "
-        "`secret_allow_patterns`: what the source's document writes do with a "
-        "credential-shaped value. redact masks it, hold keeps it out of search and fetch "
-        "behind a placeholder, refuse stores no such document; '' uses the deployment "
-        "default (`knowledge_secret_policy_default`); null leaves it as stored.",
+        "`secret_allow_patterns`, `exclude_authors` and `bot_threads`: what the source's "
+        "document writes do with a credential-shaped value. redact masks it, hold keeps it "
+        "out of search and fetch behind a placeholder, refuse stores no such document; '' "
+        "uses the deployment default (`knowledge_secret_policy_default`); null leaves it as "
+        "stored.",
     )
     secret_allow_patterns: (
         list[Annotated[str, Field(min_length=1, max_length=ALLOW_PATTERN_CHARS_MAX)]] | None
     ) = Field(
         None,
         max_length=ALLOW_PATTERNS_MAX,
-        description="Namespace admins only, sent with no other change but `secret_policy`: "
-        "RE2 patterns of identifiers that look like credentials and are not; a detected "
-        "value a pattern matches whole is kept as written. [] clears them; null leaves them "
-        "as stored.",
+        description="Namespace admins only, sent with no other change but `secret_policy`, "
+        "`exclude_authors` and `bot_threads`: RE2 patterns of identifiers that look like "
+        "credentials and are not; a detected value a pattern matches whole is kept as "
+        "written. [] clears them; null leaves them as stored.",
     )
     exclude_authors: list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern)]] | None = Field(
         None,
         max_length=EXCLUDE_AUTHORS_MAX,
         description="Namespace admins only, for a chat source, sent with no other change but "
-        "the secret policy fields: the member and bot ids whose messages the source leaves "
-        "out of its copies, and `answer_app` for posts marked `loom_answer` (the default). "
-        "[] keeps every message from the next pass; null leaves it as stored.",
+        "`secret_policy`, `secret_allow_patterns` and `bot_threads`: the member and bot ids "
+        "whose messages the source leaves out of its copies, and `answer_app` for posts "
+        "marked `loom_answer` (the default). [] keeps every message from the next pass; null "
+        "leaves it as stored.",
+    )
+    bot_threads: KnowledgeSourceBotThreads | None = Field(
+        None,
+        description="Namespace admins only, for a chat source, sent with no other change but "
+        "`secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source "
+        "leaves out the threads no person wrote in, and the channels and authors whose such "
+        "threads it keeps. It replaces the stored rule, which is off by default, from the "
+        "next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
@@ -4058,6 +4119,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     secret_policy: str = Field(default="", description=_SECRET_POLICY)
     secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
     exclude_authors: list[str] | None = Field(default=None, description=_EXCLUDE_AUTHORS_VIEW)
+    bot_threads: KnowledgeSourceBotThreads | None = Field(
+        default=None, description=_BOT_THREADS_VIEW
+    )
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     missing_scopes: list[KnowledgeSourceMissingScope] = Field(

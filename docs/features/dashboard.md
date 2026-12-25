@@ -146,6 +146,15 @@ opens a relation from its name and ticks **Transitive** under Graph rules
 ([team vocabulary](team-vocabulary.md#in-the-dashboard)). **Back to the walk** restores the walk, its selection and the focus
 ([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
 
+The Graph's **Entity type** facet starts closed. Opening it lists the namespace's accepted entity types, each
+subtype after its parent type, with about how many entities each holds. Pick up to 8 types and the walk goes only
+through entities of those types or their subtypes, the seed excepted, and each node's label names its type
+("checkout (microservice)"). With one type picked, **Expand** keeps the neighbours of that type too; with more, and
+in path mode, every type shows, and a line under the chips says which. In the Inspector, a node's **Other end's type**
+keeps the facts whose other end has the chosen type or a subtype. A server that does not apply type filters yet shows
+"Not applied by this server: entity type. Try again after the upgrade." in place of the walk or the list
+([entity-type filters](entity-graph.md#entity-type-filters)).
+
 **Memories** lists and counts memories across the users and sessions your token can
 read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
 requires a user or session it does not name, enter the requested **User id** or

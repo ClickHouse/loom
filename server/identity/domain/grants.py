@@ -11,12 +11,37 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
+
+from server.core.datetimes import fits_datetime_column, to_naive_utc
 
 # The roles a grant row holds (the wire's GrantRoleStr).
 GrantRole = Literal["viewer", "writer", "admin"]
 # A live row's status (the wire's GrantStatusStr).
 GrantStatus = Literal["active", "pending"]
+# not a setting: the latest a grant may end (naive UTC), inside a ClickHouse DateTime
+EXPIRY_MAX: Final = datetime(2100, 1, 1)
+
+
+def kept_expiry(at: datetime | None) -> datetime | None:
+    """`at` when both stores keep it as a grant's expiry: from 1970 and before `EXPIRY_MAX`
+    (a naive time is UTC). ValueError otherwise, for an aware time at the edge of
+    `datetime`'s range too."""
+    if at is not None and not (fits_datetime_column(at) and to_naive_utc(at) < EXPIRY_MAX):
+        raise ValueError(f"expires_at must fall between 1970-01-01 and {EXPIRY_MAX:%Y-%m-%d}")
+    return at
+
+
+def kept_reason(text: str) -> str:
+    """`text` when both stores keep it as a grant's reason: Postgres stores no NUL
+    character and no lone surrogate. ValueError otherwise."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("reason holds a lone surrogate") from None
+    if "\x00" in text:
+        raise ValueError("reason holds a NUL character")
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +56,10 @@ class GrantState:
     pending_since: datetime | None
     # The field classes the row lists.
     field_classes: tuple[str, ...] = ()
+    # When the grant ends (None: never), and the granter's reason ('' for none): a rewrite
+    # of the row carries both.
+    expires_at: datetime | None = None
+    reason: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> GrantState:
@@ -41,6 +70,8 @@ class GrantState:
             pending_role=row.get("pending_role") or None,
             pending_since=row.get("pending_since"),
             field_classes=tuple(str(c) for c in row.get("field_classes") or ()),
+            expires_at=row.get("expires_at"),
+            reason=str(row.get("reason") or ""),
         )
 
 
@@ -58,6 +89,9 @@ class GrantPerson:
     granted_by: str
     also: tuple[str, ...]
     field_classes: tuple[str, ...] = ()
+    # The expiry and reason of the row the role is read from.
+    expires_at: datetime | None = None
+    reason: str = ""
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> GrantPerson:
@@ -72,6 +106,8 @@ class GrantPerson:
             granted_by=str(row.get("granted_by") or ""),
             also=tuple(str(s) for s in row.get("also") or ()),
             field_classes=tuple(str(c) for c in row.get("field_classes") or ()),
+            expires_at=row.get("expires_at"),
+            reason=str(row.get("reason") or ""),
         )
 
 
