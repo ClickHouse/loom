@@ -8,6 +8,7 @@ import hashlib
 import json
 import sys
 import types
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -484,5 +485,36 @@ async def test_neutralizing_writes_nothing_while_an_id_the_map_does_not_reach_re
     call["arguments"]["id"] = "Field note 9"  # no listing and no ground truth names it
     opened.write_text(json.dumps(call))
     with pytest.raises(Refused, match="still holds an upstream id"):
+        await neutralize(mapping, raw, tmp_path / "set", scope=_Workspace.scope)
+    assert not (tmp_path / "set").exists()
+
+
+def _truth_breaking_revoked(raw: Path) -> None:
+    broken = {**_TRUTH, "revoked": {"person": "a", "item": _P1}}
+    (raw / "ground_truth.json").write_text(json.dumps(broken))
+
+
+_UNREADABLE_RAW: dict[str, tuple[Callable[[Path], object], str]] = {
+    "truth_not_json": (lambda raw: (raw / "ground_truth.json").write_text("{"), "rule shape"),
+    "truth_breaks_a_rule": (_truth_breaking_revoked, "rule revoked"),
+    "epoch_without_tools": (
+        lambda raw: (raw / "persons" / "b" / "e0" / "tools.json").unlink(),
+        "holds no tools.json",
+    ),
+    "call_not_json": (
+        lambda raw: (raw / "persons" / "b" / "e0" / "0001.json").write_text("{"),
+        "does not replay its listing",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNREADABLE_RAW))
+async def test_neutralizing_refuses_a_raw_tree_it_cannot_read(tmp_path: Path, case: str) -> None:
+    """Fails when an edited ground truth or an incomplete raw tree ends in a traceback, or
+    a ground truth that breaks a rule is written for the fixtures loader to refuse later."""
+    raw, mapping = await _record_people(tmp_path)
+    broken, says = _UNREADABLE_RAW[case]
+    broken(raw)
+    with pytest.raises(Refused, match=says):
         await neutralize(mapping, raw, tmp_path / "set", scope=_Workspace.scope)
     assert not (tmp_path / "set").exists()

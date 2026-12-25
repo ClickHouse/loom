@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from loom_source_worker.conformance.fixtures import (
@@ -218,6 +219,13 @@ def test_a_persons_tree_without_a_ground_truth_is_refused(tmp_path: Path) -> Non
     assert _manifest_refused(directory) == "manifest"
 
 
+def _equal_invariant(truth: dict[str, Any]) -> None:
+    """A third person who opens what `a` opens is the invariant's other person, so only
+    the rule that the invariant persons' ground truths differ breaks."""
+    truth["opens"]["c"] = list(truth["opens"]["a"])
+    truth["invariant"]["persons"] = ["a", "c"]
+
+
 _BROKEN = {
     "persons": lambda t: t["opens"].pop("b") and None,
     "exposed_by": lambda t: t["exposed"].update(by="a"),
@@ -226,7 +234,7 @@ _BROKEN = {
     "revoked": lambda t: t["revoked"].update(item="doc-0002"),
     "invariant": lambda t: t["invariant"].update(persons=["a", "a"]),
     "invariant_item": lambda t: t["invariant"].update(item="doc-0001"),
-    "invariant_equal": lambda t: t["opens"].update(b=list(t["opens"]["a"])),
+    "invariant_equal": _equal_invariant,
     "too_many_ids": lambda t: t["opens"]["a"].extend(f"id-{n}" for n in range(10_001)),
     "shape": lambda t: t["revoked"].update(extra="x"),
 }

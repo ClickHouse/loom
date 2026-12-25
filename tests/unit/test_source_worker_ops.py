@@ -3543,7 +3543,7 @@ def test_a_proven_person_listing_is_stored_with_its_flag(world: _World) -> None:
     report["results"][at] = {
         "word": "person_listing",
         "outcome": "proven",
-        "fixture": "persons",
+        "fixture": "fixtures",
         "enumeration_complete": False,
     }
     assert _done(claim, 2, qualification=report).qualification == "stored"

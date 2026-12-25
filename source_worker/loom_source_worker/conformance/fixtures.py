@@ -44,7 +44,7 @@ from .fake_upstream import HttpAnswer, HttpKey, Recorded, http_key
 FIXTURE_FILES_MAX: Final = 512
 FIXTURE_FILE_BYTES_MAX: Final = 4_000_000
 FIXTURE_BYTES_MAX: Final = 32_000_000
-IDS_MAX: Final = 10_000  # the ids a manifest names at most
+IDS_MAX: Final = 10_000  # the ids `expect.ids` names at most
 MANIFEST: Final = "manifest.json"
 TOOLS: Final = "tools.json"
 # The per-person recordings `person_listing` reads: `persons/<person>/<epoch>/`.
@@ -271,12 +271,17 @@ def _mcp(files: dict[str, bytes], scope: str) -> Recorded:
     return Recorded(scope=scope, tools=tools, calls=calls)
 
 
-def _epoch(manifest: Manifest, files: dict[str, bytes]) -> Recorded:
+def read_epoch(
+    files: dict[str, bytes], *, transport: Literal["http", "mcp"], scope: str
+) -> Recorded:
+    """One epoch's recording as the harness replays it, from its files by their name in
+    the epoch: `transport`'s exchanges, and for a protocol recording its `tools.json`.
+    Files that do not read as such refuse the manifest."""
     if not files:
         raise FixtureRefused("manifest")
-    read = _http if manifest.transport == "http" else _mcp
+    read = _http if transport == "http" else _mcp
     try:
-        return read(files, manifest.scope)
+        return read(files, scope)
     except (KeyError, TypeError, AttributeError, ValueError):
         raise FixtureRefused("manifest") from None
 
@@ -298,7 +303,10 @@ def _persons(manifest: Manifest, files: dict[str, bytes]) -> dict[str, dict[str,
         if name.endswith(".json"):
             grouped.setdefault(person, {}).setdefault(epoch, {})[name] = data
     return {
-        person: {epoch: _epoch(manifest, held) for epoch, held in epochs.items()}
+        person: {
+            epoch: read_epoch(held, transport=manifest.transport, scope=manifest.scope)
+            for epoch, held in epochs.items()
+        }
         for person, epochs in grouped.items()
     }
 
@@ -315,13 +323,14 @@ def load_fixtures(directory: Path, *, sha256: str) -> FixtureSet:
     except (KeyError, ValidationError):
         raise FixtureRefused("manifest") from None
     epochs = tuple(
-        _epoch(
-            manifest,
+        read_epoch(
             {
                 path.removeprefix(f"{epoch}/"): data
                 for path, data in files.items()
                 if path.startswith(f"{epoch}/") and path.endswith(".json")
             },
+            transport=manifest.transport,
+            scope=manifest.scope,
         )
         for epoch in manifest.epochs
     )

@@ -13056,12 +13056,16 @@ in ClickHouse as before.
      (`instances.fleet_at_cached` of `conformance.PERSON_LISTING_MIGRATION`), on `none`
      answers too; an unread fleet lists nothing. A worker of N sends the word's result
      only to a server whose claim lists it, so a turn N-1 answers carries none, and a
-     worker of N-1 knows no such word and never sends it. N reads a stored result with or
-     without `enumeration_complete`, one without it as incomplete, and N-1's card answers
-     no flag, which the dashboard and the CLI read as none. A rollback leaves a stored
-     report that names the word, which N-1 reads as unreadable: the card shows the
-     source's words unproven and N-1's next claim past the day's wait asks the turn to
-     qualify again, and the report that turn sends, without the word, proves them again.
+     worker of N-1 knows no such word and never sends it. A report stored without the
+     result leaves the word undeclared, the closed side, and N asks for no new report of
+     the same digest on that account: a source qualified before every live process ran
+     migration 411 shows the word once it is qualified again (`sync-now --qualify` or
+     Qualify). N reads a stored result with or without `enumeration_complete`, one
+     without it as incomplete, and N-1's card answers no flag, which the dashboard and
+     the CLI read as none. A rollback leaves a stored report that names the word, which
+     N-1 reads as unreadable: the card shows the source's words unproven and N-1's next
+     claim past the day's wait asks the turn to qualify again, and the report that turn
+     sends, without the word, proves them again.
      `tests/unit/test_source_worker_ops.py` checks the claim's gate and the stored flag,
      `tests/unit/test_source_conformance.py` that the constant names the migration, and
      `source_worker/tests/test_sync_qualification.py` that a worker sends the result only

@@ -219,7 +219,7 @@ def test_a_proven_person_listing_shows_every_reader_whether_enumeration_is_compl
     report["results"][WORDS.index("person_listing")] = {
         "word": "person_listing",
         "outcome": "proven",
-        "fixture": "persons",
+        "fixture": "fixtures",
         "enumeration_complete": False,
     }
     ended = _ended(base, worker, org, turn["claim"], qualification=report)

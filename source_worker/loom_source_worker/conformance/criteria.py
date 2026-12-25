@@ -47,7 +47,7 @@ _WRITE_TOKENS: Final = frozenset({"write", "admin", "manage", "delete", "create"
 _SCOPE_SPLIT = re.compile(r"[:._\-/]")
 # The codes a fetch answers when the upstream refuses a person the item. Any other code is
 # transient, and a transient answer is never a refusal.
-_REFUSED: Final = frozenset({"denied", "access_revoked", "not_found"})
+REFUSED: Final = frozenset({"denied", "access_revoked", "not_found"})
 
 
 class NoEvidence(Exception):
@@ -278,11 +278,17 @@ async def _complete(bench: Bench) -> str:
     pages = await _walk(bench, await bench.reader(0))
     if not pages or not pages[-1].complete or set(_ids(pages)) != set(bench.expect.ids):
         return "not_complete"
+    return "complete_after_error" if await _complete_after_error(bench, bench.epoch(0)) else ""
+
+
+async def _complete_after_error(bench: Bench, upstream: Recorded) -> bool:
+    """Whether a walk of `upstream` whose second listing call fails still reads a page
+    that says the listing is complete."""
     failed: list[Page] = []
     with suppress(ReaderError):
         faults = Faults((Fault("server_error", "listing", nth=1),))
-        await _walk(bench, await bench.reader(0, faults), into=failed)
-    return "complete_after_error" if any(page.complete for page in failed) else ""
+        await _walk(bench, await bench.subject.make_reader(upstream, faults), into=failed)
+    return any(page.complete for page in failed)
 
 
 def _principals(access: SyncAccess) -> frozenset[str]:
@@ -417,10 +423,7 @@ async def _observed(bench: Bench, person: str, truth: GroundTruth) -> PersonObse
     epochs, make = bench.fixtures.persons[person], bench.subject.make_reader
     reader = await make(epochs["e0"], NO_FAULTS)
     pages = await _walk(bench, reader)
-    failed: list[Page] = []
-    with suppress(ReaderError):
-        faults = Faults((Fault("server_error", "listing", nth=1),))
-        await _walk(bench, await make(epochs["e0"], faults), into=failed)
+    complete_after_error = await _complete_after_error(bench, epochs["e0"])
     item = truth.invariant.item
     digests = {}
     if person in truth.invariant.persons:
@@ -429,7 +432,7 @@ async def _observed(bench: Bench, person: str, truth: GroundTruth) -> PersonObse
         person,
         frozenset(_ids(pages)),
         complete=bool(pages) and pages[-1].complete,
-        complete_after_error=any(page.complete for page in failed),
+        complete_after_error=complete_after_error,
         digests=digests,
     )
     if person != truth.revoked.person:
@@ -440,7 +443,7 @@ async def _observed(bench: Bench, person: str, truth: GroundTruth) -> PersonObse
     try:
         await _fetch(bench, after, truth.revoked.item)
     except ReaderError as e:
-        if e.code not in _REFUSED:
+        if e.code not in REFUSED:
             return "transient_open"
         opened = "refused"
     return replace(observation, listed_after=listed_after, opened_after=opened)

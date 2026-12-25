@@ -62,9 +62,16 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
-from loom_source_worker._syntax import canonical
-from loom_source_worker.conformance.fake_upstream import FixtureMiss, Recorded
-from loom_source_worker.conformance.fixtures import MANIFEST, PERSONS, TOOLS
+from loom_source_worker.conformance.criteria import REFUSED
+from loom_source_worker.conformance.fake_upstream import FixtureMiss
+from loom_source_worker.conformance.fixtures import (
+    EXPECTED,
+    MANIFEST,
+    PERSONS,
+    TOOLS,
+    FixtureRefused,
+    read_epoch,
+)
 from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
 from loom_source_worker.person_listing import GroundTruth, TruthRefused
 from loom_source_worker.readers.mcp_mapped import mcp_reader
@@ -92,8 +99,6 @@ _SECONDS = 120
 # The name of an epoch directory, as `loom_source_worker.conformance.fixtures` reads it.
 EPOCH = re.compile(r"[a-z0-9_-]{1,32}")
 GROUND_TRUTH: Final = "ground_truth.json"
-# The codes of an open the upstream refuses a person, as the criterion reads them.
-REFUSALS: Final = frozenset({"denied", "access_revoked", "not_found"})
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -152,12 +157,6 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def tool_result(raw: dict[str, Any]) -> ToolResult:
-    """A recorded call's `result` as the caller answered it."""
-    texts = [block["text"] for block in raw["content"]]
-    return ToolResult(raw.get("structuredContent"), texts, raw["isError"])
-
-
 class Replay:
     """A `ToolCaller` that answers from a recording and refuses every other call."""
 
@@ -179,7 +178,9 @@ class Replay:
         self.calls.append((name, arguments))
         for call in self.recorded.values():
             if call["name"] == name and call["arguments"] == arguments:
-                return tool_result(call["result"])
+                result = call["result"]
+                texts = [block["text"] for block in result["content"]]
+                return ToolResult(result.get("structuredContent"), texts, result["isError"])
         raise LookupError("no recording answers this call")
 
 
@@ -352,13 +353,9 @@ async def record(
     write_json(out / "expected.json", made)
 
 
-def person_truth(path: Path, raw_out: Path, *, person: str, epoch: str) -> GroundTruth:
-    """The ground truth a person's recording follows, checked before its first call, so a
-    bad file never costs a walk: it reads, breaks no rule and names `person` among
-    `opens`, and `e1` is the revoked person's; `raw_out` is outside the repository and
-    holds no other ground truth."""
-    if raw_out.resolve().is_relative_to(_REPO):
-        raise Refused("--raw-out is inside the repository; a raw recording is never committed")
+def _ground_truth(path: Path) -> tuple[Any, GroundTruth]:
+    """A ground truth file as written and as it reads; Refused when it cannot be read or
+    breaks a rule of `GroundTruth.problems`."""
     try:
         raw = _read(path)
         truth = GroundTruth.from_json(raw)
@@ -370,6 +367,17 @@ def person_truth(path: Path, raw_out: Path, *, person: str, epoch: str) -> Groun
         raise Refused("the ground truth breaks the rule shape") from None
     if problems := truth.problems():
         raise Refused(f"the ground truth breaks the rule {problems[0]}")
+    return raw, truth
+
+
+def person_truth(path: Path, raw_out: Path, *, person: str, epoch: str) -> GroundTruth:
+    """The ground truth a person's recording follows, checked before its first call, so a
+    bad file never costs a walk: it reads, breaks no rule and names `person` among
+    `opens`, and `e1` is the revoked person's; `raw_out` is outside the repository and
+    holds no other ground truth."""
+    if raw_out.resolve().is_relative_to(_REPO):
+        raise Refused("--raw-out is inside the repository; a raw recording is never committed")
+    raw, truth = _ground_truth(path)
     if person not in truth.opens:
         raise Refused(f"{person} is not a person of the ground truth's opens")
     if epoch == "e1" and person != truth.revoked.person:
@@ -418,7 +426,7 @@ async def record_person(
                 await reader.fetch(item, deadline=deadline)
             except ReaderError as e:
                 # A refusal is what the revocation is judged on: it is recorded.
-                if e.code not in REFUSALS or len(tape.calls) == before:
+                if e.code not in REFUSED or len(tape.calls) == before:
                     raise
     except ReaderError as e:
         raise Refused(f"the upstream answered {e.code}; nothing was written") from None
@@ -428,27 +436,29 @@ async def record_person(
     write_json(raw_out / GROUND_TRUTH, _read(ground_truth))
 
 
-async def _listed(mapping: Mapping, folder: Path, calls: list[Any], scope: str) -> list[str]:
-    """The ids a recorded epoch lists, read by replaying its calls through the mapping."""
-    tools = tuple(definition(entry) for entry in _read(folder / TOOLS))
-    answers = {(c["name"], canonical(c["arguments"])): tool_result(c["result"]) for c in calls}
-    caller = Recorded(scope=scope, tools=tools, calls=answers).caller()
-    reader = mcp_reader(mapping, caller, items=[], scope=scope)
+async def _listed(mapping: Mapping, folder: Path, files: dict[str, bytes], scope: str) -> list[str]:
+    """The ids the recorded epoch `folder` lists, read by replaying its `files` as the
+    harness replays a fixtures epoch; Refused for files it would not replay."""
     deadline = asyncio.get_running_loop().time() + _SECONDS
     try:
+        caller = read_epoch(files, transport="mcp", scope=scope).caller()
+        reader = mcp_reader(mapping, caller, items=[], scope=scope)
         pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
-    except (FixtureMiss, ReaderError):
+    except (FixtureRefused, FixtureMiss, ReaderError):
         raise Refused(f"{folder} does not replay its listing") from None
     return [item.id for page in pages for item in page.items]
 
 
-def _raw_tree(raw: Path) -> dict[Path, dict[str, Any]]:
-    """Each person epoch of a raw tree, in path order, with its calls by file name."""
-    folders = sorted(path for path in raw.glob(f"{PERSONS}/*/*") if path.is_dir())
-    return {
-        folder: {p.name: _read(p) for p in sorted(folder.glob("*.json")) if p.name != TOOLS}
-        for folder in folders
-    }
+def _raw_tree(raw: Path) -> dict[Path, dict[str, bytes]]:
+    """Each person epoch of a raw tree, in path order, with its files by name; Refused
+    for an epoch without the mapped tools."""
+    tree: dict[Path, dict[str, bytes]] = {}
+    for folder in sorted(path for path in raw.glob(f"{PERSONS}/*/*") if path.is_dir()):
+        files = {path.name: path.read_bytes() for path in sorted(folder.glob("*.json"))}
+        if TOOLS not in files:
+            raise Refused(f"{folder.relative_to(raw)} holds no {TOOLS}")
+        tree[folder] = files
+    return tree
 
 
 async def neutralize(
@@ -463,10 +473,7 @@ async def neutralize(
     listing = mapping.listing
     if listing is None:
         raise Refused("the recorder needs a mapping with a listing")
-    if not (raw / GROUND_TRUTH).is_file():
-        raise Refused(f"{raw} holds no {GROUND_TRUTH}")
-    raw_truth = _read(raw / GROUND_TRUTH)
-    truth = GroundTruth.from_json(raw_truth)
+    raw_truth, truth = _ground_truth(raw / GROUND_TRUTH)
     if (out / PERSONS).exists():
         raise Refused(f"{out / PERSONS} already exists")
     recorded = _raw_tree(raw)
@@ -477,19 +484,24 @@ async def neutralize(
     for name in names:
         neutral.add("name", name)
     upstream = [scope, *names]
-    for folder, calls in recorded.items():
-        listed = await _listed(mapping, folder, list(calls.values()), scope)
+    epochs: dict[Path, dict[str, Any]] = {}
+    for folder, files in recorded.items():
+        listed = await _listed(mapping, folder, files, scope)
+        # The replay read every other file as a call.
+        epochs[folder] = {
+            name: json.loads(data) for name, data in files.items() if name not in (TOOLS, EXPECTED)
+        }
         upstream += listed
         for value in listed:
             neutral.add("doc", value)
-        for call in calls.values():
+        for call in epochs[folder].values():
             neutral.add("cursor", placed(listing.arguments, call["arguments"]).get("cursor"))
     named = sorted(frozenset[str]().union(*truth.opens.values()))
     upstream += named
     for value in named:
         neutral.add("doc", value)
 
-    scrubbed = {folder: neutral.scrub(calls) for folder, calls in recorded.items()}
+    scrubbed = {folder: neutral.scrub(calls) for folder, calls in epochs.items()}
     neutral_truth = neutral.scrub(raw_truth)
     held = [spelling for value in upstream for spelling in spellings(value)]
     templates = {listing.tool: listing.arguments, mapping.fetch.tool: mapping.fetch.arguments}

@@ -7,7 +7,7 @@
     "content": [
       {
         "type": "text",
-        "text": "<page id=\"doc-0003\">\n<title>Team handbook</title>\n<content>\n# Team handbook\n\nOn-call hands over every Monday at ten.\n</content>\n</page>"
+        "text": "<page id=\"doc-0003\">\n<title>Team handbook</title>\n<content>\n# Team handbook\n\nOn-call hands over every Monday at ten.\n\nOpen work is tracked in [Project tracker](https://docs.example.test/doc-0006).\n</content>\n</page>"
       }
     ],
     "isError": false

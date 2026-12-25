@@ -426,6 +426,14 @@ open ([person listing](../architecture/source-contract.md#person-listing)). A tu
 one credential, so the word is proven on recordings made under test persons' own
 credentials, and the turn's report keeps that offline result.
 
+The recorder records the tool calls of a protocol server, so these steps prove the word
+for a profile read through such a server's tools (`mcp_mapped`,
+[an upstream read through a mapping](#an-upstream-read-through-a-mapping)) or for a read
+mapping whose calls are tool calls (`qualify --offline --mapping`). A profile whose
+reader sends HTTP requests (`pages`, `sitemap`, `http_mapped`, `table`) has no
+per-person recorder: its requests match none of the recorded calls, and the word fails
+`fixture_miss`.
+
 1. Make a test workspace of made-up pages with at least two test persons who have
    different rights, and write `ground_truth.json` from the upstream's own record of who
    may open each page, never from a listing.
@@ -448,7 +456,11 @@ so an item missing from it is not open to them; `enumeration incomplete` means a
 may miss items, so its absence says nothing. A failure names the probe and its rule, such
 as `soundness:listed_denied`. The worker sends the result in a turn's report only once
 the claim lists `person_listing` among its `server_features`, which Loom does when every
-replica runs a build that reads it; until then the report leaves the word out.
+replica runs a build that reads it; until then the report leaves the word out. A report
+stored before then keeps it out, and Loom does not ask for another on that account, so
+the source shows the word as not claimed until it is qualified again: once every replica
+runs the build, run `loom knowledge source sync-now --qualify`, or **Qualify** in the
+source's [Contract section](../features/knowledge.md#the-contract-section-and-qualify).
 
 ## A public documentation site from its sitemap
 

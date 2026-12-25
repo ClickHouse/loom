@@ -157,7 +157,11 @@ words stay unproven until the worker is upgraded. A worker sends a `person_listi
 result only to a server that lists `person_listing` in its claim's `server_features`,
 which a server does once every live process runs the build that reads such a report
 ([rolling upgrades](rolling-upgrades.md#the-rules)); to any other server the report
-leaves that result out.
+leaves that result out. A report stored without it keeps the word undeclared, and
+`conformance.qualify_due` asks for no other on that account, so a source qualified
+before every process ran that build shows `person_listing` only once it is qualified
+again (`loom knowledge source sync-now --qualify`, or **Qualify** in its Contract
+section).
 
 **A native kind.** A native kind runs no turn of its own, so its release proves its
 words: CI runs the same harness over each kind's recorded client fixtures

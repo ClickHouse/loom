@@ -619,7 +619,10 @@ async def test_a_proven_person_listing_says_whether_enumeration_is_complete(
 ) -> None:
     """Fails when the flag is not the verdict's: `meets` lists b less than b may open, on a
     page no failed walk can follow, while every listing of `meets_complete` equals its
-    ground truth over two pages. The word has no live check, so a live run keeps it."""
+    ground truth over two pages. In `meets_composed` the shared page links a part only a
+    opens, which a's listing names as its own item: a reader that opened the part into
+    the page's content would differ between the two persons, or ask the recording for a
+    call it does not hold. The word has no live check, so a live run keeps it."""
     result = await qualified(subject(PERSONS / name), stage)
     assert outcome(result, "person_listing") == ("proven", "")
     assert _flag(result) is complete
