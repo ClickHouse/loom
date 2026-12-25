@@ -97,8 +97,9 @@ class _Namespaces:
     """A counting stand-in for the read of `loom.namespaces`, which answers the review rule
     and the memory protection (off here) of the namespace."""
 
-    def __init__(self, rule: str | None = "", fails: bool = False) -> None:
+    def __init__(self, rule: str | None = "", fails: bool = False, *, proposals: str = "") -> None:
         self.rule, self.fails = rule, fails
+        self.proposals = proposals
         self.statements: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -112,7 +113,7 @@ class _Namespaces:
                 "namespace": params["namespaces"][0],
                 "review_policy": self.rule,
                 "memory_protection": "",
-                "writer_proposals": "",
+                "writer_proposals": self.proposals,
             }
         ]
 
@@ -130,6 +131,14 @@ async def test_shared_content_routes_check_writer_proposals_even_for_people(
     ch = _Namespaces(rp.INDEPENDENT)
     _calling_as(monkeypatch, _token("alice"), ch)
     await review_routes.refuse_non_person("o", "ns")
+    assert len(ch.statements) == 1
+
+    ch = _Namespaces(proposals=rp.WRITER_PROPOSALS)
+    _calling_as(monkeypatch, _token("alice"), ch)
+    with pytest.raises(AuthInsufficientError) as member:
+        await review_routes.refuse_non_person("o", "ns")
+    assert member.value.message == rp.MEMBER_REQUIRED
+    assert member.value.extra == {"reason": "review_required"}
     assert len(ch.statements) == 1
 
     for auth in (_token("bot", sa=True), None):  # a service account, and no identity

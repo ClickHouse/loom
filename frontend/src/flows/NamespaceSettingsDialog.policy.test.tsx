@@ -484,7 +484,6 @@ describe("NamespaceSettingsDialog writer proposals", () => {
         org: "dev",
         namespace: "team",
         owner_email: "owner@example.com",
-        tags: ["billing"],
         writer_proposals: "required",
       },
     ]);

@@ -698,14 +698,13 @@ export async function reregisterNamespace(
 /** Changing who can add shared memories must leave unrelated settings intact. */
 export async function setWriterProposals(
   id: Pick<Identity, "org" | "namespace">,
-  row: Pick<NamespaceInfo, "owner_email" | "tags">,
+  row: Pick<NamespaceInfo, "owner_email">,
   writer_proposals: NonNullable<NamespaceRegisterFields["writer_proposals"]>,
 ): Promise<RegisterResult> {
   return post("/v1/namespace.register", {
     org: id.org,
     namespace: id.namespace,
     owner_email: row.owner_email,
-    tags: row.tags,
     writer_proposals,
   });
 }

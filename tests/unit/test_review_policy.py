@@ -763,7 +763,7 @@ def test_a_write_that_replaces_a_row_is_never_stored_as_a_proposal() -> None:
     """A move retires its source for the row it writes. Fails when the rule decides
     that write, which would leave a proposal and nothing served, or when the permit
     outlives its block."""
-    with rp.replacing():
+    with rp.require_publication():
         assert not rp.decides("-", "-", dry_run=False)
         assert not rp.decides("-", "-", dry_run=True)
         # The commit check still covers the write.
@@ -771,15 +771,15 @@ def test_a_write_that_replaces_a_row_is_never_stored_as_a_proposal() -> None:
     assert rp.decides("-", "-", dry_run=False)
 
 
-def test_only_a_move_enters_the_replacing_permit() -> None:
+def test_only_moves_and_approved_corrections_require_publication() -> None:
     """Fails when another module enters the permit: its writes would be refused at the
     commit where the rule stores a proposal."""
     callers = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "server").rglob("*.py"))
-        if _calls(ast.parse(path.read_text()), "replacing")
+        if _calls(ast.parse(path.read_text()), "require_publication")
     ]
-    assert callers == ["server/memory/app/move.py"]
+    assert callers == ["server/knowledge/app/corrections_apply.py", "server/memory/app/move.py"]
 
 
 @pytest.mark.parametrize(

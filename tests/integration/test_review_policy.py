@@ -1348,6 +1348,74 @@ def test_writer_proposals_cover_an_admins_mcp_client(space: _Space) -> None:
     space.unserved("facts/clock")
 
 
+def test_writer_proposals_protect_a_shared_guide_and_memory_by_id(
+    space: _Space, mint_test_token: Callable[..., str]
+) -> None:
+    space.tokens["member"] = mint_test_token(
+        org=space.org, namespaces=[NS], subject="member@loom.test", is_service_account=False
+    )
+    assert space.register(writer_proposals="required").status_code == 200
+    key, original = "facts/route", "Take the blue line."
+    assert space.set(key, original, "alice").status_code == 200
+    row = space.serves(key, original)
+    revision = {"memory_id": row["memory_id"], "value": "Take the green line."}
+    guide = {"content": "Use a route from this guide.", "expected_revision": 0}
+    for op, body in (("namespace.guide_set", guide), ("memory.update_by_id", revision)):
+        refused = space.post(op, body, "member")
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["reason"] == "review_required"
+    assert _guide(space)["revision"] == 0
+    assert space.get(key)["value"] == original
+    assert space.call("namespace.guide_set", guide, "alice")["written"]
+    space.call("memory.update_by_id", revision, "alice")
+    space.serves(key, revision["value"])
+
+
+async def test_writer_proposals_never_count_a_pending_add_as_a_published_correction(
+    strict: str, mint_test_token: Callable[..., str]
+) -> None:
+    """An admin's third-party sign-in cannot publish. A direct approval can retry."""
+    from tests.integration.test_corrections import _cite, _fact, _handbook
+    from tests.integration.test_corrections_apply import _accept, _add, _awaiting
+    from tests.integration.test_knowledge_reports_reads import _Team
+
+    team = _Team(strict, mint_test_token, "review-correction")
+    async with team.http:
+        author, reviewer = team.token("ann", "writer"), team.token("bob", "admin")
+        client = team.mint(
+            org=team.org,
+            namespaces=[team.ns],
+            roles=["admin"],
+            subject=team.name("bob"),
+            is_service_account=False,
+            session_id="outside",
+            first_party=False,
+        )
+        await team.call(reviewer, "namespace.register", owner_email=team.name("bob"))
+        fact = await _fact(team, author)
+        document = await _handbook(team, author)
+        key = "pricing/refund"
+        plan = [_add(key, citations=[_cite(document)])]
+        cid, sha = await _awaiting(team, author, plan, [f"memory:{fact['memory_id']}"])
+        await team.call(
+            reviewer,
+            "namespace.register",
+            owner_email=team.name("bob"),
+            writer_proposals="required",
+        )
+        attempt = await _accept(team, client, cid, sha)
+        assert attempt.status_code == 200, attempt.text
+        result = attempt.json()
+        assert result["correction"]["plan_state"] == "awaiting_review", result["outcomes"]
+        assert result["outcomes"][0]["reason"] == "review_required"
+        assert not (await team.call(reviewer, "memory.get", agent="cli", memory_key=key))["found"]
+        accepted = await _accept(team, reviewer, cid, sha)
+        assert accepted.json()["correction"]["plan_state"] == "applied", accepted.text
+        assert (await team.call(author, "memory.get", agent="cli", memory_key=key))[
+            "status"
+        ] == "active"
+
+
 def test_a_bulk_write_answers_each_entry(space: _Space, ch_client: Any) -> None:
     """A new key and a held key in one call. Fails when the new key is served or
     missing from `proposed[]`, when the held key is written or missing from

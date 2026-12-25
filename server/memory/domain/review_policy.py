@@ -93,7 +93,7 @@ _known: ContextVar[dict[tuple[str, str], NamespaceRules] | None] = ContextVar(
 )
 _restoring: ContextVar[bool] = ContextVar("review_policy_restoring", default=False)
 _judging: ContextVar[bool] = ContextVar("review_policy_judging", default=False)
-_replacing: ContextVar[bool] = ContextVar("review_policy_replacing", default=False)
+_must_publish: ContextVar[bool] = ContextVar("review_policy_must_publish", default=False)
 
 
 def stored(word: str) -> str:
@@ -197,26 +197,22 @@ def judging_now() -> bool:
 
 
 @contextmanager
-def replacing() -> Iterator[None]:
-    """A write inside takes the place of a served row its caller retires next
-    (`memory.move`). It is served or refused, never stored as a proposal, which would
-    serve nothing in the retired row's place: the commit check judges it."""
-    token = _replacing.set(True)
+def require_publication() -> Iterator[None]:
+    """Leave publication to the commit check. A move retires its source and a
+    correction records its item as applied. Neither may do that for a proposal
+    still waiting for review."""
+    token = _must_publish.set(True)
     try:
         yield
     finally:
-        _replacing.reset(token)
-
-
-def replacing_now() -> bool:
-    return _replacing.get()
+        _must_publish.reset(token)
 
 
 def decides(user_id: str, session_id: str, *, dry_run: bool) -> bool:
     """Whether the rule decides what a `memory.set` stores: a covered write
-    (`applies`), but for a dry run inside the judging permit and a write that
-    replaces a row (`replacing`)."""
-    if replacing_now() or (dry_run and judging_now()):
+    (`applies`) except a dry run of a correction plan and a write whose caller
+    requires publication."""
+    if _must_publish.get() or (dry_run and judging_now()):
         return False
     return applies(user_id, session_id)
 
