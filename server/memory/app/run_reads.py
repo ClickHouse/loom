@@ -103,6 +103,7 @@ from server.operations.base import Role
 from server.operations.content import returns_content
 from server.operations.content_writes import WRITES
 from server.settings import settings
+from server.settings.catalog import token_run_window_cap_s
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -1052,10 +1053,15 @@ def identity(input_obj: Any, p: Principal, namespace: str | None = None) -> Iden
     )
 
 
-def _times() -> tuple[Any, Any]:
-    """A row's `first_read_at` and its whole-second `expires_at`."""
-    days = timedelta(days=int(settings.run_reads_retention_days))
-    return naive_utc_now_ms(), naive_utc_now().replace(microsecond=0) + days
+def _times(key: str) -> tuple[Any, Any]:
+    """A row's `first_read_at` and its whole-second `expires_at`: `run_reads_retention_days`
+    later, and under a writer identity key no later than the longest
+    `labels_token_run_window_s` can be (`token_run_window_cap_s`), past which no write
+    counts the row."""
+    kept = timedelta(days=int(settings.run_reads_retention_days))
+    if key.startswith(WRITER_KEY_PREFIX):
+        kept = min(kept, timedelta(seconds=token_run_window_cap_s()))
+    return naive_utc_now_ms(), naive_utc_now().replace(microsecond=0) + kept
 
 
 def _row(
@@ -1072,7 +1078,7 @@ def _row(
     reader_person: str = "",
     delegator: str = "",
 ) -> dict[str, Any]:
-    now, expires = _times()
+    now, expires = _times(key)
     return {
         "org": org,
         "run_key": key,

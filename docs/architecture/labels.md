@@ -153,13 +153,14 @@ item set it carries in the same transaction. `namespace_incarnations` and
 people the run read as or for, and each mirrored document those reads served
 ([per-item reads](#per-item-reads-and-attribution)): what a write of the run is to be
 labelled from. It is a `MergeTree` with a Postgres twin, where the item reads have a table
-of their own (`run_read_items`); its rows expire after `run_reads_retention_days`, and it
-holds no content ([run reads](../features/runs.md#run-reads-and-parent-runs)). Nothing is
-written to it until every live replica runs its migration. The first process to find
-that creates the control key `run_reads:gate_opened` (`server/core/control_state.py`),
-which nothing deletes. A process started later reads it: while that process cannot read
-the fleet, it refuses a bot that can write when the key is held or cannot be read, rather
-than serve the bot a read that goes unrecorded.
+of their own (`run_read_items`); its rows expire after `run_reads_retention_days`, those
+under a writer identity key after seven days when that is sooner, and it holds no content
+([run reads](../features/runs.md#run-reads-and-parent-runs)). Nothing is written to it
+until every live replica runs its migration. The first process to find that creates the
+control key `run_reads:gate_opened` (`server/core/control_state.py`), which nothing
+deletes. A process started later reads it: while that process cannot read the fleet, it
+refuses a bot that can write when the key is held or cannot be read, rather than serve the
+bot a read that goes unrecorded.
 
 `namespace_labels` keeps one value per org that holds every settings row, cached as the
 grant cache keeps an org's groups (`grant_cache.org_value` under the kind `labels`). A
@@ -1747,23 +1748,26 @@ records, so item reads add no statement to a write:
 
 A row or marker under a writer identity key counts only when it was written within
 `labels_token_run_window_s`, which both statements bind: an older one is not returned, not
-counted toward the rows one level reads, and cannot mark the record incomplete. A run's
-rows count at any age while they are kept. One level reads at most 20,000 item entries
-with their `item_incomplete` markers and, apart from them, 20,000 other rows: item entries
-past their bound mark the items truncated (`items_truncated`) and never the namespaces, so
-a bot whose writer identity read many documents across its users is not refused
-`label_too_wide` for them. `labels.item_evidence` gathers what attributes a write from the
-records its label computation loads, its run's, its token run's and its cited run's
-(`derived_from_run`): each item entry, whether an `item_incomplete` marker was read,
-whether item entries were truncated, and each mirror that a run of the run's or the cited
-run's record read with no item entry of that mirror under the same run, a read a build
-that records no items served. An item read in another run, or under the writer identity
-key alone, does not cover that mirror, since a read records its items under the run that
-holds its read rows. A bot's token run is not read for those mirrors: its namespace rows
-outlive the writer identity window that bounds its item entries, so they cannot tell a
-mirror an older build served from one whose item entries aged out of the window. A bot's
-write in no run therefore names no mirror its token run read while no item was recorded,
-and only its item entries within the window attribute it.
+counted toward the rows one level reads, and cannot mark the record incomplete. Such a row
+expires seven days after it was written, the longest the window can be, or sooner under a
+shorter `run_reads_retention_days`: a window raised after a read still finds it, and the
+key keeps no read that no window can count. A run's rows count at any age while they are
+kept. One level reads at most 20,000 item entries with their `item_incomplete` markers
+and, apart from them, 20,000 other rows: item entries past their bound mark the items
+truncated (`items_truncated`) and never the namespaces, so a bot whose writer identity
+read many documents across its users is not refused `label_too_wide` for them.
+`labels.item_evidence` gathers what attributes a write from the records its label
+computation loads, its run's, its token run's and its cited run's (`derived_from_run`):
+each item entry, whether an `item_incomplete` marker was read, whether item entries were
+truncated, and each mirror that a run of the run's or the cited run's record read with no
+item entry of that mirror under the same run, a read a build that records no items served.
+An item read in another run, or under the writer identity key alone, does not cover that
+mirror, since a read records its items under the run that holds its read rows. A bot's
+token run is not read for those mirrors: its namespace rows outlive the writer identity
+window that bounds its item entries, so they cannot tell a mirror an older build served
+from one whose item entries aged out of the window. A bot's write in no run therefore
+names no mirror its token run read while no item was recorded, and only its item entries
+within the window attribute it.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer

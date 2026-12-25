@@ -2,12 +2,13 @@
 (`server.memory.app.run_reads.record_reply`): one row per hold and one under the reader's
 writer identity key, written again under a run as soon as its namespace rows are and under
 the identity key only after an eighth of the window, an `item_incomplete` marker per key
-when the record fails, and a refusal for a person too when the marker fails as well."""
+when the record fails, and a refusal for a person too when the marker fails as well. A row
+under the identity key expires once no window can count it."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,6 +28,7 @@ from server.memory.store import run_reads_pg
 from server.observability import run_context
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.settings.catalog import token_run_window_cap_s
 from tests.unit.test_run_reads_record import (
     _CH,
     SETS,
@@ -536,3 +538,23 @@ def test_postgres_item_rows_that_repeat_a_key_go_as_one_at_the_latest_times() ->
     assert columns["session_id"] == ["-", "s-2"]
     assert columns["first_read_at"][0] == as_aware_utc(later["first_read_at"])
     assert columns["expires_at"][0] == as_aware_utc(first["expires_at"])
+
+
+def test_a_writer_identity_row_expires_once_no_window_can_count_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run's row is kept `run_reads_retention_days`; a writer identity's at most the
+    longest `labels_token_run_window_s` can be, and never longer than a run's."""
+    p = run_reads.principal(_person())
+    assert p is not None
+    at = datetime(2026, 1, 1, 12)
+    monkeypatch.setattr(run_reads, "naive_utc_now", lambda: at)
+
+    def kept(key: str) -> timedelta:
+        row = run_reads._row(ORG, key, "item", MIRROR, 0, "", p, run_reads.Ident())
+        return row["expires_at"] - at
+
+    assert kept("run:r1") == timedelta(days=settings.run_reads_retention_days)
+    assert kept("wid:tok:jti-2") == timedelta(seconds=token_run_window_cap_s())
+    monkeypatch.setattr(settings, "run_reads_retention_days", 1)
+    assert kept("wid:tok:jti-2") == kept("run:r1") == timedelta(days=1)

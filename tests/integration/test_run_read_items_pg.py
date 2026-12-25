@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.core import pg
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.label_scope import ItemRef
@@ -74,7 +74,8 @@ def _item(
     audience: str = "",
     ago: timedelta = timedelta(0),
 ) -> dict[str, Any]:
-    ident = run_reads.Ident(session_id=session, actor=p.subject)
+    # The session the read was made in, of the namespace its request named as its own.
+    ident = run_reads.Ident(session_id=session, namespace="team", actor=p.subject)
     row = run_reads._row(
         ORG,
         key,
@@ -90,6 +91,12 @@ def _item(
     )
     row["first_read_at"] = naive_utc_now_ms() - ago
     return row
+
+
+async def _open() -> str:
+    """The run record's gate, open as for a current fleet, without the deployment-wide key
+    the real gate stores: this process sends no heartbeat."""
+    return "open"
 
 
 async def test_two_items_of_one_mirror_are_two_entries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,6 +147,7 @@ async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carr
     shadow row's item set: its one transaction stores one entry per key, and a write in
     that run carries `P`."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_reads, "gate", _open)
     monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)
     monkeypatch.setattr(run_reads, "returns_content", lambda op: True)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
@@ -148,8 +156,8 @@ async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carr
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
-    async def shadow_sets(org: str, wanted: Any) -> dict[str, tuple[ShadowSet, ...]]:
-        return {"team~derived": (ShadowSet(7, ("team#0",), 42, 1),)}
+    async def shadow_sets(org: str, wanted: Any) -> dict[str, ShadowSets]:
+        return {"team~derived": ShadowSets((ShadowSet(7, ("team#0",), 42, 1),))}
 
     async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
         return {42: (P,)}
@@ -159,12 +167,13 @@ async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carr
     monkeypatch.setattr(run_reads.namespace_labels, "item_sets", item_sets)
     for cache in (run_reads._families, run_reads._seen, run_reads._items_seen):
         cache.clear()
-    auth = AuthInfo("x@example.com", ORG, ("team",), (), token_id="jti-x")
+    auth = AuthInfo("x@example.com", ORG, ("team",), (), False, token_id="jti-x")
     served = Served({MIRROR, "team"}, label_sets={("team~derived", 7)}, items={P})
     async with _authority(monkeypatch) as admin:
-        await run_reads.record_reply(
-            OPERATIONS_BY_NAME["memory.get"], auth, ORG, MIRROR, served, SimpleNamespace(org=ORG)
-        )
+        op = OPERATIONS_BY_NAME["memory.get"]
+        rec = await run_reads.recording(op, auth, ORG, SimpleNamespace(org=ORG), MIRROR)
+        assert rec is not None
+        await run_reads.record_reply(rec, op, MIRROR, served)
         rows = await admin.fetch("SELECT run_key, item FROM loom.run_read_items ORDER BY 1")
         assert [tuple(r) for r in rows] == [("run:s-1", P.source_uri), (WID_X, P.source_uri)]
         p = run_reads.principal(auth)

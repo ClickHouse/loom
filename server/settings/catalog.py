@@ -9113,6 +9113,13 @@ def receipt_retention_cap_days() -> int:
     return upper_bound(StorageSettings, "retention_read_receipts_days")
 
 
+def token_run_window_cap_s() -> int:
+    """The longest a per-item read counts outside the runs that read it: the upper bound of
+    `labels_token_run_window_s`, whatever its value now. A writer identity's rows expire by
+    it, so a window raised after a read still finds them."""
+    return upper_bound(AuthSettings, "labels_token_run_window_s")
+
+
 def alias_max_cap() -> int:
     """The most aliases one person can hold: the upper bound of
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the

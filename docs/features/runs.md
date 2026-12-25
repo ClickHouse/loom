@@ -1320,7 +1320,9 @@ run's writes are labelled with what the run read
   (`run_label_unavailable`) when either insert fails, for a person too.
 - **Retention.** Each row expires `LOOM_RUN_READS_RETENTION_DAYS` (30 by default) after
   it is written: a parent must have begun within it, and an older run reads as one with
-  no record. Under the Postgres authority the retention sweep deletes expired rows.
+  no record. A mirrored document's read under its reader expires after seven days, the
+  longest `LOOM_LABELS_TOKEN_RUN_WINDOW_S` can be, when that is sooner. Under the Postgres
+  authority the retention sweep deletes expired rows.
 - **Erasure.** A namespace erasure deletes the runs' reads of that namespace, a user
   erasure the reads the user made or that were made for them, and a session erasure the
   reads of that namespace's session, by the namespace each request named as its own,

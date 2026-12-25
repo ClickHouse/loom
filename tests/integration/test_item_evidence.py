@@ -67,6 +67,12 @@ def _bot(*, isolates: bool = False) -> AuthInfo:
     )
 
 
+async def _open() -> str:
+    """The run record's gate, open as for a current fleet, without the deployment-wide key
+    the real gate stores: this process sends no heartbeat."""
+    return "open"
+
+
 @pytest.fixture
 async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     if pg.enabled():
@@ -77,6 +83,7 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     await connected.connect()
     monkeypatch.setattr(ch, "get_client", lambda: connected)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_reads, "gate", _open)
     monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)
     monkeypatch.setattr(run_reads, "returns_content", lambda op: True)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
@@ -108,7 +115,7 @@ async def _store(
     ago: timedelta = timedelta(0),
     n: int = 1,
 ) -> None:
-    """`n` rows of `ref` under `key`, read `ago` before now, as the recorder writes them."""
+    """`n` rows of `ref` under `key`, as the recorder writes them, read `ago` before now."""
     p = _principal(auth)
     ident = run_reads.Ident(actor=p.subject)
     rows = []
@@ -126,7 +133,8 @@ async def _store(
             delegator=p.delegator,
         )
         rows.append({**row, "first_read_at": naive_utc_now_ms() - ago})
-    await run_reads.store.insert(rows)
+    # A plain insert keeps that time: the store's waited insert stamps the time it sends.
+    await ch.get_client().insert(run_reads.store.TABLE, rows)
 
 
 async def _evidence(org: str, auth: AuthInfo, run: str, *, audience: str = "") -> ItemEvidence:
@@ -149,10 +157,10 @@ async def test_a_read_recorded_in_a_run_holds_there_and_for_its_writer_within_th
     x = _person("s-x1", "jti-x1")
     monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
     await run_reads.begin(org, "r1", _principal(x))
-    served = Served({MIRROR}, items={P})
-    await run_reads.record_reply(
-        OPERATIONS_BY_NAME["memory.get"], x, org, MIRROR, served, SimpleNamespace(org=org)
-    )
+    op = OPERATIONS_BY_NAME["memory.get"]
+    rec = await run_reads.recording(op, x, org, SimpleNamespace(org=org), MIRROR)
+    assert rec is not None
+    await run_reads.record_reply(rec, op, MIRROR, Served({MIRROR}, items={P}))
     assert _items(await _evidence(org, x, "r1")) == {P}
     assert _items(await _evidence(org, x, "r2")) == {P}
     # Another sign-in of the same person is another writer identity.

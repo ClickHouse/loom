@@ -3873,11 +3873,11 @@ Follow its lines:
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item
-  reads, and what it leaves expires `run_reads_retention_days` after its last read. Under
-  the Postgres memory authority none of its erasures, org deletions, document purges or
-  retention sweeps reads `loom.run_read_items`, so its rows stay until the deployment
-  rolls forward to a build that records per-item reads. Once no process of the newer
-  build serves, `DELETE FROM loom.run_read_items` removes them.
+  reads, and what it leaves expires at most `run_reads_retention_days` after its last
+  read. Under the Postgres memory authority none of its erasures, org deletions, document
+  purges or retention sweeps reads `loom.run_read_items`, so its rows stay until the
+  deployment rolls forward to a build that records per-item reads. Once no process of the
+  newer build serves, `DELETE FROM loom.run_read_items` removes them.
 - `rollback_isolating_bots`, below the release that records per-item reads, warns with
   every active bot registered with `--isolates-contexts`. The tokens the newer build
   minted for such a bot carry the flag, which the older build cannot read, so it refuses

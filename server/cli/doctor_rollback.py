@@ -550,7 +550,7 @@ def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
         detail = (
             f"per-item reads are held, and a build below migration {PER_ITEM_MIGRATION} "
             "purges a document without deleting its item reads. Those it leaves keep the "
-            "people and document addresses they name until they expire, "
+            "people and document addresses they name until they expire, at most "
             f"run_reads_retention_days ({days} days) after their last read."
         )
     else:

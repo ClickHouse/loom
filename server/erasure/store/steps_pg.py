@@ -1736,14 +1736,21 @@ async def _erase_in_pages(
 # each read. A page names its rows themselves: another reader's row of the same read is a
 # row of its own, which the step leaves.
 _RUN_READS = "loom.run_reads"
-_DELETE_RUN_READS = """
+
+
+def _delete_run_rows(table: str) -> str:
+    """A page of `table`'s rows deleted by `ctid`: `{pred}` binds $2."""
+    return f"""
 WITH gone AS (
-    DELETE FROM loom.run_reads
-    WHERE ctid IN (SELECT ctid FROM loom.run_reads WHERE org = $1 AND {pred} LIMIT $3)
+    DELETE FROM {table}
+    WHERE ctid IN (SELECT ctid FROM {table} WHERE org = $1 AND {{pred}} LIMIT $3)
     RETURNING 1
 )
 SELECT count(*) FROM gone
 """
+
+
+_DELETE_RUN_READS = _delete_run_rows(_RUN_READS)
 # A user's rows by one lower-cased spelling ($2), which the GIN index on `subjects` serves.
 _RUN_READS_OF_SPELLING = "subjects @> ARRAY[$2::text]"
 # A session's rows: its namespace ($2) and its id ($4), beside the page's limit ($3).
@@ -1816,7 +1823,7 @@ async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS
 # as `loom.run_reads`: those of a namespace (an item's mirror), those whose `subjects`
 # name a user, and those of a session.
 _RUN_READ_ITEMS = "loom.run_read_items"
-_DELETE_RUN_READ_ITEMS = _DELETE_RUN_READS.replace(_RUN_READS, _RUN_READ_ITEMS)
+_DELETE_RUN_READ_ITEMS = _delete_run_rows(_RUN_READ_ITEMS)
 
 
 async def delete_pg_run_read_items_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
