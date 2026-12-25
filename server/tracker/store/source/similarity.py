@@ -96,7 +96,7 @@ class SimilarReads(SourceBase):
         `LOOM_TRACKER_SIMILAR_IDF_TTL_S`; the upstream index cannot count per
         token inside a budget (1.3 s for eight tokens, verified live), so the
         vocabulary is read whole and kept. {} over Loom's store."""
-        if await self.reads_loom() or not (repos := await self.repos()):
+        if await self._bound_on_loom() or not (repos := await self.repos()):
             return {}
         priv = self._item_scope()
         ttl = float(settings.tracker_similar_idf_ttl_s)
@@ -162,7 +162,7 @@ class SimilarReads(SourceBase):
         if (
             not toks
             or kind not in ("issue", "pr")
-            or await self.reads_loom()
+            or await self._bound_on_loom()
             or not (repos := await self.repos())
         ):
             return []
@@ -258,7 +258,7 @@ class SimilarReads(SourceBase):
         if (
             not toks
             or kind not in ("issue", "incident")
-            or await self.reads_loom()
+            or await self._bound_on_loom()
             or not (repos := await self.repos())
         ):
             return []

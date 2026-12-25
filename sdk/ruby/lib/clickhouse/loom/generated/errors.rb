@@ -405,6 +405,11 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
+    # `DATABASE_SPELLING_LOST`: Server code
+    class DatabaseSpellingLost < Error
+      CODE = "DATABASE_SPELLING_LOST"
+    end
+
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
@@ -1727,6 +1732,7 @@ module ClickHouse
       "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
       "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
+      "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,

@@ -215,7 +215,9 @@ async def test_requests_that_see_one_switch_together_share_one_refresh(
     monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
 
     def reconcile() -> asyncio.Task[Any]:
-        return asyncio.create_task(registry_sources.reconciled_store(tl.ORG, tl.NAME, "external"))
+        return asyncio.create_task(
+            registry_sources.reconciled_store(tl.ORG, tl.NAME, "external", None)
+        )
 
     burst = [reconcile() for _ in range(3)]
     await asyncio.wait_for(reached.wait(), 1)
@@ -396,6 +398,23 @@ async def test_a_reader_that_skips_loom_s_store_decides_by_the_binding(
     assert registry.external == [] and registry.loom == []
 
 
+@pytest.mark.parametrize("refusal", ["retired", "unread"])
+@pytest.mark.parametrize("reader", sorted(_SKIPPED_ON_LOOM))
+async def test_a_reader_that_skips_loom_s_store_refuses_a_binding_that_refuses(
+    registry, reader: str, refusal: str
+) -> None:
+    """A binding retired on another replica, or whose row cannot be read, refuses such a
+    reader as it refuses any read, even while the snapshot names Loom's store: never an
+    empty answer that looks like one of Loom's store."""
+    registry_sources.reset_for_tests([_switched()])
+    registry.row = _switched()
+    registry.active, registry.fail_point = refusal == "unread", refusal == "unread"
+    match = "could not be read" if refusal == "unread" else "not a configured tracker namespace"
+    with pytest.raises(TrackerUnavailable, match=match):
+        await _SKIPPED_ON_LOOM[reader](_source())
+    assert registry.external == [] and registry.loom == []
+
+
 _NOTHING_ASKED = {
     "items_by_number": lambda s: s.items_by_number(tl.ORG, tl.NAMESPACE, []),
     "issue_text": lambda s: s.issue_text(tl.ORG, tl.NAMESPACE, 0),
@@ -519,6 +538,28 @@ async def test_a_stale_kept_store_is_read_again_before_the_snapshot(registry) ->
     await _source().item_counts(tl.ORG, tl.NAMESPACE)
     assert len(registry.point_reads) == 2 and registry.refreshes == []
     assert len(registry.loom) == 2 and registry.external == []
+
+
+async def test_a_spec_change_on_another_replica_is_served_with_its_spelling(
+    registry, monkeypatch
+) -> None:
+    """A spec change made on another replica, to kinds that keep containers as given, is a
+    disagreement as a switch is: the snapshot's repositories are spelled for the spec the
+    binding left, so the registry is read again once, and the read names them as the row
+    now spells them, under its spec."""
+    tl.tickets_keep_case(monkeypatch)
+    kept_case = store_loom.filled(store_loom.StoreSpec.model_validate(tl.TICKETS_SPEC))
+    registry_sources.reset_for_tests([_with_repos(_switched(), "acme/widgets")])
+    registry.row = dataclasses.replace(
+        _with_repos(_switched(), "Acme/Widgets"), store_spec_json=store_loom.spec_json(kept_case)
+    )
+    s = _source()
+    await s.items_by_number(tl.ORG, tl.NAMESPACE, [7])
+    assert registry.refreshes == [True]
+    assert s.cfg is not None and s.cfg.store_spec == kept_case
+    assert registry.params and all(p["refs"] == ["Acme/Widgets#7"] for p in registry.params)
+    await _source().items_by_number(tl.ORG, tl.NAMESPACE, [7])
+    assert registry.refreshes == [True]  # the snapshot agrees with the row now
 
 
 async def test_a_row_and_a_snapshot_that_still_disagree_refuse(registry) -> None:

@@ -836,7 +836,7 @@ class ItemReads(SourceBase):
         bug is already reported in the function you are changing". [] over Loom's
         store, where it would scan every issue's body."""
         toks = sorted({t for t in tokens if t})
-        if not toks or await self.reads_loom() or not (repos := await self.repos()):
+        if not toks or await self._bound_on_loom() or not (repos := await self.repos()):
             return []
         lim = max(1, min(int(limit), 20))
         params: dict[str, Any] = {"limit": lim}

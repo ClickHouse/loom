@@ -651,7 +651,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
             for ns, e in sorted(entries.items())
             if e.source == key
         ]
-        row = held.get((input.org, name)) if sources.source_origin(key) == "registry" else None
+        row = held.get((input.org, name)) if sources.is_registry_key(key) else None
         if ep is not None and ep.store == "loom":
             out.append(_loom_row(name, key, ep, ns_views, row))
             continue
@@ -1347,7 +1347,9 @@ def _on_loom(src: DbSource, spec: store_loom.StoreSpec) -> dict[str, dict[str, A
     """The namespace entries of `src` read from Loom's store with `spec`: the repositories
     and audience containers `_spelled`, as an add on Loom's store stores them and every
     build reads them. A binding that keeps an external database keeps them as the database
-    spells them under `DATABASE_SPELLING`, which `_on_database` restores."""
+    spells them under `DATABASE_SPELLING`, which `_on_database` restores. An entry that lost
+    that spelling (`_lost_spelling`) stays without it, so a switch back still refuses."""
+    lost = _lost_spelling(src)
     out: dict[str, dict[str, Any]] = {}
     for ns, entry in src.namespaces.items():
         audience = entry.get("audience")
@@ -1356,7 +1358,7 @@ def _on_loom(src: DbSource, spec: store_loom.StoreSpec) -> dict[str, dict[str, A
             "containers": audience["containers"] if audience is not None else [],
         }
         spelled = _respelled(entry, {part: _spelled(spec, kept[part]) for part in kept})
-        out[ns] = {**spelled, DATABASE_SPELLING: kept} if src.host else spelled
+        out[ns] = {**spelled, DATABASE_SPELLING: kept} if src.host and ns not in lost else spelled
     return out
 
 
@@ -1371,20 +1373,36 @@ def _on_database(src: DbSource) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _require_database_spelling(src: DbSource) -> None:
-    """Refuse (`DATABASE_SPELLING_LOST`) a switch of `src` when it reads Loom's store, keeps
-    an external database, and a namespace entry no longer holds that database's spelling:
-    a registry write by a release that does not keep `DATABASE_SPELLING` dropped it. Either
-    switch would store Loom's spelling as the database's, which matches no row there."""
+def _lost_spelling(src: DbSource) -> set[str]:
+    """The namespaces of `src` whose entry lost its external database's spelling to a
+    registry write by a release that keeps no `DATABASE_SPELLING`: those without it while
+    `src` reads Loom's store with a spec whose kinds lower-case containers, and keeps an
+    external database. Under a spec that keeps containers as given, Loom's spelling is the
+    database's, so none is lost."""
     if src.store != "loom" or not src.host:
+        return set()
+    if not store_loom.lower_cases(store_loom.parse_spec(src.store_spec_json)):
+        return set()
+    return {ns for ns, entry in src.namespaces.items() if DATABASE_SPELLING not in entry}
+
+
+def _require_database_spelling(src: DbSource, spec: store_loom.StoreSpec | None) -> None:
+    """Refuse (`DATABASE_SPELLING_LOST`) a switch of `src` to its external database (`spec`
+    None), or to a `spec` whose kinds keep containers as given, when an entry lost the
+    database's spelling (`_lost_spelling`): either would read the lower-cased spelling that
+    is left, which matches no row there. A spec that lower-cases containers loses nothing
+    more, and is served."""
+    if not _lost_spelling(src) or (spec is not None and store_loom.lower_cases(spec)):
         return
-    if any(DATABASE_SPELLING not in entry for entry in src.namespaces.values()):
-        raise ValidationError(
-            f"{src.name!r} no longer keeps its external database's spelling of its "
-            "repositories, which a registry write by an earlier release removed; remove it "
-            "with tracker.source.remove and add it again",
-            code="DATABASE_SPELLING_LOST",
-        )
+    raise ValidationError(
+        f"{src.name!r} no longer keeps its external database's spelling of its repositories, "
+        "which a registry write by an earlier release removed, and this change would read "
+        "them lower-cased; it keeps serving from Loom's store, with a store_spec whose kinds "
+        "lower-case containers. To read the external database again, remove it with "
+        "tracker.source.remove, which deletes its tracker namespaces and their grants, and "
+        "add it again",
+        code="DATABASE_SPELLING_LOST",
+    )
 
 
 async def _add_on_loom(
@@ -1686,7 +1704,8 @@ async def _switch_store(
     the mapping sent (an omitted one keeps the stored mapping, `null` returns to views).
     The namespaces' repositories and audience containers are stored as the target store
     spells them, which is what every build reads (`_on_loom`, `_on_database`), and a
-    binding that lost the database's spelling is refused (`_require_database_spelling`).
+    switch that would read a spelling the binding lost is refused
+    (`_require_database_spelling`).
     One `tracker.source.store_switch` audit row per namespace is written before the row,
     so no switch lands unrecorded, and this process serves the switch from its next
     request; every other one from the next request it reads the row on."""
@@ -1698,7 +1717,6 @@ async def _switch_store(
     dry_run = bool(input.dry_run)
     follow: int | None = None
     spec: store_loom.StoreSpec | None = None
-    _require_database_spelling(src)
     if target == "loom":
         if input.mapping is not None:
             raise ValidationError("store loom takes no mapping", code="BAD_INPUT")
@@ -1707,6 +1725,7 @@ async def _switch_store(
             raise ValidationError(store_loom.NEEDS_READ_NAMESPACES, code="BAD_STORE_SPEC")
         await _require_store_fleet()
         spec = store_loom.filled(spec)
+        _require_database_spelling(src, spec)
         await _check_store_spec(input.org, spec)
         report = store_loom.report_for(spec, name)
         follow = await loom_reads.ids_following_addresses(
@@ -1730,6 +1749,7 @@ async def _switch_store(
             raise ValidationError(
                 f"{name!r} keeps no external database to switch to", code="NO_EXTERNAL"
             )
+        _require_database_spelling(src, None)
         sent = "mapping" in input.model_fields_set
         mp = _parsed_mapping(input.mapping if sent else src.mapping_json)
         _probe, report = await _probe_or_refuse(
@@ -1760,7 +1780,7 @@ async def _switch_store(
     async with source_change(input.org, name):
         stored = await _stored(src)
         _require_as_checked(stored, src, probed=True)
-        _require_database_spelling(stored)
+        _require_database_spelling(stored, spec)
         subject_of = {
             "name": name,
             "from": stored.store,
@@ -2405,9 +2425,11 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     spec_json = ep.store_spec_json if ep is not None else ""
     # A change another process served is checked as the binding's reads see it: on the
     # store and spec its row names now, and a retired binding is no source
-    if key is not None and ep is not None and sources.source_origin(key) == "registry":
+    if key is not None and ep is not None and sources.is_registry_key(key):
         try:
-            row, refreshed = await registry_sources.reconciled_store(input.org, name, ep.store)
+            row, refreshed = await registry_sources.reconciled_store(
+                input.org, name, ep.store, store_loom.parse_spec(spec_json)
+            )
         except TrackerUnavailable as e:
             raise BackendUnavailableError(
                 "the tracker source registry could not be read, so nothing was checked; "

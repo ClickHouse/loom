@@ -29,6 +29,7 @@ import server.tracker.app.sources as sources_app
 import server.tracker.domain.sources as qs
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+import tests.unit._tracker_loom as tl
 from server.auth import grant_claims
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo, Role
@@ -3474,45 +3475,110 @@ async def test_a_switched_row_holds_loom_s_spelling_which_an_older_build_reads_a
     assert (store_loom.address_of(template, ref) or "").startswith(prefix)
 
 
+def _older_build_row(ch: Any) -> dict[str, Any]:
+    """The binding's last row as a build that keeps no `DATABASE_SPELLING` writes it again
+    (its `set_audience`): each namespace entry without it."""
+    last = ch.inserted["loom.qa_sources"][-1]
+    older = {
+        ns: {k: v for k, v in e.items() if k != qs.DATABASE_SPELLING}
+        for ns, e in json.loads(last["namespaces_json"]).items()
+    }
+    return {**last, "version": last["version"] + 1, "namespaces_json": json.dumps(older)}
+
+
+KEPT_CASE_SPEC = {**tl.TICKETS_SPEC, "read_namespaces": [READ_NS]}
+
+
 @pytest.mark.asyncio
-async def test_a_switched_row_an_older_build_rewrote_refuses_every_switch(
+async def test_a_switched_row_an_older_build_rewrote_switches_back_only_once_added_again(
     _cfg, monkeypatch
 ) -> None:
-    """A registry write by a build that drops `DATABASE_SPELLING` (its `set_audience`)
-    leaves Loom's spelling alone: a switch back would store it as the database's, and a spec
-    change would keep it for the way back. Both refuse and write nothing, a write that lands
-    while a switch probes the database included."""
+    """A registry write by a build that drops `DATABASE_SPELLING` leaves Loom's lower-cased
+    spelling alone. A switch back would read it in the database, so it refuses, a write
+    that lands while the switch probes the database included, and writes nothing. A new
+    spec whose kinds lower-case containers loses nothing more: it is served, and leaves the
+    entries without the spelling, so the switch back still refuses."""
     ch = _cfg
     await _external_binding(monkeypatch)
     await handle_tracker_source_set_mapping(
         _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
     )
-    switched = ch.inserted["loom.qa_sources"][-1]
-    older = {
-        ns: {k: v for k, v in e.items() if k != qs.DATABASE_SPELLING}
-        for ns, e in json.loads(switched["namespaces_json"]).items()
-    }
+    older = _older_build_row(ch)
     probe = sources_app._probe_or_refuse
 
     async def older_build_writes(**kw: Any) -> Any:
-        row = {**switched, "version": switched["version"] + 1, "namespaces_json": json.dumps(older)}
-        ch.inserted["loom.qa_sources"].append(row)
+        ch.inserted["loom.qa_sources"].append(older)
         return await probe(**kw)
 
-    monkeypatch.setattr(sources_app, "_probe_or_refuse", older_build_writes)
     written, audits = len(ch.inserted["loom.qa_sources"]), len(_switches(ch))
-    for call in (
-        _switch(store="external"),  # refused under the claim, on the row as stored
-        _switch(store="external", dry_run=True),
-        _switch(store_spec={"read_namespaces": ["acme-wiki"]}),
-    ):
-        with pytest.raises(ValidationError) as refused:
-            await handle_tracker_source_set_mapping(call)
-        assert refused.value.to_detail()["code"] == "DATABASE_SPELLING_LOST"
+    with monkeypatch.context() as m:
+        m.setattr(sources_app, "_probe_or_refuse", older_build_writes)
+        for call in (
+            _switch(store="external"),  # refused under the claim, on the row as stored
+            _switch(store="external", dry_run=True),
+        ):
+            with pytest.raises(ValidationError) as refused:
+                await handle_tracker_source_set_mapping(call)
+            assert refused.value.to_detail()["code"] == "DATABASE_SPELLING_LOST"
+    assert "keeps serving from Loom's store" in str(refused.value)
+    assert "deletes its tracker namespaces and their grants" in str(refused.value)
     # the older build's row alone, written once during the first probe, and no audit row
     assert (len(ch.inserted["loom.qa_sources"]), len(_switches(ch))) == (written + 1, audits)
-    entry = _snapshot_entry("tracker-clickstack")
-    assert entry["repos"] == ["clickhouse/clickstack"] and qs.DATABASE_SPELLING not in entry
+    out = await handle_tracker_source_set_mapping(
+        _switch(store_spec={"read_namespaces": ["acme-wiki"]})
+    )
+    assert (out.store, out.written) == ("loom", True)
+    assert [(a["subject"]["from"], a["subject"]["to"]) for a in _switches(ch)[audits:]] == [
+        ("loom", "loom"),
+        ("loom", "loom"),
+    ]
+    for ns, repo in (("tracker-clickstack", "clickstack"), ("tracker-clickstack-docs", "docs")):
+        entry = _snapshot_entry(ns)
+        assert entry["repos"] == [f"clickhouse/{repo}"] and qs.DATABASE_SPELLING not in entry
+    with pytest.raises(ValidationError) as refused:
+        await handle_tracker_source_set_mapping(_switch(store="external"))
+    assert refused.value.to_detail()["code"] == "DATABASE_SPELLING_LOST"
+
+
+@pytest.mark.asyncio
+async def test_a_lost_spelling_refuses_a_spec_whose_kinds_keep_containers_as_given(
+    _cfg, monkeypatch
+) -> None:
+    """Once an entry lost the database's spelling, a spec whose kinds keep containers as
+    given would read the lower-cased spelling left as given, and would pass it for the
+    database's on the way back: it refuses, a dry run included, and writes nothing."""
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    ch.inserted["loom.qa_sources"].append(_older_build_row(ch))
+    tl.tickets_keep_case(monkeypatch)
+    written, audits = len(ch.inserted["loom.qa_sources"]), len(_switches(ch))
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await handle_tracker_source_set_mapping(
+                _switch(store_spec=KEPT_CASE_SPEC, dry_run=dry_run)
+            )
+        assert refused.value.to_detail()["code"] == "DATABASE_SPELLING_LOST"
+    assert (len(ch.inserted["loom.qa_sources"]), len(_switches(ch))) == (written, audits)
+
+
+@pytest.mark.asyncio
+async def test_a_row_on_kinds_that_keep_containers_loses_nothing_to_an_older_build(
+    _cfg, monkeypatch
+) -> None:
+    """Under kinds that keep containers as given, Loom's spelling is the database's: a row
+    an older build wrote again switches back, as the database spells its repositories."""
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    tl.tickets_keep_case(monkeypatch)
+    await handle_tracker_source_set_mapping(_switch(store="loom", store_spec=KEPT_CASE_SPEC))
+    assert _snapshot_entry("tracker-clickstack")["repos"] == ["ClickHouse/clickstack"]
+    ch.inserted["loom.qa_sources"].append(_older_build_row(ch))
+    await handle_tracker_source_set_mapping(_switch(store="external"))
+    back = _snapshot_entry("tracker-clickstack")
+    assert back["repos"] == ["ClickHouse/clickstack"] and qs.DATABASE_SPELLING not in back
 
 
 @pytest.mark.asyncio

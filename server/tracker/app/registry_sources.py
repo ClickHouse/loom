@@ -42,7 +42,7 @@ from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
-from server.tracker.domain import sources
+from server.tracker.domain import sources, store_loom
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
@@ -394,53 +394,65 @@ _UNREAD = "the tracker binding could not be read"
 
 # One reconcile of a binding with this process's snapshot at a time: the requests that see
 # the same disagreement while it runs share its read of the row and its forced read of the
-# registry. The cache's generation is in the key, so a request after a write of a row
-# (`forget_active`) never joins a reconcile that began before it.
-_RECONCILES: SingleFlight[tuple[str, str, str, int], tuple[ActiveStore | None, bool]] = (
+# registry. The snapshot's store and stored spec, and the cache's generation, are in the
+# key, so a request after a write of a row (`forget_active`) never joins a reconcile that
+# began before it.
+_RECONCILES: SingleFlight[tuple[str, str, str, str, int], tuple[ActiveStore | None, bool]] = (
     SingleFlight()
 )
 
 
-def _store_differs(row: ActiveStore | None, store: str) -> bool:
-    """Whether the binding's live `row` names another store than `store`."""
-    return row is not None and row.active and row.store != store
+def _store_differs(row: ActiveStore | None, store: str, spec: store_loom.StoreSpec | None) -> bool:
+    """Whether the binding's live `row` names another store than `store`, or on Loom's
+    store another spec than `spec`: a snapshot of the other one holds the repositories and
+    audience containers as that one spells them."""
+    if row is None or not row.active:
+        return False
+    if row.store != store:
+        return True
+    return store == "loom" and store_loom.parse_spec(row.store_spec_json) != spec
 
 
-async def reconciled_store(org: str, name: str, store: str) -> tuple[ActiveStore | None, bool]:
+async def reconciled_store(
+    org: str, name: str, store: str, spec: store_loom.StoreSpec | None
+) -> tuple[ActiveStore | None, bool]:
     """The live row of the binding `org` knows as `name` (`active_store`), reconciled with
-    this process's snapshot, which names `store` for it, and whether the snapshot was read
-    again (`_reconcile`). Raises `TrackerUnavailable` when the row cannot be read or the
-    fresh snapshot still disagrees: a caller never falls back to the store the snapshot
-    names, which the binding may have just left."""
+    this process's snapshot, which names `store` and, on Loom's store, `spec` for it, and
+    whether the snapshot was read again (`_reconcile`). Raises `TrackerUnavailable` when the
+    row cannot be read or the fresh snapshot still disagrees: a caller never falls back to
+    the store or spec the snapshot names, which the binding may have just left."""
     try:
         row = await active_store(org, name)
-        if not _store_differs(row, store):
+        if not _store_differs(row, store, spec):
             return row, False
-        generation = _ACTIVE.generation
-        row, refreshed = await _RECONCILES.run(
-            (org, name, store, generation), lambda: _reconcile(org, name, store)
-        )
+        key = (org, name, store, spec.stored if spec is not None else "", _ACTIVE.generation)
+        row, refreshed = await _RECONCILES.run(key, lambda: _reconcile(org, name, store, spec))
     except Exception as e:  # re-raised as the refusal every reader of the binding answers
         logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
         raise TrackerUnavailable(_UNREAD) from e
     if not refreshed:
         return row, False
-    # a refresh that failed keeps the last snapshot, and a second switch may have landed
+    # a refresh that failed keeps the last snapshot, and a second change may have landed
     # since: decided on the snapshot this request reads next
     held = find(org, name)
-    if held is not None and _store_differs(row, held.store):
+    if held is not None and _store_differs(
+        row, held.store, store_loom.parse_spec(held.store_spec_json)
+    ):
         raise TrackerUnavailable(_UNREAD)
     return row, True
 
 
-async def _reconcile(org: str, name: str, store: str) -> tuple[ActiveStore | None, bool]:
+async def _reconcile(
+    org: str, name: str, store: str, spec: store_loom.StoreSpec | None
+) -> tuple[ActiveStore | None, bool]:
     """The binding's row, and whether the registry was read again, when its kept row names
-    another store than the snapshot's `store`: one of the two is stale. The row is read
-    again past the kept one, and when it still disagrees the registry is read again (the
-    forced read a registry write makes), since the snapshot's endpoint of the store the
-    binding left has none of the other store's fields."""
+    another store or spec than the snapshot's `store` and `spec`: one of the two is stale.
+    The row is read again past the kept one, and when it still disagrees the registry is
+    read again (the forced read a registry write makes), since the snapshot's endpoint of
+    the store the binding left has none of the other store's fields, and its namespaces
+    are spelled for the spec the binding left."""
     row = await _read_past_kept(org, name)
-    if not _store_differs(row, store):
+    if not _store_differs(row, store, spec):
         return row, False
     await refresh_db_sources(force=True)
     return row, True

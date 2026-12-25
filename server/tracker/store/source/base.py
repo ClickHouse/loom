@@ -247,11 +247,20 @@ class SourceBase:
 
     async def reads_loom(self) -> bool:
         """Whether the binding reads Loom's own store, once `_bind` bound the store it reads
-        now, for a reader that picks its path before its first read: the binding's point
+        now, for a caller that picks its path before its first read: the binding's point
         read alone, never the store's contract check. When binding refuses, the snapshot's
-        word: the read that follows refuses alike."""
+        word, so a caller that reads no tracker row decides all the same; a read that
+        follows refuses. A reader that answers nothing over Loom's store asks
+        `_bound_on_loom`, which raises the refusal to its caller."""
         with contextlib.suppress(TrackerUnavailable):
             await self._bind()
+        return self.on_loom
+
+    async def _bound_on_loom(self) -> bool:
+        """`on_loom` once `_bind` bound the store the binding reads now, for a reader that
+        answers nothing over Loom's store: a binding that refuses raises
+        `TrackerUnavailable` here as from a read, never an empty answer."""
+        await self._bind()
         return self.on_loom
 
     async def _look_up(self) -> None:

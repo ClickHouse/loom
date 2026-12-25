@@ -251,7 +251,7 @@ class EmbedReads(SourceBase):
         source for `tracker_error_names_ttl_s`; {} without repositories and over Loom's
         store, where it would scan every issue's body, and a failed read raises
         `TrackerUnavailable`."""
-        if await self.reads_loom() or not (repos := await self.repos()):
+        if await self._bound_on_loom() or not (repos := await self.repos()):
             return {}
         assert self.cfg is not None
         key = (self.org, self.namespace, self.cfg.scope_key)

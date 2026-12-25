@@ -945,9 +945,11 @@ sent during the rollout does depends on the release it upgrades from:
   repositories and audience containers as Loom's addresses spell them, which those
   replicas read, and keeps the external database's spelling beside them for switching
   back. An audience one of those replicas sets on a switched binding drops the kept
-  spelling, and every switch of that binding then refuses 422 `DATABASE_SPELLING_LOST`
-  until it is removed and added again, so set the audience of a switched binding on a
-  replica of this release.
+  spelling. Where the kind lower-cases its addresses, the binding keeps serving from
+  Loom's store, but a switch back, or a spec whose kinds keep containers as given, then
+  refuses 422 `DATABASE_SPELLING_LOST`, and reading the external database again takes
+  removing the binding, which deletes its tracker namespaces and their grants, and adding
+  it again. Set the audience of a switched binding on a replica of this release.
 - **From a release before bindings on Loom's store.** Send no switch until every replica
   runs this release: a switch that reaches a replica of the previous release can reset a
   mapped binding to Loom's views. A replica of this release answers a switch to Loom's

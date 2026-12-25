@@ -265,18 +265,23 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   database's spelling beside them for the switch back. An audience set meanwhile is kept in
   both spellings: a container the namespace already names, as a container or a repository,
   keeps the database's spelling even when sent as the listing spells it, and a new one is
-  kept as sent. An older release's write of the row drops the database's spelling, and
-  every switch of that binding then refuses 422 `DATABASE_SPELLING_LOST`: remove it with
-  `tracker.source.remove` and add it again. `tracker.source.list` shows a binding on Loom's
-  store with the `host` and `database` it keeps, empty when it keeps none, and an external
-  binding with the `store_spec` it keeps to an admin of every one of its namespaces. The
-  dashboard's Store… starts from that spec and sends each field the admin leaves as it is.
+  kept as sent. An older release's write of the row drops the database's spelling. Where
+  the kind lower-cases its addresses, the binding keeps serving from Loom's store and takes
+  a new spec whose kinds lower-case containers, but a switch back, or a spec whose kinds
+  keep containers as given, refuses 422 `DATABASE_SPELLING_LOST`. Reading the external
+  database again then takes removing the binding with `tracker.source.remove`, which
+  deletes its tracker namespaces and their grants, and adding it again. Under kinds that
+  keep containers as given, Loom's spelling is the database's, and nothing is lost.
+  `tracker.source.list` shows a binding on Loom's store with the `host` and `database` it
+  keeps, empty when it keeps none, and an external binding with the `store_spec` it keeps
+  to an admin of every one of its namespaces. The dashboard's Store… starts from that spec
+  and sends each field the admin leaves as it is.
 - **When a switch is served.** Each request reads the store its binding names by the
   binding's key, at most a second old, so every replica serves a switch from its next
-  request, with no restart. A replica whose registry snapshot still names the other store
-  reads the registry again once, and the requests that see the same switch meanwhile wait
-  for that read rather than send their own. A request that can read neither answers
-  `tracker_unavailable` rather than read the store the binding left.
+  request, with no restart. A replica whose registry snapshot still names the other store,
+  or another spec, reads the registry again once, and the requests that see the same
+  change meanwhile wait for that read rather than send their own. A request that can read
+  neither answers `tracker_unavailable` rather than read the store the binding left.
   `tracker.source.check` reads the binding's store the same way, checks the spec its row
   names, refuses a binding retired on another replica as no source, and answers 503
   `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` when it can read neither.
