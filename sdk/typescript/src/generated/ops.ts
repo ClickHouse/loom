@@ -14843,7 +14843,7 @@ export interface KnowledgeSourceInspectOutput {
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a sou */
   profile?: SourceProfile | null;
@@ -14991,7 +14991,7 @@ export interface KnowledgeSourceEntry {
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
   extractors?: SourceExtractor[];
@@ -16027,7 +16027,7 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
   acl_stale?: number;
-  /** Documents the worker kept back: they carry an access list and the server stores none. */
+  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, or a file where the server ta */
   withheld_n1?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;

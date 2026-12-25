@@ -69,12 +69,13 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     # The namespaces a row was produced from, and the run it derives from.
     "labels": ("Array(String)",),
     "derived_from_run": ("String",),
-    # An object row's file: its `s3://` URI, media type, size and SHA-256 in hex, and a
-    # recording's link, start and participants as JSON text.
+    # An object row's file: its `s3://` URI, media type, size and SHA-256 as 64 hex
+    # digits, which the row read takes as text, and a recording's link, start and
+    # participants as JSON text.
     "object_uri": ("String", "Nullable(String)"),
     "media_type": ("String", "Nullable(String)"),
     "size_bytes": ("UInt32", "UInt64", "Nullable(UInt32)", "Nullable(UInt64)"),
-    "content_sha256": ("String", "Nullable(String)", "FixedString(*)"),
+    "content_sha256": ("String", "Nullable(String)", "FixedString(64)"),
     "recording_link": ("String", "Nullable(String)"),
     "started_at": ("DateTime", "DateTime64(3)", "Nullable(DateTime)", "Nullable(DateTime64(3))"),
     "participants": ("String", "Nullable(String)"),

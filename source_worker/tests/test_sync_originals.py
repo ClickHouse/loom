@@ -39,7 +39,16 @@ from loom_source_worker.sync_types import (
     SyncDocument,
     ToolResult,
 )
-from test_sync_engine import _NO_COUNTS, _Backend, _Clock, _ok, _refused, _Server, _Upstream
+from test_sync_engine import (
+    _NO_COUNTS,
+    HOLD_PASSES,
+    _Backend,
+    _Clock,
+    _ok,
+    _refused,
+    _Server,
+    _Upstream,
+)
 
 # The seconds a read has left before the turn cuts it, in the tests that cut one: a turn
 # of COMMIT_RESERVE_S, ORIGINAL_RESERVE_S and one second, whose fetches took the rest.
@@ -168,6 +177,8 @@ class _Files(_Upstream):
     """A scripted reader of rows that each name a file: what a row states of its file
     (`rows`) and its media type (`media`, a PDF's when not named), what the store holds
     (`store`), and the error opening a file raises."""
+
+    reads_files = True
 
     def __init__(self, rows: dict[str, bytes], *, media: dict[str, str] | None = None) -> None:
         super().__init__(dict.fromkeys(rows, ""))
@@ -352,6 +363,21 @@ async def test_a_files_puts_go_alone_to_a_server_that_takes_batches() -> None:
         None,
         "00000002-0000-4000-8000-000000000000",
     ]
+
+
+async def test_a_short_turn_plans_a_file_on_its_whole_length_beside_a_server_of_batches() -> None:
+    """Fails when a turn against a server that takes batches keeps time for a last batch
+    it never sends, as a file's puts go in none: a turn one second longer than its
+    reserves would count a file of a few bytes `too_large`, and a turn at the shortest
+    length a source may have would store no file."""
+    server, files = _FileServer(), _Files({"a": b"the bytes of a"})
+    server.features = [ORIGINALS, PUT_BATCH]
+    server.turn_ends_in_s = COMMIT_RESERVE_S + ORIGINAL_RESERVE_S + 1
+
+    report = await _file_turn(server, files)
+
+    assert files.opened == ["a"] and server.sent("put_batch") == []
+    assert report.counts == {**_NO_COUNTS, "listed": 1, "uploaded": 1, "objects_document": 1}
 
 
 async def test_a_server_without_originals_is_sent_no_file() -> None:
@@ -853,6 +879,47 @@ async def test_an_extractor_that_finishes_no_file_ends_the_turn_after_passing_on
     assert files.started[-1] == "1" and report.error == ""
     assert files.opened[2:] == ["b", "c"] and sorted(server.copies) == ["b", "c"]
     assert report.counts == {**_NO_COUNTS, "listed": 2, "uploaded": 2, "objects_document": 2}
+
+
+@pytest.mark.parametrize(
+    ("refusal", "error", "passed"),
+    [
+        ("extractor", "internal", {"failed": 2}),
+        ("signature", "reconnect_required", {"failed": 1, "object_refused": 1}),
+    ],
+)
+async def test_a_file_on_a_page_that_keeps_its_cursor_is_passed_once_no_hold_is_left(
+    refusal: str, error: str, passed: dict[str, int]
+) -> None:
+    """Fails when a turn passes a file it gives up on a page where a row before it failed
+    for now, while the claim lets the turn keep the cursor there: the position after the
+    file would pass that row too, which no turn would then read again before the next
+    full listing. Each such turn ends at the file and says it kept the cursor, so the
+    turn that may keep it no more passes the file and stores the rows after it."""
+    server, files = _FileServer(), _Files({key: key.encode() for key in "abc"})
+    server.hold_left, files.page_size = HOLD_PASSES, 3
+    files.fails["a"] = "timeout"
+    if refusal == "extractor":
+        server.upload_answers["b"] = "extractor_unavailable"
+    else:
+        files.open_fails["b"] = SignatureRefused()
+
+    reports = [await _file_turn(server, files) for _ in range(HOLD_PASSES + 1)]
+
+    assert [(report.error, report.held) for report in reports] == [
+        *[(error, True)] * HOLD_PASSES,
+        ("", False),
+    ]
+    assert files.started == [None] * (HOLD_PASSES + 1)
+    assert files.fetched == ["a", "b"] * HOLD_PASSES + ["a", "b", "c"]
+    assert server.checkpoint == "3" and sorted(server.copies) == ["c"]
+    assert reports[-1].counts == {
+        **_NO_COUNTS,
+        **passed,
+        "listed": 3,
+        "uploaded": 1,
+        "objects_document": 2,
+    }
 
 
 async def test_a_signature_refused_before_any_read_passes_the_first_row_alone() -> None:

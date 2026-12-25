@@ -1160,6 +1160,8 @@ class TableReader:
     ) -> None:
         self._config, self._statements, self._session = config, statements, session
         self._objects = objects
+        # Each row of a profile of objects names a file (`sync_types.OriginalReader`).
+        self.reads_files = objects is not None
         self._item = session.scope
         # The source as a log line names it: its namespace and name.
         self._source = f"{binding.namespace}/{binding.name}"

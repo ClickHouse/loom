@@ -1548,7 +1548,7 @@ columns of [the table](#the-table) must:
 | `object_uri`     | `String` or `Nullable(String)`                             | `s3://<bucket>/<key>`. The key is 1 to 1,024 bytes; one with an empty, `.` or `..` segment, a backslash or a control character is refused. Required. |
 | `media_type`     | `String` or `Nullable(String)`                             | The file's media type, such as `audio/mp4` or `application/pdf`. Required.                                                                           |
 | `size_bytes`     | `UInt32` or `UInt64`, either `Nullable`                    | The file's size, 1 byte to 2 TiB. Required.                                                                                                          |
-| `content_sha256` | `String`, `Nullable(String)` or `FixedString`              | The file's SHA-256 as 64 hex digits, in either case. Required.                                                                                       |
+| `content_sha256` | `String`, `Nullable(String)` or `FixedString(64)`          | The file's SHA-256 as 64 hex digits, in either case. Required.                                                                                       |
 | `recording_link` | `String` or `Nullable(String)`; optional                   | An `https` link to the recording where people play it.                                                                                               |
 | `started_at`     | `DateTime` or `DateTime64(3)`, either `Nullable`; optional | When the recording started.                                                                                                                          |
 | `participants`   | `String` or `Nullable(String)`; optional                   | A JSON array of at most 1,000 objects `{"name": "...", "email": "..."}`, `email` optional, in 1,000,000 bytes at most.                               |
@@ -1742,6 +1742,11 @@ as a file the turn has no time for: at a row before which the turn spent none of
 uploads and committed nothing, it counts `object_refused`, and the turn commits its place
 past the row and goes on. Otherwise the turn ends `needs_reconnect` at the row, and the
 next turn reaches it first.
+
+A turn passes none of these rows on a page where a row before it failed with `timeout`
+or `upstream_unavailable` while Loom lets the turn keep its cursor on that page: its
+place past the row would pass the failed row too. The turn ends at the row with its
+cursor kept, and the first turn that Loom no longer lets keep it passes the row.
 
 ## Documents an owner's service pushes
 

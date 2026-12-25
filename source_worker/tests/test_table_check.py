@@ -417,8 +417,9 @@ def test_a_profile_that_cannot_be_read_or_is_no_table_profile_is_refused(
 
 
 def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
-    """Fails when a profile may map a column the columns check has no type for, or the
-    check admits types for a column no profile maps."""
+    """Fails when a profile may map a column the columns check has no type for, when the
+    check admits types for a column no profile maps, or when it admits a SHA-256 held as
+    32 raw bytes, which the row read never takes as the 64 hex digits it requires."""
     assert set(table_reader._Columns.model_fields) == set(table_kit.ADMITTED_TYPES)
     for logical, found in (
         ("updated_at", "DateTime64(3, 'UTC')"),
@@ -438,6 +439,7 @@ def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
         ("acl_anyone", "Nullable(UInt8)"),
         ("size_bytes", "String"),
         ("object_uri", "Array(String)"),
+        ("content_sha256", "FixedString(32)"),
     ):
         assert not table_kit.admitted(logical, found), (logical, found)
 

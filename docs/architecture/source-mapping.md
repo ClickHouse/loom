@@ -1391,7 +1391,10 @@ turn commits the page and moves on, the document counted failed until a listing 
 again. A commit that moves the checkpoint gives the passes back, and a server that
 answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
 first goes on from that page's cursor, so, as for any listing that does not fit one
-turn, that pass reports no `absent`.
+turn, that pass reports no `absent`. A turn that would pass a file it gives up on such a
+page, committing the checkpoint after it (`Listed.checkpoint`), ends at the file
+instead, and its last commit says `held`: that checkpoint would pass the failed
+document too. The file is passed once `cursor_hold_left` is 0.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

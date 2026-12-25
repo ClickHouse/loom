@@ -367,7 +367,7 @@ function SourceRow({
   // An assigned source read from a manifest of bucket objects: its rows by media type, and
   // how many their objects kept out. The counts line's tip says why.
   const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
-  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""] : [];
+  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -527,7 +527,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {[...windowLines, ...transcriptionLines, ...objectLines.filter(Boolean)].map((line) => (
+        {[...windowLines, ...transcriptionLines, ...objectLines].map((line) => (
           <div key={line} className="text-xs text-text-muted tabular-nums break-words">
             {line}
           </div>

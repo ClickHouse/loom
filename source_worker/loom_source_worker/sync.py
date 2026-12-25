@@ -468,6 +468,9 @@ _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAI
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 # An upload whose bytes the server found other than the SHA-256 it was sent with.
 _UPLOAD_MISMATCH = "CHECKSUM_MISMATCH"
+# The code a turn ends with at a put of a file no extractor answered, which its log line
+# names apart from a channel to Loom that failed (`UNAVAILABLE`).
+_NO_EXTRACTOR = "EXTRACTOR_UNAVAILABLE"
 # The refusals of a whole batch that one of its entries can cause, and what that entry
 # counts once it is sent alone: the request is over a cap, or the op's input refuses a
 # field of the entry.
@@ -1149,7 +1152,7 @@ class _Turn(_Paced):
         # Whether the server takes a put of a file.
         self._originals = ORIGINALS in features
         # Whether the uploads go in batches: true until a server answers put_batch as an
-        # op it does not serve.
+        # op it does not serve, or the turn binds a reader of files.
         self._batching = PUT_BATCH in features
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
@@ -1354,6 +1357,14 @@ class _Turn(_Paced):
         if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
             # A copy at the listed revision holds the newest list the upstream has.
             self._refresh_after_s = 0
+        if isinstance(reader, OriginalReader) and reader.reads_files:
+            # A file's puts go alone (`_original`): the turn sends no batch and keeps no
+            # time for one, so it reads until its commit reserve and plans each file on
+            # all of that.
+            self._batching = False
+            self._deadline += self._last_batch_s
+            self._length_s += self._last_batch_s
+            self._last_batch_s = 0.0
         if self._qualify:
             await self._qualify_spec()
         if isinstance(reader, CallsPerStep):
@@ -2410,8 +2421,14 @@ class _Turn(_Paced):
         as late as the next one would, and ending there would meet the file again at each
         turn and stall every document after it: the file counts `count`, and the
         listing's position after it is committed (`_PassedOver`). A later file the turn
-        gives up then ends the turn, and the next one starts past the file it passed."""
+        gives up then ends the turn, and the next one starts past the file it passed. On
+        a page whose cursor the turn may keep for a document that failed for now (`_sync`),
+        that position would pass the document too: the turn ends at the file and says it
+        kept the cursor, so the file is passed once the claim allows no more such turns."""
         if self._seq or self._puts:
+            raise ended
+        if self._page_transient and self._hold_left:
+            self._cursor_held = True
             raise ended
         self._counts[count] += 1
         raise _PassedOver
@@ -2442,8 +2459,8 @@ class _Turn(_Paced):
             # finishes is answered so at each turn, so a turn that reached it first
             # passes it.
             if sent:
-                self._give_up("failed", LoomError("UNAVAILABLE"))
-            raise LoomError("UNAVAILABLE")
+                self._give_up("failed", LoomError(_NO_EXTRACTOR))
+            raise LoomError(_NO_EXTRACTOR)
         self._count_put(status, _ORIGINAL_COUNTED)
         if status == "stored" or (sent and status == "queued"):
             # The next turn sends neither file again: a copy at its revision is not put,

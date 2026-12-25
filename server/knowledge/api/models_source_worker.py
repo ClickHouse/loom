@@ -476,8 +476,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     withheld_n1: int = Field(
         default=0,
         ge=0,
-        description="Documents the worker kept back: they carry an access list and the "
-        "server stores none.",
+        description="Documents the worker kept back from a server that cannot store them: "
+        "one that carries an access list where the server stores none, or a file where the "
+        "server takes none.",
     )
     fields_dropped: int = Field(
         default=0,

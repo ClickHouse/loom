@@ -168,6 +168,24 @@ async def test_a_bounded_put_waits_only_within_its_bound() -> None:
     assert waits == [7] and len(short.requests) == 1
 
 
+async def test_a_bounded_put_ends_by_its_bound_while_its_request_waits() -> None:
+    """Fails when a put bounded by `timeout_s` outlasts it while its request waits, as for
+    the answer to a put whose file the server extracts first: httpx bounds each wait of a
+    request alone, and the turn plans that put to end by the bound."""
+
+    async def stall(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(60)
+        return httpx.Response(200, json={"status": "stored"})
+
+    loom = HttpLoom(
+        origin=ORIGIN, org="acme", token=lambda: "token", transport=httpx.MockTransport(stall)
+    )
+    async with asyncio.timeout(5):
+        with pytest.raises(LoomError) as failed:
+            await loom.put({"namespace": "team"}, timeout_s=0.05)
+    assert str(failed.value) == "UNAVAILABLE"
+
+
 async def test_a_connection_that_fails_is_unavailable() -> None:
     """Fails when a transport error escapes as itself, with the address in its text."""
 

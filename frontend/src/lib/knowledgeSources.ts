@@ -856,7 +856,8 @@ export interface KnowledgeSource {
   /** A source assigned to a worker subject, answered to a namespace admin alone: copies
    *  whose access list is past the source's bound now (left out when they could not be
    *  counted), documents its last turn could not store for want of a list, and those its
-   *  worker kept back because the server stored no lists. Absent to anyone else. */
+   *  worker kept back because the server stored no lists or took no files. Absent to
+   *  anyone else. */
   access_stale?: number | null;
   access_missing?: number | null;
   withheld_n1?: number | null;

@@ -389,7 +389,7 @@ _ACCESS_STALE = (
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists; namespace admins only."
+    "lists or took no files; namespace admins only."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (

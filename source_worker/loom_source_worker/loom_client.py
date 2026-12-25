@@ -205,9 +205,10 @@ class _Ops(ABC):
     async def _call(
         self, op: str, arguments: dict[str, Any], key: str = "", *, timeout_s: float | None = None
     ) -> dict[str, Any]:
-        """Send `op`, and once more after a wait its answer asks for. `timeout_s` bounds
-        the whole call, the wait included: the second request gets what the first and the
-        wait left of it, and a wait that leaves none raises the refusal's `RateLimited`."""
+        """Send `op`, and once more after a wait its answer asks for. Where `_send` bounds
+        a request by `timeout_s`, that bounds the whole call, the wait included: the
+        second request gets what the first and the wait left of it, and a wait that
+        leaves none raises the refusal's `RateLimited`."""
         arguments = {"org": self._org, **arguments}
         clock = asyncio.get_running_loop().time
         waited = resent = False
@@ -343,9 +344,10 @@ class HttpLoom(_Ops):
     413 whose body names none a request over a cap, and a 422 whose body names none the
     op's refusal of its input. A call's idempotency key is sent in its
     `Idempotency-Key` header. A put_batch waits BATCH_TIMEOUT_S for its answer, any
-    other op REQUEST_TIMEOUT_S, or the `timeout_s` its call names. `sleep` waits out an
-    answer that asks the caller to wait, once an op; an upload, whose body is a stream, is
-    never sent again."""
+    other op REQUEST_TIMEOUT_S; a request whose call names `timeout_s` ends by it, its
+    connection, its body and its answer together. `sleep` waits out an answer that asks
+    the caller to wait, once an op; an upload, whose body is a stream, is never sent
+    again."""
 
     def __init__(
         self,
@@ -374,16 +376,20 @@ class HttpLoom(_Ops):
     async def _send(
         self, op: str, arguments: dict[str, Any], key: str, *, timeout_s: float | None = None
     ) -> tuple[dict[str, Any], bool]:
+        # A bound the call names holds for the request whole, as its caller plans it; the
+        # op's own bounds each wait for a connection or the next bytes.
+        whole = timeout_s
         if timeout_s is None:
             timeout_s = BATCH_TIMEOUT_S if op == "put_batch" else REQUEST_TIMEOUT_S
         try:
             headers = {"Authorization": f"Bearer {self._token()}"}
             if key:
                 headers["Idempotency-Key"] = key
-            response = await self._client.post(
-                f"/v1/{_OPS}{op}", json=arguments, headers=headers, timeout=timeout_s
-            )
-        except (OSError, httpx.HTTPError):  # the token file, or the connection
+            async with asyncio.timeout(whole):
+                response = await self._client.post(
+                    f"/v1/{_OPS}{op}", json=arguments, headers=headers, timeout=timeout_s
+                )
+        except (OSError, httpx.HTTPError):  # the token file, the connection or the bound
             raise LoomError("UNAVAILABLE") from None
         return _answered(response, 200)
 

@@ -43,7 +43,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import Field, StringConstraints, model_validator
 
-from ._mcp_transport import AddressResolutionError, _is_public
+from ._mcp_transport import _is_public
 from ._startup import Strict, read_file
 from ._syntax import (
     has_cc_control,
@@ -61,7 +61,7 @@ from .sync_types import (
     ReaderError,
     SignatureRefused,
 )
-from .upstream_http import Resolver
+from .upstream_http import REQUEST_TIMEOUT_S, Resolver, reader_errors
 
 # The bytes one chunk of an object's body holds at most: the worker holds one at a time.
 CHUNK_BYTES: Final = 1024 * 1024
@@ -69,8 +69,6 @@ CHUNK_BYTES: Final = 1024 * 1024
 MAX_KEY_BYTES: Final = 1024
 # The bytes of a credential file read at most: room for each key at its longest value.
 CREDENTIAL_BYTES: Final = 8192
-# How long a request waits for a connection, and for the next bytes of an answer.
-REQUEST_TIMEOUT_S: Final = 30.0
 # The bytes of a refusal's body read at most, for the store's error code.
 ERROR_BODY_BYTES: Final = 4096
 UNSIGNED_PAYLOAD: Final = "UNSIGNED-PAYLOAD"
@@ -381,7 +379,7 @@ class ObjectReader:
         except OSError:
             raise ReaderError("reconnect_required") from None
         credential = self._credential
-        try:
+        with reader_errors():
             async with asyncio.timeout_at(deadline):
                 pinned = self._pinned.get(host) or await self._pin(host)
                 signed = sign_get(
@@ -405,15 +403,6 @@ class ObjectReader:
                     },
                 )
                 return await self._transport(host).handle_async_request(request)
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
 
     def _renewed(self) -> bool:
         """Whether the credential file now holds another credential than the one the

@@ -410,9 +410,12 @@ class Paced(Protocol):
 
 @runtime_checkable
 class OriginalReader(Protocol):
-    """A reader whose documents may name an original (`SyncDocument.original`). Each
-    listed document that may name one carries its own checkpoint (`Listed.checkpoint`),
-    so a turn that gives up a file can resume the listing after it."""
+    """A reader whose documents may name an original (`SyncDocument.original`), each of
+    them when `reads_files` is True. Each listed document that may name one carries its
+    own checkpoint (`Listed.checkpoint`), so a turn that gives up a file can resume the
+    listing after it."""
+
+    reads_files: bool
 
     def open_original(
         self, original: OriginalRow, *, deadline: float
