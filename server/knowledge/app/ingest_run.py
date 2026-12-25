@@ -41,15 +41,16 @@ so two workers never run it at once (under the Postgres authority its row's own,
 `pg_jobs.JobLease`; otherwise a deployment-wide lease on its id), and re-read under it,
 so a cancel (recorded apart from the job's versions, `ingest_jobs.request_cancel`) or a
 finished run is seen. Under Postgres a run takes only a job Postgres holds: once a
-running job's row is deleted, the run's next renewal or save finds it gone and
-stops it, and no worker runs the copy ClickHouse still holds. A transient failure (an
-extractor, store or provider outage) whose dependency is confirmed down holds the job:
-back to pending until the hold ends, its attempt given back unless the run's call
-reached the service it failed on, an extraction whose body went out or a transcription
-that sent its call, which keeps it (`_hold`, `dependency_holds`). One whose dependency
-answers puts the job back with a growing delay until `knowledge_ingest_max_attempts`,
-and a job that ends there records the failure's class. Anything else, a source the
-extractor refuses included, fails the job with a typed code.
+running job's row is deleted, the run's next read or save of it, or its dataset catalog
+write, finds it gone and stops it, and no worker runs the copy ClickHouse still holds.
+A transient failure (an extractor, store or provider outage) whose dependency is
+confirmed down holds the job: back to pending until the hold ends, its attempt given
+back unless the run's call reached the service it failed on, an extraction whose body
+went out or a transcription that sent its call, which keeps it (`_hold`,
+`dependency_holds`). One whose dependency answers puts the job back with a growing
+delay until `knowledge_ingest_max_attempts`, and a job that ends there records the
+failure's class. Anything else, a source the extractor refuses included, fails the job
+with a typed code.
 """
 
 from __future__ import annotations

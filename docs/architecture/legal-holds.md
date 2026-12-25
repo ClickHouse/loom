@@ -250,9 +250,9 @@ Ahead of this step a purge of every version of an address deletes the address's 
 before its removal, open or finished, under either authority, unless the address was written
 since the purge's first read; a job created since the removal stays, and a purge below a
 revision or of named revisions deletes no job.
-So no job created before the removal keeps an original of the purged versions; an open job of
-the address created since the removal keeps what it names, as an open job of any other
-address does.
+So no job of an address purged whole, created before its removal, keeps an original of the
+purged versions; an open job of the address created since the removal keeps what it names, as an
+open job of any other address does.
 Where a purge leaves the document, an open job of the namespace keeps its file, its transcript
 and its artifact until it ends or its row is dropped after its retention (at a merge under the
 ClickHouse authority, by the `knowledge_pg_retention_sweep` worker under the Postgres

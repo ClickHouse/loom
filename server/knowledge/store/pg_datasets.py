@@ -123,11 +123,11 @@ async def upsert(
     return the rows written, the only ones to project. Every row is `storable`, and no
     two share a key (one statement writes a row once). `job` is the (org, namespace,
     ingestion_id) of the ingest publishing them, held in `loom.knowledge_jobs`: its row
-    is read in the same transaction, and JobErased raised with nothing written when an
-    erasure deleted it. An erasure deletes jobs before catalog rows, so one committed
-    first leaves no job, and one that comes after waits for this transaction and then
-    deletes what it wrote. A privacy purge of every version of the job's address deletes
-    jobs before catalog rows too, so one committed first leaves no job, and one that comes
+    is read in the same transaction, and JobErased raised with nothing written when the
+    job was deleted. An erasure deletes jobs before catalog rows, so one committed first
+    leaves no job, and one that comes after waits for this transaction and then deletes
+    what it wrote. A privacy purge of every version of the job's address deletes jobs
+    before catalog rows too, so one committed first leaves no job, and one that comes
     after waits for this transaction and deletes the catalog rows below its version floor
     (`pg_documents.delete_pg_knowledge_by_uris`)."""
     if not rows:

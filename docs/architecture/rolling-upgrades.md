@@ -20695,19 +20695,19 @@ in ClickHouse as before.
      `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
      gate does not check this rule.
 
-855. **A privacy purge of every version of an address deletes the address's open
-     ingestion jobs created before its removal under the Postgres authority, as under
-     the ClickHouse authority** (`pg_documents._PURGE_STEPS`; no migration, no stored
-     form, no step name). N's purge deletes in its Postgres transaction every job of such
-     an address created before the removal, whatever its state, and its originals step
-     then keeps no original for such a job. A purge run by N-1 deletes the finished ones
-     and keeps an open one with the originals it names; its record stays `removed`, both
-     builds count that job as residue, and the next pass of N deletes it, after which the
-     original-blob GC deletes what nothing names once the namespace has no active hold. A
-     worker of either build whose job a purge of N deleted reads no row at its next read,
-     save or lease renewal and stops, as both do for a job an erasure deleted. Under the
-     ClickHouse authority both builds delete those jobs. A rollback needs no step of its
-     own. `tests/integration/test_document_purge_pg.py` and
+855. **A privacy purge of every version of an address deletes the address's open ingestion
+     jobs created before its removal under the Postgres authority, as under the ClickHouse
+     authority** (`pg_documents._PURGE_STEPS`; no migration, no stored form, no step
+     name). N's purge deletes in its Postgres transaction every job of such an address
+     created before the removal, whatever its state, and its originals step then keeps no
+     original for such a job. A purge run by N-1 deletes the finished ones and keeps an
+     open one with the originals it names; its record stays `removed`, both builds count
+     that job as residue, and a later pass of N that still purges the address whole
+     deletes it, after which the original-blob GC deletes what nothing names once the
+     namespace has no active hold. A worker of either build whose job a purge of N deleted
+     reads no row at its next read or save and stops, as both do for a job an erasure
+     deleted. Under the ClickHouse authority both builds delete those jobs. A rollback
+     needs no step of its own. `tests/integration/test_document_purge_pg.py` and
      `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
      runs no purge by N-1.
 
