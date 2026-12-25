@@ -1309,6 +1309,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "live.catalogue.confirm",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("live.query", true, true, &["org"], &[]),
     ("help.search", true, true, &["org"], &[]),
     ("help.get", true, true, &["org"], &[]),
@@ -89073,6 +89080,86 @@ impl LearningsReviewInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCatalogueConfirmOutput {
+    pub source_name: String,
+    pub operation: String,
+    pub partition: String,
+    pub accepted_rows: Integer,
+    pub proposed_rows: Integer,
+    pub would_retire: Integer,
+    pub preview_sha256: String,
+    pub confirmed: bool,
+    pub refresh_requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCatalogueConfirmInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub source_name: String,
+    pub operation: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub partition: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+}
+impl LiveCatalogueConfirmInput {
+    pub fn new(source_name: impl Into<String>, operation: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            source_name: source_name.into(),
+            operation: operation.into(),
+            partition: None,
+            preview_sha256: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.partition = Some(partition.into());
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveCatalogueConfirmOutput>, crate::CallFailure> {
+        client.call("live.catalogue.confirm", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum LiveCallSourceMode {
@@ -90195,10 +90282,21 @@ pub enum LiveSourceRowBreaker {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct HeldView {
+    pub accepted: Integer,
+    pub proposed: Integer,
+    pub first_held_at: String,
+    pub agreeing_runs: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LiveCataloguePartition {
     pub name: String,
     pub rows: Integer,
     pub accepted_at: String,
+    #[serde(default = "default_live_catalogue_partition_held")]
+    pub held: Option<HeldView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130398,6 +130496,26 @@ pub struct OpsNoticeWaiting {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum OpsHeldCatalogueStatus {
+    #[serde(rename = "catalogue_held")]
+    CatalogueHeld,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsHeldCatalogue {
+    pub namespace: String,
+    pub source_name: String,
+    pub operation: String,
+    pub accepted_rows: Integer,
+    pub proposed_rows: Integer,
+    pub held_since: String,
+    #[serde(default = "default_ops_held_catalogue_status")]
+    pub status: OpsHeldCatalogueStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum OpsIncidentSourcesRead {
     #[serde(rename = "read")]
     Read,
@@ -130418,6 +130536,10 @@ pub struct OpsIncidentSources {
     pub notice_waiting: Integer,
     #[serde(default = "default_ops_incident_sources_notice_waiting_sample")]
     pub notice_waiting_sample: Vec<OpsNoticeWaiting>,
+    #[serde(default = "default_ops_incident_sources_catalogues_held")]
+    pub catalogues_held: Integer,
+    #[serde(default = "default_ops_incident_sources_catalogues_held_sample")]
+    pub catalogues_held_sample: Vec<OpsHeldCatalogue>,
     #[serde(default = "default_ops_incident_sources_read")]
     pub read: OpsIncidentSourcesRead,
 }
@@ -171833,6 +171955,9 @@ fn default_live_catalogue_state_last_run_at() -> String {
 fn default_live_catalogue_state_failures() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_live_catalogue_partition_held() -> Option<HeldView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_live_catalogue_state_partitions() -> Vec<LiveCataloguePartition> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -177167,11 +177292,20 @@ fn default_ops_notice_waiting_status() -> OpsNoticeWaitingStatus {
 fn default_ops_incident_sources_notice_waiting_sample() -> Vec<OpsNoticeWaiting> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_ops_incident_sources_catalogues_held() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_ops_held_catalogue_status() -> OpsHeldCatalogueStatus {
+    serde_json::from_str("\"catalogue_held\"").expect("schema default")
+}
+fn default_ops_incident_sources_catalogues_held_sample() -> Vec<OpsHeldCatalogue> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_ops_incident_sources_read() -> OpsIncidentSourcesRead {
     serde_json::from_str("\"unread\"").expect("schema default")
 }
 fn default_ops_incidents_output_sources() -> OpsIncidentSources {
-    serde_json::from_str("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"read\":\"unread\"}").expect("schema default")
+    serde_json::from_str("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"catalogues_held\":0,\"catalogues_held_sample\":[],\"read\":\"unread\"}").expect("schema default")
 }
 fn default_ops_incidents_output_objectives() -> Option<Vec<OpsObjective>> {
     serde_json::from_str("null").expect("schema default")

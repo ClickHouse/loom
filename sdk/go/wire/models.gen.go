@@ -10541,6 +10541,14 @@ type HeldItemOut struct {
 	HeldAt    string  `json:"held_at"`
 }
 
+// HeldView is a model used by Loom operations.
+type HeldView struct {
+	Accepted     int64  `json:"accepted"`
+	Proposed     int64  `json:"proposed"`
+	FirstHeldAt  string `json:"first_held_at"`
+	AgreeingRuns int64  `json:"agreeing_runs"`
+}
+
 // HelpGetInput is the request to help.get.
 type HelpGetInput struct {
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
@@ -16269,11 +16277,39 @@ type LiveCatalogueChange struct {
 	After     Optional[map[string]json.RawMessage] `json:"after,omitempty"`
 }
 
+// LiveCatalogueConfirmInput is the request to live.catalogue.confirm.
+type LiveCatalogueConfirmInput struct {
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	SourceName    string  `json:"source_name"`
+	Operation     string  `json:"operation"`
+	Partition     *string `json:"partition,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+}
+
+// LiveCatalogueConfirmOutput is the response from live.catalogue.confirm.
+type LiveCatalogueConfirmOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	SourceName       string             `json:"source_name"`
+	Operation        string             `json:"operation"`
+	Partition        string             `json:"partition"`
+	AcceptedRows     int64              `json:"accepted_rows"`
+	ProposedRows     int64              `json:"proposed_rows"`
+	WouldRetire      int64              `json:"would_retire"`
+	PreviewSHA256    string             `json:"preview_sha256"`
+	Confirmed        bool               `json:"confirmed"`
+	RefreshRequested bool               `json:"refresh_requested"`
+}
+
 // LiveCataloguePartition is a model used by Loom operations.
 type LiveCataloguePartition struct {
-	Name       string `json:"name"`
-	Rows       int64  `json:"rows"`
-	AcceptedAt string `json:"accepted_at"`
+	Name       string             `json:"name"`
+	Rows       int64              `json:"rows"`
+	AcceptedAt string             `json:"accepted_at"`
+	Held       Optional[HeldView] `json:"held,omitempty"`
 }
 
 // LiveCatalogueState is a model used by Loom operations.
@@ -22897,6 +22933,17 @@ type OpsHealthOutput struct {
 	Overall      string                                 `json:"overall"`
 }
 
+// OpsHeldCatalogue is a model used by Loom operations.
+type OpsHeldCatalogue struct {
+	Namespace    string  `json:"namespace"`
+	SourceName   string  `json:"source_name"`
+	Operation    string  `json:"operation"`
+	AcceptedRows int64   `json:"accepted_rows"`
+	ProposedRows int64   `json:"proposed_rows"`
+	HeldSince    string  `json:"held_since"`
+	Status       *string `json:"status,omitempty"`
+}
+
 // OpsIncident is a model used by Loom operations.
 type OpsIncident struct {
 	Kind     string            `json:"kind"`
@@ -22908,11 +22955,13 @@ type OpsIncident struct {
 
 // OpsIncidentSources is a model used by Loom operations.
 type OpsIncidentSources struct {
-	Failing             *int64              `json:"failing,omitempty"`
-	Sample              *[]OpsFailingSource `json:"sample,omitempty"`
-	NoticeWaiting       *int64              `json:"notice_waiting,omitempty"`
-	NoticeWaitingSample *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
-	Read                *string             `json:"read,omitempty"`
+	Failing              *int64              `json:"failing,omitempty"`
+	Sample               *[]OpsFailingSource `json:"sample,omitempty"`
+	NoticeWaiting        *int64              `json:"notice_waiting,omitempty"`
+	NoticeWaitingSample  *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
+	CataloguesHeld       *int64              `json:"catalogues_held,omitempty"`
+	CataloguesHeldSample *[]OpsHeldCatalogue `json:"catalogues_held_sample,omitempty"`
+	Read                 *string             `json:"read,omitempty"`
 }
 
 // OpsIncidentsInput is the request to ops.incidents.

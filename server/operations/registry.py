@@ -82,6 +82,7 @@ from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.live.api import ops as live
+from server.live.api import ops_catalogues as live_catalogues
 from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -144,6 +145,7 @@ _OPERATION_MODULES = (
     query_history,
     schema_checks,
     live_sources,
+    live_catalogues,
     live,
     help_docs,
     conversations,

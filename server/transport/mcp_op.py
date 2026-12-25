@@ -584,6 +584,11 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "live.catalogue.confirm": person_decision(
+        "a namespace admin confirms a held catalogue partition in the dashboard (Library → "
+        "Sources → Live → Confirm)",
+        "with the CLI's `loom live catalogue confirm`",
+    ),
     "knowledge.composite.approve": person_decision(
         "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
         "composite's parts, its lint findings and the digest first",

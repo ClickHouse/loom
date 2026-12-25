@@ -1120,7 +1120,8 @@ class ContentDeployment(PostgresDeployment):
         statements: list[cold_reads.Statement] = []
         reads: list[cold_reads.SourceRead] = []
         for shard in SHARDS:
-            self.shard_query(shard, "SYSTEM FLUSH LOGS")
+            # The two logs the reads below scan: a flush of every log can outlast its bound.
+            self.shard_query(shard, "SYSTEM FLUSH LOGS query_log, filesystem_cache_log")
             ops = list(cold_reads.SEARCH_OPS)
             rows = self.shard_query(shard, cold_reads.STATEMENTS, since=since, ops=ops)
             found = [cold_reads.Statement(shard, *r) for r in rows if r[0] not in self._judged]

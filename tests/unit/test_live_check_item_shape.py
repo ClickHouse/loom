@@ -41,6 +41,8 @@ PAIRS: dict[str, type[BaseModel]] = {
     "LiveCatalogueState": cat.LiveCatalogueState,
     "LiveCataloguePartition": cat.LiveCataloguePartition,
     "LiveCatalogueChange": cat.LiveCatalogueChange,
+    "HeldView": cat.HeldView,
+    "LiveCatalogueConfirmAnswer": cat.LiveCatalogueConfirmOutput,
     "CatalogueColumns": CatalogueColumns,
 }
 
