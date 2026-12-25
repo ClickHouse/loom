@@ -8235,10 +8235,10 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
   and `--explain`, and any other field of `knowledge.search` as `name=value` after the
   query. `--namespace docs,docs-internal` searches those namespaces alone: the search acts
-  in the first and sends the others as `namespaces`, so a `namespaces=` token beside the
-  list is refused. When the answer's coverage is not complete, its gaps and its sentence
-  go to stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none
-  matched and 2 when the search could not run.
+  in the first and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so
+  a `namespaces=` token beside the list is refused. When the answer's coverage is not
+  complete, its gaps and its sentence go to stderr, with `--json` too. It exits 0 when a
+  passage was printed, 1 when none matched and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
   [Several addresses](#several-documents-in-one-call) are read in one call, each under a

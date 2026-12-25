@@ -691,15 +691,21 @@ NAMESPACE_LISTS: Mapping[str, str] = {
     "covering": "namespaces",
     "search": "namespaces",
 }
+# Of those, the commands whose operation reads exactly `namespace` and `namespaces` when
+# `namespaces` is set, and fans out over the caller's other namespaces when it is empty: a
+# list that leaves one name is sent as that name in `namespaces`, so a typed list always
+# keeps the command to the names given.
+NAMED_SET_ONLY = frozenset({"search"})
 
 
 def split_namespace(args: argparse.Namespace) -> None:
     """Read a comma-separated `--namespace`: each name stripped, an empty one left out and a
     repeat kept once (the operations read each name once). The first becomes
     `args.namespace`; for a command of `NAMESPACE_LISTS` the rest come before the names its
-    `--in` gave. A value with no comma is one name, left as typed. No namespace name holds
-    a comma (`server/core/naming.py`). Raises ValueError for a list of more than one name
-    where the command acts in one namespace, or for one that names none."""
+    `--in` gave, or for one of `NAMED_SET_ONLY` the first alone when no other is left. A
+    value with no comma is one name, left as typed. No namespace name holds a comma
+    (`server/core/naming.py`). Raises ValueError for a list of more than one name where the
+    command acts in one namespace, or for one that names none."""
     text = args.namespace or ""
     if "," not in text:
         return
@@ -710,9 +716,10 @@ def split_namespace(args: argparse.Namespace) -> None:
     if len(names) > 1 and others is None:
         raise ValueError(CLI_TEXT["cli.namespace_one"])
     args.namespace = names[0]
-    if others is not None and len(names) > 1:
+    rest = names[1:] or (names if args.action in NAMED_SET_ONLY else [])
+    if others is not None and rest:
         given = getattr(args, others, None) or []
-        setattr(args, others, list(dict.fromkeys([*names[1:], *given])))
+        setattr(args, others, list(dict.fromkeys([*rest, *given])))
 
 
 def add_command(

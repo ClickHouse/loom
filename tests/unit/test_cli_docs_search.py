@@ -5,6 +5,7 @@ the hits, the exit codes, and escaping on a terminal."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,9 @@ from typing import Any
 import pytest
 from loom import cli_docs_search
 
+from server.auth import fanout
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeSearchInput
+from server.knowledge.app import knowledge_search
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 SEARCH = "knowledge.search"
@@ -270,10 +273,11 @@ def test_a_namespace_list_is_the_namespace_and_the_namespaces(
             "docs,docs-internal,docs,docs-internal",
             {"namespace": "docs", "namespaces": ["docs-internal"]},
         ),
-        # A list of one name, its empty items and repeats left out, sends no `namespaces`.
-        ("docs,", {"namespace": "docs"}),
-        (" , docs", {"namespace": "docs"}),
-        ("docs,docs", {"namespace": "docs"}),
+        # A list that leaves one name, its empty items and repeats left out, sends that name
+        # as `namespaces`, which keeps the search to it.
+        ("docs,", {"namespace": "docs", "namespaces": ["docs"]}),
+        (" , docs", {"namespace": "docs", "namespaces": ["docs"]}),
+        ("docs,docs", {"namespace": "docs", "namespaces": ["docs"]}),
     ],
 )
 def test_a_namespace_lists_names_are_stripped_and_an_empty_one_or_a_repeat_left_out(
@@ -282,6 +286,27 @@ def test_a_namespace_lists_names_are_stripped_and_an_empty_one_or_a_repeat_left_
     server, (code, _, err) = _search_in(wired, capsys, namespace)
     assert (code, err) == (0, "")
     assert _sent(server) == {"org": "acme", "query": "q", **sent}
+
+
+def test_a_namespace_list_of_one_name_keeps_the_search_to_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `--namespace docs,` sends no `namespaces`: the server then fans out over
+    every namespace the caller reads instead of the one name typed."""
+    server, (code, _, err) = _search_in(wired, capsys, "docs,")
+    assert (code, err) == (0, "")
+    searched = KnowledgeSearchInput.model_validate(server.sent(SEARCH)[0])
+
+    async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace, *(name for name in names if name != namespace)]
+
+    async def fanned_out(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a named list fans out")
+
+    monkeypatch.setattr(knowledge_search, "readable_namespaces", readable)
+    monkeypatch.setattr(fanout, "fanout_to_search", fanned_out)
+    (read, skipped), _ = asyncio.run(knowledge_search._search_scope(searched))
+    assert (read, skipped) == (["docs"], [])
 
 
 @pytest.mark.parametrize("namespace", [",", " , ,"])
@@ -293,26 +318,31 @@ def test_a_namespace_list_of_no_name_is_refused_before_any_request(
     assert server.sent(SEARCH) == []
 
 
+@pytest.mark.parametrize("namespace", ["docs,docs-internal", "docs,"])
 def test_a_namespace_list_beside_a_namespaces_token_is_refused_before_any_request(
-    wired: Wire, capsys: pytest.CaptureFixture[str]
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str
 ) -> None:
     """Fails when the names of a `--namespace` list and a `namespaces=` token are joined or
-    one replaces the other: the field is given once."""
-    server, (code, out, err) = _search_in(wired, capsys, "docs,docs-internal", "namespaces=team")
+    one replaces the other: the field is given once, a list of one name included."""
+    server, (code, out, err) = _search_in(wired, capsys, namespace, "namespaces=team")
     assert (code, out) == (2, "")
     assert err == "loom docs search: namespaces is set by a flag and by a field; give it once\n"
     assert server.sent(SEARCH) == []
 
 
-@pytest.mark.parametrize(("namespace", "sent"), [("team", "team"), (" team ", " team ")])
-def test_a_single_namespace_is_sent_as_typed_beside_a_namespaces_token(
-    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str, sent: str
+@pytest.mark.parametrize("namespace", ["team", " team "])
+def test_a_single_namespace_is_sent_as_typed(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str
 ) -> None:
-    """Fails when a `--namespace` with no comma is changed or sends `namespaces`, or a
-    `namespaces=` token beside it is refused."""
+    """Fails when a `--namespace` with no comma is changed or sends `namespaces`."""
     server, (code, _, err) = _search_in(wired, capsys, namespace)
     assert (code, err) == (0, "")
-    assert _sent(server) == {"org": "acme", "namespace": sent, "query": "q"}
+    assert _sent(server) == {"org": "acme", "namespace": namespace, "query": "q"}
+
+
+def test_a_namespaces_token_beside_a_single_namespace_is_sent(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
     server, (code, _, err) = _search_in(wired, capsys, "team", "namespaces=zeta")
     assert (code, err) == (0, "")
     assert _sent(server) == {

@@ -62,9 +62,10 @@ recent` lists by words alone in any mode, and the server names that in its answe
 default the search also reads your other namespaces: `namespace_scope=this` keeps to
 `--namespace` and, for a collection, the collections inside it. A comma-separated
 `--namespace docs,docs-internal` searches those namespaces alone: the search acts in the
-first and sends the others as `namespaces`, so a `namespaces=` token beside it is refused.
-Beside one `--namespace`, `namespaces=<ns>` names the others to read. `loom docs grep`
-matches a pattern line by line and ranks nothing.
+first and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so a
+`namespaces=` token beside it is refused. Beside one `--namespace`, `namespaces=<ns>`
+names the others to read. `loom docs grep` matches a pattern line by line and ranks
+nothing.
 
 Exit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:
 a usage error, a field given twice, a refusal of the server, a server out of reach, or a
@@ -208,7 +209,8 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
     (`FieldError` otherwise). `--order` sets `order` for both of its values, so a token
     of that name is refused beside either; `relevance`, the default, is then sent as no
     field. `--whole`, `--source` and `--date` send their field only when given, and a
-    `--namespace` list sends the names after its first as `namespaces`."""
+    `--namespace` list sends the names after its first as `namespaces`, or its one name
+    when no other is left (`cli_docs.split_namespace`)."""
     flags: dict[str, Any] = {
         "org": agent.org,
         "namespace": agent.namespace,
