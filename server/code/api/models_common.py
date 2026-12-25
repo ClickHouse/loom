@@ -168,8 +168,9 @@ class _LessonsOut(BaseModel):
     # `dependencies_note` says both in a sentence;
     # `supersedes_key` the key of the older row it replaces.
     lessons: list[CodeLesson] = Field(default_factory=list)
-    # How many rows about those files the lessons' token cap, the reply's room or a cut left
-    # out, with the rows another row read for the answer supersedes.
+    # How many rows about those files the lessons' token cap, a cut or the reply's room left
+    # out (a task briefing's reply pages its lessons instead), with the rows another row
+    # read for the answer supersedes.
     lessons_left_out: int = 0
 
 

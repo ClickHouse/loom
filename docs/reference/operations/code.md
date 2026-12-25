@@ -453,7 +453,7 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
 | `overlay` | `bool` | On the wire only when `pr_number` or `working_files` was given. |
@@ -527,7 +527,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
 | `overlay` | `bool` | On the wire only when `pr_number` or `working_files` was given. |
@@ -663,7 +663,7 @@ Briefing at the START of a task, instead of exploring file by file.
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet; '' on a `page` that expired. |
 | `tokens_used` | `int` | Estimated tokens of `context`. |
 | `source` | `Literal['precomputed', 'task', 'orientation', 'unavailable']` | precomputed (the PR's stored pack) \| task (a briefing for `task`) \| orientation (the repository map) \| unavailable (no pack for the PR). |
@@ -1085,7 +1085,7 @@ Batched `path:line` -> enclosing function.
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `results` | `list[dict[str, Any]]` | one entry per input location, input order preserved: {path, line, symbol, symbol_id, qualified_name, signature, tier, kind, start_line, end_line} kind is "function" / "method" / "fixture" for a line inside a function body; "class"… |
 | `resolved` | `int` | Locations that landed inside a function, type, or document section. |
 | `paths_indexed` | `int` | distinct input paths that have any symbol rows |
@@ -1408,7 +1408,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `impacted_symbols` | `list[dict[str, Any]]` | Each row {qualified_name, path, hop, tier}; a row whose function is a registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`) carries `via: "registration"` — the seed is reached through a registry; the key is absent otherwise. |
 | `impacted_tests` | `list[dict[str, Any]]` | The test files code.test_gate lists for the same change at its default depth (2, whatever `depth` the radius is walked at), at most 30, strongest evidence first: each row as a code.test_gate `tests` row ({test_path, why, evidence, run… |
 | `co_change_files` | `list[dict[str, Any]]` | Files changed in the same merged PRs as the seed paths, most often first ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape. |
@@ -1630,7 +1630,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `path` | `str` | The repo-relative path read, normalised from the request. |
 | `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier}; every entry of a file sent in `working_files` comes from its text, with tier `overlay` |
 | `total` | `int` | declarations found for the requested kinds |
@@ -1820,7 +1820,7 @@ Read path:start-end or path + [[start,end]].
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, the reply's room or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
 | `as_of` | `dict[str, Any]` |  |
 | `trace_run_id` | `str` | Joins this read to the code trace and request ledger. |

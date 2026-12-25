@@ -20838,8 +20838,9 @@ in ClickHouse as before.
      `reply_budget_too_small`, and on N a `code.search` page or MCP places reply under a
      `token_budget` carries only the lessons that budget leaves room for, where N-1 carries
      every one. Nothing is stored, so a rollback needs no step.
-     `tests/unit/test_reply_budget.py` and `tests/unit/test_code_search_places.py` check N's
-     side; the mixed-version gate does not check this rule.
+     `tests/unit/test_reply_budget.py`, `tests/unit/test_code_result_lessons.py` and
+     `tests/unit/test_code_search_places.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
