@@ -1264,8 +1264,9 @@ def test_a_failed_fold_of_a_lapsed_turn_is_counted(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a claim whose fold of a lapsed turn fails answers anything but its
-    claim, or loses that turn's counts with no trace: the listing's progress then falls
-    by them, and `loom.source.pass_records` counts the fold as `unfolded`."""
+    claim, or fails with no trace: the listing's progress falls by that turn's counts
+    once the new turn commits, and `loom.source.pass_records` counts the failed fold as
+    `unfolded`."""
     recorded: list[Any] = []
     counted: list[tuple[str, int]] = []
 
@@ -1287,6 +1288,30 @@ def test_a_failed_fold_of_a_lapsed_turn_is_counted(
     again = _claim()
     assert again.status == "claimed" and again.source.checkpoint == "in time"
     assert counted == [("unfolded", 1)] and recorded == []
+
+
+def test_a_folded_lapsed_turn_counts_nothing_unfolded(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim whose fold of a lapsed turn succeeds counts it as `unfolded`:
+    that value counts failed folds alone, and the folded turn records its failed pass."""
+    recorded: list[Any] = []
+    counted: list[tuple[str, int]] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(
+        turns.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
+    world.assign()
+    claim = _claim().claim
+    assert _commit(claim, checkpoint="in time", counts={"listed": 3}).status == "ok"
+    world.tick(BOUND + 1)
+    assert _claim().status == "claimed"
+    assert passes.COUNTS_TURN not in world.detail()
+    assert [r.status for r in recorded] == ["failed"] and counted == []
 
 
 def test_a_replayed_commit_changes_nothing(world: _World) -> None:

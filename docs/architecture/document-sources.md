@@ -243,8 +243,12 @@ that holds its copies (`server/knowledge/domain/source_passes.py`): a native tur
 wrote its state, a worker subject's turn at its last commit, and a worker turn that ran
 past its bound without one, which the source's next claim folds in under the sources
 lease and records as `failed`. A fold that fails is logged and counted
-(`loom.source.pass_records`, `result` `unfolded`) and never fails the claim: that turn
-records no pass, and the listing's progress drops its pages and documents. A source whose
+(`loom.source.pass_records`, `result` `unfolded`) and never fails the claim. The count is
+of failed folds, not of lost turns: the state still names the lapsed turn, so a later
+claim folds it again if the new turn's worker dies before its first commit, and a claim
+retried after a failure past its fold, such as its budget lease, counts the same turn
+again. Once the new turn commits, the lapsed turn's counts are lost: it records no pass,
+and the listing's progress drops its pages and documents. A source whose
 copies live in its namespace's mirror, native or assigned, records its counts in a row
 under the mirror and only its codes and times in a row under its own namespace, so no
 count read off a mirror's copies leaves it. The rows are inserted after the turn's leases

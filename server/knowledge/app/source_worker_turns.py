@@ -15,7 +15,8 @@ Inside the turn `stored` lists the source's copies (ids, revisions and hashes, n
 text), all of them or those of the documents a call names, `put` writes one document
 as the source's copy at the source's own address (`copy_uri`), and a commit's
 `observations` retire the copies of documents the upstream no longer serves
-(`domain.source_worker_observations`). Such a copy has no retirement queue entry, so a
+(`domain.source_worker_observations`). Such a copy has no retirement queue entry, except
+on a revoked last commit, whose entry covers every copy of the source, so any other
 commit whose retirement legal holds keep back, unread or placed while it runs, is
 refused (503 HOLDS_UNREADABLE) and stores no checkpoint. A copy is the sync's document:
 its actor is `SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the
@@ -1110,8 +1111,9 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
     failed; the state then names no turn its counts are (`COUNTS_TURN`), so they are
     folded once. The new turn holds the lease, so that turn commits nothing more. Under
     the sources lease, its state read again there. Never raises: a fold that fails is
-    counted as an `unfolded` pass record, and the listing then misses the turn's counts,
-    so its documents and pages can fall."""
+    counted as an `unfolded` pass record, and the state still names the turn, which a
+    later claim folds again; once the new turn commits, its counts are lost, and the
+    listing's documents and pages can fall."""
     src = found.src
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
