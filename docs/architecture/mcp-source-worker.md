@@ -44,6 +44,13 @@ contract between the two. Running the worker is in its
 - `source_worker/loom_source_worker/field_profile.py` (`FieldProfile.apply`) keeps only
   the fields a profile allows of a record and redacts them before the record leaves the
   worker ([field profiles](#field-profiles)).
+- `source_worker/loom_source_worker/sync.py` (`run_turn`) runs one turn of a source
+  assigned to the worker: up to `documents_per_turn` uploads, sent in batches of up to
+  `batch_entries` to a server whose claim answer lists `put_batch`, and by put to any
+  other ([the engine's turn](source-mapping.md#the-engines-turn)).
+  `source_worker/loom_source_worker/sync_main.py` runs it as the `loom-source-sync`
+  service, whose binary is upgraded before its settings file names `batch_entries`
+  ([upgrades](../operations/upgrades.md#source-worker-settings)).
 
 ## Invariants
 

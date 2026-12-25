@@ -399,6 +399,9 @@ assembles a digest of its own. `admits(namespace, role)` reads the caller's role
 classified at once share the read in flight. A grant is never folded into the principal.
 An operation's `audience` admits every reader when empty, else a caller holding
 `role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
+Under an audience that narrows the request, only an operation whose `audience` is empty
+admits (`audience_admits`): the request's audience reads as a viewer and is no subject,
+whatever the caller holds.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
@@ -1195,7 +1198,8 @@ client timeout is 180 s, and its latency budget 170 s.
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
 card of type `registration` per live registration, read in three statements whatever
 their number (the registrations, then their specs' operations and headers together, kept
-5 s), with the operations each reader's role and subject admit, and an index line of each
+5 s), with the operations each reader's role and subject admit (under an audience that
+narrows the read, only the operations whose `audience` is empty), and an index line of each
 registration and operation once every replica runs migration 341. An operation's line
 names it, its title, the first sentence of its description, its parameters and its tags,
 and holds no probe state, so a probe never embeds a line again; its search hit takes the

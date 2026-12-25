@@ -17,8 +17,11 @@ later preview lists it again), a resume that writes a row above a later erasure'
 a record a replay after a restore does not write again, a
 decision whose source was removed kept, a record that keeps every run of a long source
 rather than those the row holds, a shadow row recorded without its label, a preview that
-looks the person up by other hashes than a record keeps, a row left on a name alone found
-by a request for someone else of that name, a previewed decision the current words found
+looks the person up by other hashes than a record keeps, a record that keeps no hash of the
+person's upstream ids (a row left by an erasure that named them by those alone is found by
+no later confirmation), or none of their names beside those ids (a preview none of whose
+blocks matches the ids finds the row by nothing), a row left on a name alone found by a
+request for someone else of that name, a previewed decision the current words found
 read, its sources' runs loaded or recorded again, a receipt that names a namespace the reader may not see or
 counts copies as recorded by a step that recorded none, or a confirmation that reads the
 runs of the left decisions' sources once a decision, or a namespace's preview list again
@@ -34,7 +37,7 @@ import pytest
 
 from server.erasure.app import speaker_derived, speaker_outside, speaker_saga
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.person_hash import label_hashes
+from server.erasure.domain.person_hash import label_hashes, person_hash
 from server.erasure.domain.receipts import (
     OUTSIDE_RECORDED,
     note_outside_recorded,
@@ -44,7 +47,7 @@ from server.erasure.domain.receipts import (
 from server.erasure.domain.scope_sentences import OUTSIDE_LINE
 from server.erasure.domain.scopes import DecisionReach, parse_speaker_scope
 from server.erasure.store import outside_rows, speaker_items
-from server.erasure.store.outside_rows import OutsideRow
+from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import key_text
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -56,6 +59,8 @@ from tests.unit.speaker_world import NS, ORG, SHIP, World
 PLANNING = "zoom://acme/meetings/planning"
 EARLIER = "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4"  # the erasure that left a row
 LATER = "5d6e7f80-91a2-4b3c-8d4e-5f60718293a4"  # a later erasure of the same person
+OTHER = "c3d4e5f6-0718-4293-a4b5-c6d7e8f90a1b"  # a later erasure of someone else
+LOGIN = "github:octo-ana"  # the person's code-host login
 REVIEW = "zoom://acme/meetings/review"
 MIRROR = "acl-0123456789abcdef0123abcd"
 REPO = "repo"
@@ -553,21 +558,49 @@ def test_a_receipt_names_the_namespaces_past_its_scope_only_as_the_view_shows_th
 
 
 @pytest.mark.parametrize(
-    ("emails", "slack_ids"), [([sw.EMAIL], ["U0ANA"]), ([], [])], ids=["ids", "name-only"]
+    ("emails", "slack_ids", "uids"),
+    [([sw.EMAIL], ["U0ANA"], [LOGIN]), ([], [], [LOGIN]), ([], [], [])],
+    ids=["ids", "upstream-id", "name-only"],
 )
 def test_a_preview_looks_the_person_up_by_the_hashes_a_record_keeps(
-    emails: list[str], slack_ids: list[str]
+    emails: list[str], slack_ids: list[str], uids: list[str]
 ) -> None:
-    """A record keeps the hashes of the person's emails and chat member ids a stored
-    scope holds, or of their names when it holds no other: the preview of the same person
-    finds it by those, by no name past an email or chat id, and by no upstream id, which
-    no stored scope holds."""
-    person = sm.ClearPerson.of(emails, slack_ids, ["Ana Ruiz"]).with_uids(["github:ana"])
-    req = sw.request(emails=emails, slack_ids=slack_ids, names=["Ana Ruiz"])
+    """A record keeps the hashes of the person's emails, chat member ids and upstream ids
+    a stored scope holds, and of their names when it holds no email or chat member id:
+    the preview of the same person finds it by those, by no name past an email or chat
+    member id, and, where none of its blocks matches the upstream id, by the others."""
+    person = sm.ClearPerson.of(emails, slack_ids, ["Ana Ruiz"])
+    req = sw.request(emails=emails, slack_ids=slack_ids, names=["Ana Ruiz"], upstream_ids=uids)
     stored = sm.HashedPerson.of_scope(ORG, parse_speaker_scope(sw.stored(req)))
     kept = speaker_outside.person_hashes(stored)
-    assert kept and kept == speaker_outside.preview_hashes(ORG, person)
+    assert kept and kept == speaker_outside.preview_hashes(ORG, person.with_uids(uids))
+    assert (person_hash(ORG, "uid", LOGIN) in kept) == bool(uids)
     assert set(label_hashes(ORG, ["Ana Ruiz"])).isdisjoint(kept) == bool(emails)
+    assert not set(speaker_outside.preview_hashes(ORG, person)).isdisjoint(kept)
+
+
+async def test_a_row_left_by_an_erasure_that_names_the_person_by_a_login_alone_is_judged_later(
+    world: World,
+) -> None:
+    """An erasure that names the person by a code-host login alone records the decision
+    it leaves with the login's hash: a later confirmation by another login neither judges
+    nor marks it, and one by the same login, whose reach holds it, purges and marks it."""
+    first = _run(namespaces=(NS,), emails=(), upstream_ids=[LOGIN])
+    key = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
+    left = Left(REPO, key_text(key), "decision", "quotes", sm.text_run_hashes(ORG, [SHIP]))
+    await speaker_outside.record(first, [left])
+    [row] = world.outside.values()
+    assert row.person_sha256 == (person_hash(ORG, "uid", LOGIN),)
+    world.decision_texts[key] = [f"Ana said: {SHIP}"]
+    world.stored_keys.add(key)
+    by_other = _run(namespaces=(REPO,), emails=(), upstream_ids=["github:octo-ben"])
+    assert await speaker_saga.step_decisions(dataclasses.replace(by_other, erasure_id=OTHER)) == 0
+    assert world.purged_keys == []
+    assert [r.removed_by for r in world.outside.values()] == [""]
+    later = _run(namespaces=(REPO,), emails=(), upstream_ids=[LOGIN])
+    assert await speaker_saga.step_decisions(dataclasses.replace(later, erasure_id=LATER)) == 1
+    assert world.purged_keys == [[key]]
+    assert [r.removed_by for r in world.outside.values()] == [LATER]
 
 
 async def test_a_row_left_on_a_name_alone_is_found_by_no_request_for_another_person(
