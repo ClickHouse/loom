@@ -158,6 +158,68 @@ export interface AssistantAskOutput {
   feedback_note_chars?: number;
 }
 
+export interface AssistantFeedbackListInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  /** Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` is set. */
+  since?: string | null;
+  /** Answers finished before this time; default now. */
+  until?: string | null;
+  /** Effective labels to keep; empty keeps every labelled answer. */
+  labels?: Array<"correct" | "partly_correct" | "wrong" | "unsure">;
+  /** Keep answers whose effective label is of this kind; default any. */
+  labeler_kind?: "person" | "automation" | "judge" | null;
+  /** One answer's run; empty for every run. With a run id, `since` defaults to the retention window, so the run is found however old it is. */
+  run_id?: string;
+  /** Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. */
+  include_notes?: boolean;
+  /** Answers per page, at most 200. */
+  limit?: number;
+  /** next_cursor of the previous page; empty for the first. */
+  cursor?: string;
+}
+
+export interface AnswerFeedbackItem {
+  run_id: string;
+  answered_at: string; // date-time
+  effective: EffectiveLabel;
+  labels: AnswerLabelItem[];
+  cited_items?: AnswerCitedItem[];
+  cited_hidden?: number;
+  namespaces_read_count?: number;
+}
+
+export interface EffectiveLabel {
+  label: string;
+  labeler_kind: "person" | "automation" | "judge";
+}
+
+export interface AnswerLabelItem {
+  label: string;
+  labeler: string;
+  labeler_kind: "person" | "automation" | "judge";
+  recorded_at: string; // date-time
+  fingerprint?: string;
+  note?: string;
+  note_withheld?: boolean;
+  closed?: boolean;
+}
+
+export interface AnswerCitedItem {
+  kind: "document" | "memory";
+  namespace: string;
+  key: string;
+  version: number;
+}
+
+export interface AssistantFeedbackListOutput {
+  audience?: string | null;
+  items?: AnswerFeedbackItem[];
+  next_cursor?: string;
+}
+
 export interface AssistantFeedbackSubmitInput {
   org: string;
   /** The answer's run id: `run_id` on assistant.ask, `id` on the chat stream. */
@@ -23798,6 +23860,7 @@ export type OpName =
   | "admin.users"
   | "agents.connected"
   | "assistant.ask"
+  | "assistant.feedback.list"
   | "assistant.feedback.submit"
   | "audit.list"
   | "blacklist.add"
@@ -24374,6 +24437,7 @@ export interface OpMap {
   "admin.users": { input: AdminUsersInput; output: AdminUsersOutput };
   "agents.connected": { input: AgentsConnectedInput; output: AgentsConnectedOutput };
   "assistant.ask": { input: AssistantAskInput; output: AssistantAskOutput };
+  "assistant.feedback.list": { input: AssistantFeedbackListInput; output: AssistantFeedbackListOutput };
   "assistant.feedback.submit": { input: AssistantFeedbackSubmitInput; output: AssistantFeedbackSubmitOutput };
   "audit.list": { input: AuditListInput; output: AuditListOutput };
   "blacklist.add": { input: BlacklistAddInput; output: BlacklistAddOutput };
@@ -24950,6 +25014,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"namespaces": "namespaces_read", "audience": "audience"} },
+  { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": ""} },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },

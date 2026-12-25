@@ -75,6 +75,15 @@ class AssistantOps:
             "_ops.AssistantAskOutput", await self._agent.call("assistant.ask", body, **options)
         )
 
+    async def feedback_list(
+        self, body: _ops.AssistantFeedbackListBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackListOutput:
+        """`assistant.feedback.list`."""
+        return cast(
+            "_ops.AssistantFeedbackListOutput",
+            await self._agent.call("assistant.feedback.list", body, **options),
+        )
+
     async def feedback_submit(
         self, body: _ops.AssistantFeedbackSubmitBody | None = None, /, **options: Any
     ) -> _ops.AssistantFeedbackSubmitOutput:

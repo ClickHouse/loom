@@ -38,6 +38,32 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `feedback_recorded` | `bool` | True when this answer's record was stored, so assistant.feedback.submit can label its run. |
 | `feedback_note_chars` | `int` | Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the answer takes no feedback or the server takes no note. |
 
+## `assistant.feedback.list`
+
+One page of the namespace's labelled answers, newest first.
+
+`POST /v1/assistant.feedback.list` · not served over MCP · role `admin` · idempotent, no replay · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `since` | `datetime \| None` | `None` | Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` is set. |
+| `until` | `datetime \| None` | `None` | Answers finished before this time; default now. |
+| `labels` | `list[Literal['correct', 'partly_correct', 'wrong', 'unsure']]` | *(computed)* | Effective labels to keep; empty keeps every labelled answer. |
+| `labeler_kind` | `Literal['person', 'automation', 'judge'] \| None` | `None` | Keep answers whose effective label is of this kind; default any. |
+| `run_id` | `str` | `''` | One answer's run; empty for every run. |
+| `include_notes` | `bool` | `False` | Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. |
+| `limit` | `int` | `50` | Answers per page, at most 200. |
+| `cursor` | `str` | `''` | next_cursor of the previous page; empty for the first. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `items` | `list[AnswerFeedbackItem]` |  |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+
 ## `assistant.feedback.submit`
 
 Store the caller's label on the run, in place of their earlier one.
