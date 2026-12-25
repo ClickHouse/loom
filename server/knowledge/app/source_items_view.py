@@ -187,7 +187,7 @@ async def read(
 ) -> Seen:
     """What the caller may see of the channels of the chat sources and the teams of the
     tracker sources among `sources`, all of `namespace`: whether it reads as a platform
-    admin, which no request narrowed to an audience does, which of them it reads as an
+    admin (never on a request narrowed to an audience), which of them it reads as an
     admin of the namespace (`admin`, asked of each source of private channels and each
     tracker source of teams, the sources it changes anything for), whether it is shown
     the offers of a propose item (`admin_role`, the admin grant alone, asked only of a
