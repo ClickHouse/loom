@@ -27,23 +27,28 @@ MAP_STATEMENTS = frozenset(
 )
 
 # Every other literal that names the table, by module. Each module holds an inventory
-# that lists the table and spells no statement on it: the `decision.purge` journal
-# path's table set, the label census, the tenant-partitioned tables, the namespace
-# erasure's steps, the erasure census, the tables an older build's erasure stamped, the
-# schema check's required columns and the purge's table list. A second literal in one of
-# them fails, a statement that spells the table out included; a statement built from an
+# that lists the table and spells no statement on it. A second literal in one of them
+# fails, a statement that spells the table out included; a statement built from an
 # inventory's own entry adds no literal.
 MAP_NAMES = {
+    # the `decision.purge` journal path's table set
     "server/core/governance_journal.py": ["loom.entity_canonical_map"],
+    # the label census
     "server/core/label_scope.py": ["loom.entity_canonical_map"],
+    # the tenant-partitioned tables
     "server/core/schema/partition_layout.py": ["entity_canonical_map"],
+    # the namespace erasure's steps
     "server/erasure/app/saga_steps.py": ["entity_canonical_map.tombstone"],
+    # the erasure census: the table and its step
     "server/erasure/store/census.py": [
         "loom.entity_canonical_map",
         "entity_canonical_map.tombstone",
     ],
+    # the tables an older build's erasure stamped
     "server/erasure/store/stamped.py": ["loom.entity_canonical_map"],
+    # the schema check's required columns
     "server/insights/app/ops.py": ["entity_canonical_map"],
+    # the purge's table list
     "server/memory/store/decision_purge.py": ["loom.entity_canonical_map"],
 }
 

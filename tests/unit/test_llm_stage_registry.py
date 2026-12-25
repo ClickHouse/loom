@@ -46,9 +46,9 @@ def _written_at(target: ast.expr, site: str) -> tuple[int, int] | None:
         return None
     owner = target.value.id
     if isinstance(target, ast.Attribute):
-        if f"{owner}.{target.attr}" != site or target.end_lineno is None:
+        if f"{owner}.{target.attr}" != site:
             return None
-        return target.end_lineno, (target.end_col_offset or 0) - len("stage")
+        return target.end_lineno, target.end_col_offset - len("stage")
     key = target.slice
     if isinstance(key, ast.Constant) and f'{owner}["{key.value}"]' == site:
         return key.lineno, key.col_offset
