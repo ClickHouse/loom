@@ -500,6 +500,14 @@ def still_listed(org: str, namespace: str) -> bool:
     )
 
 
+def removed(org: str, namespace: str) -> bool:
+    """Whether the snapshot holds a page row of `namespace` that is no longer active: a branch
+    removed there, or an operator entry retired. False for one the registry never held (no
+    I/O)."""
+    key = (org, namespace)
+    return key in _page_namespaces and key not in _content_stores
+
+
 def route_undecided(org: str, namespace: str) -> bool:
     """Whether `namespace` is an operator entry whose route has not been decided in this
     process (`repo_registry.settle_operator_routes` has not run, or its read failed), with

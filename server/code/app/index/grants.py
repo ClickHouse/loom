@@ -214,17 +214,22 @@ async def refresh_holder(org: str, namespace: str) -> leases.HolderRow | None:
     return None if row is None or row.stale else row
 
 
+def _not_a_repo(namespace: str) -> Exception:
+    from server.core.errors import ValidationError
+
+    return ValidationError(f"{quoted_name(namespace)} was removed", code="NOT_A_REPO")
+
+
 async def route_read(org: str, namespace: str) -> str:
     """The store `namespace` reads and writes its chunk rows by, read strictly, now; "" for
     rows of its own (a pinned branch). `NOT_A_REPO` for an entry removed meanwhile, which has no
     route: its rows are erased, and a write would bring some back."""
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.domain.index.repos import content_store_of, still_listed
-    from server.core.errors import ValidationError
 
     await refresh_db_repos(force=True, strict=True)
     if not still_listed(org, namespace):
-        raise ValidationError(f"{quoted_name(namespace)} was removed", code="NOT_A_REPO")
+        raise _not_a_repo(namespace)
     return content_store_of(org, namespace)
 
 
@@ -257,9 +262,12 @@ async def branch_claim(org: str, namespace: str) -> AsyncIterator[Grant[str] | N
     its repository's store (by the snapshot, a hint), the refresh lease (`refresh_claim`) with
     the route read under it; for a branch with rows of its own, none (None), as upstream's
     writers have none. A pass, `loom code backfill`, the re-embed and the other
-    command-line writers of the inventory take it."""
-    from server.code.domain.index.repos import content_store_of
+    command-line writers of the inventory take it. `NOT_A_REPO` for a removed entry: it names no
+    store either, and has no rows of its own to write."""
+    from server.code.domain.index.repos import content_store_of, removed
 
+    if removed(org, namespace):
+        raise _not_a_repo(namespace)
     await route_decided(org, namespace)  # still undecided: its writes are refused
     if not content_store_of(org, namespace):
         yield None

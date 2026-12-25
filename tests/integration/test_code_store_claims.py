@@ -520,6 +520,57 @@ async def _a_writer_of_a_removed_entry_gets_no_grant(s: Any) -> None:
     await _nothing_of(s, "shared")
 
 
+def _in_the_snapshot(s: Any, content_stores: dict[tuple[str, str], str]) -> None:
+    """The snapshot already holds a page row of `shared`, active where `content_stores` has it."""
+    s.mp.setattr(repos, "_content_stores", content_stores)
+    s.mp.setattr(repos, "_page_namespaces", frozenset({(s.org, "shared")}))
+
+
+async def _a_command_after_the_removal_is_refused(s: Any) -> None:
+    """The removal is in the snapshot when the command asks for its claim: the entry names no
+    store, as one with rows of its own, and is refused all the same."""
+    import argparse
+
+    from server.cli import code_backfill, code_maintenance
+    from server.code.app.index import reembed_model
+
+    async def writing(*_: Any, **__: Any) -> Any:
+        await _written_by_claim(s)
+        raise AssertionError("the command wrote for a removed entry")
+
+    _in_the_snapshot(s, {})
+    model = SimpleNamespace(model_name=MODEL, dim=3)
+    s.mp.setattr("server.embedding.embedder.get_embedder", lambda: model)
+    s.mp.setattr("server.embedding.embedder.get_secondary_embedder", lambda _m: model)
+    s.mp.setattr(code_backfill, "_fake_embedder_refusal", lambda *_a, **_k: "")
+    s.mp.setattr(code_backfill, "_backfill_embed", writing)
+    s.mp.setattr(code_maintenance, "connect_code_plane", AsyncMock())
+    s.mp.setattr(reembed_model, "reembed_namespace", writing)
+    args = argparse.Namespace(
+        org=s.org,
+        namespace="shared",
+        phase="embed",
+        workers=1,
+        prefix="",
+        batch=1,
+        source_model=MODEL,
+        embedding_model=MODEL,
+    )
+    for command in (code_backfill._backfill, code_maintenance._reembed):
+        with pytest.raises(ValidationError, match="was removed") as refused:
+            await command(args)
+        assert refused.value.to_detail()["code"] == "NOT_A_REPO"
+    await _nothing_of(s, "shared")
+
+
+async def _a_writer_of_a_pinned_branch_goes_on_without_a_claim(s: Any) -> None:
+    _in_the_snapshot(s, {(s.org, "shared"): ""})
+    async with grants.branch_claim(s.org, "shared") as claim:
+        assert claim is None, "rows of its own, as upstream's"
+        await _written_by_claim(s)
+    assert await _count(s, "code_chunks", "shared") == 1
+
+
 async def _the_pass_skips_a_removed_entry(s: Any) -> None:
     _strictly_read_as_removed(s)
     result = CodeIngestResult()
@@ -585,6 +636,8 @@ ROUTED: dict[str, Driver] = {
         _the_pass_follows_the_route_the_claim_read
     ),
     "a writer of an entry removed meanwhile": _a_writer_of_a_removed_entry_gets_no_grant,
+    "a backfill and a re-embed, after the removal": _a_command_after_the_removal_is_refused,
+    "a writer of a branch pinned before": _a_writer_of_a_pinned_branch_goes_on_without_a_claim,
     "the worker pass, of an entry removed meanwhile": _the_pass_skips_a_removed_entry,
     "any write of a shared branch without a claim": _a_shared_branch_without_a_claim_is_refused,
     "an operator entry whose route is not decided": _an_undecided_operator_entry_is_refused,
