@@ -235,8 +235,19 @@ async def test_two_definitions_of_one_name_with_different_text_are_one_dispute(
         ("external", "external"),
         ("asserted", "asserted"),
         ("derived", "derived"),
+        ("extracted", "extracted"),
+        ("observed", "observed"),
     ],
-    ids=["unclassed", "unknown", "imported", "external", "asserted", "derived"],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "asserted",
+        "derived",
+        "extracted",
+        "observed",
+    ],
 )
 def test_a_claim_names_its_heads_class_for_the_fence(stored: str, named_class: str) -> None:
     """Every read that serves a claim serves this class, and a reader fences the claim's
