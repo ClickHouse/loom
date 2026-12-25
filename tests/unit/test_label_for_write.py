@@ -759,10 +759,33 @@ async def test_a_person_citing_another_persons_run_is_unknown(world: World) -> N
         await _label(PERSON, run="q0")
 
 
-async def test_a_cited_run_that_read_nothing_declares_external_content(world: World) -> None:
+@pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
+async def test_a_companions_cited_run_that_read_nothing_is_unknown(world: World, op: Any) -> None:
+    """Fails when a companion writer's citation of its bot's run that recorded no read is
+    stored as content from outside Loom, on a stable op too, instead of refused as a run
+    the writer may not cite, in the body every other such run answers."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    with pytest.raises(DerivationUnknownError) as e:
+        await _label(op=op, run="y0")
+    with pytest.raises(DerivationUnknownError) as never_begun:
+        await _label(op=op, run="never-begun")
+    assert e.value.to_detail() == never_begun.value.to_detail()
+    assert e.value.to_detail()["reason"] == "derivation_unknown"
+    world.records["run:y0"] = _reads("r1", key="run:y0")
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.begin) == (frozenset({"r1#0"}), world.begins["run:y0"])
+    label = await _label(op=op, run="y0")
+    assert (label.entries, label.derived_from_run, label.declaration) == (("r1#0",), "y0", "")
+
+
+async def test_the_writers_own_cited_run_that_read_nothing_declares_external_content(
+    world: World,
+) -> None:
     world.begins["run:x0"] = BeginRow("sa:x", naive_utc_now())
     got = await _label(op=EXPERIMENTAL, run="x0")
     assert (got.declaration, got.derived_from_run, got.checked) == ("external", "x0", True)
+    assert (got.entries, got.writer_rule) == ((), "bot")
 
 
 async def test_a_delegated_write_reads_the_token_run_of_its_delegator(world: World) -> None:

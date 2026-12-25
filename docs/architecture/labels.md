@@ -705,8 +705,10 @@ The label is gathered from:
   with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
-  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
-  one body for every case;
+  `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
+  continues. The writer's own run that read nothing adds nothing: with no other evidence,
+  the write is stored as content from outside Loom. Any other run is refused 422
+  `derivation_unknown`, with one body for every case;
 - each `derived_from` item the writer reads (`memory:<namespace>/<key>` or
   `knowledge:<namespace>/<source_uri>` on the memory writes, a source document on
   `knowledge.upsert`): its namespace, the namespaces that namespace's default label names,

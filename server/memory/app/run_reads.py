@@ -1056,26 +1056,40 @@ async def chain_of(org: str, key: str, *, parent: str = "") -> tuple[str, ...]:
 
 DERIVATION_UNKNOWN_TEXT: Final = (
     "derived_from_run names no run this writer may cite: none recorded in this org within "
-    "run_reads_retention_days, or a run of another writer that has not registered this one "
-    "as its companion writer."
+    "run_reads_retention_days, a run of another writer that has not registered this one "
+    "as its companion writer, or another writer's run that recorded no read."
 )
 
 
 async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
     """The record of the run a write cites (`derived_from_run`), with the runs it continues
     and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
-    run's lost reads refuse. Raises `DerivationUnknownError`, in one text for
-    every case, for a run with no begin row in this org, one begun before the record's
-    retention, and one of another family whose bot has not named the writer its companion
-    writer; `RunReadsUnavailable` when the record cannot be read."""
+    run's lost reads refuse. Raises `DerivationUnknownError`, in one text for every case,
+    for a run with no begin row in this org, one begun before the record's retention, one
+    of another family whose bot has not named the writer its companion writer, and one of
+    another family that recorded no read, in it or a run it continues
+    (`_citable`); `RunReadsUnavailable` when the record cannot be read."""
+    found = await _citable(org, run_id, p, marked=marked)
+    if found is None:
+        raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
+    return found
+
+
+async def _citable(org: str, run_id: str, p: Principal, *, marked: bool) -> RunReads | None:
+    """`cited`'s record, or None for a run the writer may not cite."""
     b = await family_of_run(org, run_id)
     oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
     if b is None or to_naive_utc(b.began_at) < oldest:
-        raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
-    if b.family != p.family and not await companion_of(org, b.family, p.family):
-        raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
+        return None
+    own = b.family == p.family
+    if not own and not await companion_of(org, b.family, p.family):
+        return None
     read = marked_reads if marked else label_reads
-    return replace(await read(org, labels.run_key(run_id), chain=True), begin=b)
+    found = replace(await read(org, labels.run_key(run_id), chain=True), begin=b)
+    # Only the writer's own run that read nothing declares content from outside Loom
+    # (`labels.compute`). Another bot's run is cited for its reads: one with none would
+    # store the write as outside content on that bot's empty record.
+    return found if own or found.recorded else None
 
 
 async def companion_of(org: str, parent_family: str, child_family: str) -> bool:
