@@ -271,16 +271,20 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
     return w
 
 
-def run_ns(w: Leg, *, ns: str = NS, start: str = "0" * 64) -> tuple[bool, hold_release.LegResult]:
-    result = hold_release.LegResult()
+def run_ns(
+    w: Leg, *, ns: str = NS, start: str = "0" * 64, result: hold_release.LegResult | None = None
+) -> tuple[bool, hold_release.LegResult]:
+    """One page of `ns`. A caller that reads the counts of a page that raises hands its
+    own `result`."""
+    counts = hold_release.LegResult() if result is None else result
 
     async def go() -> bool:
         held = await legal_holds.held_set(ORG, ns)
         return await hold_release.run_namespace(
-            ORG, ns, held, start=start, pass_id="p_test", result=result
+            ORG, ns, held, start=start, pass_id="p_test", result=counts
         )
 
-    return asyncio.run(go()), result
+    return asyncio.run(go()), counts
 
 
 # ---- imports and the registry ----
@@ -585,19 +589,28 @@ def test_a_release_is_refused_before_it_cancels_a_record_while_its_address_has_a
     assert (leg.facts_reads, read.reads) == ([["u1"]], [{"u1": 0}])
 
 
-# Fails when a refusal of the records the release marks removed takes back the cancels of
-# its page, or the cancel asks about an address it does not cancel.
+# Fails when a refusal of the records the release marks removed takes back the cancels or
+# the retirements of its page, or an arm asks about an address it does not close itself.
 def test_a_release_refused_at_a_record_it_marks_removed_keeps_the_cancels_of_its_page(
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(hold_release.pg, "enabled", lambda: True)
     _removing(monkeypatch)
     read = _head_read(monkeypatch, "u2", (ORG, NS))
-    leg.add(record("u1", "copy_expired", change_id=hold_release.QUEUE), record("u2", "optout"))
+    leg.add(
+        record("u1", "copy_expired", change_id=hold_release.QUEUE),
+        record("u2", "optout"),
+        record("u3"),
+    )
+    leg.head("u3")  # the sync worker's unchanged write: the page retires it
+    result = hold_release.LegResult()
     with pytest.raises(HeadMoved) as refused:
-        run_ns(leg)
+        run_ns(leg, result=result)
     assert refused.value.source_uri == "u2"
     assert (leg.state("u1"), leg.state("u2")) == ("cancelled", "deferred")
+    assert leg.state("u3") == "removed" and leg.deletes == [["u3"]]
+    assert [row["subject"]["address_sha256s"] for row in leg.audits] == [[_hash("u3")]]
+    assert (result.cancelled, result.released) == (1, 1)
     assert read.reads == [{"u1": 0}, {"u2": 0}]
 
 
@@ -627,15 +640,32 @@ def test_under_the_clickhouse_authority_a_release_that_cancels_sends_no_facts_re
     assert (leg.facts_reads, read.reads) == ([], [])
 
 
-# Fails when a head read that fails is taken as no head: the release raises the read's
-# error and closes no record.
-@pytest.mark.parametrize("closes", ["removed", "cancelled"])
+def _unread_facts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`document_state.head_facts` raises `Unread`."""
+
+    async def unread(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        raise Unread
+
+    monkeypatch.setattr(hold_release.document_state, "head_facts", unread)
+
+
+# Fails when a head read that fails is taken as no head, or the facts read a cancel
+# sends that fails as no row: the release raises the read's error and closes no record.
+@pytest.mark.parametrize(
+    ("closes", "unread"),
+    [("removed", "heads"), ("cancelled", "heads"), ("cancelled", "facts")],
+    ids=["removed", "cancelled", "cancelled, its facts read fails"],
+)
 def test_a_release_raises_the_error_of_a_head_read_that_fails(
-    leg: Leg, monkeypatch: pytest.MonkeyPatch, closes: str
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, closes: str, unread: str
 ) -> None:
     monkeypatch.setattr(hold_release.pg, "enabled", lambda: True)
     _removing(monkeypatch)
-    _unread_heads(monkeypatch)
+    if unread == "heads":
+        _unread_heads(monkeypatch)
+    else:
+        _unread_facts(monkeypatch)
+        _head_read(monkeypatch, None, (ORG, NS))  # no head above a row: only the facts read fails
     if closes == "removed":
         leg.add(record("u1", "optout"))
     else:

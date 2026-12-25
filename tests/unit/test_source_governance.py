@@ -1060,17 +1060,26 @@ def _no_head_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(documents, "document_heads", document_heads)
 
 
-# Fails when the step drops the entry of an address that holds no copy of the source
-# before it asks about the head of that address, or removes the other copy first.
+# The three arms are the forms of an address whose entry leaves with no removal: no row,
+# a deleted row, and a live row without the tag of the source. Fails when the step drops
+# the entry of one before it asks about the head of that address with the version of the
+# row it read, or removes the other copy first.
+@pytest.mark.parametrize(
+    ("row", "version"),
+    [(None, 0), (("deleted", True), 1), (("tags", ("source:elsewhere",)), 1)],
+    ids=["no row", "a deleted row", "a live row without the tag of the source"],
+)
 def test_the_stale_copy_step_is_refused_before_it_drops_an_entry_whose_address_has_a_head_above_the_row_it_read(
-    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch, row: tuple[str, Any] | None, version: int
 ) -> None:
     src, stale = _two_stale_notes(w)
+    if row is not None:
+        setattr(w.doc(src, "https://gone", 3, item_type="other_document"), *row)
     read = _head_read(monkeypatch, "https://gone", (ORG, NS))
     _, ctx = _pass(w)
     assert [f[:2] for f in ctx.failures] == [("source governance", "HeadMoved")]
     assert w.sync[(ORG, NS, src.name)]["rule_stale"] == stale and w.removed() == []
-    assert read.reads == [{"https://gone": 0}]
+    assert read.reads == [{"https://gone": version}]
 
 
 # Fails when a head read that fails is taken as no head: the entries stay as they were.
