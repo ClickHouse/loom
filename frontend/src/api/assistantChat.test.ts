@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { submitAnswerFeedback } from "./assistantChat";
+import { completionOf, submitAnswerFeedback } from "./assistantChat";
 
 const RUN = `assistant-${"0".repeat(32)}`;
 
@@ -22,5 +22,20 @@ describe("submitAnswerFeedback", () => {
     expect(init?.method).toBe("POST");
     const { consumer: _every, ...body } = JSON.parse(String(init?.body));
     expect(body).toEqual({ org: "acme", run_id: RUN, label: "wrong", note: "the cutoff moved" });
+  });
+});
+
+describe("completionOf", () => {
+  it("reads the run id and whether the run takes a label from the answer's last event", () => {
+    const last = { object: "loom.citations", id: RUN, feedback_recorded: true, feedback_note_chars: 2000 };
+    expect(completionOf(last)).toEqual({ run_id: RUN, feedback_recorded: true, feedback_note_chars: 2000 });
+  });
+
+  // A server that predates labels sends neither field: absent, never read as false or 0.
+  it("leaves out a field the event does not carry, or carries in another shape", () => {
+    expect(completionOf({ id: RUN })).toEqual({ run_id: RUN });
+    expect(completionOf({ id: RUN, feedback_recorded: "yes", feedback_note_chars: -1 })).toEqual({ run_id: RUN });
+    expect(completionOf({ id: "" })).toBeNull();
+    expect(completionOf({ feedback_recorded: true })).toBeNull();
   });
 });

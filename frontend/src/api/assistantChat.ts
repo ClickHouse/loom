@@ -72,9 +72,31 @@ export function supportOf(raw: unknown): Support {
   return typeof raw === "string" && SUPPORTS.includes(raw) ? (raw as Support) : "unchecked";
 }
 
+/** What an answer's last event says of its run: the run id a label names, whether the
+ *  server stored the answer's record so the run takes a label, and the characters a note
+ *  may hold then. A server that predates labels sends neither field. */
+export interface Completion {
+  run_id: string;
+  feedback_recorded?: boolean;
+  feedback_note_chars?: number;
+}
+
+/** The completion an event carries, or null when it names no run. */
+export function completionOf(chunk: Record<string, unknown>): Completion | null {
+  const { id, feedback_recorded: recorded, feedback_note_chars: chars } = chunk;
+  if (typeof id !== "string" || !id) return null;
+  return {
+    run_id: id,
+    ...(typeof recorded === "boolean" ? { feedback_recorded: recorded } : {}),
+    ...(typeof chars === "number" && Number.isInteger(chars) && chars >= 0 ? { feedback_note_chars: chars } : {}),
+  };
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
+  /** The answer's run, from the event that carries its checked citations. */
+  onCompletion?: (completion: Completion) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
    *  the server neither serves nor documents, and what it read, once its text is complete. */
   onCitations?: (
@@ -129,6 +151,8 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   if (!isRecord(chunk)) return false;
   if (chunk.error) throw streamError(chunk.error, requestId);
   if (chunk.object === "loom.citations") {
+    const completion = completionOf(chunk);
+    if (completion) on.onCompletion?.(completion);
     const all = Array.isArray(chunk.citations) ? chunk.citations : [];
     on.onCitations?.(
       all.map(citationOf).filter((c): c is Citation => c !== null),
@@ -214,10 +238,18 @@ export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure";
 
 /** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
  *  label with `retracted`. The label is stored under the person the session stands for and
- *  replaces their earlier one; a run the caller cannot read answers as missing. */
+ *  replaces their earlier one; a run the caller cannot read answers as missing.
+ *  `drafts_opened` counts the review drafts a person's `wrong` holds on the items the
+ *  answer cited; a server a release behind sends none. */
 export async function submitAnswerFeedback(
   body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
   signal?: AbortSignal,
-): Promise<{ run_id: string; label: AnswerLabel | "retracted"; labeler_kind: string; recorded_at: string }> {
+): Promise<{
+  run_id: string;
+  label: AnswerLabel | "retracted";
+  labeler_kind: string;
+  recorded_at: string;
+  drafts_opened?: number;
+}> {
   return post("/v1/assistant.feedback.submit", body, signal);
 }

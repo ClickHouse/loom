@@ -124,6 +124,19 @@ describe("stored conversations", () => {
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("stopped");
   });
 
+  it("reads a turn's label back only when it is one this build knows", () => {
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), feedback: "partly_correct" },
+        { ...turn(1), feedback: "retracted" as never },
+      ]),
+    );
+    const [kept, unknown] = readConversation("c1", alice)?.turns ?? [];
+    expect(kept.feedback).toBe("partly_correct");
+    expect(unknown).not.toHaveProperty("feedback");
+    expect(unknown).toMatchObject({ id: "t1", answer: "a1" });
+  });
+
   it("deletes what is 30 days old on the next read", () => {
     const old = Date.now() - 31 * 24 * 3600 * 1000;
     saveConversation(conv("c1", [turn(0)], { updated: old }));

@@ -18,7 +18,7 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
-import type { Citation, Step, Support } from "../../api/assistantChat";
+import type { AnswerLabel, Citation, Completion, Step, Support } from "../../api/assistantChat";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
 
@@ -57,6 +57,12 @@ export interface Turn {
   /** The answer is done but Loom's check of its sources never finished (cut off after its
    *  text): it reads "Check didn't finish" until a label lands. */
   checkLost?: true;
+  /** The answer's run, from its last event: the run id a label names and whether the run
+   *  takes one; absent until the answer ends, or from a server that sends none. */
+  completion?: Completion;
+  /** The person's own label of the answer, so a reload shows the pressed thumb. The note
+   *  sent with it is never kept in the browser. */
+  feedback?: AnswerLabel;
   /** When the turn last changed (ms): two tabs' copies of one turn merge to the newer. */
   at: number;
 }
@@ -158,6 +164,15 @@ export function cutOffTurn(t: Turn): Turn {
   return textDone ? { ...cut, state: "done", checkLost: true } : { ...cut, state: "stopped" };
 }
 
+const LABELS: readonly string[] = ["correct", "partly_correct", "wrong", "unsure"] satisfies AnswerLabel[];
+
+/** A stored turn without a label this build does not know, which no thumb could show. */
+function knownLabel(t: Turn): Turn {
+  if (t.feedback === undefined || LABELS.includes(t.feedback)) return t;
+  const { feedback: _unknown, ...rest } = t;
+  return rest;
+}
+
 /** The stored conversation `id`, when it is `owner`'s. */
 export function readConversation(
   id: string,
@@ -176,7 +191,8 @@ export function readConversation(
         .map((t) =>
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
-        .filter((t) => answering !== "omit" || t.state !== "answering"),
+        .filter((t) => answering !== "omit" || t.state !== "answering")
+        .map(knownLabel),
     };
   } catch {
     return null;
