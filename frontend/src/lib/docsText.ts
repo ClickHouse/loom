@@ -240,6 +240,9 @@ export const DOCS_TEXT = {
   "ui.settings.body_marks": "Body-only code changes",
   "ui.settings.body_demote": "Demote",
   "ui.settings.body_label": "Label: listed and labelled, not demoted",
+  // A source's deletion action, in its Contract section: the server field's description.
+  "ui.contract.deletion_lag_action.help":
+    "What reads do once the source's deletion clock is past its bound. Flag shows the clock behind. Withhold leaves the source's documents out of every read, and searches of its namespace scan instead of reading the vector index, which costs more CPU for each search.",
   // A shared source's repository, in the source dialog.
   "ui.source.repo": "Repository its documents describe",
   "ui.source.repo_hint":

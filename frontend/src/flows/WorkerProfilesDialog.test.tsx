@@ -8,15 +8,17 @@ import { ConfirmViewport } from "../components/ConfirmDialog";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { axeViolations } from "../test/axe";
-import { WorkerProfilesDialog } from "./WorkerProfilesDialog";
+import { type ForSource, WorkerProfilesDialog } from "./WorkerProfilesDialog";
 
 const api = vi.hoisted(() => ({
   listWorkerProfiles: vi.fn(),
   approveWorkerProfile: vi.fn(),
+  requestQualification: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", () => ({
   listWorkerProfiles: api.listWorkerProfiles,
   approveWorkerProfile: api.approveWorkerProfile,
+  requestQualification: api.requestQualification,
 }));
 
 const WORKER = "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10";
@@ -776,6 +778,106 @@ describe("the Worker profiles dialog", () => {
     details.open = true;
     await row("d4");
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a profile's proven ceiling, a data set's words or the API version is not
+  // shown, or a server that sends no spec reads as a spec with no report.
+  it("says what each profile's spec is proven to do, as the server reports it", async () => {
+    api.listWorkerProfiles.mockResolvedValue(
+      page([
+        profile("a1", {
+          spec: {
+            api_version: "2024-06",
+            transport: "http",
+            ceiling: "rolling",
+            data_sets: [{ name: "documents", declared_words: ["listing", "list_changes"], ceiling: "rolling" }],
+            qualified_at: "2026-12-01T09:30:00Z",
+          },
+        }),
+        profile("b2", { spec: null }),
+        profile("c3"),
+      ]),
+    );
+    open();
+    const reported = await row("a1");
+    expect(reported).toHaveTextContent("Computed ceiling: rolling");
+    expect(within(reported).getByRole("list", { name: "Data sets" })).toHaveTextContent(
+      "documents: rolling (words: listing, list_changes)",
+    );
+    expect(reported).toHaveTextContent("API version 2024-06 over HTTP");
+    expect(await row("b2")).toHaveTextContent(
+      "Spec details: no source in this collection holds a qualification report of this digest yet.",
+    );
+    expect(await row("c3")).toHaveTextContent("Spec details: not reported by this server.");
+  });
+
+  describe("opened for a source", () => {
+    const forSource = (): ForSource => ({ name: "tracker", assignedDigest: digest("a1"), onRequested: vi.fn() });
+    const openFor = (source: ForSource) =>
+      render(
+        <>
+          <WorkerProfilesDialog org="org-a" namespace="docs" forSource={source} onClose={vi.fn()} />
+          <ConfirmViewport />
+        </>,
+      );
+    const QUALIFY = "Qualify as a revision of tracker";
+
+    // Fails when the assigned profile offers itself as a revision, another profile's
+    // request omits its whole digest or a field, or the section is not handed the digest.
+    it("offers Qualify as a revision on every other profile, and hands the digest on", async () => {
+      api.listWorkerProfiles.mockResolvedValue(page([approved("a1", "3"), profile("b2")]));
+      api.requestQualification.mockResolvedValue({ name: "tracker", enabled: true });
+      const source = forSource();
+      openFor(source);
+      expect(await screen.findByRole("dialog", { name: "Worker profiles: tracker" })).toBeInTheDocument();
+      const assigned = await row("a1");
+      expect(assigned).toHaveTextContent("Assigned to tracker");
+      expect(within(assigned).queryByRole("button", { name: QUALIFY })).toBeNull();
+      await userEvent.click(within(await row("b2")).getByRole("button", { name: QUALIFY }));
+      expect(api.requestQualification).toHaveBeenCalledExactlyOnceWith(
+        { org: "org-a", namespace: "docs" },
+        "tracker",
+        digest("b2"),
+      );
+      await waitFor(() => expect(source.onRequested).toHaveBeenCalledExactlyOnceWith(digest("b2")));
+    });
+
+    // Fails when a refusal is not shown on its profile, or a request a server did not apply
+    // is waited on.
+    it("shows a refusal or an unapplied digest on the profile, and hands nothing on", async () => {
+      api.listWorkerProfiles.mockResolvedValue(page([profile("b2")]));
+      api.requestQualification.mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "Only a source assigned to a worker subject is qualified.",
+          detail: { reason: "qualify_not_applicable" },
+        }),
+      );
+      const source = forSource();
+      openFor(source);
+      const other = await row("b2");
+      await userEvent.click(within(other).getByRole("button", { name: QUALIFY }));
+      expect(
+        await within(other).findByText(/Only a source assigned to a worker subject is qualified\.$/),
+      ).toBeInTheDocument();
+      api.requestQualification.mockResolvedValueOnce({
+        name: "tracker",
+        enabled: true,
+        ignored_args: ["profile_digest"],
+      });
+      await userEvent.click(within(other).getByRole("button", { name: QUALIFY }));
+      expect(await within(other).findByText(/^Not applied by this server: profile digest\./)).toBeInTheDocument();
+      expect(source.onRequested).not.toHaveBeenCalled();
+    });
+
+    // Fails when the list opened from the Sources list offers a revision.
+    it("is not offered without a source", async () => {
+      api.listWorkerProfiles.mockResolvedValue(page([profile("b2")]));
+      open();
+      await row("b2");
+      expect(screen.queryByRole("button", { name: /^Qualify as a revision/ })).toBeNull();
+    });
   });
 
   it("closing the dialog tells the list", async () => {

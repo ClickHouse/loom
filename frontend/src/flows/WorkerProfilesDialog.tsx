@@ -8,17 +8,22 @@
  * confirmation says what ends, and it names the generation the list answered, as text.
  * After every answer the page is read again, so a row shows what the server holds. The
  * server decides who may read and who may change: the dialog checks nothing in its
- * place. Loaded on first use, behind `lazy()`.
+ * place. Each row also says what its spec is proven to do, when the server reports it.
+ * Opened from a source's Contract section (`forSource`), every profile with another digest
+ * than the source's offers Qualify as a revision of the source. Loaded on first use, behind
+ * `lazy()`.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
   approveWorkerProfile,
   listWorkerProfiles,
+  requestQualification,
   type WorkerProfileChoice,
   type WorkerProfileCursor,
+  type WorkerSpecSummary,
 } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
 import { Loading, Summary } from "../components/ui";
@@ -28,6 +33,7 @@ import { Modal } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { andList } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { WORKER_MODE_WORDS, workerApprovalStatusWords, workerModeLabel } from "../lib/workerStatusWords";
 
@@ -139,13 +145,26 @@ function confirmation(row: WorkerProfileChoice, modes: string[], team: boolean) 
   };
 }
 
+/** The source a Contract section opened the dialog for: its name, the digest of the spec
+ *  it is assigned, and what follows a recorded request to qualify another digest. */
+export interface ForSource {
+  name: string;
+  assignedDigest: string;
+  onRequested: (digest: string) => void;
+}
+
 export function WorkerProfilesDialog({
   org,
   namespace,
+  layer,
+  forSource,
   onClose,
 }: {
   org: string;
   namespace: string;
+  /** Opened over another dialog: one layer up. */
+  layer?: "dialog" | "confirm";
+  forSource?: ForSource;
   onClose: () => void;
 }) {
   const mounted = useMounted();
@@ -238,9 +257,10 @@ export function WorkerProfilesDialog({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title="Worker profiles"
+      title={forSource ? `Worker profiles: ${forSource.name}` : "Worker profiles"}
       description="The source worker profiles your operator provisions for this organization, and what this collection approves on each."
       className="w-full max-w-[720px]"
+      layer={layer}
     >
       <p aria-live="polite" className="min-h-5 text-sm">
         {said}
@@ -284,7 +304,9 @@ export function WorkerProfilesDialog({
                   revoking={acting !== null && acting.revoking}
                   onTicks={(next) => setTicks((all) => new Map(all).set(key, next))}
                   onSend={(modes, team) => void send(row, modes, team)}
-                />
+                >
+                  {forSource && <RevisionRequest org={org} namespace={namespace} row={row} source={forSource} />}
+                </ProfileRow>
               </li>
             );
           })}
@@ -318,6 +340,7 @@ function ProfileRow({
   revoking,
   onTicks,
   onSend,
+  children,
 }: {
   row: WorkerProfileChoice;
   ticks: Ticks;
@@ -327,6 +350,8 @@ function ProfileRow({
   onTicks: (next: Ticks) => void;
   /** Ask, then send, these modes in the row's order; none is a revoke. */
   onSend: (modes: string[], team: boolean) => void;
+  /** What the row adds for the source the dialog was opened for. */
+  children?: ReactNode;
 }) {
   const labelId = useId();
   const provisioned = row.provisioned_modes.length > 0;
@@ -367,6 +392,7 @@ function ProfileRow({
             <p className="m-0 text-xs text-text-muted">Your operator states no field profile for this profile.</p>
           )}
           {row.fields && <FieldStatement fields={row.fields} />}
+          <SpecLines spec={row.spec} />
           <fieldset className="m-0 min-w-0 border-0 p-0">
             <legend className="mb-1.5 block p-0 text-xs font-medium text-text-muted">Approve for</legend>
             <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -416,6 +442,7 @@ function ProfileRow({
           </Button>
         )}
       </div>
+      {children}
     </fieldset>
   );
 }
@@ -453,6 +480,81 @@ function Stated({ label, items }: { label: string; items: string[] }) {
       ) : (
         <p className="m-0">None</p>
       )}
+    </div>
+  );
+}
+
+const TRANSPORT_WORDS: Readonly<Record<string, string>> = { http: "HTTP", mcp: "MCP" };
+
+/** What a profile's spec is proven to do, from the newest qualification report of its
+ *  digest on a source of this collection: its computed ceiling, each data set's ceiling and
+ *  declared words, and the upstream API version and transport. */
+function SpecLines({ spec }: { spec: WorkerSpecSummary | null | undefined }) {
+  if (spec === undefined)
+    return <p className="m-0 text-xs text-text-muted">Spec details: not reported by this server.</p>;
+  if (spec === null)
+    return (
+      <p className="m-0 text-xs text-text-muted">
+        Spec details: no source in this collection holds a qualification report of this digest yet.
+      </p>
+    );
+  const transport = Object.hasOwn(TRANSPORT_WORDS, spec.transport) ? TRANSPORT_WORDS[spec.transport] : spec.transport;
+  return (
+    <div className="space-y-0.5 text-xs">
+      <p className="m-0">Computed ceiling: {spec.ceiling}</p>
+      <ul aria-label="Data sets" className="m-0 list-none space-y-0.5 p-0">
+        {spec.data_sets.map((set) => (
+          <li key={set.name}>
+            {set.name}: {set.ceiling} (words: {set.declared_words.join(", ") || "none"})
+          </li>
+        ))}
+      </ul>
+      <p className="m-0 text-text-muted">
+        {spec.api_version ? `API version ${spec.api_version} over ${transport}` : `Over ${transport}`}
+      </p>
+    </div>
+  );
+}
+
+/** Under a profile, for the source the dialog was opened for: the profile it is assigned,
+ *  or Qualify as a revision of it, which records the request and hands the digest to the
+ *  source's Contract section to wait for the report. A refusal or a server that ignored
+ *  the digest shows here, and nothing waits. */
+function RevisionRequest({
+  org,
+  namespace,
+  row,
+  source,
+}: {
+  org: string;
+  namespace: string;
+  row: WorkerProfileChoice;
+  source: ForSource;
+}) {
+  const mounted = useMounted();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<{ words: string; notApplied: boolean } | null>(null);
+  if (row.profile_digest === source.assignedDigest) return <p className="m-0 text-xs">Assigned to {source.name}</p>;
+  const ask = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      const out = await requestQualification({ org, namespace }, source.name, row.profile_digest);
+      requireApplied("knowledge.source.sync_now", out, ["qualify", "profile_digest"]);
+    } catch (e) {
+      if (!mounted.current) return;
+      setBusy(false);
+      setFailure({ words: humanizeError(e), notApplied: e instanceof NotAppliedError });
+      return;
+    }
+    if (mounted.current) source.onRequested(row.profile_digest);
+  };
+  return (
+    <div className="space-y-1 text-xs">
+      <Button type="secondary" htmlType="button" loading={busy} disabled={busy} onClick={ask}>
+        Qualify as a revision of {source.name}
+      </Button>
+      {failure && <p className={`m-0 ${failure.notApplied ? "text-warn" : "text-danger"}`}>{failure.words}</p>}
     </div>
   );
 }
