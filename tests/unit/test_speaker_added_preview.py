@@ -289,6 +289,35 @@ async def test_a_memory_id_a_mirror_holds_is_answered_missing(
     ]
 
 
+async def test_a_key_only_a_per_item_row_could_hold_answers_as_a_missing_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forged search file can name a row stored in a mirror or a derived shadow, which
+    only a requester every item's list admits may read: each key answers exactly as a key
+    that does not exist, with no line, and nothing is recorded for it."""
+    shadow_id = "44444444-4444-4444-8444-444444444444"
+    monkeypatch.setitem(HOLDERS, shadow_id, f"{NS}~derived")
+    mirror = MIRROR
+    pages = [
+        AddedRowsPage(namespace=mirror, documents=["drive://eng/sheet"], memories=[MEMORY]),
+        AddedRowsPage(namespace=f"{NS}~derived", documents=["drive://eng/sheet"]),
+        AddedRowsPage(memories=[MIRRORED, shadow_id, "22222222-2222-4222-8222-222222222222"]),
+    ]
+    out = await speaker_preview.speaker_preview(_input(added_rows=pages), caller=None)
+    assert out.added_rows == []
+    answered = {(u.namespace, u.key): (u.reason, u.words) for u in out.added_unrecorded}
+    missing = ("missing", ar.UNRECORDED_WORDS["missing"])
+    assert answered == {
+        (mirror, "drive://eng/sheet"): missing,
+        (mirror, MEMORY): missing,
+        (f"{NS}~derived", "drive://eng/sheet"): missing,
+        ("", MIRRORED): missing,
+        ("", shadow_id): missing,
+        ("", "22222222-2222-4222-8222-222222222222"): missing,
+    }
+    assert not any(k[1] == speaker_items.PREVIEW_ADDED for k in world.item_store)
+
+
 async def test_a_row_whose_namespace_the_caller_no_longer_reads_is_not_listed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

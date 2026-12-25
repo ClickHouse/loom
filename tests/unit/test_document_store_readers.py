@@ -370,7 +370,6 @@ APPLIES = frozenset(
         "knowledge.app.source_profile.preview",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
-        "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
         "memory.app.entity_address_decide.dry_run_mentions",

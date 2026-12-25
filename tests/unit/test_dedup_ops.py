@@ -922,3 +922,68 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
         assert call.sql != sql and "startsWith(source_uri, {wh_prefix:String})" in call.sql
         assert [tuple(pair) for pair in call.params["wh_pairs"]] == [("finance", SOURCE_ID)]
         assert SOURCE_ID not in call.sql
+
+
+@pytest.mark.asyncio
+async def test_the_duplicate_list_refuses_a_request_a_field_class_is_hidden_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the duplicate list, with `include_chunk_clusters` or without it, reads
+    a document or a chunk or names a title for a request a field class of the namespace
+    is hidden from: an admin under an audience, an agent of a bot, or a person whose call
+    runs through a bot; or when it refuses the admin alone; or when the refusal names a
+    value or a party of the request."""
+    from server.auth import reach
+    from server.core.errors import AuthInsufficientError
+    from server.core.field_classes import Declaration
+    from server.knowledge.api.models_knowledge import KnowledgeDedupListInput
+    from server.knowledge.app.dedup import handle_knowledge_dedup_list
+    from server.knowledge.store import chunks as knowledge_repo
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    title, reads = "Call with ACME-7", []
+
+    async def doc_clusters(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append((org, namespace))
+        return [
+            {
+                "content_sha256": "hash-1",
+                "doc_count": 2,
+                "docs": [
+                    ("doc-1", "doc://made-up/one", title, datetime(2026, 5, 18)),
+                    ("doc-2", "doc://made-up/two", title, datetime(2026, 5, 18)),
+                ],
+            },
+        ]
+
+    async def chunk_clusters(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        reads.append((org, namespace, "chunks"))
+        return []
+
+    monkeypatch.setattr(knowledge_repo, "find_doc_duplicate_clusters", doc_clusters)
+    monkeypatch.setattr(knowledge_repo, "find_chunk_duplicate_clusters", chunk_clusters)
+    parties_world(monkeypatch, [Declaration("a", "customer", "customer_id", "facet:t/customer")])
+    body = KnowledgeDedupListInput(org="org-a", namespace="a")
+    with_chunks = KnowledgeDedupListInput(org="org-a", namespace="a", include_chunk_clusters=True)
+
+    alone = principal("admin", org="org-a", namespaces=("a",), subject="ci", service_account=False)
+    with acting_as(alone):
+        out = await handle_knowledge_dedup_list(body)
+    assert [d["title"] for d in out.doc_clusters[0].docs] == [title, title]
+    assert reads == [("org-a", "a")]
+
+    reads.clear()
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.dedup_list", org="org-a", namespace="a"
+    )
+    for auth, bound in requests:
+        for sent in (body, with_chunks):
+            with acting_as(auth), reach.bound(bound):
+                with pytest.raises(AuthInsufficientError) as refused:
+                    await handle_knowledge_dedup_list(sent)
+            assert refused.value.extra["reason"] == "field_class_not_granted"
+            assert not any(
+                word in refused.value.message for word in ("ACME-7", "helper", "group:g", "u1")
+            )
+    assert reads == []

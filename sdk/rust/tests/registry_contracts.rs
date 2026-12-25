@@ -123,6 +123,11 @@ fn memory_set() {
         "memory.set:peers"
     );
     assert_eq!(
+        encoded["older"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set:older"
+    );
+    assert_eq!(
         encoded["next"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.set:next"
@@ -255,6 +260,11 @@ fn memory_pin() {
         encoded["peers"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.pin:peers"
+    );
+    assert_eq!(
+        encoded["older"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.pin:older"
     );
     assert_eq!(
         encoded["next"],

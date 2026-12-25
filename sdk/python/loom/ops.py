@@ -20079,6 +20079,7 @@ class ErasureListRow(TypedDict, total=False):
     derived_erased: NotRequired[Optional[dict[str, int]]]
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
+    mirror_lines: NotRequired[Optional[list["SpeakerReceiptMirror"]]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -20086,6 +20087,15 @@ class WaitingOnHold(TypedDict, total=False):
     namespace: Required[str]
     documents: Required[int]
     turns: NotRequired[int]
+
+
+class SpeakerReceiptMirror(TypedDict, total=False):
+    "A mirror line of a person erasure: the mirror's copies are erased when included."
+
+    code: Required[str]
+    choice: Required[Literal["include", "leave"]]
+    count: NotRequired[Optional[int]]
+    derived: NotRequired[Optional[int]]
 
 
 class ErasureRequestInput(TypedDict, total=False):
@@ -20380,6 +20390,7 @@ class SpeakerMirrorLine(TypedDict, total=False):
     sources: Required[list[str]]
     retiring: NotRequired[list[str]]
     count: NotRequired[Optional[int]]
+    derived: NotRequired[Optional[int]]
 
 
 class SpeakerDerivedRow(TypedDict, total=False):
@@ -20543,14 +20554,6 @@ class SpeakerReceiptId(TypedDict, total=False):
     kind: Required[str]
     id_sha256: Required[str]
     step: Required[str]
-
-
-class SpeakerReceiptMirror(TypedDict, total=False):
-    "A mirror line of a person erasure: the mirror's copies are erased when included."
-
-    code: Required[str]
-    choice: Required[Literal["include", "leave"]]
-    count: NotRequired[Optional[int]]
 
 
 class HeldDerived(TypedDict, total=False):
@@ -37790,6 +37793,7 @@ class MemorySetOutput(TypedDict, total=False):
     retyped_from: NotRequired[str]
     conflict_verdict: NotRequired[str]
     peers: NotRequired[list["MemorySetPeer"]]
+    older: NotRequired[list["OlderNote"]]
     next: NotRequired[str]
     noop: NotRequired[bool]
     dry_run: NotRequired[bool]
@@ -37799,6 +37803,16 @@ class MemorySetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     recorded_conversation_note: NotRequired[str]
+
+
+class OlderNote(TypedDict, total=False):
+    "An earlier note near a new one, which the new one may have made untrue."
+
+    memory_key: Required[str]
+    excerpt: Required[str]
+    stated: Required[str]
+    by: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryPromoteInput(TypedDict, total=False):

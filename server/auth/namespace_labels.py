@@ -200,13 +200,44 @@ async def hidden_names(
     return [name for name, holding in holdings.items() if holding != "yes"]
 
 
-async def admits(auth: AuthorizationClaims | None, org: str, namespace: str) -> bool | None:
+# Which checks a True verdict of `admits` keeps for the call's stored answer.
+LabelKeep = Literal["labels", "namespace", "labels_or_namespace"]
+
+
+async def admits(
+    auth: AuthorizationClaims | None, org: str, namespace: str, *, keep: LabelKeep
+) -> bool | None:
     """Whether the label step admits `namespace` to `auth`'s request, judged as
     `hidden_names` judges each name: True for a namespace with no default label and with
     auth off, None where the caller's reach of a namespace the label names could not be
-    verified and none is refused for sure, else False. Raises `LabelStateUnavailable`
-    when unread."""
-    holding = (await _holdings(auth, org, [namespace])).get(namespace, "yes")
+    verified and none is refused for sure, else False. A True verdict for the request's
+    principal on a namespace with a default label keeps checks at viewer
+    (`authz.note_admitted`), so the stored answer of a call it let through is served to a
+    repeat of its key only while those checks admit the caller
+    (`gates.idempotency_check`). With `keep="labels"` they are on each namespace the label
+    names; a check there also takes that namespace's own default label, which this step
+    leaves out. With `keep="namespace"` it is the one check on `namespace` itself, for a
+    caller whose check there takes this label step again; with
+    `keep="labels_or_namespace"`, that one where the label names a namespace with a
+    default label of its own, else those of `keep="labels"`. Raises
+    `LabelStateUnavailable` when unread."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    if auth is None:
+        return True
+    state = await _state(org)
+    labels = state.settings.get(namespace, _DEFAULT).default_label
+    if not labels:
+        return True
+    holding = await _judged(auth, org, namespace, labels)
+    if holding == "yes" and isinstance(auth, AuthInfo):
+        own = keep == "namespace" or (
+            keep == "labels_or_namespace" and not state.labelled.isdisjoint(labels)
+        )
+        for kept in (namespace,) if own else labels:
+            authz.note_admitted(auth, org, kept, Role.VIEWER)
     return None if holding == "unverified" else holding == "yes"
 
 
@@ -214,19 +245,27 @@ async def _holdings(
     auth: AuthorizationClaims | None, org: str, among: Iterable[str] | None
 ) -> dict[str, Holding]:
     """Each namespace of the org with a default label (of `among` when given), in name
-    order, with whether `auth`'s request holds it. One that the gate would refuse at the
-    label step alone, as `LabelWithheld`, is noted as withheld for the label, as the gate
-    notes it. Empty with auth off."""
+    order, with whether `auth`'s request holds it (`_judged`). Empty with auth off."""
     if auth is None:
         return {}
     state = await _state(org)
     labelled = state.labelled if among is None else state.labelled.intersection(among)
-    holdings: dict[str, Holding] = {}
-    for name in sorted(labelled):
-        holding = holdings[name] = await _holding(auth, org, state.settings[name].default_label)
-        if holding == "audience" and await _passes_before_labels(auth, org, name):
-            reach.note_withheld(name, LabelWithheld.reason)
-    return holdings
+    return {
+        name: await _judged(auth, org, name, state.settings[name].default_label)
+        for name in sorted(labelled)
+    }
+
+
+async def _judged(
+    auth: AuthorizationClaims, org: str, namespace: str, labels: Iterable[str]
+) -> Holding:
+    """Whether `auth`'s request holds `labels`, the default label of `namespace`; where the
+    gate would refuse `namespace` at the label step alone, as `LabelWithheld`, it is noted
+    as withheld for the label, as the gate notes it."""
+    holding = await _holding(auth, org, labels)
+    if holding == "audience" and await _passes_before_labels(auth, org, namespace):
+        reach.note_withheld(namespace, LabelWithheld.reason)
+    return holding
 
 
 async def _passes_before_labels(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
@@ -677,8 +716,9 @@ async def _removals(org: str) -> tuple[Removal, ...] | None:
     except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
         if failed is None:
             log.warning(
-                "label removals of org %s unread: every row carrying one is hidden, and"
-                " document search scans every vector index namespace: %s",
+                "label removals of org %s unread: every row carrying one is hidden; document"
+                " search reads each graph under that condition and scans a namespace whose"
+                " page it leaves short, and every clustered one: %s",
                 log_value(org),
                 error_summary(e),
             )
@@ -1047,48 +1087,66 @@ def _memo() -> ItemMemo:
 
 
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
-    """The item sets of `sets` the request reads: one that loads whole, as many items as
-    its label set counts, whose every item's list admits the request. In the order given,
-    a set the request has not loaded is taken when its `item_count` fits the item rows the
-    request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load charges once it
-    succeeds, and one it loaded costs nothing more; only the items of loaded sets are
-    checked. A set that does not fit is refused and its label sets counted, and no reply
-    says so. An item set that cannot be read refuses every set."""
-    counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
-    if not counts:
+    """The item sets of `sets` the request reads: one that loads whole within the
+    request's bound (`_load_item_sets`) and whose every item's list admits the request;
+    only the items of whole sets are checked."""
+    if not any(s.item_count > 0 for s in sets):
         return frozenset()
     memo = _memo()
     async with memo.lock:
-        taken: dict[int, int] = {}
-        refused: set[int] = set()
-        charge = 0
-        for set_id, count in counts.items():
-            if (org, set_id) in memo.sets:
-                taken[set_id] = count
-            elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
-                charge += count
-                taken[set_id] = count
-            else:
-                refused.add(set_id)
-        if refused:
-            metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
-        if not taken:
-            return frozenset()
-        try:
-            loaded = await item_sets(org, taken)
-        except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
-            log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
-            return frozenset()
-        memo.loaded += charge
-        # A set that loads short lost an item to an erasure of its mirror; one holding the
-        # retired marker lost one to a whole purge of its document, and is never read again.
-        whole = {
-            i: loaded[i]
-            for i, count in taken.items()
-            if len(loaded[i]) == count and label_scope.RETIRED_ITEM not in loaded[i]
-        }
+        loaded = await _load_item_sets(org, memo, sets)
+        whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         admitted = await items_admitted(org, {i for items in whole.values() for i in items})
         return frozenset(i for i, items in whole.items() if admitted.issuperset(items))
+
+
+async def load_item_sets(org: str, sets: Sequence[ShadowSet]) -> dict[int, tuple[ItemRef, ...]]:
+    """The item sets of `sets` the request loads within its bound, each with its items,
+    as a read loads them (`_load_item_sets`), for a caller that runs the check itself."""
+    if not any(s.item_count > 0 for s in sets):
+        return {}
+    memo = _memo()
+    async with memo.lock:
+        return await _load_item_sets(org, memo, sets)
+
+
+async def _load_item_sets(
+    org: str, memo: ItemMemo, sets: Sequence[ShadowSet]
+) -> dict[int, tuple[ItemRef, ...]]:
+    """Each item set of `sets` the request loads, with its items, under `memo`'s lock. In
+    the order given, a set the request has not loaded is taken when its `item_count` fits
+    the item rows the request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load
+    charges once it succeeds, and one it loaded costs nothing more. A set that does not
+    fit is not loaded and its label sets are counted, and no reply says so. A set that
+    loads fewer items than its label set counts carries the retired marker too, so no list
+    admits it. An item set that cannot be read loads none."""
+    taken: dict[int, int] = {}
+    refused: set[int] = set()
+    charge = 0
+    for set_id, count in {s.item_set_id: s.item_count for s in sets if s.item_count > 0}.items():
+        if (org, set_id) in memo.sets:
+            taken[set_id] = count
+        elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
+            charge += count
+            taken[set_id] = count
+        else:
+            refused.add(set_id)
+    if refused:
+        metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
+    if not taken:
+        return {}
+    try:
+        loaded = await item_sets(org, taken)
+    except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
+        log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
+        return {}
+    memo.loaded += charge
+    # A set that loads short lost an item to an erasure of its mirror; one holding the
+    # retired marker lost one to a whole purge of its document, and is never read again.
+    return {
+        i: loaded[i] if len(loaded[i]) == count else (*loaded[i], label_scope.RETIRED_ITEM)
+        for i, count in taken.items()
+    }
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -1593,8 +1651,9 @@ async def _load_removals(org: str) -> tuple[Removal, ...] | None:
             rows = await ch.get_client().query_all(_REMOVALS_SQL, {"org": org, "cap": cap})
     if len(rows) >= cap:
         log.info(
-            "label removals: org %s holds more than %d; every row carrying one is hidden,"
-            " and document search scans every vector index namespace",
+            "label removals: org %s holds more than %d; every row carrying one is hidden;"
+            " document search reads each graph under that condition and scans a namespace"
+            " whose page it leaves short, and every clustered one",
             log_value(org),
             settings.label_removals_max,
         )

@@ -900,6 +900,8 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
         "kind": "decision",
         "basis": "quotes",
         "label_set_id": 0,
+        "per_item": 0,
+        "mirror_line": "",
         "person_sha256": [],
         "runs_sha256": [],
         "recorded_at": sw.WHEN,

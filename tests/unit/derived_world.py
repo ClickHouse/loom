@@ -111,9 +111,11 @@ class DerivedWorld:
         *,
         ns: str = NS,
         state: str = "listed",
+        line: str | None = None,
     ) -> None:
         """A preview_derived row of block `ns`, built from `sources` (addresses there, or
-        (namespace, address) pairs), as the saga copied it under its erasure id."""
+        (namespace, address) pairs), as the saga copied it under its erasure id; with
+        `line`, a per-item row counted on that mirror line ('' for none)."""
         value = {
             "kind": kind,
             "basis": "quotes",
@@ -123,6 +125,8 @@ class DerivedWorld:
             "sources": sorted([ns, s] if isinstance(s, str) else list(s) for s in sources),
             "path": "derived_from",
         }
+        if line is not None:
+            value |= {"per_item": True, "line": line}
         self.world.item_store[(ERASURE_ID, speaker_items.PREVIEW_DERIVED, ns, key)] = (
             speaker_items.dumps(value)
         )
@@ -383,10 +387,12 @@ class DerivedWorld:
             **kw: Any,
         ) -> bool:
             d.calls.append("preview_holds")
+            flag = kw.get("flag")
             return any(
                 (the_id, k) == (preview_id, kind)
                 and n in namespaces
                 and value(raw).get("kind") in values_of
+                and (not flag or value(raw).get(flag) is True)
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 

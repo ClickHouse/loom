@@ -1101,8 +1101,8 @@ media job whose source is paused or held by its environment tier waits `source_b
 the source again first (`media_sources.require_source`), and one whose credential checkout did not answer waits
 `source_busy` until its next run (the write stage's `source_busy` waits are in the ingest lane, whose age is not read);
 no pass takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill
-asks), so none of them is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and the age leaves mirrors out
-([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+asks), so none of them is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records
+none of them, and the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 
