@@ -5942,6 +5942,144 @@ loom knowledge source rotate --namespace eng --name tracker --credential-file ap
   since an older one would send the JSON as an API key; a dry run does not wait
   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 661).
 
+## Entity catalogues
+
+An entity catalogue keeps the records of one
+[entity kind](../architecture/entity-identity.md#entity-kinds-and-records) current from a
+named operation of a [live source](live-queries.md). The source's spec declares it under
+`catalogues`, beside its operations, so it is reviewed and approved with them: a
+catalogue runs only once `live.source.approve` approved the spec that declares it, under
+the registration's service identity and upstream budget.
+
+```json
+{
+  "operations": [{ "id": "list_services", "...": "..." }],
+  "catalogues": [
+    {
+      "operation": "list_services",
+      "entity_kind": "service",
+      "columns": {
+        "key": "service_id",
+        "names": ["display_name"],
+        "aliases": ["former_id"],
+        "match_keys": { "repository": "repo_url" },
+        "attributes": { "tier": "tier" }
+      },
+      "partition_column": "region",
+      "identity_attributes": ["tier"]
+    }
+  ]
+}
+```
+
+| Field                 | Meaning                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `operation`           | An operation of the same spec, with no `audience` and no parameter without a default. One catalogue per operation. |
+| `entity_kind`         | A kind of the registration's namespace with an entity spec.                                                        |
+| `columns.key`         | The column of each row's record key.                                                                               |
+| `columns.names`       | The columns of its display names, at most 8.                                                                       |
+| `columns.aliases`     | The columns of other keys of the same kind that lead to the record, at most 8.                                     |
+| `columns.match_keys`  | The kind's match key to the column of its value, at most 8.                                                        |
+| `columns.attributes`  | The identity attribute to the column of its value, at most 32.                                                     |
+| `partition_column`    | The column that splits the rows into partitions, at most 1,000 over the runs; none keeps one partition.            |
+| `identity_attributes` | The attributes the catalogue stores: the keys of `columns.attributes`, each an identity or context field.          |
+
+A spec declares at most 8 catalogues. `live.source.set_spec` refuses a malformed one with the
+spec's other refusals (`spec_invalid`), and then checks each one against the spec and the
+namespace, answering 422 with the first problem's code as `reason`, every problem in
+`problems`, and a sentence per problem that names the operation:
+
+| `reason`                           | The catalogue                                                                                |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `catalogue_operation_unknown`      | names an operation the spec does not declare.                                                |
+| `catalogue_operation_parameters`   | names an operation with a parameter that has no default.                                     |
+| `catalogue_operation_audience`     | names an operation with an `audience`; every reader of the namespace reads its records.      |
+| `catalogue_needs_service_identity` | names an operation that runs as `connected` or `obo`, by its own mode or its registration's. |
+| `catalogue_kind_unknown`           | names a kind with no entity spec in the namespace.                                           |
+| `catalogue_attribute_not_identity` | stores an attribute that is not one of the kind's `identity_attributes` or `context`.        |
+| `catalogue_attribute_unmapped`     | lists different attributes in `identity_attributes` and `columns.attributes`.                |
+| `catalogue_match_key_unknown`      | maps a match key the kind does not declare.                                                  |
+| `catalogue_column_unknown`         | reads a column the operation does not declare.                                               |
+
+The answer's `catalogue_changes` lists, per operation, a catalogue the approval would add or
+remove with its whole declaration, and one it would change with the fields that differ before
+and after. A spec without `catalogues` keeps the digest it had.
+
+### A refresh
+
+The `entity_catalog` worker checks every minute which catalogues are due: never run, declared
+by a newly approved spec, or last attempted `knowledge_entity_catalog_refresh_s` (3,600) or
+more ago. A catalogue whose source approved another spec since the pass read the declarations
+is left to the next pass, which reads that spec's: an approval that drops the catalogue or
+changes its operation withdraws the read before it runs. A run calls the operation with no
+parameters, takes at most 50,000 rows and keeps only the declared columns of each: a column the
+declaration does not name is never kept in the answer Loom holds, counted against its size
+bound or copied. The upstream still runs the operation's own statement, so what it reads there
+is that statement's to bound. A mapped operation's source worker answers first, under the
+operation's own `max_rows` and `max_result_bytes` over every column it maps, so a catalogue of
+a mapped operation holds at most `max_rows` records. A run builds each record with the kind's
+own checks. Its records are owned by the origin `catalog:<source>/<operation>`, and are written
+as the entity records write path writes any batch: a key another origin owns is refused, and an
+unchanged record is left as it is. The first row of a key wins; a later one is counted as
+`duplicate_key`.
+
+A refresh adds and changes records, never retires one, and a partition a run did not return
+keeps its count, unless the run's declaration names another `partition_column` or `entity_kind`
+than the counts were taken under: its partitions then replace them all. A partition column
+whose values change from run to run therefore adds partitions until a run fails as
+`too_many_partitions`. A failed run is recorded with its code: more rows than the bound
+(`row_cap`), a read cut short of it by a bound of the operation's own, such as a mapped
+operation's `max_rows` (`operation_cap`), an answer past a size bound, the live answer's or a
+mapped operation's `max_result_bytes` (`too_large`), more than 1,000 partitions, counting those
+earlier runs left (`too_many_partitions`), an upstream refusal or a row estimate past the
+operation's `estimate_max_rows` (`refused`), an operation the upstream no longer has
+(`not_found`), a budget refusal (`rate_limited`), no answer (`unavailable`, `timeout`), a kind
+no longer registered (`kind_removed`), a record past a bound (`limit`) or a write held back by
+another write, a person erasure in the namespace or the rollout (`busy`). A run whose live call
+failed, or did not read the whole catalogue, changes no record. The records are written in
+chunks, so a write that fails part way may leave some new or changed records written while the
+counts stay as they were; the next accepted run writes the rest. A failed run waits for the
+next refresh like a successful one, and the second failure in a row makes the catalogue
+`stale`. A catalogue no approved spec declares any more, on two reads of the declarations a
+refresh interval apart, is `removed`; its records stay. Declared again, it waits for its first
+run (`first_run`).
+
+`live.source.list` shows each source's catalogues in `catalogues`: the operation, the kind,
+the state (`awaiting_approval`, `first_run`, `fresh`, `stale` or `removed`), the record count,
+the times of the last accepted run and the last run, and the failures in a row. A namespace
+admin, who reads the spec waiting for approval in place of the approved one, also sees the
+declared columns, each partition's count, the last failure's code with a sentence saying what
+to change, and the counts of what was left out: duplicate keys, refused records by reason and
+contacts kept out. No count names a value. The dashboard's live source page shows the same,
+and the spec review lists the catalogue changes; `loom live source set-spec` prints them under
+the operation changes.
+
+Until every process runs the build that reads catalogues, `live.source.set_spec` with
+`catalogues` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and no catalogue runs
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 863).
+
+### A live binding
+
+An entity kind's spec can name the live operation that reads a record's current state, as
+`live`: `registration`, a live source of the kind's namespace, `operation`, one of its
+approved operations, and `key_param`, the parameter the record's key is passed as. When a
+register sets or changes the binding, the operation must take that parameter as a `string` or
+an `enum`, since a record's key is a string, have no other without a default and have no
+`audience`, since every reader of a record is handed the binding; otherwise
+`namespace.register_ontology` answers 422 `live_binding_invalid` with `field: "entity.live"`.
+A register that sends the stored binding again is not checked, so a binding gone stale since,
+its source removed or its operation changed, never stops an edit of the kind's other fields. A
+spec sent without `live` keeps the stored binding, and `live: null` clears it. Once a kind
+binds to an operation, `live.source.set_spec` and `live.source.approve` refuse a spec that
+gives it an `audience` with 422 `bound_operation_audience`. A binding's register and an
+approval hold one claim of the namespace across their check and their write, and a write the
+server has not answered keeps it until that write can no longer land, so the two never both
+pass. A read of a record carries its kind's binding as the call to make, with the record's key
+as `key_param`; Loom never runs it for the read. The same rollout gate holds a binding until
+every process keeps it. Settings → Structure shows a kind's binding in its entity kind form
+and leaves it out of a save, which keeps it; the binding itself is set through
+`namespace.register_ontology`.
+
 ## Searching
 
 ![Find a passage on the Documents page: three passages, each cited by its document, revision and lines](../assets/screenshots/document-search.webp)

@@ -66,6 +66,31 @@ EXPIRES_FIELD, CHECK_OK_FIELD, PENDING_FIELD = "check_expires_at", "check_ok_at"
 # The `reason` of a refusal that asks for the credential, and of a failed checklist.
 CREDENTIAL_REQUIRED: Final = "credential_required"
 CHECKLIST_REASON: Final = "checklist"
+# A source's environment tier: the add's fields, the tiers `--tier` takes (`inherit`
+# sends '', the deployment's), the list row's check, and the reason of an add refused for
+# a tier other than the deployment's.
+TIER_FIELD, TIER_REASON_FIELD, TIER_CHECK_FIELD = "tier", "tier_override_reason", "tier_check"
+TIERS: Final = ("production", "staging", "development")
+INHERIT: Final = "inherit"
+TIER_MISMATCH: Final = "tier_mismatch"
+# Printed after an add refused for a tier other than the deployment's.
+TIER_OVERRIDE_HINT: Final = (
+    'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+)
+# A list row's tier check whose tier does not match the deployment's: the row's state
+# reads NOT_SERVING whatever its checks say, as the broker serves it no call.
+MISMATCH, NOT_SERVING = "mismatch", "not serving"
+# How a list row's tier reads beside the tier, by its check's state: every state but a
+# match is named, so a source that takes the deployment's tier (`inherited`) reads apart
+# from one stored with that tier, which a change of the deployment's tier would hold.
+_TIER_NOTES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "unchecked": " (unchecked)",
+        "inherited": " (inherited)",
+        "override": " (override)",
+        MISMATCH: " (mismatch)",
+    }
+)
 # What a refused checklist left as it was: the tab's sentences.
 REFUSED_LINES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -81,6 +106,11 @@ AUDIENCE_LABELS: Final[Mapping[str, str]] = MappingProxyType(
     {"role:writer": "Writers and admins", "role:admin": "Admins"}
 )
 HOSTS_LINE: Final = "Approving lets this live source reach these hosts: {hosts}"
+# How a spec's diff names an entity catalogue it adds, changes or removes, as the tab does
+# (`catalogueChangeLines`).
+CATALOGUE_ADDED: Final = "New catalogue"
+CATALOGUE_CHANGED: Final = "Changed catalogue"
+CATALOGUE_REMOVED: Final = "Removed catalogue"
 # The tab's sentence for a source a re-add or rotate moved, whose approved spec waits again.
 REAPPROVE_LINE: Final = (
     "The connection changed; approve spec {digest} again to run its check on the new target"
@@ -133,11 +163,15 @@ exits 2 with nothing sent, the value shown nowhere, and so does any argument tha
 option of this command and no field of the op, a misspelt one included, since it may be
 the credential. A re-add that keeps the host and the login may leave the credential out.
 A mapped source (--engine mapped, with worker_id=… and profile_digest=…) holds no
-credential in Loom: a credential option for it exits 2 with nothing read or sent. Needs a
-namespace admin.
+credential in Loom: a credential option for it exits 2 with nothing read or sent.
+--tier names the source's environment tier (inherit takes the deployment's); a tier
+other than the deployment's needs --tier-override-reason. A re-add with --tier and no
+credential option changes the tier alone: every field it leaves out keeps its stored
+value. Needs a namespace admin.
 
   loom live source add --namespace analytics --name events host=ch.example.com \\
       login=loom_reader 'objects:=["logs.events"]' --credential-file -
+  loom live source add --namespace analytics --name events --tier inherit
 
 {_EXITS} A credential given as an argument, or an argument that
 is no option and no field, also exits 2.
@@ -168,10 +202,12 @@ failed check with the statement that fixes it. Needs a namespace admin.
 """
 _LIST_HELP: Final = f"""\
 List the namespace's live sources (live.source.list): each with its engine, whether it
-serves and when its checks last passed, its host and login to a namespace admin, and each
-operation you may call with its probe state. A namespace admin also reads the spec a
-source waits to approve: who set it, what approving it changes and the command that
-approves it.
+serves and when its checks last passed, its environment tier where it has one or the
+deployment checks tiers, its host and login to a namespace admin, and each operation you
+may call with its probe state. A namespace admin also reads the spec a source waits to
+approve: who set it, what approving it changes and the command that approves it. A
+`TIER` line names each source whose tier does not match the deployment's, which serves
+no call, with the command that sets its tier.
 
 {_EXITS}
 """
@@ -237,6 +273,18 @@ def add_parser(sub: Any) -> None:
     verbs = source.add_subparsers(dest="source_cmd", required=True, parser_class=SecretParser)
     add = _verb(verbs, "add", "register or change a live source", _ADD_HELP)
     add.add_argument("--engine", metavar="NAME", help="the database engine (default: the server's)")
+    add.add_argument(
+        "--tier",
+        choices=(*TIERS, INHERIT),
+        help="the source's environment tier, inherit to take the deployment's (default: the "
+        "stored one, on a first add the deployment's)",
+    )
+    add.add_argument(
+        "--tier-override-reason",
+        metavar="TEXT",
+        help="a namespace admin's reason the source serves a deployment of another tier, "
+        "recorded with who gave it and when; used only when the tiers differ",
+    )
     add_secret_options(add, what=CREDENTIAL_FIELD)
     spec = _verb(verbs, "set-spec", "store a spec for approval", _SET_SPEC_HELP)
     spec.add_argument(
@@ -384,8 +432,13 @@ def _source_body(args: argparse.Namespace) -> dict[str, Any]:
     `FieldError` for what it cannot send."""
     verb = args.source_cmd
     flags: dict[str, Any] = {} if verb == "list" else {NAME_FIELD: args.name}
-    if verb == "add" and args.engine:
-        flags[ENGINE_FIELD] = args.engine
+    if verb == "add":
+        if args.engine:
+            flags[ENGINE_FIELD] = args.engine
+        if args.tier is not None:
+            flags[TIER_FIELD] = "" if args.tier == INHERIT else args.tier
+        if args.tier_override_reason is not None:
+            flags[TIER_REASON_FIELD] = args.tier_override_reason
     elif verb == "approve":
         flags[DIGEST_FIELD] = args.digest
     elif verb == "set-spec":
@@ -521,10 +574,57 @@ def _field_lines(field: str, before: object, after: object, change: str) -> list
     return [f"    {field}: {_value(field, before)} -> {_value(field, after)}"]
 
 
+def _catalogue_reads(decl: Mapping[str, Any]) -> str:
+    """What an entity catalogue reads, in the Live tab's words: its key, names, attribute
+    columns and partition column."""
+    held = decl.get("columns")
+    columns: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
+    names = [_line(n) for n in columns.get("names") or []]
+    attrs = columns.get("attributes")
+    pairs = (
+        [f"{_line(a)}={_line(c)}" for a, c in attrs.items()] if isinstance(attrs, Mapping) else []
+    )
+    partition = decl.get("partition_column")
+    return " · ".join(
+        [
+            f"key {_line(columns.get('key', ''))}",
+            f"names {', '.join(names)}" if names else "no names",
+            f"attributes {', '.join(pairs)}" if pairs else "no attributes",
+            f"partition column {_line(partition)}" if partition else "one partition",
+        ]
+    )
+
+
+def catalogue_lines(changes: object) -> list[str]:
+    """The entity catalogues approving a spec adds, changes (each field before and after)
+    or removes, in the Live tab's words."""
+    lines: list[str] = []
+    for change in changes if isinstance(changes, list) else []:
+        if not isinstance(change, Mapping):
+            continue
+        op = _line(change.get("operation", ""))
+        was, now = change.get("before"), change.get("after")
+        before: Mapping[str, Any] = was if isinstance(was, Mapping) else {}
+        after: Mapping[str, Any] = now if isinstance(now, Mapping) else {}
+        kind = change.get("change")
+        if kind == "added":
+            to = _line(after.get("entity_kind", ""))
+            lines.append(f"  {CATALOGUE_ADDED}: {op} -> {to} · {_catalogue_reads(after)}")
+        elif kind == "removed":
+            lines.append(f"  {CATALOGUE_REMOVED}: {op} -> {_line(before.get('entity_kind', ''))}")
+        else:
+            lines.append(f"  {CATALOGUE_CHANGED}: {op}")
+            for field in map(str, change.get("fields") or []):
+                was_v, now_v = _value(field, before.get(field)), _value(field, after.get(field))
+                lines.append(f"    {_line(field)}: {was_v} -> {now_v}")
+    return lines
+
+
 def diff_lines(diff: Mapping[str, Any]) -> list[str]:
     """What approving a spec changes, as the Live tab shows it: each operation added,
     changed (marked when it widens its audience) or removed, then its fields, the audience
-    and the statement first, each value before and after; then a changed card text."""
+    and the statement first, each value before and after; then a changed card text, then
+    each entity catalogue added, changed or removed."""
     lines: list[str] = []
     for change in diff.get("changes") or []:
         if not isinstance(change, Mapping):
@@ -552,7 +652,7 @@ def diff_lines(diff: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"    {field}: {_value(field, old.get(field))} -> {_value(field, new.get(field))}"
             )
-    return lines
+    return lines + catalogue_lines(diff.get("catalogue_changes"))
 
 
 def _hosts_line(hosts: object) -> list[str]:
@@ -607,13 +707,44 @@ def _pending_lines(
     return lines
 
 
+def _tier_cell(check: object) -> str:
+    """A list row's tier: `<tier>` for a match, else `<tier> (<state>)` (`_TIER_NOTES`);
+    '' for a row with no tier check."""
+    if not isinstance(check, Mapping):
+        return ""
+    return f"  tier {_line(check.get(TIER_FIELD))}{_TIER_NOTES.get(str(check.get('state')), '')}"
+
+
+def _tier_line(
+    args: argparse.Namespace, namespace: str, name: str, check: Mapping[str, Any]
+) -> str:
+    """The `TIER` line of a source whose tier does not match the deployment's, with the
+    commands that set its tier."""
+    words = ["loom", "live", "source", "add", "--namespace", namespace, "--name", name]
+    session = cli_output.session_words(args)
+    tier = str(check.get(TIER_FIELD))
+    inherit = cli_output.printed_command([*words, "--tier", INHERIT], session)
+    override = cli_output.printed_command(
+        [*words, "--tier", tier, "--tier-override-reason", "<why>"], session
+    )
+    return (
+        f"TIER {_line(name)}: tier {_line(tier)} does not match this "
+        f"{_line(check.get('deployment_tier'))} deployment; not serving. Set the tier with "
+        f"`{inherit}` (or `{override}`, a namespace admin)."
+    )
+
+
 def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]) -> list[str]:
-    """One line per live source: its engine, whether it serves and when its checks last
-    passed (when they expired, for a stale one); then its host and login when the answer
-    shows them, one line per operation with its probe state, and a namespace admin's
-    pending spec."""
-    lines = []
+    """One line per live source: its engine, whether it serves (NOT_SERVING for one whose
+    tier does not match the deployment's), when its checks last passed (when they expired,
+    for a stale one) and its tier where the answer carries its check; then its host and
+    login when the answer shows them, one line per operation with its probe state, and a
+    namespace admin's pending spec. After them, a `TIER` line (`_tier_line`) per source
+    whose tier does not match the deployment's."""
+    lines, held = [], []
     for row in answer.get(ROWS_FIELD) or []:
+        check = row.get(TIER_CHECK_FIELD)
+        mismatch = isinstance(check, Mapping) and check.get("state") == MISMATCH
         state = row.get(SERVING_FIELD) or row.get(STATE_FIELD) or "-"
         if state == "stale":
             when = f"check expired at {utc_minute(row.get(EXPIRES_FIELD))}"
@@ -623,7 +754,10 @@ def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, An
             age = _age(passed) if passed else "-"
             when = "last passing check " + ("-" if age == "-" else f"{age} ago")
         name, engine = _line(row.get(NAME_FIELD)), _line(row.get("engine") or "-")
-        lines.append(f"{name}  {engine}  {_line(state)}  {when}")
+        shown = NOT_SERVING if mismatch else state
+        lines.append(f"{name}  {engine}  {_line(shown)}  {when}{_tier_cell(check)}")
+        if mismatch:
+            held.append(_tier_line(args, namespace, str(row.get(NAME_FIELD, "")), check))
         if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):
             where = (_line(row.get(field) or "-") for field in (HOST_FIELD, LOGIN_FIELD))
             lines.append(f"  {'  '.join(where)}")
@@ -631,7 +765,7 @@ def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, An
             lines.append(f"  {_line(op.get('address'))}  probe {_line(op.get('probe_state'))}")
         if isinstance(pending := row.get(PENDING_FIELD), Mapping):
             lines += _pending_lines(args, namespace, row, pending)
-    return lines or ["No live sources."]
+    return [*lines, *held] or ["No live sources."]
 
 
 def remove_lines(
@@ -785,8 +919,9 @@ def _settled(code: int, answer: Mapping[str, Any], sent: Sequence[str], *, stand
 
 def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: LoomError) -> int:
     """A refused request, exit 1 (`cli_output.refused_call`), printing the checks that failed
-    when the refusal carries them (a failed checklist, or an approval's failed check), and
-    the credential options when the server asks for a credential the command did not send."""
+    when the refusal carries them (a failed checklist, or an approval's failed check), the
+    credential options when the server asks for a credential the command did not send, and
+    `TIER_OVERRIDE_HINT` after an add refused for a tier other than the deployment's."""
     checks = e.detail.get(CHECKS_FIELD)
     # A refused checklist says first what it left as it was, as the Live tab does.
     left = REFUSED_LINES.get(getattr(args, "source_cmd", None) or "")
@@ -800,6 +935,8 @@ def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: Loom
     code = cli_output.refused_call(args.command, op, e, what=what, json_out=args.json, lines=lines)
     if e.detail.get("reason") == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
         print(f"{args.command}: {hint(CREDENTIAL_FIELD)}", file=sys.stderr)
+    if op == OPS["add"] and e.detail.get("reason") == TIER_MISMATCH:
+        print(f"{args.command}: {TIER_OVERRIDE_HINT}", file=sys.stderr)
     return code
 
 

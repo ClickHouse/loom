@@ -670,8 +670,8 @@ live document through the document funnel (`knowledge.bulk_delete`'s path, revie
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
 between the two leaves a record the purge finds. Under the Postgres authority the removal
 first asks, in the read a list delete uses, whether an address of the call (one it was
-given, or the live summary a recording's transcript takes with it) has a head above the
-row it read of it, or a head and no row. With one, the whole call is refused
+given, or the summary's address of a recording's transcript it was given) has a head
+above the row it read of it, or a head and no row. With one, the whole call is refused
 with 409 (`HeadMoved`) before it writes a record, a tombstone or an audit row
 ([storage authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
@@ -721,7 +721,9 @@ that fits one form field:
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
    since. On a whole purge a job created before the removal goes, open or finished, and
-   a run of a deleted job stops at its next read or save of it.
+   a run of a deleted job stops at its next read or save of it; the per-item labels'
+   references to the address go too, each item set that held one retired in the same
+   statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -731,8 +733,14 @@ that fits one form field:
    value, preview or placeholder positions: the decision outlives the versions it was made
    on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
-   drafts and the decision proposals that quote the document, whichever namespace holds
-   their decision. None of an address written since the read: one the Postgres transaction
+   drafts, the decision proposals that quote the document, whichever namespace holds
+   their decision, and the per-item labels' references to it (`loom.label_item_sets`, by
+   its mirror). Each item set that held the document is first retired by a waited insert
+   of its retired row, and only those sets lose the item, so an item set first stored
+   since the read keeps it until the next pass. A retired set reads for nobody, even once
+   a document is written at the address again and a write cites it: that write stores its
+   items under another id ([labels](labels.md#per-item-entries)).
+   None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new

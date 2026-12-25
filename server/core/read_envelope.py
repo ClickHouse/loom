@@ -153,6 +153,7 @@ REASON_WORDS: Final = {
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
+    "tier_mismatch": "its environment tier does not match this deployment",
     "reach_unverified": "access could not be verified",
     "credential": "its stored key could not be read",
     "upstream_error": "the source answered with an error",

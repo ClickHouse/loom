@@ -172,6 +172,11 @@ REGISTRATION_REFUSED: Final = (
     "spec is not approved. A namespace admin sees why in the Live tab under Library → "
     "Sources."
 )
+TIER_MISMATCH: Final = (
+    "Live source {name} is not serving: its environment tier does not match this "
+    "deployment's. A namespace admin sets its tier, or records an override reason, in the "
+    "Live tab under Library → Sources."
+)
 CREDENTIAL_UNREADABLE: Final = (
     "Live source {name} is not serving: its stored key could not be read. A namespace "
     "admin removes the source and adds it again, which makes a new key, then pins its new "

@@ -303,7 +303,7 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
         "head_status": "active",
         "redacted": False,
         "reach_removed": [],
-        "label_set_id": 5,
+        "label_set_id": label_scope.label_identity([held], 0),
         "input_namespaces": [held],
     }
 
@@ -318,6 +318,7 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
     ch = RecordingCH().on("argMax(memory_id", named)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
     head["input_namespaces"] = [held, "other#1"]
+    head["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []
 
 

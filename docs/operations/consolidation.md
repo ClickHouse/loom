@@ -210,7 +210,9 @@ that carries a label or removals, which `memory.bulk_set` would store without th
 the namespace as a created one. A document that carries removals stays behind, named in
 `left_behind` as `documents_with_removals`, and so does a document of a derived shadow,
 as `documents_labelled`
-([labels](../architecture/labels.md#snapshots-restores-and-transfers)).
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A memory whose
+label carries per-item entries stays behind too, named in `left_behind` as
+`memories_with_items` ([labels](../architecture/labels.md#per-item-entries)).
 
 ## From the dashboard, the API or the SDK
 

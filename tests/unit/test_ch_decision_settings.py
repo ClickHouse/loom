@@ -87,6 +87,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION
+from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -147,6 +148,7 @@ from server.knowledge.app import (
     assigned_sources,
     copy_freshness,
     findings,
+    item_check,
     item_links_write,
     recording_summaries,
     restore_reconcile,
@@ -175,8 +177,10 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_purge,
     document_removals,
     documents,
+    entity_catalog_state,
     held_items,
     ingestions,
     item_links,
@@ -241,6 +245,7 @@ from server.memory.store import (
     entity_records,
     history,
     label_heads_by_keys,
+    label_item_sets,
     label_sets,
     review_gate,
 )
@@ -1855,6 +1860,9 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
         )
 
 
+_LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -2594,6 +2602,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which entity catalogues run, and which ones no approved spec declares any more.
+    "live approved catalogues": lambda c: live_specs.approved_catalogues(ch=c),  # type: ignore[arg-type]
+    # The state an entity catalogue's commit, failure or removal rewrites.
+    "entity catalogue state": lambda c: entity_catalog_state.read_state(
+        "acme", "team", "events:services", ch=c
+    ),  # type: ignore[arg-type]
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
@@ -3024,6 +3038,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "tracker feed retirement": _feed_retirement,
     # A source's card says whether an entry that declares nothing is refused or labelled.
     "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
+    # A label's items, which decide whether a row whose label carries them is served, the
+    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    "label item sets holding an item": lambda c: label_item_sets.sets_holding(
+        "acme", [_LABEL_ITEM]
+    ),
+    # Whether a purge retired a set, which decides the id a write stores its items under.
+    "label item set retired": lambda c: label_item_sets.retired("acme", 7),
+    # The sets a whole purge of a document retires, which no reader reads again.
+    "purge retires item sets": lambda c: document_purge._retire_item_sets(
+        document_purge._ITEM_SCOPE,
+        {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
+    # The shadow's label sets that carry no items: an export leaves every other row behind.
+    "export plain label sets": lambda c: instance_export._plain_label_sets(
+        c, "acme", "docs~derived"
+    ),
 }
 
 
