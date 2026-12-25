@@ -136,8 +136,8 @@ async def test_a_canonical_whose_head_carries_a_removal_the_request_lacks_is_not
 
 
 async def test_the_key_set_and_the_read_take_one_snapshot_with_the_condition_cache_off() -> None:
-    """The set's rows change while the parts do not: a second snapshot or a cached granule
-    mask could leave a key's head out of the set."""
+    """The set's rows change while the parts do not: a second snapshot could leave a key out
+    of the set, and a cached granule mask its head out of the read."""
     ch = RecordedCH(*_PARTS, _version("a", _ID, 1, "canonical"))
 
     await dedup.canonical_rows_by_ids("o", ["n"], [_ID], scope=WHOLE_NAMESPACE, ch=ch)

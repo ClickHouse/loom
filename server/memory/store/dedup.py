@@ -447,12 +447,12 @@ async def canonical_rows_by_ids(
 
     The PREWHERE keeps only the keys that hold one of the ids in some version
     (`final_reads.keys_holding`), so `FINAL` merges those keys and not every granule that
-    overlaps one the memory_id bloom filter keeps (`final_reads.keyed_by_index`). It tests
-    sort-key columns only: it runs before the merge, and a memory_id, state or label test
-    there would drop a key's newer version and serve an older one. The key set and the read
-    take one snapshot of the parts, so a key rebound meanwhile is in both or in neither, and
-    the query condition cache is off: it keeps granules by part name, while the set's rows
-    change."""
+    overlaps one the memory_id bloom filter keeps (the widening `final_reads.keyed_by_index`
+    describes). It tests sort-key columns only: it runs before the merge, and a memory_id,
+    state or label test there would drop a key's newer version and serve an older one. The
+    key set and the read take one snapshot of the parts, so a key rebound meanwhile is in
+    both or in neither, and the query condition cache is off: it keeps granules by part
+    name, while the set's rows change."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
