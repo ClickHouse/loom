@@ -81,14 +81,16 @@ class GrantsClient:
             body = {**body, "cursor": page["next_cursor"]}
         raise LoomError(f"grants.list has more than {max_pages} pages of {limit}; raise max_pages")
 
-    async def revoke(self, subject: str) -> dict[str, Any]:
+    async def revoke(self, subject: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Revoke `subject`'s grant on this namespace. Idempotent: returns
-        `revoked=False` if there was nothing to revoke."""
-        return await self._agent.transport.post(
-            "/v1/grants.revoke",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-            },
-        )
+        `revoked=False` if there was nothing to revoke. `dry_run` changes nothing and,
+        for `everyone` or `public`, lists each place the caller reads whose rows the
+        revoke would withhold (`withheld`)."""
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+        }
+        if dry_run:
+            body["dry_run"] = True
+        return await self._agent.transport.post("/v1/grants.revoke", body)

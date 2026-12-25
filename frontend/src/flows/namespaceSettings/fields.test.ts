@@ -64,7 +64,11 @@ describe("saveFields", () => {
     answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: HASH } };
     const add = { attribution_opt_out_add: ["p@example.com"] };
     const dry = await saveFields(COLLECTION, add, { dryRun: true });
-    expect(dry).toEqual({ hash: HASH, counts: [{ key: "meeting_maps", n: 2 }] });
+    expect(dry).toEqual({
+      hash: HASH,
+      counts: [{ key: "meeting_maps", n: 2 }],
+      answer: { meeting_maps: 2, preview_sha256: HASH },
+    });
     answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: "" } };
     expect(await saveFields(COLLECTION, add, { previewSha256: HASH })).toBeNull();
     const [first, second] = sent().map(([, body]) => Object.keys(body).sort());
@@ -108,6 +112,7 @@ describe("previewCounts", () => {
         { key: "first_count", n: 4 },
         { key: "second_count", n: 1 },
       ],
+      answer: { first_count: 4, second_count: 1, note: "x", preview_sha256: HASH },
     });
     expect(
       previewCounts({ attribution_preview: { meeting_maps: 3, mirrored: true, removed: 0, preview_sha256: HASH } }),
@@ -117,6 +122,7 @@ describe("previewCounts", () => {
         { key: "meeting_maps", n: 3 },
         { key: "removed", n: 0 },
       ],
+      answer: { meeting_maps: 3, mirrored: true, removed: 0, preview_sha256: HASH },
     });
     expect(previewCounts({ attribution_preview: { meeting_maps: 3, preview_sha256: "" } })).toBeNull();
     expect(previewCounts({ attribution_preview: null, registered: true })).toBeNull();

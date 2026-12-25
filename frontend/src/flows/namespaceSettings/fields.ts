@@ -19,8 +19,9 @@ import { preferredEntries } from "../../lib/sourceArchive";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
 /** How a row is set: a date or a list of names edited in place and sent by the tab's
- *  Save, or a list of people changed through its own dry run and confirm. */
-export type ControlKind = "date" | "namespaces" | "emails";
+ *  Save, a list of people changed through its own dry run and confirm, or the label
+ *  settings, whose own panel saves them. */
+export type ControlKind = "date" | "namespaces" | "emails" | "labels";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -55,6 +56,13 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     label: "Attribution opt-out",
     control: "emails",
   },
+  {
+    name: "label_settings",
+    tab: "governance",
+    governance: true,
+    label: "Labels",
+    control: "labels",
+  },
 ];
 
 /** The values a save sends: each a row's field, the opt-out list as its additions and
@@ -63,6 +71,16 @@ export type SettingValues = Omit<SharedSettingsFields, "dry_run" | "preview_sha2
 
 const SENT_AS: Readonly<Record<string, readonly (keyof SettingValues)[]>> = {
   attribution_opt_out: ["attribution_opt_out_add", "attribution_opt_out_remove"],
+  label_settings: ["default_label", "working_for", "declassify_role", "label_person_writes", "declassify_review"],
+};
+
+// The words a not-applied line names a field by where its row's label names several.
+const SENT_WORDS: Readonly<Partial<Record<keyof SettingValues, string>>> = {
+  default_label: "Default label",
+  working_for: "Working for",
+  declassify_role: "Declassify role",
+  label_person_writes: "Label people's writes",
+  declassify_review: "Declassify review",
 };
 
 /** The row a sent field changes; a field no row sends is a programming error. */
@@ -79,10 +97,12 @@ const OPTION_WORDS: Readonly<Record<string, string>> = { dry_run: "the dry run",
  *  saving until it ends. */
 export type Hold = <T>(run: () => Promise<T>) => Promise<T>;
 
-/** A dry run's counts, in the answer's order, and the hash that confirms them. */
+/** A dry run's counts, in the answer's order, and the hash that confirms them; `answer`
+ *  is the preview object whole, for a control that words more than its counts. */
 export interface Preview {
   hash: string;
   counts: { key: string; n: number }[];
+  answer: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -107,7 +127,10 @@ export async function saveFields(
   };
   const applied = {
     governance: rows.some((f) => f.governance),
-    labels: { ...OPTION_WORDS, ...Object.fromEntries(fields.map((f, i) => [f, rows[i]!.label])) },
+    labels: {
+      ...OPTION_WORDS,
+      ...Object.fromEntries(fields.map((f, i) => [f, SENT_WORDS[f as keyof SettingValues] ?? rows[i]!.label])),
+    },
   };
   let answer: object;
   if (subject.kind === "namespace") {
@@ -133,7 +156,7 @@ export function previewCounts(answer: object): Preview | null {
     const counts = Object.entries(value).flatMap(([k, n]) =>
       typeof n === "number" && Number.isInteger(n) ? [{ key: k, n }] : [],
     );
-    return { hash, counts };
+    return { hash, counts, answer: value };
   }
   return null;
 }

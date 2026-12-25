@@ -248,8 +248,8 @@ def not_serving(
     ):
         return REASON_FLEET
     if skip == vi.SKIP_PAGE_SIZE:
-        # The plan refuses the request before it reads the build, so this is the word
-        # that search is skipped with whatever the build holds.
+        # The plan's word for a ready, verified index whose search asks for more
+        # candidates than the ceiling.
         return vi.SKIP_PAGE_SIZE
     if skip == vi.SKIP_FILTERED:
         # The plan's word for a ready, verified index of a namespace that holds a

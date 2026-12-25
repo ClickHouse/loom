@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index, namespace_labels, namespace_rows
+from server.auth import identity_index, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -72,6 +72,7 @@ from server.identity.api.models import (
 from server.identity.app import (
     attribution_settings,
     capture_switches,
+    label_settings,
     namespace_kinds,
     namespace_lifecycle,
     registration,
@@ -80,6 +81,7 @@ from server.identity.app import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
+from server.identity.domain import settings_preview
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
@@ -898,8 +900,8 @@ async def handle_namespace_register(
 
         if existing is not None:
             # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it, or whether people's writes here are labelled: the owner
-            # completing the registration may not.
+            # an admin changes it, or a label setting: the owner completing the
+            # registration may not.
             await require_admin_of_existing(
                 existing,
                 input.org,
@@ -907,7 +909,7 @@ async def handle_namespace_register(
                 caller,
                 visibility=input.visibility,
                 owner_may_complete=not attribution_settings.changes(input)
-                and input.label_person_writes is None,
+                and not label_settings.sent(input),
             )
             # The check admitted the caller on this namespace: its history rules judge the
             # update before a row is written, and the call's ledger row is filed there. A
@@ -927,12 +929,21 @@ async def handle_namespace_register(
             await refuse_taken_name(input.org, input.namespace, caller, ch)
         _refuse_public_owner(input.owner_email, existing)
 
-        # A previewed change (the attribution opt-out list) is planned before anything is
-        # judged or written: its dry run, or a call sent without the dry run's value,
-        # answers the preview and writes nothing at all.
+        # A previewed change (the attribution opt-out list, the default label or the bots
+        # it works for) is planned before anything is judged or written: its dry run, or
+        # a call sent without the dry run's value, answers the previews and writes nothing
+        # at all, and a stale value refuses the call whole.
         opt_out = await attribution_settings.plan(input, existing, ch, actor=writer_actor(caller))
-        if input.dry_run or (opt_out is not None and not opt_out.confirmed):
-            return _dry_run(input, existing, opt_out)
+        labels = await label_settings.plan(
+            input, ch, caller=caller, collection=False, fresh=existing is None
+        )
+        verdict = settings_preview.judge(
+            input,
+            attribution=opt_out.hash if opt_out is not None else "",
+            labels=labels.labels_hash if labels is not None else "",
+        )
+        if verdict.dry_run:
+            return await _dry_run(input, existing, opt_out, labels, verdict)
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
         await _refuse_table_ttl_under_holds(input, existing)
@@ -980,14 +991,14 @@ async def handle_namespace_register(
             await _write_registered(
                 ch, input.org, row, types, rule_changed=bool(rule_by) or opt_out is not None
             )
-        if input.label_person_writes is not None:
-            # Its stored label settings with this one changed, every other kept; under the
-            # account lock, so two setting changes never drop each other's.
-            await namespace_labels.put_settings(
+        if labels is not None and labels.changed:
+            # Under the account lock, so two setting changes never drop each other's.
+            await label_settings.apply(
                 input.org,
                 input.namespace,
-                set_by=writer_actor(caller) or "",
-                label_person_writes=input.label_person_writes,
+                labels,
+                verdict.value if labels.labels_hash else "",
+                actor=writer_actor(caller),
             )
         if rule_by:
             await audit.emit(
@@ -1020,7 +1031,13 @@ async def handle_namespace_register(
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
         document_rules=await _document_rules_set(input, change, setter),
-        attribution_preview=opt_out.preview() if opt_out is not None else None,
+        attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
+        label_preview=labels.preview(verdict.shown) if labels is not None else None,
+        label_settings=(
+            await label_settings.settings_out(input.org, input.namespace, labels.new)
+            if labels is not None
+            else None
+        ),
         label_person_writes=input.label_person_writes,
     )
 
@@ -1063,12 +1080,15 @@ async def _after_registered(
     _forget_cached_settings(input.org, input.namespace)
 
 
-def _dry_run(
+async def _dry_run(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
     opt_out: attribution_settings.Change | None,
+    labels: label_settings.Plan | None,
+    verdict: settings_preview.Verdict,
 ) -> NamespaceRegisterOutput:
-    """A dry run's answer: the preview of the call's previewed change, nothing written."""
+    """A dry run's answer: the preview of each previewed change of the call, with its one
+    value, and the label settings as stored; nothing written."""
     stored = existing or {}
     return NamespaceRegisterOutput(
         registered=False,
@@ -1076,7 +1096,13 @@ def _dry_run(
         updated_at=stored.get("updated_at") or naive_utc_now_seconds(),
         visibility="public" if str(stored.get("visibility") or "") == "public" else "private",
         review_policy=review_policy.served(str(stored.get("review_policy") or "")),
-        attribution_preview=opt_out.preview() if opt_out is not None else None,
+        attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
+        label_preview=labels.preview(verdict.shown) if labels is not None else None,
+        label_settings=(
+            await label_settings.settings_out(input.org, input.namespace, labels.old)
+            if labels is not None
+            else None
+        ),
         label_person_writes=input.label_person_writes,
     )
 
@@ -1440,6 +1466,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
+        label_settings=await label_settings.settings_out(input.org, input.namespace),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )

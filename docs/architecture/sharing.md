@@ -284,6 +284,14 @@ the audience too, reads every namespace the label names, and answers it under th
 target's name; an org-wide read never serves one. Under an audience the caller alone could
 read it through, the row is withheld, never served ([labels](labels.md#storing-a-labelled-write)).
 
+A namespace with a default label is served only to a request that, and under an audience
+the audience too, reads every namespace the label names. Under an audience the caller
+alone could read it through, it is withheld with reason `label`. An org admin sets the
+label, and the bots a working namespace works for, after a dry run that counts who loses
+reach ([default label](labels.md#default-label), [working for](labels.md#working-for));
+a collection can let a group granted on it declassify its labelled rows ([declassify
+role](labels.md#declassify-role)).
+
 ## Invitations
 
 `grants.invite` gives a person a role by what an admin knows of them. An email verified
@@ -484,6 +492,20 @@ A collection's name, not a lookup, decides that it is one, so a namespace that a
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
 
+A revoke of `everyone` or `public`, and a move out from under a parent granted to everyone,
+also narrow what other places serve: rows written into them from this collection carry a
+removal of it, which lapses with the grant, and from then on those rows reach only readers
+of the collection, within the same poll interval and with no row rewritten
+([lapsed removals](labels.md#lapsed-removals)). `grants.revoke` with `dry_run: true`
+reports them first and changes nothing: it refuses wherever the revoke would, then lists
+each place the caller reads whose rows the revoke would withhold, with their estimated
+count (`withheld`, at most 200 places, `withheld_truncated` past them). The count is the
+removal summary's estimate of head rows, each with its chunks, embeddings and fields, over
+the place and its derived shadow, so it can include shadow rows the caller cannot read; a
+place with an entry not counted yet is listed with `counted: false`, its count a lower
+bound. A place the caller does not read is left out with no trace. Another subject's dry
+run answers an empty list.
+
 ## Read cost
 
 `namespace` follows `org` in every knowledge sort key, so a search over the collections
@@ -674,7 +696,8 @@ One text serves agents and people, so there is no second copy to drift.
 ## Related
 
 - [Security](security.md): tokens, the gate, restricted namespaces.
-- [Labels](labels.md): derived namespaces, the label columns and the label state.
+- [Labels](labels.md): derived namespaces, the label columns, the label state and a
+  namespace's label settings.
 - [Identities and namespaces](../concepts/identities-and-namespaces.md).
 - [Tokens and grants](../guides/tokens-and-grants.md).
 - [Choose retrieval scope from the audience](../guides/audience-scoped-retrieval.md):

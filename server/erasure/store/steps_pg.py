@@ -4502,7 +4502,8 @@ _WRITE_TIMES = {
     _REPORTS: "updated_at",
     _CORRECTIONS: "updated_at",
     "loom.label_sets": "first_at",
-    "loom.label_removals": "counted_at",
+    # No `loom.label_removals`: an entry is written with the rows that carry it, each
+    # dated here, and the label upkeep recount moves its `counted_at` at every count.
     _RUN_READS: "first_read_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or migration 137

@@ -140,3 +140,20 @@ def test_a_fan_out_that_lost_a_namespace_reads_no_leg_whole() -> None:
     ]
     whole = fanout._coverage(results, {}, {})
     assert [leg.state for leg in whole.legs] == ["searched", "searched", "searched", "skipped"]
+
+
+def test_a_namespace_withheld_for_its_label_is_counted_and_an_audience_cut_is_not() -> None:
+    """A namespace cut because the audience does not read its default label's namespaces
+    counts under `withheld.label`; one the audience alone does not read only marks the
+    legs."""
+    results = [SectionResult("memory", None, LegCoverage(leg="memory", state="searched"))]
+    group = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
+    with reach.bound(group):
+        reach.note_withheld("team", "label")
+        reach.note_withheld("col-k")
+        counted = reach.withheld_counts()
+        cov = fanout._coverage(results, {}, {}, cut=reach.audience_cut(), withheld=counted)
+    assert counted == {"label": 1} and cov.withheld == {"label": 1}
+    assert [(leg.state, leg.reason) for leg in cov.legs] == [("partial", "audience")]
+    shown = present_coverage(cov.legs, withheld=counted, empty=False, view="full")
+    assert shown.complete is False and "1 labelled for other readers" in shown.summary

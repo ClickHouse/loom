@@ -12,7 +12,7 @@ from server.auth import authz, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
-from server.core.label_scope import GrantFacts, LabelScope, Removal
+from server.core.label_scope import LabelScope, Primitives, Removal
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -38,12 +38,10 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     set_current_auth(_caller())
     grant_cache.clear()
 
-    async def facts(org: str, target: str, names: Any) -> GrantFacts:
-        return GrantFacts(
-            target=target, default_label=frozenset({"q"}), incarnations={"r": 5, "s": 0, "q": 0}
-        )
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(incarnations={"r": 5}, default_label={"t": ("q",)})
 
-    monkeypatch.setattr(namespace_labels, "grant_facts", facts)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
     yield
     set_current_auth(None)
     grant_cache.clear()

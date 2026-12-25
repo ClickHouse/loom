@@ -483,6 +483,9 @@ _WORKERS: tuple[_Worker, ...] = (
         900,
         behind_interval="copy_rule_runs_behind_interval_seconds",
     ),
+    # Always on: recounts the label removal summary, an estimate no read is decided by.
+    # A pass with no entry due a count is one statement an org.
+    _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -1417,6 +1420,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
+    ),
+    "label_upkeep": _picks(
+        "server.memory.store.label_removals.orgs", "server.memory.workers.label_upkeep._pass"
     ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,

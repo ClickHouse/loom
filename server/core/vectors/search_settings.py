@@ -9,9 +9,9 @@ import struct
 def vector_search_settings(
     *,
     limit: int,
+    table: str,
     fetch_multiplier: float | None = None,
     quantized: bool | None = None,
-    table: str | None = None,
     column: str = "embedding",
 ) -> str:
     """The `SETTINGS ...` fragment for a vector-ranked read, or "" when the read
@@ -29,34 +29,28 @@ def vector_search_settings(
     deployment switch: a cell that holds codes-first off reads full precision.
 
     `table` / `column`: the vector the statement ranks on.
-    With them, the deployment default also requires that column to carry a
+    The deployment default also requires that column to carry a
     `Quantized(...)` codec and the table to be free of patch parts
     (`vector_codes_state.codes_apply`) — the two conditions under which the
-    flag reads less, not the same or more. Every call site names them; the
-    bare form is the deployment-wide answer.
+    flag reads less, not the same or more.
 
     `limit`: the statement's LIMIT. `fetch_multiplier`: the shortlist is LIMIT x this, and
     at least `vector_search_quantized_min_shortlist` rows (`shortlist_multiplier`); None
-    reads `vector_search_quantized_fetch_multiplier`.
+    reads the multiplier of the column's vector class (`classes.codes_first_multiplier`).
     """
     from server.settings import settings
 
-    deployment = bool(settings.vector_search_quantized_codes)
     if quantized is None:
-        quantized = deployment
-        if quantized and table is not None:
-            from server.core.vectors.codes_state import codes_apply
-
-            quantized = codes_apply(table, column)
+        quantized = codes_read(table, column)
     elif quantized:
-        quantized = deployment
+        quantized = bool(settings.vector_search_quantized_codes)
     if not quantized:
         return ""
     if fetch_multiplier is None:
-        # Measured on synthetic 1536-dim vectors (bench/vector_index_vs_exact.py):
-        # x3 at LIMIT 10 kept 0.73-0.88 of the exact top 10 on 1M- and 500k-row
-        # reads. A leg whose top hits need more passes its own multiplier.
-        fetch_multiplier = settings.vector_search_quantized_fetch_multiplier
+        # A leg whose top hits need another shortlist passes its own multiplier.
+        from server.core.vectors.index.classes import class_of, codes_first_multiplier
+
+        fetch_multiplier = codes_first_multiplier(class_of(table, column))
     # With a `Quantized(...)` codec on the column this turns the scan into codes-first +
     # full-precision rescore of LIMIT x multiplier candidates; without a codec it is a no-op
     # (measured 95 vs 96 ms, identical rows).
@@ -65,6 +59,19 @@ def vector_search_settings(
         f"SETTINGS vector_search_index_fetch_multiplier = {multiplier}, "
         "vector_search_use_quantized_codes = 1"
     )
+
+
+def codes_read(table: str, column: str = "embedding") -> bool:
+    """Whether a scan of the column that leaves `quantized` to the deployment reads its
+    codes first now: the deployment switch is on, and the codes pay on this read
+    (`codes_state.codes_apply`). Otherwise it reads full precision alone."""
+    from server.settings import settings
+
+    if not settings.vector_search_quantized_codes:
+        return False
+    from server.core.vectors.codes_state import codes_apply
+
+    return codes_apply(table, column)
 
 
 def shortlist_multiplier(limit: int, fetch_multiplier: float) -> float:

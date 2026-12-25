@@ -22,6 +22,15 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
+from server.identity.api.models_labels import (
+    DeclassifyReviewField,
+    DeclassifyRoleField,
+    DefaultLabelField,
+    LabelPersonWritesField,
+    LabelPreviewField,
+    LabelSettingsReadField,
+    WorkingForField,
+)
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
@@ -346,15 +355,13 @@ class NamespaceRegisterInput(BaseModel):
     attribution_opt_out_remove: OptOutRemoveField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
-    # A person's decision about people's writes, refused on MCP (`person_fields`).
-    label_person_writes: bool | None = Field(
-        default=None,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Label people's writes in this namespace from their run's reads too. Default "
-            "unchanged (off)."
-        ),
-    )
+    # The label settings (`label_settings`): a person's decision about who reads the
+    # namespace's rows, each refused on MCP (`person_fields`).
+    default_label: DefaultLabelField = None
+    working_for: WorkingForField = None
+    declassify_role: DeclassifyRoleField = None
+    label_person_writes: LabelPersonWritesField = None
+    declassify_review: DeclassifyReviewField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -375,6 +382,10 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    label_preview: LabelPreviewField = None
+    # The label settings as this call stores them (a dry run: as stored now), when it
+    # names one; None otherwise.
+    label_settings: LabelSettingsReadField = None
     # Whether people's writes here are labelled from their runs' reads, as this call stores
     # it (a dry run: would store it); None when the call did not name `label_person_writes`.
     label_person_writes: bool | None = None
@@ -570,6 +581,7 @@ class NamespaceGetOutput(AudienceEcho):
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
     attribution_opt_out: OptOutReadField = None
+    label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

@@ -23,14 +23,35 @@ export async function createGrant(
   });
 }
 
+/** A place whose rows were written from the namespace a revoke narrows: once the grant
+ *  goes, only people who can still read that namespace are served them. `rows` is estimated
+ *  as of each entry's last count, so it can trail writes made since; `counted` is false
+ *  while one of the place's entries has not been counted yet, and `rows` is then a lower
+ *  bound. */
+export type WithheldTarget = { namespace: string; rows: number; counted?: boolean };
+
+export type RevokeReply = {
+  revoked: boolean;
+  /** A dry run's answer: nothing was revoked. */
+  dry_run?: boolean;
+  /** A dry run of a revoke of `everyone` or `public`: each place the caller reads whose
+   *  rows the revoke would withhold. */
+  withheld?: WithheldTarget[];
+  /** `withheld` was cut at its first 200 places. */
+  withheld_truncated?: boolean;
+};
+
 export async function revokeGrant(
   id: Pick<Identity, "org" | "namespace">,
   subject: string,
-): Promise<{ revoked: boolean }> {
-  return post<{ revoked: boolean }>("/v1/grants.revoke", {
+  /** `dryRun`: change nothing, and report the rows the revoke would withhold. */
+  opts: { dryRun?: boolean } = {},
+): Promise<RevokeReply> {
+  return post<RevokeReply>("/v1/grants.revoke", {
     org: id.org,
     namespace: id.namespace,
     subject,
+    ...(opts.dryRun ? { dry_run: true } : {}),
   });
 }
 

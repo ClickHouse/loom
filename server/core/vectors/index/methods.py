@@ -20,17 +20,20 @@ whole and never parsed.
 - a stored `default` is a cleared override: the class default, with no fallback to the
   namespace-wide row;
 - `codes_first` on a table without a Quantized codec reads as `exact`;
-- `hnsw` serves once its `build` row says `ready`, and the scan serves until then.
+- `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
+  unless the build keeps the graph it replaces serving until it moves its own parts
+  in (`state.SlotValues.serving_graphs`).
 
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read. No
-search reads it: `knowledge.search` takes a namespace whose `method` row says `hnsw` to
-its index (`state.indexed_namespaces`) and scans every other, so a value `method_for`
-serves as the scan is scanned there too.
+Memory's write-time conflict check reads `method_for` to pick its candidate read. The
+document read plan (`vector_index_read.plan`) reads the org's slots once and ranks each
+namespace of a search by `method_from` over them. A build begins only for a namespace
+whose `method` row says `hnsw` (`state.indexed_namespaces`), so the plan ranks a
+namespace whose `hnsw` is the class default by its scan.
 """
 
 from __future__ import annotations
@@ -197,8 +200,16 @@ async def method_for(
     """The method of (class, namespace, scope) from the state rows of `spec`, the plane's
     spec whose state table holds the class's slots. An unreadable state serves the
     class's scan, which is always correct."""
+    return method_from(await state.slot_values(spec, org), ns, cls, scope)
+
+
+def method_from(
+    values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
+) -> MethodState:
+    """`method_for` over an org's slot values as `state.slot_values` read them, for a
+    caller that resolves many namespaces from one read; None, an unread state, serves
+    the class's scan."""
     scan = class_scan(cls)
-    values = await state.slot_values(spec, org)
     if values is None:
         return MethodState(
             cls,
@@ -230,10 +241,14 @@ async def method_for(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build = values.get((ns, slot("build", cls, scope)), "")
+        build_slot = (ns, slot("build", cls, scope))
+        build = values.get(build_slot, "")
         if build != vi.READY:
-            serving = scan
             phase, reason = _NOT_READY.get(build, _QUEUED)
+            if build_slot in values.serving_graphs:
+                reason = None  # the graph the build replaces serves until its swap
+            else:
+                serving = scan
     return MethodState(
         cls,
         scope,

@@ -3017,6 +3017,12 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
 
+// LabelPreview is a model used by Loom operations.
+type LabelPreview = wire.LabelPreview
+
+// LabelSettingsOut is a model used by Loom operations.
+type LabelSettingsOut = wire.LabelSettingsOut
+
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut = wire.LastDecisionOut
 
@@ -6142,6 +6148,9 @@ type WebhookRemoveOutput = wire.WebhookRemoveOutput
 
 // WhyPr is a model used by Loom operations.
 type WhyPr = wire.WhyPr
+
+// WithheldTarget is a model used by Loom operations.
+type WithheldTarget = wire.WithheldTarget
 
 // WordView is a model used by Loom operations.
 type WordView = wire.WordView
@@ -14984,7 +14993,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.verify_citations":                  {{"audience", "audience"}},
 	"code.why":                               {{"audience", "audience"}},
 	"collection.list":                        {{"audience", "audience"}},
-	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
+	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"label_person_writes", ""}, {"working_for", ""}},
 	"conflicts.allowlist_list":               {{"audience", "audience"}},
 	"conflicts.list":                         {{"audience", "audience"}},
 	"conflicts.propose_revision":             {{"audience", "audience"}},
@@ -15014,6 +15023,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"facts.path":                             {{"audience", "audience"}},
 	"facts.related":                          {{"audience", "audience"}},
 	"facts.traverse":                         {{"closure", ""}, {"audience", "audience"}},
+	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"hypothesis.record":                      {{"audience", "audience"}},
 	"inbox.list":                             {{"audience", "audience"}},
 	"inbox.register":                         {{"audience", "audience"}},
@@ -15136,7 +15146,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_categories":              {{"audience", "audience"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.search_categories":            {{"audience", "audience"}},
 	"namespace.snapshot":                     {{"audience", "audience"}},

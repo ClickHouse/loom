@@ -126,6 +126,17 @@ def test_an_undecided_proposal_of_another_hash_is_replaced() -> None:
     assert outcome(row) == Outcome("would_apply", "", COPY_ID)
 
 
+def test_a_live_copy_under_the_other_name_answers_before_its_tombstone() -> None:
+    """Fails when the tombstone a label change left under one name answers for the copy
+    while this source's live proposal sits under the other: an edited source would be
+    refused as a collision with its own copy on every run."""
+    gone = held(tombstoned_at=NOW, memory_id="old-copy", content_sha256=OTHER)
+    live = held(status="proposed", content_sha256=OTHER)
+    edited = source(content_sha256=SAME)
+    assert outcome(gone, live, src=edited) == Outcome("would_apply", "", COPY_ID)
+    assert outcome(gone, held(status="proposed")) == Outcome("noop", "pending", COPY_ID)
+
+
 @pytest.mark.parametrize("status", ["active", "conflicted", "duplicate", "superseded"])
 def test_a_served_copy_of_the_same_hash_is_already_copied(status: str) -> None:
     assert outcome(held(status=status)) == Outcome("already_copied", "", COPY_ID)

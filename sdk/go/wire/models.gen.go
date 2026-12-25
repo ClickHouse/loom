@@ -4564,6 +4564,7 @@ type CollectionEntry struct {
 	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
+	LabelSettings          Optional[LabelSettingsOut] `json:"label_settings,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -4616,6 +4617,11 @@ type CollectionSettingsSetInput struct {
 	AttributionOptOutRemove Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
 	DryRun                  *bool              `json:"dry_run,omitempty"`
 	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
+	DefaultLabel            Optional[[]string] `json:"default_label,omitempty"`
+	WorkingFor              Optional[[]string] `json:"working_for,omitempty"`
+	DeclassifyRole          Optional[string]   `json:"declassify_role,omitempty"`
+	LabelPersonWrites       Optional[bool]     `json:"label_person_writes,omitempty"`
+	DeclassifyReview        Optional[bool]     `json:"declassify_review,omitempty"`
 }
 
 // CollectionSettingsSetOutput is the response from collection.settings_set.
@@ -4630,6 +4636,8 @@ type CollectionSettingsSetOutput struct {
 	PreferredNamespaces    *[]string                    `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
 	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+	LabelPreview           Optional[LabelPreview]       `json:"label_preview,omitempty"`
+	LabelSettings          Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
 }
 
 // CommitIn is a model used by Loom operations.
@@ -8419,16 +8427,20 @@ type GrantsRevokeInput struct {
 	Org       string `json:"org"`
 	Namespace string `json:"namespace"`
 	Subject   string `json:"subject"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
 }
 
 // GrantsRevokeOutput is the response from grants.revoke.
 type GrantsRevokeOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Revoked     bool               `json:"revoked"`
-	RevokedAt   Optional[string]   `json:"revoked_at,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Revoked           bool               `json:"revoked"`
+	RevokedAt         Optional[string]   `json:"revoked_at,omitempty"`
+	DryRun            *bool              `json:"dry_run,omitempty"`
+	Withheld          *[]WithheldTarget  `json:"withheld,omitempty"`
+	WithheldTruncated *bool              `json:"withheld_truncated,omitempty"`
 }
 
 // GrantsShareAgentInput is the request to grants.share_agent.
@@ -12793,6 +12805,28 @@ type KnowledgeVectorSearchStatusInput = VectorSearchStatusInput
 
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = VectorSearchStatusOutput
+
+// LabelPreview is a model used by Loom operations.
+type LabelPreview struct {
+	GrantHolders      int64     `json:"grant_holders"`
+	PersonsLosing     int64     `json:"persons_losing"`
+	GroupsLosing      int64     `json:"groups_losing"`
+	RowsWithheld      *int64    `json:"rows_withheld,omitempty"`
+	AdminsLosing      *[]string `json:"admins_losing,omitempty"`
+	AdminsLosingTotal *int64    `json:"admins_losing_total,omitempty"`
+	CallerKeeps       *bool     `json:"caller_keeps,omitempty"`
+	PreviewSHA256     *string   `json:"preview_sha256,omitempty"`
+}
+
+// LabelSettingsOut is a model used by Loom operations.
+type LabelSettingsOut struct {
+	DefaultLabel       *[]string `json:"default_label,omitempty"`
+	DefaultLabelHidden *int64    `json:"default_label_hidden,omitempty"`
+	WorkingFor         *[]string `json:"working_for,omitempty"`
+	DeclassifyRole     *string   `json:"declassify_role,omitempty"`
+	LabelPersonWrites  *bool     `json:"label_person_writes,omitempty"`
+	DeclassifyReview   *bool     `json:"declassify_review,omitempty"`
+}
 
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut struct {
@@ -17775,6 +17809,7 @@ type NamespaceGetOutput struct {
 	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
+	LabelSettings                       Optional[LabelSettingsOut]             `json:"label_settings,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -18133,7 +18168,11 @@ type NamespaceRegisterInput struct {
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
 	DryRun                     *bool                                `json:"dry_run,omitempty"`
 	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
+	DefaultLabel               Optional[[]string]                   `json:"default_label,omitempty"`
+	WorkingFor                 Optional[[]string]                   `json:"working_for,omitempty"`
+	DeclassifyRole             Optional[string]                     `json:"declassify_role,omitempty"`
 	LabelPersonWrites          Optional[bool]                       `json:"label_person_writes,omitempty"`
+	DeclassifyReview           Optional[bool]                       `json:"declassify_review,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -18189,6 +18228,8 @@ type NamespaceRegisterOutput struct {
 	ReviewPolicy       *string                      `json:"review_policy,omitempty"`
 	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`
 	AttributionPreview Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+	LabelPreview       Optional[LabelPreview]       `json:"label_preview,omitempty"`
+	LabelSettings      Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
 	LabelPersonWrites  Optional[bool]               `json:"label_person_writes,omitempty"`
 }
 
@@ -22300,6 +22341,7 @@ type SearchInput struct {
 	URIPrefix      *[]string          `json:"uri_prefix,omitempty"`
 	Literal        *string            `json:"literal,omitempty"`
 	MinSimilarity  Optional[float64]  `json:"min_similarity,omitempty"`
+	BruteForce     *bool              `json:"brute_force,omitempty"`
 	TopK           *int64             `json:"top_k,omitempty"`
 	Tags           *[]string          `json:"tags,omitempty"`
 	TagsEvery      *bool              `json:"tags_every,omitempty"`
@@ -25722,6 +25764,13 @@ type WhyPr struct {
 	URL         *string `json:"url,omitempty"`
 	LinesBlamed *int64  `json:"lines_blamed,omitempty"`
 	MergeSHA    *string `json:"merge_sha,omitempty"`
+}
+
+// WithheldTarget is a model used by Loom operations.
+type WithheldTarget struct {
+	Namespace string `json:"namespace"`
+	Rows      int64  `json:"rows"`
+	Counted   *bool  `json:"counted,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

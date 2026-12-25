@@ -89,19 +89,25 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
-# the index table's partitions: a drop in every mode, never a row delete. A user
-# erasure writes a reset request before the drop and after it; a namespace erasure
-# deletes the namespace's index state after the drop, lightweight.
-_DROP = ("DROP PARTITION", "loom.chunk_vectors")
-_CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
-_CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
+# the index table's partitions, its staging table's first: a drop in every mode, never
+# a row delete. A user erasure writes a reset request before the drops and after them; a
+# namespace erasure deletes the namespace's index state after them, lightweight.
+_DROP = (
+    ("DROP PARTITION", "loom.chunk_vectors_staging"),
+    ("DROP PARTITION", "loom.chunk_vectors"),
+)
+_CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), *_DROP, ("OTHER", "INSERT")))
+_CHUNK_VECTORS_NS = ("chunk_vectors.drop", (*_DROP, (L, "loom.chunk_vector_state")))
 # The same for the memory index table and its state.
-_MEMORY_DROP = ("DROP PARTITION", "loom.memory_vectors")
+_MEMORY_DROP = (
+    ("DROP PARTITION", "loom.memory_vectors_staging"),
+    ("DROP PARTITION", "loom.memory_vectors"),
+)
 _MEMORY_VECTORS_USER = (
     "memory_vectors.drop",
-    (("OTHER", "INSERT"), _MEMORY_DROP, ("OTHER", "INSERT")),
+    (("OTHER", "INSERT"), *_MEMORY_DROP, ("OTHER", "INSERT")),
 )
-_MEMORY_VECTORS_NS = ("memory_vectors.drop", (_MEMORY_DROP, (L, "loom.memory_vector_state")))
+_MEMORY_VECTORS_NS = ("memory_vectors.drop", (*_MEMORY_DROP, (L, "loom.memory_vector_state")))
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
 # deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
 # the user's namespaces in a user erasure's `memory.retire`.
