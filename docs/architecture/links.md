@@ -1020,8 +1020,8 @@ a links read does (`head_rows`), keeps an item where that read's visibility chec
 its head, a mirrored copy only where search and listing also show it to the caller
 ([who discovers a copy](access-lists.md#who-discovers-a-copy)), and reads its text only
 at the version that check read, so an item written again in between is left out; the
-answer retains the proof of each mirrored copy among the drawn items the caller may
-read, so a copy written again, or access to one that ends, before the answer is sent
+answer retains the proof of each mirrored copy among the drawn items that pass these
+checks, so a copy written again, or access to one that ends, before the answer is sent
 refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
 items with up to 20 links of each side: `added` (a key the item does not hold),
 `changed` (a key it holds whose authority, trust entry or attributes the change
@@ -1037,8 +1037,8 @@ gives no match, link, key, facet value or count in either, and every span is an 
 into the text a read serves. A match across the place a passage was cut gives the dry
 run the link or key it gives the write. The write reads machine blocks over the stored
 text, so a block written as an HTML comment gives the write links and facet values the
-dry run does not list. A range check reads the highest number among the drawn items the
-caller may read, never the stored highest, which would count the items hidden from the
+dry run does not list. A range check reads the highest number among the drawn items that
+pass these checks, never the stored highest, which would count the items hidden from the
 caller. The answer carries the titles and match context of the items it lists, so the
 dry run is receipted as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).

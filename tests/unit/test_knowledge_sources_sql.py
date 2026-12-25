@@ -366,6 +366,7 @@ async def test_the_sample_of_a_source_draws_only_the_copies_the_label_scope_admi
     monkeypatch.setattr(label_scope, "_loader", None)
     assert await store.sample_source_uris("org-a", "a", "source:plans", 2, ch=ch) == [one, three]
     assert await store.sample_source_uris("org-a", "b", "source:plans", 2, ch=ch) == []
+    assert await store.sample_source_uris("org-b", "a", "source:plans", 2, ch=ch) == []
 
     async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={"a": (entry,)})
@@ -378,3 +379,6 @@ async def test_the_sample_of_a_source_draws_only_the_copies_the_label_scope_admi
         one,
         three,
     ]
+    # and names the sampled namespace alone
+    with pytest.raises(ValueError, match="its namespace alone"):
+        await store.sample_source_uris("org-a", "b", "source:plans", 2, labels=every, ch=ch)

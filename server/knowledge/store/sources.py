@@ -2708,11 +2708,14 @@ async def sample_source_uris(
 ) -> list[str]:
     """At most `n` addresses of the live documents the sync wrote under `tag`, by the hash
     of the address: a stable sample of the source's items, whatever their age, drawn
-    among the copies `labels` admits, the caller's label scope of the namespace when none
-    is given, so a copy that scope leaves out takes none of the `n` places."""
+    among the copies `labels` admits, a scope over `namespace` alone and the caller's
+    label scope of it when none is given, so a copy that scope leaves out takes none of
+    the `n` places."""
     params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
     if labels is None:
         labels = await label_scope.scope(org, [namespace])
+    elif labels.targets != (namespace,):
+        raise ValueError("a sample takes a label scope over its namespace alone")
     names = label_scope.namespaces_sql(labels, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
