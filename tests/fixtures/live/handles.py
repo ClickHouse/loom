@@ -82,11 +82,12 @@ def serve(
     *,
     namespaces: Sequence[str] = ("team",),
     who: ScriptedReach | None = None,
+    source: str = "events",
 ) -> ScriptedReach:
-    """Serve `operations` on a ClickHouse source `events` in each namespace, read by
+    """Serve `operations` on a ClickHouse source `source` in each namespace, read by
     `engine`, to the caller `who` (a namespace reader by default)."""
     held: dict[tuple[str, str], Registration] = {
-        (ns, "events"): clickhouse_registration("events", namespace=ns) for ns in namespaces
+        (ns, source): clickhouse_registration(source, namespace=ns) for ns in namespaces
     }
     ops = {op.id: op for op in operations}
     caller = who or reach(hidden=False)

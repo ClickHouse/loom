@@ -16,6 +16,7 @@ from server.core import label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, key_names, named, target_of
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
@@ -44,6 +45,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -2203,34 +2205,52 @@ _BULK_FETCH_SQL = """
     """
 
 
-async def high_keys(
+class EvidenceMarks(NamedTuple):
+    """What the rows behind a namespace's raw chunks and digests say of them."""
+
+    high: set[str]  # the keys with any version labelled 'high'
+    own: set[str]  # the keys every version of which holds one of Loom's own classes
+
+
+async def evidence_marks(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """The keys among `keys` with any version labelled 'high', live or deleted, under any
-    memory id (a key deleted and written again gets a new one): the raw chunks and digests
-    behind such a row may hold its text. memory_key follows the identity columns in
-    loom.memory_versions' sort key, so this reads the namespace's memory_key and
-    sensitivity columns. A guard: every version of the namespace's names counts, one the
-    request may not read too."""
+) -> EvidenceMarks:
+    """Of `keys`, live or deleted, under any memory id (a key deleted and written again
+    gets a new one): those with any version labelled 'high', and those every version of
+    which holds one of Loom's own classes (a class of `SOURCE_CLASSES` outside
+    `UNTRUSTED_CLASSES`; an empty one is none). The raw chunks and digests behind a key
+    may hold the text of any of its versions. memory_key follows the identity columns in
+    loom.memory_versions' sort key, so this reads the namespace's memory_key, sensitivity
+    and source_class columns. A guard: every version of the namespace's names counts, one
+    the request may not read too."""
     if not keys:
-        return set()
+        return EvidenceMarks(set(), set())
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": sorted(set(keys)),
+        "own": sorted(SOURCE_CLASSES - UNTRUSTED_CLASSES),
+    }
     sql = await label_scope.filled(
         """
-        SELECT DISTINCT memory_key
+        SELECT memory_key,
+               max(sensitivity = 'high') AS high,
+               min(source_class IN {own:Array(String)}) AS own
         FROM loom.memory_versions
         WHERE org = {org:String}
           AND /*key*/
           AND memory_key IN {keys:Array(String)}
-          AND sensitivity = 'high'
+        GROUP BY memory_key
         """,
         params,
         org=org,
         targets=[namespace],
     )
     rows = await ch.query_all(sql, params=params)
-    return {str(r["memory_key"]) for r in rows}
+    return EvidenceMarks(
+        {str(r["memory_key"]) for r in rows if int(r["high"])},
+        {str(r["memory_key"]) for r in rows if int(r["own"])},
+    )
 
 
 async def high_memory_ids(
