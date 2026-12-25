@@ -386,12 +386,6 @@ async def _card_mail(src: KnowledgeSource) -> str:
     return raw.get((src.name, src.source_id), "")
 
 
-async def config_of(src: KnowledgeSource) -> MailConfig | None:
-    """`src`'s mail fields from its card, None for a source that is no mail source. A
-    column this build cannot read raises MailUnreadable."""
-    return rules.mail_config(await _card_mail(src))
-
-
 async def claim_mailboxes(
     src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceWorkerMailbox] | None:
@@ -403,7 +397,7 @@ async def claim_mailboxes(
     card names."""
     if not await machines.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
         return None
-    config = await config_of(src)
+    config = rules.mail_config(await _card_mail(src))
     if config is None:
         return None
     entries = stored_entries(detail)

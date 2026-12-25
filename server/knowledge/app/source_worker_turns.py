@@ -1575,8 +1575,9 @@ async def _commit(
         _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
-        # Before anything is written: a card a later build wrote refuses the commit.
-        mail_state = await _mailboxes_reported(src, detail, input)
+        # Before anything is written: a card a later build wrote refuses the commit. A
+        # revoked one stores no evidence, so no mail read keeps its copies served.
+        mail_state = {} if revoked else await _mailboxes_reported(src, detail, input)
         whole = _whole_listing(turn, input, full=full)
         # Whether every copy the listing did not name was judged: a listing whose
         # absence check did not run, as one resumed from a checkpoint, judged none.
@@ -1910,7 +1911,9 @@ async def _mailboxes_reported(
     last commit reports (`mail_guard.reported`); {} for another commit or source. A card
     a later build wrote answers 503 `rollout_incomplete`, so `_commit` reads it before
     any write: the refused commit leaves the turn, its lease and its copies as they
-    were."""
+    were. `_commit` reads none for a last commit that reports revoked access, whose
+    copies go whatever its mailboxes: it lands, and the stored entries stay until a turn
+    after the source is written again reports evidence."""
     if not input.done or input.mailbox_evidence is None:
         return {}
     entries = await mail_guard.reported(src, detail, input.mailbox_evidence)

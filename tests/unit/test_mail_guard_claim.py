@@ -346,6 +346,44 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     assert world.detail()[mail_guard.STATE_KEY][A]["verdict"] == "ok"
 
 
+def test_a_revoked_last_commit_on_a_card_a_later_build_wrote_retires_its_copies(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a last commit that reports revoked access is refused for a card a later
+    build wrote, which the worker does not retry and whose source no claim starts again,
+    so its copies stay served, or when it stores the evidence it sent: the entries the
+    last readable pass stored stay."""
+    src = world.assign()
+    card = {"mail": MailConfig(rules.SHAPE, (A,)).as_json()}
+
+    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        return {(src.name, src.source_id): card["mail"]}
+
+    async def facts_for(org: str, boxes: Any) -> Facts:
+        return Facts()
+
+    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    machines._fleet.clear()
+    _done(_claim().claim, mailbox_evidence=[{"address": A, "type": "shared"}])
+    stored = world.detail()[mail_guard.STATE_KEY]
+    world.now += timedelta(days=1)
+    claim = _claim().claim
+    library.seed(src.source_id, "page-1")
+    card["mail"] = json.dumps({"shape": "later_shape"})
+    answer = _done(
+        claim,
+        error="access_revoked",
+        listing="partial",
+        mailbox_evidence=[{"address": A, "type": "user"}],
+    )
+    assert answer.status == "ok" and answer.retired == 1
+    assert library.copies(src.source_id) == []
+    assert world.purges == [(src.source_id, "access_revoked")]
+    assert world.detail()[mail_guard.STATE_KEY] == stored
+
+
 class _Viewer:
     def __init__(self, admin: bool) -> None:
         self.is_admin = admin
