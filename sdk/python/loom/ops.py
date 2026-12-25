@@ -24705,6 +24705,8 @@ class Fresh(TypedDict, total=False):
     status: NotRequired[Optional[str]]
     title: NotRequired[Optional[str]]
     permalink: NotRequired[Optional[str]]
+    rows: NotRequired[Optional[list[dict[str, Any]]]]
+    rows_cut: NotRequired[bool]
 
 
 class SyncedFrom(TypedDict, total=False):

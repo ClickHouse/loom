@@ -10233,14 +10233,16 @@ type FindingSection struct {
 
 // Fresh is a model used by Loom operations.
 type Fresh struct {
-	ReadAt           string           `json:"read_at"`
-	Changed          bool             `json:"changed"`
-	State            string           `json:"state"`
-	Revision         Optional[string] `json:"revision,omitempty"`
-	SourceModifiedAt Optional[string] `json:"source_modified_at,omitempty"`
-	Status           Optional[string] `json:"status,omitempty"`
-	Title            Optional[string] `json:"title,omitempty"`
-	Permalink        Optional[string] `json:"permalink,omitempty"`
+	ReadAt           string                                 `json:"read_at"`
+	Changed          bool                                   `json:"changed"`
+	State            string                                 `json:"state"`
+	Revision         Optional[string]                       `json:"revision,omitempty"`
+	SourceModifiedAt Optional[string]                       `json:"source_modified_at,omitempty"`
+	Status           Optional[string]                       `json:"status,omitempty"`
+	Title            Optional[string]                       `json:"title,omitempty"`
+	Permalink        Optional[string]                       `json:"permalink,omitempty"`
+	Rows             Optional[[]map[string]json.RawMessage] `json:"rows,omitempty"`
+	RowsCut          *bool                                  `json:"rows_cut,omitempty"`
 }
 
 // Gap is a model used by Loom operations.

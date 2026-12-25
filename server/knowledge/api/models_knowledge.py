@@ -2004,8 +2004,8 @@ class EntityOut(BaseModel):
     # The other records of its namespace and kind joined to it by a verified key or a
     # decision, at most 8.
     joined: list[str]
-    # Its kind's live binding as the call that reads its current state, never run by the
-    # read; null when the kind binds none.
+    # Its kind's live binding as the call that reads its current state, which only a read
+    # with `fresh` runs; null when the kind binds none.
     live: EntityLive | None = None
 
 
@@ -2261,6 +2261,9 @@ class DocumentAnswer(FetchEvidence):
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
+    # The coverage leg of an entity's fresh read: the live source it read and its state,
+    # or why none was read (`entity_fresh`); None for any other answer. Not served.
+    _fresh_leg: LegCoverage | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.

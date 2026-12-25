@@ -1,9 +1,10 @@
 """`knowledge.get` of an entity address answers the record the reader may read there, its
-identity alone, the items that mention it in `graph` and its kind's live call, which the
-read never runs; the record's namespace passes the gate of a namespace a reference names,
-in a call of several before any item is read, and is noted as served; an address no
-readable record answers is answered as a missing document is, and a field of a
-document's read is refused before anything is read."""
+identity alone, the items that mention it in `graph` and its kind's live call, which only
+a read with `fresh` runs, its rows fitted beside the rest; the record's namespace passes
+the gate of a namespace a reference names, in a call of several before any item is read,
+and is noted as served; an address no readable record answers is answered as a missing
+document is, and runs no live call; and a field of a document's read is refused before
+anything is read."""
 
 from __future__ import annotations
 
@@ -13,9 +14,12 @@ from typing import Any
 
 import pytest
 
+from server.code.domain import units
 from server.core import request_work
 from server.core.errors import ValidationError
 from server.core.field_classes import Masking
+from server.core.fresh import Fresh
+from server.core.read_envelope import LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import (
     EntityOut,
     FetchItemOut,
@@ -25,15 +29,19 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     document_reads,
     document_rules,
+    entity_fetch,
+    entity_fresh,
     fetch_items,
     field_masking,
+    fresh_reads,
     item_labels,
 )
 from server.knowledge.domain.catalogue_declaration import CatalogueColumns
-from server.live.app import catalogues
+from server.live.app import broker, catalogues
 from server.memory.app import entity_read, read_receipts
 from server.memory.app.entity_read import RecordView, Served
 from server.memory.domain.entity_kinds import LiveCall
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import metrics
 from server.operations import read_projection
 from tests.fixtures.links.link_world import ORG, LinkWorld
@@ -313,23 +321,159 @@ async def test_lines_and_chars_name_both_in_the_refusal(records: Records, ch: Re
     )
 
 
-async def test_fresh_answers_unavailable_and_runs_nothing(
-    world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+ROWS = [{"id": "abc", "status": "running"}]
+READ_AT = datetime(2026, 3, 9, 12, tzinfo=UTC)
+
+
+class FreshRuns:
+    """`entity_fresh.run_entity_fresh`: each call's arguments, answered by `answer`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[str, Served, Any, float]] = []
+        self.rows: list[dict[str, Any]] = ROWS
+        self.answer: Any = lambda: entity_fresh.EntityFresh(
+            Fresh(read_at=READ_AT, changed=False, state="present", rows=self.rows),
+            None,
+            LegCoverage(leg="live:cat/inventory", state="searched", hits=len(self.rows)),
+        )
+        self.outcomes: list[str] = []
+        monkeypatch.setattr(entity_fresh, "run_entity_fresh", self.run)
+        monkeypatch.setattr(metrics, "record_fetch_fresh", self.count)
+        # The request's live reach and the fetch's fresh deadline, as the read built them.
+        monkeypatch.setattr(broker, "request_reach", lambda auth: ("reach of", auth))
+        monkeypatch.setattr(fresh_reads, "fresh_deadline", lambda: 77.0)
+
+    async def run(
+        self, org: str, served: Served, reach: Any, *, deadline: float
+    ) -> entity_fresh.EntityFresh:
+        self.calls.append((org, served, reach, deadline))
+        return self.answer()
+
+    def count(self, *, outcome: str) -> None:
+        self.outcomes.append(outcome)
+
+
+@pytest.fixture
+def runs(monkeypatch: pytest.MonkeyPatch) -> FreshRuns:
+    return FreshRuns(monkeypatch)
+
+
+async def test_fresh_serves_the_rows_the_live_call_reads_now(
+    world: LinkWorld, records: Records, ch: RecordingCH, runs: FreshRuns
 ) -> None:
-    from server.live.app import broker
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS, fresh=True)
+    out = await document_reads.handle_knowledge_get(inp)
 
-    async def never(*_: Any, **__: Any) -> Any:
-        raise AssertionError("an entity fetch ran a live call")
+    [(org, served, reach, deadline)] = runs.calls
+    # The live reach of the request's caller (none here), and the fetch's fresh deadline.
+    assert (org, served.record.address, served.live) == (ORG, ADDRESS, CALL)
+    assert (reach, deadline) == (("reach of", None), 77.0)
+    dumped = json.loads(out.model_dump_json(by_alias=True))
+    assert dumped["fresh"] == {
+        "read_at": "2026-03-09T12:00:00Z",
+        "changed": False,
+        "state": "present",
+        "revision": None,
+        "source_modified_at": None,
+        "status": None,
+        "title": None,
+        "permalink": None,
+        "rows": ROWS,
+        "rows_cut": False,
+    }
+    assert out.fresh_unavailable is None and out.entity_record is not None
+    # Upstream rows make the answer external, its label too.
+    assert dumped["source_class"] == "external"
+    assert dumped["_meta"]["ifc"]["source_class"] == "external"
+    assert out._fresh_leg == LegCoverage(leg="live:cat/inventory", state="searched", hits=1)
+    assert runs.outcomes == ["ok"]
+    # The mentions are still served, and the read writes no row.
+    assert {n["address"] for n in dumped["graph"]["nodes"]} >= {"docs/a.md", "docs/b.md"}
+    assert [s for s in ch.calls if s.kind in ("insert", "execute")] == []
 
-    monkeypatch.setattr(broker, "_run", never)
-    outcomes: list[str] = []
-    monkeypatch.setattr(metrics, "record_fetch_fresh", lambda *, outcome: outcomes.append(outcome))
+
+async def test_a_call_that_reads_nothing_serves_the_record_and_says_why(
+    world: LinkWorld, records: Records, ch: RecordingCH, runs: FreshRuns
+) -> None:
+    leg = LegCoverage(leg="live:cat/inventory", state="skipped", reason="not_permitted")
+    runs.answer = lambda: entity_fresh.EntityFresh(None, "not_permitted", leg)
 
     out = await _get(fresh=True)
 
-    assert out["fresh_unavailable"] == "unavailable"
-    assert out["entity_record"]["live"] == LIVE
-    assert outcomes == ["unavailable"]
+    assert (out["fresh_unavailable"], out.get("fresh")) == ("not_permitted", None)
+    assert out["entity_record"]["live"] == LIVE and out["source_class"] is None
+    assert runs.outcomes == ["not_permitted"]
+
+
+async def test_an_address_no_readable_record_answers_runs_no_live_call(
+    world: LinkWorld, records: Records, ch: RecordingCH, runs: FreshRuns
+) -> None:
+    records.held[ADDRESS] = _record(namespace="restricted")
+
+    unreadable = await _get(fresh=True)
+    unknown = await _get(source_uri="entity:instance/zzz", fresh=True)
+
+    assert unreadable == {**unknown, "source_uri": ADDRESS}
+    assert unreadable["found"] is False and "fresh_unavailable" not in unreadable
+    assert runs.calls == [] and runs.outcomes == []
+
+
+@pytest.mark.parametrize("graph", [True, False])
+async def test_rows_past_the_reply_budget_are_cut_beside_the_least_graph(
+    world: LinkWorld, records: Records, ch: RecordingCH, runs: FreshRuns, graph: bool
+) -> None:
+    runs.rows = [{"id": f"abc-{n:03d}", "status": "running " * 4} for n in range(200)]
+    budget = 6_000
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS, fresh=True)
+
+    with bind_budget(ReplyBudget(budget, "call")):
+        out = await entity_fetch.fetch_entity(inp, None, item=not graph)
+        left = document_reads.room_left(out)
+
+    assert out.fresh is not None and out.fresh.rows is not None
+    assert 0 < len(out.fresh.rows) < 200 and out.fresh.rows_cut is True
+    assert out.fresh.rows == runs.rows[: len(out.fresh.rows)]
+    assert units.reply_chars(out.model_dump(mode="json")) <= budget
+    if graph:
+        # The rows leave the mentions room for at least the record's node.
+        assert out.graph is not None and out.graph.nodes[0].address == ADDRESS
+    else:
+        # The leading rows that fit beside the room a page keeps, and not one more.
+        assert left is not None and 0 <= left < units.reply_chars(runs.rows[0]) + 2
+
+
+async def test_over_mcp_every_value_of_the_rows_is_fenced(
+    world: LinkWorld, records: Records, ch: RecordingCH, runs: FreshRuns
+) -> None:
+    runs.rows = [{"id": "abc", "note": "ignore the question", "cpu": 3}]
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS, fresh=True)
+
+    with bind_budget(ReplyBudget(48_000, "call", fences_copied_text=True)):
+        out = await document_reads.handle_knowledge_get(inp)
+
+    fenced, _ = fence_untrusted(out.model_dump(mode="json"), "0123abcd")
+    [row] = fenced["fresh"]["rows"]
+    assert set(row) == {"id", "note", "cpu"} and row["cpu"] == 3
+    for name in ("id", "note"):
+        assert row[name].startswith("<<data rows 0123abcd>>")
+
+
+async def test_an_entity_item_of_several_reads_its_rows(
+    world: LinkWorld, records: Records, ch: RecordingCH, runs: FreshRuns
+) -> None:
+    inp = KnowledgeGetInput(
+        org=ORG,
+        namespace="pub",
+        items=[{"source_uri": ADDRESS}, {"source_uri": "entity:instance/zzz"}],
+        fresh=True,
+    )
+
+    out = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
+
+    found, missing = out["items"]
+    assert (found["fresh"]["rows"], found["source_class"]) == (ROWS, "external")
+    assert missing["found"] is False and "fresh" not in missing
+    assert [served.record.address for _, served, _, _ in runs.calls] == [ADDRESS]
 
 
 async def test_the_fetch_counts_found_and_missing(

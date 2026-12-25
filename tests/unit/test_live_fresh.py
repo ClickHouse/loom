@@ -1222,13 +1222,19 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
 
 @pytest.mark.parametrize(
     ("reason", "expected"),
-    [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
+    [
+        ("owner", "not_permitted"),
+        ("identity", "not_permitted"),
+        ("audience", "not_permitted"),
+        ("budget", "unavailable"),
+    ],
 )
 def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
     reason: str, expected: FreshUnavailableReason
 ) -> None:
-    """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
-    retry changes; a leg skipped for any other reason reads `unavailable`."""
+    """A leg the broker skips with `owner`, `identity` or `audience` reads
+    `not_permitted`, which no retry changes; a leg skipped for any other reason reads
+    `unavailable`."""
     skipped = LegResult(
         id=f"fresh:{KIND}",
         namespace="team",
@@ -1243,7 +1249,7 @@ def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
         bytes=0,
         locators=(),
     )
-    assert fresh._unavailable(skipped) == FreshUnavailable(reason=expected)
+    assert fresh.unavailable_of(skipped) == FreshUnavailable(reason=expected)
 
 
 @pytest.mark.parametrize(
