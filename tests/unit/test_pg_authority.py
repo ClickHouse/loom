@@ -1041,15 +1041,19 @@ class _AuthorityCH:
 
     def __init__(self, record: dict[str, object] | None, holds_memory: bool = False) -> None:
         self.record, self.holds_memory, self.inserted = record, holds_memory, []
+        self.sent: list[object] = []  # the settings of each insert
 
     async def query_one(self, sql: str, params: object = None) -> dict[str, object] | None:
         if "storage_authority" in sql:
             return self.record
         return {"n": int(self.holds_memory)}
 
-    async def insert(self, table: str, rows: list[dict[str, object]], **_: object) -> None:
+    async def insert(
+        self, table: str, rows: list[dict[str, object]], settings: object = None
+    ) -> None:
         assert table == "loom.storage_authority"
         self.inserted += rows
+        self.sent.append(settings)
 
 
 @pytest.mark.parametrize(
@@ -1273,6 +1277,23 @@ async def test_a_clickhouse_replica_records_its_authority_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("configured", ["clickhouse", "postgres"])
+async def test_a_first_boot_records_its_authority_with_no_quorum(
+    monkeypatch: pytest.MonkeyPatch, authority: dict[str, object], configured: str
+) -> None:
+    """Fails when the record a first boot writes asks for a quorum: only the mover's freeze
+    and thaw do (`write_ch_record`'s `quorum`)."""
+    from server.core.ch_writes import committed_insert_settings
+    from server.core.pg_profile import _require_authority
+
+    _configure(monkeypatch, configured)
+    ch = _AuthorityCH(None)
+    await _require_authority(ch)
+    assert [r["authority"] for r in ch.inserted] == [configured]
+    assert ch.sent == [committed_insert_settings()]
+
+
+@pytest.mark.asyncio
 async def test_a_replica_of_the_other_authority_refuses(
     monkeypatch: pytest.MonkeyPatch, authority: dict[str, object]
 ) -> None:
@@ -1301,16 +1322,39 @@ async def test_a_replica_refuses_a_move_in_progress_naming_how_to_end_it(
     monkeypatch: pytest.MonkeyPatch, authority: dict[str, object], configured: str
 ) -> None:
     """Fails when a replica boots while ClickHouse records `migrating`, or its refusal does
-    not name how the move ends, or names `--abort`, which refuses that record in this build.
-    """
+    not name both ways the move ends: `--apply`, and `--abort`, which undoes the freeze."""
     from server.core.pg import AuthorityMismatch
     from server.core.pg_profile import _require_authority
 
     _configure(monkeypatch, configured)
-    with pytest.raises(AuthorityMismatch, match="finish with `loom authority migrate --apply`$"):
+    with pytest.raises(AuthorityMismatch, match="migrate --apply.*migrate --abort`$"):
         await _require_authority(
             _AuthorityCH({"authority": "migrating", "epoch": 2, "deployment_id": "d"})
         )
+
+
+@pytest.mark.asyncio
+async def test_only_the_mover_connects_while_clickhouse_records_migrating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a CLI command connects to a deployment whose move is under way, when
+    `loom authority migrate --abort` cannot connect to undo it, or when the mover connects
+    to a deployment already switched."""
+    from server.core.pg import AuthorityMismatch
+    from server.core.pg_profile import check_configured, check_migrating
+
+    _configure(monkeypatch, "clickhouse")
+    moving = _AuthorityCH({"authority": "migrating", "epoch": 2, "deployment_id": "d"})
+    with pytest.raises(AuthorityMismatch, match="migrate --apply.*migrate --abort"):
+        await check_configured(moving)
+    await check_migrating(moving)
+    await check_migrating(
+        _AuthorityCH({"authority": "clickhouse", "epoch": 1, "deployment_id": "d"})
+    )
+    await check_migrating(_AuthorityCH(None))
+    switched = _AuthorityCH({"authority": "postgres", "epoch": 3, "deployment_id": "d"})
+    with pytest.raises(AuthorityMismatch, match="authority is postgres"):
+        await check_migrating(switched)
 
 
 @pytest.mark.asyncio

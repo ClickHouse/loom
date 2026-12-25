@@ -2760,6 +2760,43 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["billing"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A key-ordered page of an origin's live records decides what a catalogue's snapshot
+    # retires; the whole rows of the keys it retires decide what each retired version
+    # copies; the keys retired before the history window decide what is deleted; and
+    # whether any retired record is left decides that a removed catalogue is done.
+    "entity records of an origin": lambda c: entity_records.live_of_origin(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired": lambda c: entity_records.retire(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        ["billing"],
+        datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records expired": lambda c: entity_records.expired(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        history_days=180,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired left": lambda c: entity_records.retired_left(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The gate's label step decides every request on the first; a label check on the second.
     "namespace label settings": lambda c: load_label_settings("acme"),
     "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),

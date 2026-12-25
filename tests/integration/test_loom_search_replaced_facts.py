@@ -42,12 +42,13 @@ async def _memory(a: Any, **fields: Any) -> dict[str, Any]:
 
 
 async def _with_replaced(a: Any, count: int) -> dict[str, Any]:
-    """The memory section of a call that asks for replaced facts, once it holds `count`."""
+    """The memory section of a call that asks for replaced facts, once it holds `count` and
+    the row that holds now."""
 
     async def served() -> dict[str, Any] | None:
         section = await _memory(a, include_superseded=True)
-        old = [h for h in section["results"] if h["status"] == "superseded"]
-        return section if len(old) == count else None
+        statuses = [h["status"] for h in section["results"]]
+        return section if statuses.count("superseded") == count and "active" in statuses else None
 
     return await eventually(served, description=f"{count} replaced facts")
 
@@ -89,6 +90,7 @@ async def test_the_row_that_holds_is_served_beside_the_replaced_rows_of_its_key(
                 "memory_key": "ledger_engine",
                 "session_id": session,
                 "value": f"The engine that stores the ledger is {engine}",
+                "wait_for_verdict": True,  # the next session's write is judged against it
             },
         )
     section = await _with_replaced(agent, 1)

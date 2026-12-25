@@ -1365,6 +1365,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (a lapse preview's targets, which Loom finds itself: one whose grant cannot be read
         # leaves no trace in the reply and marks the request the server's)
         ("server/auth/namespace_labels.py", "lapse_preview", cond),
+        # (a label set's per-item check: a namespace whose reach cannot be read answers None,
+        # which admits no item, and its one caller `items_admitted` marks the request the
+        # server's)
+        ("server/knowledge/app/item_check.py", "check", never),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),

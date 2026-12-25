@@ -1587,7 +1587,9 @@ class Scenario:
         text = f"the gate keeps {uuid.uuid4().hex[:8]} spare gaskets in the east locker"
         uri, key = "doc://mixed-version-gaskets", "facts/gaskets"
         self.call("N", "knowledge.add", {**scope, "content": text, "source_uri": uri})
-        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        # Waits for the vector the reads below find the memory by.
+        fact = {**self.ident, "memory_key": key, "value": text, "wait_for_verdict": True}
+        self.call("N", "memory.set", fact)
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         recorded = any(migrations.glob("*_read_receipts.sql"))
         beside = self.receipts_beside_base()

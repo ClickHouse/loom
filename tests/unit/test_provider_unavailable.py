@@ -1,11 +1,11 @@
-"""A provider failure its client's retries could not clear (a 503, a timeout, no
-connection) raises PROVIDER_UNAVAILABLE, a 503 of category `dependency`: memory.set answers
-it and writes nothing, and so does memory.ask when its synthesis call fails. A request the
-provider refuses (a 400) still raises the provider's own error. A provider that refuses
-the deployment's key (401, 403) or does not serve its model (404) raises its own error too,
-tagged with the call, and the transports answer it as PROVIDER_REFUSED, a 503 of category
-`configuration`. Past the provider's retry share the call raises RETRY_BUDGET_EXHAUSTED,
-a PROVIDER_UNAVAILABLE that says when a retry fits again."""
+"""A provider failure its client's retries could not clear (a 503, a timeout, no connection)
+raises PROVIDER_UNAVAILABLE, a 503 of category `dependency`: a memory.set that waits for its
+verdict answers it and writes nothing, and so does memory.ask when its synthesis call fails.
+A request the provider refuses (a 400) still raises the provider's own error. A provider
+that refuses the deployment's key (401, 403) or does not serve its model (404) raises its
+own error too, tagged with the call, and the transports answer it as PROVIDER_REFUSED, a 503
+of category `configuration`. Past the provider's retry share the call raises
+RETRY_BUDGET_EXHAUSTED, a PROVIDER_UNAVAILABLE that says when a retry fits again."""
 
 from __future__ import annotations
 
@@ -192,6 +192,8 @@ def _dependency(detail: dict[str, Any]) -> None:
     assert (detail["category"], detail["retryable"]) == ("dependency", True)
 
 
+# It embeds before its answer: a new key's write that does not wait answers once stored and
+# leaves a failed embed to the embedding worker (`test_memory_set_after_answer.py`).
 WRITE = {
     "org": "o",
     "namespace": "n",
@@ -199,6 +201,7 @@ WRITE = {
     "memory_key": "boats/tern",
     "value": "Edda Brandt sails a small boat called Tern.",
     "classify": False,
+    "wait_for_verdict": True,
 }
 
 

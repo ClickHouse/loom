@@ -6052,6 +6052,7 @@ def test_a_pending_join_request_reads_nothing(
             "agent": "a",
             "memory_key": f"pending_canary_{uuid.uuid4().hex[:4]}",
             "value": f"The pending-gate code is {nonce}.",
+            "wait_for_verdict": True,  # the search below reads it
         },
     )
     assert r.status_code == 200, r.text
@@ -7693,9 +7694,11 @@ def test_positive_control_a_reader_of_the_repository_reads_its_decision(
     tok = mint_test_token(
         org=d.org, namespaces=[home, d.namespace], roles=["viewer"], subject="reader"
     )
-    r = _loom_search_in_checkout(control_plane_url, tok, d)
-    assert r.status_code == 200, r.text
-    assert d.nonce in r.text, f"the decision leg did not serve the canary: {r.text[:2000]}"
+    # decision.record answers before its row's search document is in.
+    wait_until(
+        lambda: d.nonce in _loom_search_in_checkout(control_plane_url, tok, d).text,
+        description="the decision leg to serve the canary",
+    )
     # The home namespace alone does not hold it: the code-scope leg served it.
     r = _loom_search_in_checkout(control_plane_url, tok, d, scoped=False)
     assert r.status_code == 200, r.text
@@ -9197,8 +9200,8 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
             # The body echoes the namespace the caller named; nothing of the row.
             assert not any(s in r.text for s in secrets), f"{who} {op}"
-        # A claim names no namespace: the caller's own subject names no source, and the
-        # answer is the one any subject with no source gets.
+        # A claim skips the gate's namespace check: the caller's own subject names no
+        # source, and the answer is the one any subject with no source gets.
         org = seed.org if who != "other_org" else f"{seed.org}-other"
         r = _post(
             control_plane_url, tokens[who], "knowledge.source.worker.claim", {**poll, "org": org}
@@ -18191,18 +18194,18 @@ def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summa
         + ["degree", "computed_at"],
     )
     # A summary of acme built from a row that carries the entry, on the memory's vector.
-    ch_client.command(
-        "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
-        " summary_text, summary_embedding, embedding_model, embedding_dim, reach_removed)"
-        " SELECT org, namespace, '*', user_id, 'acme', {text:String}, embedding,"
-        " embedding_model, embedding_dim, [{entry:String}] FROM loom.memory_embeddings FINAL"
+    [(user_id, embedding, model, dim)] = ch_client.query(
+        "SELECT user_id, embedding, embedding_model, embedding_dim"
+        " FROM loom.memory_embeddings FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'plan'",
-        parameters={
-            "org": org,
-            "ns": target,
-            "text": f"Acme ships the release; {summary}.",
-            "entry": _ENTRY.format(removed=removed),
-        },
+        parameters={"org": org, "ns": target},
+    ).result_rows
+    said, carried = f"Acme ships the release; {summary}.", _ENTRY.format(removed=removed)
+    ch_client.insert(
+        "loom.entity_summaries",
+        [[org, target, "*", user_id, "acme", said, embedding, model, dim, [carried]]],
+        column_names=["org", "namespace", "agent", "user_id", "entity", "summary_text"]
+        + ["summary_embedding", "embedding_model", "embedding_dim", "reach_removed"],
     )
     _removals(ch_client, org, target, removed)
 
@@ -22025,6 +22028,63 @@ def test_a_failing_source_s_unreadable_repositories_reach_only_a_reader_of_the_w
             assert r.json()["sources"]["sample"] == [], f"{who}: {r.text[:300]}"
 
 
+def test_a_held_catalogue_partition_reaches_only_a_reader_of_the_whole_org(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`ops.incidents` lists an entity catalogue partition the removal guard holds, by its
+    namespace, live source and operation, only to a caller that reads the whole org, and
+    never one in a collection the caller holds no grant on: an org admin is shown the
+    ordinary namespace's hold alone, and a token scoped to that namespace, whatever its
+    role, and another org's admin are served none."""
+    from server.knowledge.domain.entity_catalog import CatalogState, HeldPartition, PartitionState
+
+    org = unique_org("leak-held")
+    tag = uuid.uuid4().hex[:8]
+    ns, collection = f"fleet-{tag}", f"col-{tag}"
+    sources = {ns: f"inventory-{tag}", collection: f"vault-{tag}"}
+    held = CatalogState(
+        state="held",
+        entity_kind="instance",
+        partitions={"west": PartitionState(rows=2, baseline=2)},
+        held={"west": HeldPartition(proposed=0, first_held_at=datetime.now(UTC).isoformat())},
+    )
+    ch_client.insert(
+        "loom.code_index_state",
+        [
+            [org, where, f"entity_catalog:{source}:instances", "d1", held.model_dump_json()]
+            for where, source in sources.items()
+        ],
+        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    )
+    human = {"is_service_account": False}
+    lead = mint_test_token(org=org, roles=["org_admin"], subject="lead-held", **human)
+
+    # Positive control: a reader of the whole org is shown the ordinary namespace's hold.
+    shown = _post(control_plane_url, lead, "ops.incidents", {"org": org})
+    assert shown.status_code == 200, shown.text[:300]
+    sample = shown.json()["sources"]["catalogues_held_sample"]
+    assert [(s["namespace"], s["source_name"]) for s in sample] == [(ns, sources[ns])], sample
+    assert all("partition" not in s for s in sample)
+    assert shown.json()["sources"]["catalogues_held"] == 1
+    assert collection not in shown.text and sources[collection] not in shown.text
+
+    principals = {
+        f"namespace_{role}": mint_test_token(
+            org=org, namespaces=[ns], roles=[role], subject=f"{role}-held", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-held-other"), namespaces=["*"], roles=["org_admin"], **human
+    )
+    for who, token in principals.items():
+        r = _post(control_plane_url, token, "ops.incidents", {"org": org})
+        assert r.status_code in (200, 403, 404), f"{who}: {r.status_code} {r.text[:200]}"
+        assert all(name not in r.text for name in sources.values()), f"{who}: {r.text[:300]}"
+        if r.status_code == 200:
+            assert r.json()["sources"]["catalogues_held_sample"] == [], f"{who}: {r.text[:300]}"
+
+
 async def test_a_replaced_decision_is_named_to_no_reader_outside_its_namespace(
     team: _Team, mint_test_token: Any
 ) -> None:
@@ -22045,8 +22105,10 @@ async def test_a_replaced_decision_is_named_to_no_reader_outside_its_namespace(
         decision = {"memory_key": key, "value": value, "memory_type": "decision"}
         await team.ok("bob", "memory.set", agent="helper", **decision)
         if "Redis" in value:
-            await team.note(memory_key="note/redis", value=note["value"])
-            await team.ok("bot", "memory.set", namespace=elsewhere, memory_key="redis", **note)
+            waits = {"wait_for_verdict": True}
+            await team.note(memory_key="note/redis", value=note["value"], **waits)
+            there = {"namespace": elsewhere, "memory_key": "redis"}
+            await team.ok("bot", "memory.set", **there, **note, **waits)
     for namespace in (TEAM, HOME, elsewhere):
         await team.landed(namespace)
         await pg_validation.admit(team.org, [namespace])
@@ -22457,7 +22519,9 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
     fact = {"memory_type": "semantic", "tags": ["canary"], "files": ["canary.py"]}
     fact["run_id"] = s.run_id
     plain = "The payment retry limit is five attempts"
-    shared = ok("teammate", "memory.set", memory_key=_TEAMS_OWN, value=plain, **fact)
+    # The extraction below reads the team's memories by search, in both teams.
+    waits = {"wait_for_verdict": True}
+    shared = ok("teammate", "memory.set", memory_key=_TEAMS_OWN, value=plain, **fact, **waits)
     # A receipt older than the run, without which `run.reliance` says its history is cut.
     ok("teammate", "memory.get", memory_key=_TEAMS_OWN)
     ok("owner", "run.begin", run_id=s.run_id, session_id=session, goal="raise the retry limit")
@@ -22480,7 +22544,7 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
             description="a private note to be saved",
         )
         saved = [
-            ok("owner", "memory.set", **fact, memory_key=k, value=v, private=True)
+            ok("owner", "memory.set", **fact, **waits, memory_key=k, value=v, private=True)
             for k, v in notes.items()
         ]
         s.memory_ids = [saved[0]["memory_id"], shared["memory_id"]]
@@ -22969,7 +23033,7 @@ def _beside(row: _Row, value: str) -> str:
         max_wait=15,
         description="the embedding of the row",
     )
-    ask("memory.set", memory_key=key, value=value, entities=[row.holder])
+    ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
     if row.holder == "pinned":
         row.mark("person", "pinned")
     return key

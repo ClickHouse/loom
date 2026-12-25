@@ -1345,18 +1345,18 @@ INFO access_freshness: 3 rows have no check time and 0 are past 3600 s; they are
 table-check: 8 passed, 1 failed
 ```
 
-| Check              | Passes when                                                                                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `profile`          | The profile loads and holds to the contract.                                                                                                           |
-| `connect`          | The origin answers with the profile's user and password.                                                                                               |
-| `readonly`         | The session's `readonly` setting is 2.                                                                                                                 |
-| `grants`           | `SHOW GRANTS`, `SHOW GRANTS FINAL` and the enabled roles show read grants only.                                                                        |
-| `columns`          | Each mapped column exists with an admitted type, and so does each other column the profile's `fields` keep, whatever its type.                         |
-| `access_columns`   | A namespace profile's table has no access column, or the profile sets `acl_columns: ignore`.                                                           |
-| `clock`            | No row a listing names has an `updated_at` more than 300 seconds ahead of the table server's clock, so a listing by time names every row.              |
-| `unique_id`        | No two rows of the item that a listing names, by an id of 1 to 2,048 bytes, share an id, as the table is read (with `FINAL` when the profile sets it). |
-| `snapshot_count`   | With `deletion_mode: snapshot`: the count a listing reads with its first page is the item's `count()`.                                                 |
-| `access_freshness` | With `access: per_document`: never fails; says how many rows have no `acl_checked_at` or one older than `permission_lag_s`.                            |
+| Check              | Passes when                                                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `profile`          | The profile loads and holds to the contract.                                                                                                                                       |
+| `connect`          | The origin answers with the profile's user and password.                                                                                                                           |
+| `readonly`         | The session's `readonly` setting is 2.                                                                                                                                             |
+| `grants`           | `SHOW GRANTS`, `SHOW GRANTS FINAL` and the enabled roles show read grants only.                                                                                                    |
+| `columns`          | Each mapped column is listed to the user (it exists and the user may select it) with an admitted type, and so is each other column the profile's `fields` keep, whatever its type. |
+| `access_columns`   | A namespace profile's table has no access column, or the profile sets `acl_columns: ignore`.                                                                                       |
+| `clock`            | No row a listing names has an `updated_at` more than 300 seconds ahead of the table server's clock, so a listing by time names every row.                                          |
+| `unique_id`        | No two rows of the item that a listing names, by an id of 1 to 2,048 bytes, share an id, as the table is read (with `FINAL` when the profile sets it).                             |
+| `snapshot_count`   | With `deletion_mode: snapshot`: the count a listing reads with its first page is the item's `count()`.                                                                             |
+| `access_freshness` | With `access: per_document`: never fails; says how many rows have no `acl_checked_at` or one older than `permission_lag_s`.                                                        |
 
 A failed `profile`, `connect`, `readonly` or `grants` check runs no further one. A table
 with a `container` column is checked for one item: `--item`, or the profile's first. No

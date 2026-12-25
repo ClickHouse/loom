@@ -1986,8 +1986,9 @@ class HoldsUnreadableError(LoomServerError):
     nothing was changed, unless a move met it for one document, under its claims or when
     the erasures waiting on it could not be read: that document stays, and every other
     document the call moved stays moved (`moved` names them). A source worker's commit
-    answers it too when a hold placed while it ran kept a copy it reports gone, and keeps
-    the copies past retention it already removed for good. Retry after `retry_after_s`."""
+    answers it too when a hold placed since its read kept a copy it reports gone; for
+    either cause, the copies past retention it already removed for good stay removed.
+    Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
@@ -2674,7 +2675,8 @@ class ProviderUnavailableError(LoomServerError):
     last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
     `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
-    write, so they have stored nothing, and `memory.ask` has no answer without its
+    write, so they have stored nothing (a new memory that answers before its embed raises
+    none: the embedding worker embeds it), and `memory.ask` has no answer without its
     synthesis. `provider` and `model` name the call; the message names the last failure's
     status and any error code the body adds to it, never the provider's answer body. A
     request the provider refused (another 4xx) keeps its own error, and a leg that can do

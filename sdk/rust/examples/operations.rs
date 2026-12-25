@@ -50,7 +50,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .set_with_options(
                 SetRequest::new(&key, value.as_str())
                     .memory_type("semantic")
-                    .ttl_seconds(300),
+                    .ttl_seconds(300)
+                    .wait_for_verdict(true), // answers once a search finds the memory
                 CallOptions::default().request_id("example-save"),
             )
             .await?;

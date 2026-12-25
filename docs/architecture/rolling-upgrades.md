@@ -2897,16 +2897,18 @@ in ClickHouse as before.
      295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
      whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
      `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
-     the scan does not list. N-1 reads neither table. `--abort` records `aborting` in
-     `loom.authority` from emptying the copy until it ends, which N-1 never meets, as no
-     replica runs N-1 from the first pass: N's removals from the copy refuse on it, naming
-     the abort, until `--abort`, run again, ends. A document head the mover copies records
-     no chunks (`chunks_revision` and `chunks_version` NULL) until its next write that
-     inserts chunks, a state that lasts: every later build serves such a head by its
-     revision alone (`server/knowledge/domain/serving.py`).
-     `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
-     `tests/unit/test_document_purge_store.py` the purge's,
-     `tests/unit/test_hold_waits_release.py` the release's,
+     the scan does not list. N-1 reads neither table, nor the fence's columns that Postgres
+     migration `170_authority_mover_fence.sql` adds to `loom.authority_mover_copy`, all
+     nullable; the mover reads the row as a whole (`to_jsonb`), so a copy a pass left before
+     them reads as unfenced. `--abort` records `aborting` in `loom.authority` from emptying
+     the copy until it ends, which N-1 never meets, as no replica runs N-1 from the first
+     pass: N's removals from the copy refuse on it, naming the abort, until `--abort`, run
+     again, ends. A document head the mover copies records no chunks (`chunks_revision` and
+     `chunks_version` NULL) until its next write that inserts chunks, a state that lasts:
+     every later build serves such a head by its revision alone
+     (`server/knowledge/domain/serving.py`). `tests/unit/test_authority_copy.py` checks the
+     erasure step and the org's removal, `tests/unit/test_document_purge_store.py` the
+     purge's, `tests/unit/test_hold_waits_release.py` the release's,
      `tests/unit/test_authority_mover.py` the refusal and
      `tests/unit/test_authority_mover_knowledge.py` the migrated head; the mixed-version
      gate does not.
@@ -17318,12 +17320,13 @@ in ClickHouse as before.
      (`loom erasure-re-verify --resume`; no migration, no stored form): under the
      Postgres authority N's run writes the erasure's record, reads the steps the
      Postgres ledger row records, and runs each step with a Postgres side that the row
-     does not record, with the two that mark nothing (`idempotency.delete`,
-     `namespaces.forget_optout_adder`). The marks, the checkpoint and the record are the
-     forms both builds write, so the run needs no state from N-1, and a rollback needs
-     no step. N's `loom reconcile --restored postgres` lists the erasures abandoned
-     since the point. Operator step: after a Postgres restore, run again each listed
-     erasure with N's `loom`, once the deployment runs.
+     does not record, with those that mark nothing (`idempotency.delete`, a user
+     erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+     `label_reached.erase`). The marks, the checkpoint and the record are the forms both
+     builds write, so the run needs no state from N-1, and a rollback needs no step. N's
+     `loom reconcile --restored postgres` lists the erasures abandoned since the point.
+     Operator step: after a Postgres restore, run again each listed erasure with N's
+     `loom`, once the deployment runs.
      `tests/unit/test_erasure_resume_reopens_steps.py`,
      `tests/unit/test_restore_reconcile.py` and
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
@@ -20320,8 +20323,8 @@ in ClickHouse as before.
      gives its reason), where N-1 serves it as written; another claim of the dispute
      names its own class and is read by it on both builds. A record of class `unknown` at
      the top of an answer, or under a record written in Loom, is served as written by
-     both. On a `memory.stack` entry whose row or document names no class, N's guidance
-     names `unknown` where N-1's names `imported`, and both fence the same text.
+     both. On a `memory.stack` entry whose row names no class, N's guidance names
+     `unknown` where N-1's names `imported`, and both fence the same text.
      `context.pack` lists each item's guidance in a record of its own (`use_guidance[]`),
      under no record that names the item's class, so on a line the pack reads as copied N
      names `imported` there where the guidance names `unknown`, in every section; N-1
@@ -20940,6 +20943,92 @@ in ClickHouse as before.
      (a check pass) resets the tier and its override; once N is back a namespace admin
      sets that source's tier again. `scripts/gates/mixed_version.py` checks the gate
      (`live_tier_across`).
+
+865. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+     migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
+     gains `pending`). N answers the write of a new key that `set_after_answer` takes once
+     its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
+     and indexes the row after the answer; N-1 does all of that before it answers. N-1
+     ignores `wait_for_verdict`, names it in `ignored_args` and answers the verdict, as N
+     does when it is set, and as N does for every call over MCP that does not send it. While
+     both serve, a near duplicate or a close write against a pinned row is stored and
+     flagged when it reaches N over HTTP, and answered or refused when it reaches N-1. A
+     keyed call that sends no `wait_for_verdict`, over HTTP or MCP, has the same request
+     hash on both builds, so a resend to the other build gets the stored answer; one that
+     sends it true is another request to N-1 than to N, and its resend to the other build
+     answers `IDEMPOTENT_CONFLICT`. A row N answered whose step had not run when N stopped
+     is embedded by either build's embedding worker, with no verdict of its own, and a
+     rollback needs no step. `conflict_verdict` is a string in every SDK, so an older client
+     reads `pending` as it is. `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_mcp_defaults.py` check N's side; the mixed-version gate does not check
+     this rule.
+
+866. **A knowledge read and a `memory.search` record hit name the class their text is
+     read by** (no migration; no wire field added or removed). N names the class a
+     document stores, and `imported` for one that stores none, written before documents
+     stored one, or a class N does not know (`provenance.fenced_class`), where it builds
+     an answer from the stored row: a `knowledge.search` hit, a `knowledge.get` answer
+     (today's document, one at another time, a `links` read and each item of its
+     `graph`), each row of `knowledge.list`, `knowledge.inspect`, `knowledge.covering`
+     and `knowledge.grep`, a `knowledge.outline` answer, an item a source profile's
+     preview lists and the document a `curator.status` draft cites. N-1 names the stored
+     value, `""` for none. A row `knowledge.inspect` lists from a mirrored source's
+     titles names `imported` on N, the class a source's copy is written with, and `""` on
+     N-1: the title read selects no class. So over MCP N fences such a document's title,
+     text and other copied fields. With the class N names on a hit, the hit's `_meta.ifc`
+     and its use guidance (`use_guidance.source_class`) name `imported` too, as the
+     guidance of a `knowledge.covering` row and of a `memory.stack` knowledge entry does
+     (rule 841 has a memory row's); N's `context.pack` fences its `knowledge` section for
+     such a passage; over MCP N's notes on such a repository document name its path by
+     the `text_owner.repo_path` field and a `knowledge.covering` row's location leaves
+     such a document's title out; N gives a `fresh` answer of such a document the room of
+     a fenced one; and N looks up where such a hit's copy came from (`synced_from`),
+     which N-1 reads for a hit that names `imported` alone. The documents part of
+     `memory.for_file` fences a copied document's lines on every transport, so N prints
+     such a document's lines as a copied one's over HTTP too: its file named by the
+     `text_owner.repo_path` field, a page's title left out of its line and fenced after
+     it, and the section text fenced, under the sentence that says what the markers mean;
+     N-1 prints the lines its rows name. The coding plugins' file hook leaves out a line
+     its session already holds, so a session that holds such a row's line from one build
+     is given the other build's line too. A `source_classes` filter matches the stored
+     class on both builds, so it does not select such a document by `imported`. Over HTTP
+     both serve the text of every other read as stored, and the dashboard's document view
+     labels such a document `Imported` from N. N's record leg of `memory.search` selects
+     `source_class` of `loom.memory_records` (rule 828) in the statement it already runs,
+     and its hit names the class the record stores, `imported` for one that stores none
+     or a class N does not know; N-1's record hit names `""`. So over MCP N fences a
+     copied or unclassed record's excerpt on `memory.search` and in `memory.ask`'s
+     `results`, and N's `context.pack` fences its `memories` section for it. While
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N's `memory.ask` holds a record
+     hit that names `external` out of its answer, since no attestation binds a typed
+     record, where N-1 answers from it; N's fast precedent path can still serve an answer
+     N-1 wrote from such a hit, as rule 829 has it for a chunk. N reads a record hit of a
+     record written in Loom as Loom's own text where it names the class of an answer, of
+     the query a semantic bridge follow embeds and of a `memory.demonstrate` example,
+     where N-1 reads its `""` as `imported`. A `memory.search` page N-1 parked and N
+     continues serves a record hit with the class N-1 stored in the page (rule 817). Over
+     MCP N reads a record that names a class Loom does not know as copied, wherever it
+     sits in an answer, which N-1 does not; a record that names `""`, `unknown` or a
+     value that is not a string is read by the record that holds it on N, as rule 841 has
+     it. A decision row, a row of `decision.review_queue` and a row of `memory.chain`
+     name `imported` on N for a memory row that stores no class or one N does not know (a
+     decision's writer's row), so a decision's scenario and outcome and a chain row's
+     excerpt and type are fenced, and an edge's sentence of `memory.chain` names such a
+     row `memory` and leaves its text out; N-1 names `""`. A version that
+     `decision.outcome` or a correction of `decision.review` writes over such a
+     decision's row stores `imported` on N, with its typed record, where N-1 stores the
+     class the write derives, `asserted`; each build reads a row of either class. Each
+     process fences its own answers, so while both builds serve, the same call reads that
+     text fenced from N and as written from N-1. N reads only columns both builds' schema
+     holds and stores nothing else in another form, so a rollback needs no step.
+     `tests/unit/test_reads_name_the_class_they_are_read_by.py`,
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_context_pack_copied.py`,
+     `tests/unit/test_review_queue_rows.py`, `tests/unit/test_knowledge_inspect.py`,
+     `tests/unit/test_mirror_checked_inspect.py`,
+     `tests/unit/test_knowledge_covering_op.py`, `tests/unit/test_document_past_time.py`,
+     `tests/unit/test_memory_for_file_documents.py`,
+     `tests/unit/test_memory_chain_walk.py` and `tests/unit/test_decision_ops.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

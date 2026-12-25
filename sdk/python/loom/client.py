@@ -2973,6 +2973,15 @@ class LiveOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def catalogue_confirm(
+        self, body: _ops.LiveCatalogueConfirmBody | None = None, /, **options: Any
+    ) -> _ops.LiveCatalogueConfirmOutput:
+        """`live.catalogue.confirm`."""
+        return cast(
+            "_ops.LiveCatalogueConfirmOutput",
+            await self._agent.call("live.catalogue.confirm", body, **options),
+        )
+
     async def query(
         self, body: _ops.LiveQueryBody | None = None, /, **options: Any
     ) -> _ops.LiveQueryOutput:

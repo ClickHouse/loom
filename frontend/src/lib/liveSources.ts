@@ -287,6 +287,7 @@ const CATALOGUE_CHIPS: Readonly<Record<string, string>> = {
   awaiting_approval: "Awaiting approval",
   first_run: "First run pending",
   fresh: "Fresh",
+  held: "Held",
   stale: "Stale",
   removed: "Removed",
 };
