@@ -289,8 +289,8 @@ class Runner:
         )
         d = self._replicated()
         for replica in (1, 2):
-            d.ch_command(replica, "SYSTEM FLUSH LOGS query_log")
-            [(late,)] = d.ch_query(replica, sql)
+            await self.blocking(d.ch_command, replica, "SYSTEM FLUSH LOGS query_log")
+            [(late,)] = await self.blocking(d.ch_query, replica, sql)
             self.fact(f"late_sends_replica_{replica}", int(late))
             if late:
                 self.violations.append(

@@ -1,10 +1,16 @@
-"""The fault gate's stop times (scripts/gates/testsupport/fault_gate/faults.py
-`stop_times`): each fault's refusals and resumption counted within its own window."""
+"""The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
+counts each fault's refusals and resumption within its own window, and a step that reads
+a replica does it off the loop the workload sends on."""
 
 from __future__ import annotations
 
-from scripts.gates.testsupport.fault_gate.faults import stop_times
+import threading
+from typing import Any, cast
+
+from scripts.gates.testsupport.fault_gate.deployment import ReplicatedDeployment
+from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Write
+from scripts.gates.testsupport.fault_gate.workload import Workload
 
 
 def _write(n: int, sent: float, status: int) -> Write:
@@ -22,3 +28,36 @@ def test_stop_times_count_each_fault_within_its_own_window() -> None:
     assert out["F1"]["stop_s"] == 0.0 and out["F2"]["stop_s"] == 9.0
     out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)])
     assert out["F1"] == {"stop_s": 0.0, "5xx": {"503": 1}}
+
+
+class _Replicas(ReplicatedDeployment):
+    """Two replicas that answer from memory and record the thread each call ran on."""
+
+    def __init__(self, late: dict[int, int]) -> None:  # no container, no log folder
+        self.late = late
+        self.calls: list[tuple[str, int, int]] = []
+
+    def ch_command(self, replica: int, sql: str) -> None:
+        self.calls.append(("command", replica, threading.get_ident()))
+
+    def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        self.calls.append(("query", replica, threading.get_ident()))
+        return [(self.late[replica],)]
+
+
+async def test_the_late_send_check_reads_each_replica_off_the_loop() -> None:
+    """The flush and the count of each replica run in a thread, so the workload's loop
+    keeps sending meanwhile; a replica with a late insert is a violation."""
+    replicas = _Replicas({1: 0, 2: 3})
+    runner = Runner(replicas, cast(Workload, None), 0)  # the step asks nothing of the workload
+    runner.phase = "F2"
+    await runner.check_late_sends()
+    assert [call[:2] for call in replicas.calls] == [
+        ("command", 1),
+        ("query", 1),
+        ("command", 2),
+        ("query", 2),
+    ]
+    assert threading.get_ident() not in {thread for _, _, thread in replicas.calls}
+    assert runner.report["faults"]["F2"] == {"late_sends_replica_1": 0, "late_sends_replica_2": 3}
+    assert [(v.invariant, v.ref) for v in runner.violations] == [("F2", "replica 2")]
