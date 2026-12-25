@@ -362,11 +362,14 @@ async def test_a_write_held_as_a_draft_keeps_its_links(
     if live_revision is not None:
         head = _head("a.md").model_copy(update={"revision": live_revision})
     stamp = {"actor": AGENT}
+    # The verdict is handed the original the body sends, as the write hands it.
+    fresh = writes._fresh_original(body)
     if answer == "draft":
-        assert await writes._verdict("knowledge.add", body, stamp, head, None, links) == "draft"
+        verdict = await writes._verdict("knowledge.add", body, stamp, head, None, links, fresh)
+        assert verdict == "draft"
         return
     with pytest.raises(AuthInsufficientError) as refused:
-        await writes._verdict("knowledge.add", body, stamp, head, None, links)
+        await writes._verdict("knowledge.add", body, stamp, head, None, links, fresh)
     assert refused.value.extra["reason"] == "review_required"
 
 

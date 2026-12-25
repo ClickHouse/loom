@@ -66,6 +66,7 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "include_duplicates": None,
         "_serve_line": None,
         "_repo_tags": (),
+        "_follow_replaced": False,  # no op that follows a replaced fact sent it
     }
     base.update(kw)
     return SimpleNamespace(**base)
