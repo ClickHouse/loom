@@ -1,0 +1,249 @@
+"""Check source shown by a benchmark client against its pinned Git checkout."""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Any
+
+Row = dict[str, Any]
+_PREFIX = re.compile(r"^(?:mcp__(?:loom|plugin_clickhouse-loom_loom)__)?loom_code_(.+)$")
+_NUMBERED = re.compile(r"^\s*([1-9]\d*)(?:\t|→| )(.*)$")
+
+
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and len(content) == 1:
+        block = content[0]
+        if isinstance(block, dict) and block.get("type") == "text":
+            return _text(block.get("text"))
+    raise ValueError("missing rendered text")
+
+
+def _lines(text: str) -> list[str]:
+    # Git line numbers advance on LF, including when the file contains Unicode separators.
+    if not text:
+        return []
+    return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
+
+
+def _command(command: str, content: str) -> tuple[str, int, str]:
+    """Recognize single-file literal reads. Never run a command from the stream."""
+    args = shlex.split(command)
+    if (
+        len(args) == 3
+        and args[0].split("/")[-1] in ("sh", "bash", "zsh")
+        and args[1] in ("-c", "-lc")
+    ):
+        args = shlex.split(args[2])
+    if len(args) == 2 and args[0] == "cat":
+        return args[1], 1, content
+    if len(args) == 4 and args[:2] == ["sed", "-n"]:
+        match = re.fullmatch(r"([1-9]\d*)(?:,[1-9]\d*)?p", args[2])
+        if match:
+            return args[3], int(match[1]), content
+    raise ValueError("unknown command")
+
+
+def _numbered(content: str) -> tuple[int, str]:
+    lines: list[str] = []
+    first = 0
+    for line in _lines(content):
+        match = _NUMBERED.fullmatch(line)
+        if not match:
+            if line.startswith("<system-reminder>"):
+                break
+            raise ValueError("unrecognized read output")
+        number = int(match[1])
+        if not lines:
+            first = number
+        if number != first + len(lines):
+            raise ValueError("noncontiguous read")
+        lines.append(match[2])
+    if not lines:
+        raise ValueError("missing numbered source")
+    return first, "\n".join(lines) + "\n"
+
+
+class Spans:
+    """One checkout, one client session. Only ordinal aliases for files leave the collector."""
+
+    def __init__(self, checkout: Path, context: Row) -> None:
+        revision = context["revision"]
+        self.scope = {key: context.get(key) for key in ("repo", "namespace")}
+        self.root = checkout.resolve()
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) or (
+            self._git("rev-parse", "--verify", "HEAD").strip() != revision
+        ):
+            raise ValueError("checkout must be at the full revision")
+        self.revision = revision
+        self.events: list[Row] = []
+        self.unknown = 0
+        self.rereads = 0
+        self._files: dict[str, str] = {}
+        self._blobs: dict[str, str] = {}
+        self._shown: dict[str, list[tuple[int, int]]] = {}
+
+    def _git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "--no-lazy-fetch", "--literal-pathspecs", *args],
+            cwd=self.root,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        ).stdout.decode()
+
+    def reset(self) -> None:
+        self._shown.clear()
+        self.events.append({"kind": "reset"})
+
+    def _source(self, path: str, local: bool) -> tuple[str, list[str]]:
+        if not isinstance(path, str) or not path or ".." in Path(path).parts:
+            raise ValueError("invalid file path")
+        path = (self.root / path).relative_to(self.root).as_posix()
+        entry = self._git("ls-tree", "-z", "-l", self.revision, "--", path)
+        meta, _, name = entry.partition("\t")
+        mode, kind, blob, size = meta.split()
+        if mode not in ("100644", "100755") or kind != "blob" or name != path + "\0":
+            raise ValueError("expected one tracked file")
+        if int(size) > 4 * 1024 * 1024:
+            raise ValueError("oversized source")
+        if local:
+            self._git(
+                "diff", "--quiet", "--no-ext-diff", "--no-textconv", self.revision, "--", path
+            )
+        self._blobs.setdefault(blob, str(len(self._blobs)))
+        return self._blobs[blob], _lines(self._git("cat-file", "blob", blob))
+
+    def _record(self, path: str, start: int, end: int, text: str, *, local: bool) -> None:
+        if not isinstance(path, str) or not isinstance(text, str):
+            raise ValueError("missing path or body")
+        if type(start) is not int or type(end) is not int or not 1 <= start <= end:
+            raise ValueError("invalid source range")
+        blob, lines = self._source(path, local)
+        if end > len(lines) or lines[start - 1 : end] != _lines(text):
+            raise ValueError("body does not match revision")
+        path = (self.root / path).relative_to(self.root).as_posix()
+        file = self._files.setdefault(path, str(len(self._files)))
+        self.events.append(
+            {
+                "kind": "read" if local else "delivered",
+                "path": file,
+                "repo": "checkout",
+                "blob": blob,
+                "revision": self.revision,
+                "start": start,
+                "end": end,
+            }
+        )
+        if local:
+            self.rereads += any(start <= hi and lo <= end for lo, hi in self._shown.get(file, []))
+        else:
+            self._shown.setdefault(file, []).append((start, end))
+
+    def _check_scope(self, source: Row) -> None:
+        if source.get("namespaces") or any(
+            source.get(key) and source[key] != expected for key, expected in self.scope.items()
+        ):
+            raise ValueError("index scope differs")
+
+    def _body(self, row: Row) -> None:
+        self._check_scope(row)
+        if not row.get("body"):
+            return
+        if row.get("commit", self.revision) != self.revision or row.get("elided"):
+            raise ValueError("unverified body")
+        self._record(row["path"], row["start_line"], row["end_line"], row["body"], local=False)
+
+    def _answer(self, op: str, args: Row, content: str) -> None:
+        data = json.loads(content)
+        for source in (args, data, data.get("as_of", {})):
+            self._check_scope(source)
+        if args.get("expected_commit", self.revision) != self.revision:
+            raise ValueError("continuation revision differs")
+        if "as_of" in data:
+            commit = data["as_of"]["commit"]
+            if commit != self.revision and (
+                commit != self.revision[:9]
+                or self._git("rev-parse", "--verify", commit).strip() != self.revision
+            ):
+                raise ValueError("index revision differs")
+        if op == "read":
+            if data.get("bundle"):
+                raise ValueError("unmeasured bundle")
+            for row in data["results"]:
+                self._check_scope(row)
+                for window in row["windows"]:
+                    if row["indexed_commit"] != self.revision:
+                        raise ValueError("file revision differs")
+                    self._record(
+                        row["path"],
+                        window["start_line"],
+                        window["end_line"],
+                        window["text"],
+                        local=False,
+                    )
+        elif op in ("symbol", "edit_context", "search"):
+            rows = data["results" if op == "search" else "definitions"]
+            budget = data.get("edit_budget")
+            if budget is not None:
+                # Only the single edit target inherits this file revision.
+                if (
+                    op != "edit_context"
+                    or len(rows) != 1
+                    or budget.get("source_unverified")
+                    or budget["indexed_commit"] != self.revision
+                ):
+                    raise ValueError("unverified edit")
+            elif "as_of" not in data:
+                raise ValueError("no revision")
+            for row in rows:
+                self._body(row)
+            for row in data.get("read_sources", []):
+                if row["commit"] != self.revision:
+                    raise ValueError("related source revision differs")
+                self._body(row)
+        else:
+            raise ValueError("unsupported source format")
+
+    def result(self, name: str, args: Row, content: Any) -> None:
+        """Inspect only completed calls and their inline client results."""
+        try:
+            if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "file_change"):
+                self.reset()
+            elif name in ("Read", "Bash", "command_execution"):
+                if name == "Read":
+                    path = args["file_path"]
+                    start, text = _numbered(_text(content))
+                else:
+                    path, start, text = _command(args["command"], _text(content))
+                self._record(path, start, start + len(_lines(text)) - 1, text, local=True)
+            elif match := _PREFIX.fullmatch(name):
+                self._answer(match[1], args, _text(content))
+            elif name.startswith("mcp__") or name in (
+                "Grep",
+                "Agent",
+                "Task",
+                "loom_op",
+                "collab_tool_call",
+            ):
+                raise ValueError("unknown source coverage")
+        except (
+            ValueError,
+            RecursionError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OSError,
+            subprocess.SubprocessError,
+        ):
+            # An omitted, spilled or changed file must not manufacture a zero.
+            self.missing()
+
+    def missing(self) -> None:
+        self.unknown += 1
+        self.reset()

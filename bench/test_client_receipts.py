@@ -1,0 +1,315 @@
+"""Native JSONL event fixtures, with a temporary benchmark checkout and no client process."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from bench.client_receipts import MixedSessions, collect
+from bench.client_spans import Row
+
+SOURCE = "one\nδ-private\nthree\n"
+PATH = "fixture-private.py"
+READ = "mcp__loom__loom_code_read"
+INIT = {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "private",
+    "tools": [READ, "Read"],
+    "plugins": [],
+}
+MESSAGE = {
+    "type": "assistant",
+    "message": {"id": "msg", "content": [{"type": "text", "text": "private"}]},
+}
+END: Row = {
+    "type": "result",
+    "total_cost_usd": 0.2,
+    "duration_ms": 1500,
+    "usage": {
+        "input_tokens": 12,
+        "cache_creation_input_tokens": 2,
+        "cache_read_input_tokens": 100,
+        "output_tokens": 33,
+    },
+}
+START = [{"type": "thread.started", "thread_id": "private"}, {"type": "turn.started"}]
+DONE = {
+    "type": "turn.completed",
+    "usage": {
+        "input_tokens": 90,
+        "cached_input_tokens": 77,
+        "output_tokens": 15,
+        "reasoning_output_tokens": 11,
+    },
+}
+
+
+@pytest.fixture()
+def context(tmp_path: Path) -> Row:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=tmp_path,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / PATH).write_text(SOURCE)
+    (tmp_path / "twin.py").write_text(SOURCE)
+    git("add", ".")
+    revision = git("commit-tree", git("write-tree"), "-m", "fixture")
+    git("update-ref", "HEAD", revision)
+    return {
+        "task": "a",
+        "revision": revision,
+        "arm": "C",
+        "model": "m",
+        "client": "c",
+        "version": "1",
+        "instructions": "i",
+        "oracle": "o",
+        "cache_policy": "isolated",
+        "repetition": 1,
+        "resolved": False,
+        "long": False,
+        "multi_file": False,
+        "prompt": "private",
+        "rereads": 99,
+        "dollars": 99,
+    }
+
+
+def stream(*rows: Row) -> list[bytes]:
+    return [(json.dumps(row) + "\n").encode() for row in rows]
+
+
+def answer(context: Row) -> str:
+    return json.dumps(
+        {
+            "as_of": {"commit": context["revision"][:9]},
+            "results": [
+                {
+                    "path": PATH,
+                    "indexed_commit": context["revision"],
+                    "start_line": 1,
+                    "end_line": 3,
+                    "status": "partial",
+                    "windows": [{"start_line": 1, "end_line": 2, "text": "one\nδ-private\n"}],
+                }
+            ],
+        }
+    )
+
+
+def call(key: str, name: str, content: str, **args: object) -> list[Row]:
+    use = {"type": "tool_use", "id": key, "name": name, "input": args}
+    result = {"type": "tool_result", "tool_use_id": key, "content": content}
+    return [
+        {"type": "assistant", "message": {"id": "request-" + key, "content": [use]}},
+        {"type": "user", "message": {"content": [result]}},
+    ]
+
+
+def test_receipt_cli_keeps_failed_no_call_pointer_session(tmp_path: Path, context: Row) -> None:
+    control = tmp_path / "context.json"
+    control.write_text(json.dumps(context))
+    hook = {
+        "type": "system",
+        "subtype": "hook_response",
+        "hook_event": "UserPromptSubmit",
+        "exit_code": 0,
+        "stdout": json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "additionalContext": "Loom index pointers for this prompt, candidates:\n"
+                    "- private.py:1-7 foo\n"
+                    "- another.py:4\nCause: private"
+                }
+            }
+        ),
+    }
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "bench.client_receipts",
+            "stream-json",
+            str(control),
+            str(tmp_path),
+            "--include-hook-events",
+        ],
+        input=b"".join(stream(INIT, hook, MESSAGE, MESSAGE, END)),
+        capture_output=True,
+        check=True,
+    )
+    assert b"private" not in run.stdout + run.stderr
+    row = json.loads(run.stdout)
+    assert row["stream_complete"] and row["resolved"] is False
+    assert row["tool_calls"] == {} and row["rereads"] == 0
+    assert row["listed"] == [READ, "Read"] and row["plugins"] == []
+    assert row["hooks"] == ["pointer"] and row["pointers_delivered"] == 2
+    assert row["wall_seconds"] == 1.5 and row["answered_requests"] == 1
+    assert row["dollars"] == 0.2 and row["server_dollars"] is None
+    for key, value in END["usage"].items():
+        assert row[key] == value
+
+
+def test_windows_and_real_numbered_reads_respect_resets(tmp_path: Path, context: Row) -> None:
+    rows = stream(
+        INIT,
+        *call("1", READ, answer(context)),
+        *call("2", "Read", "3→three", file_path=PATH, offset=1, limit=2),
+        *call("3", "Read", "2→δ-private", file_path="twin.py"),
+        *call("4", "Read", "  2\tδ-private\n3\tthree", file_path=str(tmp_path / PATH)),
+        {"type": "system", "subtype": "compact_boundary"},
+        *call("5", "Read", "1→one", file_path=PATH),
+        *call("6", READ, answer(context)),
+        *call("7", "Edit", "private"),
+        *call("8", "Read", "1→one", file_path=PATH),
+        END,
+    )
+    row = collect(rows, context, tmp_path, codex=False)
+    assert row["stream_complete"] and row["rereads"] == 1
+    assert row["spans"][0]["end"] == 2 and row["spans"][1]["start"] == 3
+    assert row["spans"].count({"kind": "reset"}) == 2
+    assert row["hooks"] is None and row["pointers_delivered"] is None
+    assert "private" not in json.dumps(row)
+
+
+def test_exec_stream_counts_completed_tools_and_separates_cache(
+    tmp_path: Path, context: Row
+) -> None:
+    item = {
+        "id": "t",
+        "type": "mcp_tool_call",
+        "server": "loom",
+        "tool": "loom_code_read",
+        "arguments": {"secret": "private"},
+    }
+    result = {"content": [{"type": "text", "text": answer(context)}]}
+    command = {
+        "type": "command_execution",
+        "id": "c",
+        "exit_code": 0,
+        "command": f"/bin/zsh -lc 'sed -n 2,3p {PATH}'",
+        "aggregated_output": "δ-private\nthree\n",
+    }
+    rows = stream(
+        *START,
+        {"type": "item.started", "item": item},
+        {"type": "item.completed", "item": dict(item, result=result, status="completed")},
+        {"type": "item.completed", "item": command},
+        DONE,
+    )
+    row = collect(rows, context, tmp_path, codex=True)
+    assert row["stream_complete"] and row["tool_calls"] == {READ: 1, "command_execution": 1}
+    assert row["rereads"] == 1 and row["output_tokens"] == 15
+    assert row["input_tokens"] == 13 and row["cache_read_input_tokens"] == 77
+    for key in ("listed", "plugins", "dollars", "answered_requests", "cache_creation_input_tokens"):
+        assert row[key] is None
+    assert "private" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {},
+        {"input_tokens": 30},
+        {"input_tokens": 0, "cached_input_tokens": 2},
+        {"input_tokens": True, "cached_input_tokens": 0},
+    ],
+)
+def test_unknown_cache_is_not_a_zero(tmp_path: Path, context: Row, usage: Row) -> None:
+    row = collect(stream(*START, dict(DONE, usage=usage)), context, tmp_path, codex=True)
+    assert row["input_tokens"] is None
+    assert row["tool_calls"] == {} and row["dollars"] is None
+
+
+@pytest.mark.parametrize("bad", ["spill", "revision", "window", "external", "dirty"])
+def test_incomplete_coverage_keeps_bill(tmp_path: Path, context: Row, bad: str) -> None:
+    text = answer(context)
+    path = PATH
+    if bad == "spill":
+        text = "saved to private"
+    elif bad == "revision":
+        text = text.replace(context["revision"], "b" * 40)
+    elif bad == "window":
+        text = text.replace("one", "different")
+    elif bad == "external":
+        path = "../" + PATH
+    elif bad == "dirty":
+        (tmp_path / PATH).write_text(SOURCE + "more\n")
+    rows = stream(INIT, *call("1", READ, text), *call("2", "Read", "1→one", file_path=path), END)
+    row = collect(rows, context, tmp_path, codex=False)
+    assert row["rereads"] is None and row["unknown_spans"] == 1
+    assert row["dollars"] == 0.2
+
+
+def test_missing_result_bad_line_and_mixed_sessions(tmp_path: Path, context: Row) -> None:
+    rows = stream(INIT, call("1", READ, "private")[0], END)
+    row = collect(rows, context, tmp_path, codex=False)
+    assert not row["stream_complete"] and row["dollars"] == 0.2
+    row = collect(stream(INIT, MESSAGE) + [b'{"cut":"\xf0'], context, tmp_path, codex=False)
+    assert not row["stream_complete"] and row["dollars"] is None
+    assert row["answered_requests"] is None and row["rereads"] is None
+    with pytest.raises(MixedSessions):
+        collect(stream(INIT, MESSAGE, END, END), context, tmp_path, codex=False)
+    with pytest.raises(MixedSessions):
+        collect(
+            stream(INIT, dict(MESSAGE, session_id="other"), END), context, tmp_path, codex=False
+        )
+    with pytest.raises(MixedSessions):
+        collect(stream(*START, *START, DONE), context, tmp_path, codex=True)
+
+
+def test_budgeted_edit_uses_verified_window_without_as_of(tmp_path: Path, context: Row) -> None:
+    budget = {"indexed_commit": context["revision"], "omitted_lines": [[1, 1], [3, 3]]}
+    unit = {
+        "path": PATH,
+        "start_line": 2,
+        "end_line": 2,
+        "body": "δ-private\n",
+        "granularity": "window",
+        "body_hash": "",
+    }
+    edit = {"definitions": [unit], "edit_budget": budget}
+
+    def collect_edit(payload: Row) -> Row:
+        rows = stream(
+            INIT,
+            *call("1", "loom_code_edit_context", json.dumps(payload)),
+            *call("2", "Read", "1→one", file_path=PATH),
+            *call("3", "Read", "2→δ-private", file_path=PATH),
+            END,
+        )
+        return collect(rows, context, tmp_path, codex=False)
+
+    row = collect_edit(edit)
+    assert row["rereads"] == 1 and row["unknown_spans"] == 0
+    assert row["spans"][0]["start"] == row["spans"][0]["end"] == 2
+    for bad in (
+        dict(edit, as_of={"commit": "c" * 40}),
+        dict(edit, edit_budget={"source_unverified": True}),
+        dict(edit, edit_budget={"indexed_commit": "e" * 40}),
+        dict(edit, definitions=[dict(unit, body="different")]),
+        dict(edit, definitions=[dict(unit, namespace="another")]),
+        dict(edit, read_sources=[dict(unit, commit="e" * 40)]),
+    ):
+        assert collect_edit(bad)["rereads"] is None
+
+
+def test_parallel_read_and_partial_hook_are_unknown(tmp_path: Path, context: Row) -> None:
+    started = {"type": "system", "subtype": "hook_started", "hook_id": "h"}
+    use, result = call("1", READ, answer(context))
+    read, seen = call("2", "Read", "1→one", file_path=PATH)
+    rows = stream(INIT, started, use, read, result, seen, END)
+    row = collect(rows, context, tmp_path, codex=False, include_hooks=True)
+    assert row["rereads"] is None and row["pointers_delivered"] is None
+    assert row["dollars"] == 0.2
