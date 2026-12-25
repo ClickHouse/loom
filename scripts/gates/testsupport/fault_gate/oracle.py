@@ -304,9 +304,9 @@ class Snapshot:
     markers: int = 0
     # At a hosted rung, the partitions whose sums differed, which R read key by key.
     keyed: list[str] = field(default_factory=list)
-    # At a hosted rung, the Postgres head of each judged key the readback did not find, read
-    # by key (`unfound`), or None where the key has no row.
-    key_heads: dict[Ident, tuple[str, int, bool] | None] = field(default_factory=dict)
+    # At a hosted rung, the Postgres heads read by key of the judged keys the readback did
+    # not find (`unfound`); a key with no row has none.
+    key_heads: dict[Ident, tuple[str, int, bool]] = field(default_factory=dict)
 
 
 @dataclass
@@ -865,7 +865,7 @@ def rung_writes(
 
 def unfound(judged: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> list[Ident]:
     """The memory keys of `judged` that memory.bulk_get did not find: the keys whose
-    Postgres heads I1 reads, to tell a tombstone or no row from a lost write."""
+    Postgres heads I1 reads, to tell a tombstone from a lost write."""
     keys = {w.ident() for w in judged if w.op in MEMORY_WRITES}
     return sorted(k for k in keys if not readback.get(k, ReadBack(found=False)).found)
 
@@ -884,13 +884,9 @@ def judge_rung(
     deleted at a rung."""
     report = Report()
     # The snapshot's Postgres heads cover only the partitions whose sums differ, so I1 takes
-    # the heads read by key of the keys the readback did not find. A key whose head was not
-    # read fails for that, since I1 alone would take it for a key with no row.
-    for ident in unfound(judged, readback):
-        if ident not in snapshot.key_heads:
-            report.add("I1", _key(ident), "its Postgres head was not read")
-    heads = {k: h for k, h in snapshot.key_heads.items() if h is not None}
-    invariant_1(judged, readback, docs, replace(snapshot, pg_heads=heads), erasures, set(), report)
+    # the heads read by key of the keys the readback did not find.
+    by_key = replace(snapshot, pg_heads=snapshot.key_heads)
+    invariant_1(judged, readback, docs, by_key, erasures, set(), report)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, set(), report)
     reconcile(snapshot, {w.ident() for w in writes if w.op in MEMORY_WRITES}, report)

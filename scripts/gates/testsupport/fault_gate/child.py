@@ -660,13 +660,12 @@ async def _pg_heads(conn: Any, scan: Scan, parts: Parts | None = None) -> None:
         ]
     scan.snap.pg_heads = await _memory_heads(conn, where, args)
     if scan.keys:
-        found = await _memory_heads(
+        scan.snap.key_heads = await _memory_heads(
             conn,
             "(org, namespace, agent, user_id, session_id, memory_key) IN (SELECT * FROM"
             " unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))",
             [list(column) for column in zip(*scan.keys, strict=True)],
         )
-        scan.snap.key_heads = {k: found.get(k) for k in scan.keys}
     for r in await conn.fetch(
         f"SELECT org, namespace, source_uri, version FROM loom.knowledge_heads WHERE {where}",
         *doc_args,
@@ -825,7 +824,7 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
         census=dict(data["census"]),
         markers=int(data["markers"]),
         keyed=list(data.get("keyed", ())),
-        key_heads=keyed(data["key_heads"], lambda v: tuple(v) if v else None),
+        key_heads=keyed(data["key_heads"]),
     )
 
 
