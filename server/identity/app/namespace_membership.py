@@ -278,6 +278,27 @@ def _write_order(held: tuple[str, GrantState]) -> tuple[bool, int]:
     return _asked(row) is None, -(0 if row.status == "pending" else grant_rank(row.role))
 
 
+async def _directory_row(input: NamespaceJoinInput) -> dict[str, Any] | None:
+    """The namespace's directory row a join reads, active or not; None for no row."""
+    if pg.enabled():
+        return await pg_registry.row(
+            input.org,
+            input.namespace,
+            ("visibility", "active", "requires_approval", "kind", "join_policy", "classification"),
+        )
+    return await get_client().query_one(
+        """
+        SELECT toString(visibility) AS visibility, active, requires_approval,
+               ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
+               toString(classification) AS classification
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": input.org, "ns": input.namespace},
+    )
+
+
 async def _join(
     input: NamespaceJoinInput, subject: str, others: Sequence[GrantState]
 ) -> tuple[NamespaceJoinOutput, _Filed | None]:
@@ -288,24 +309,7 @@ async def _join(
     inheriting service account reads through its creator (`_inherited_role`)."""
 
     ch = get_client()
-    if pg.enabled():
-        row = await pg_registry.row(
-            input.org,
-            input.namespace,
-            ("visibility", "active", "requires_approval", "kind", "join_policy", "classification"),
-        )
-    else:
-        row = await ch.query_one(
-            """
-            SELECT toString(visibility) AS visibility, active, requires_approval,
-                   ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-                   toString(classification) AS classification
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": input.org, "ns": input.namespace},
-        )
+    row = await _directory_row(input)
     if row is None or not bool(row.get("active", False)):
         raise _absent(input)
 
