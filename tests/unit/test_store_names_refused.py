@@ -722,6 +722,9 @@ _MIRROR_ONLY = {
     "server/knowledge/app/item_derive.py",  # a mirror's copies are derived by their sources' laps, so the org's catch-up passes over one
     "server/knowledge/app/legal_holds.py",
     "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
+    # a source media job in a mirror is charged to the mirror, and kept only while its
+    # source mirrors into that live mirror
+    "server/knowledge/app/media_sources.py",
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
