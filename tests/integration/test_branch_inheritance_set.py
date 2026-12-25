@@ -118,6 +118,8 @@ class Suite:
                 "granted_at": naive_utc_now().replace(microsecond=0),
                 "granted_by": "inheritance-suite",
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": 1,
                 "status": "active",
             }

@@ -512,12 +512,15 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   under any spelling the directory ties to the subject or on the row it would write. No
   grant lands under the reserved subject `public`: a source grant to it, or to an email
   the target ties to an account whose login handle is `public`, is counted as
-  `grants_public_reserved` on its namespace. A
-  person is matched as the gate matches them, with the ASCII letters of a stored
-  subject folded to lower case and other letters left as they are. As with
-  `grants.create`, a request to raise a grant the person holds there past the new role
-  stays pending, and the grant answers any other request on its row, a request to join
-  included; one under another spelling stays for the target's admins.
+  `grants_public_reserved` on its namespace. A grant keeps its expiry and reason: one
+  past its expiry is left out (`grants_expired`), and so is one that would replace a
+  live grant there that ends later or never (`grants_outlasted_on_target`). An expiry
+  before 1970 or from 2100 on, or a reason with a NUL character, refuses the plan. A
+  person is matched as the gate matches them, with the ASCII letters of a stored subject
+  folded to lower case and other letters left as they are. As with `grants.create`, a
+  request to raise a grant the person holds there past the new role stays pending, and
+  the grant answers any other request on its row, a request to join included; one under
+  another spelling stays for the target's admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

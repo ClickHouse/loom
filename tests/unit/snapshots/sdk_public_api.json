@@ -3987,7 +3987,9 @@
           "role",
           "granted_by",
           "replace",
-          "field_classes"
+          "field_classes",
+          "expires_at",
+          "reason"
         ],
         "list": [
           "limit",

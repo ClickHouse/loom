@@ -57,6 +57,7 @@ from server.core import (
 from server.core.ch import decision_reads, get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
+from server.core.grant_sql import refuse_undecided
 from server.core.principals import is_public
 from server.settings import settings
 
@@ -135,6 +136,8 @@ async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any 
         "granted_at": naive_utc_now_seconds(),
         "granted_by": subject,
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
     }
     await _write_grant(row, ch or get_client())
@@ -142,7 +145,9 @@ async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any 
 
 async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None = None) -> None:
     if pg.enabled():
-        pg_grants.refuse([row])
+        pg_grants.refuse([row])  # refuses an undecided row too
+    else:
+        refuse_undecided([row])
 
     async def write() -> None:
         if pg.enabled():
@@ -813,6 +818,9 @@ async def _provision_agent(
         "granted_at": now,
         "granted_by": namespace,
         "revoked_at": None,
+        # The token's own expiry ends what it reaches.
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
     }
     await _write_grant(grant, ch, [sa_subject])
