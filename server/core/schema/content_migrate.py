@@ -12,7 +12,7 @@ from pathlib import Path
 
 from clickhouse_connect.driver.binding import quote_identifier
 
-from server.core import ch, content_directory, content_placement
+from server.core import ch, content_directory
 from server.core.hashing import sha256_text
 from server.core.paths import CONTENT_MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations, split_statements
@@ -45,13 +45,18 @@ def plan(applied: dict[str, str], files: list[Path]) -> list[Path]:
 async def apply(host: str, port: int, database: str, files: list[Path] | None = None) -> list[str]:
     """Create `database` on the member at `host:port` and apply the files it lacks. The
     names applied."""
-    admin = await ch.content_shard_client(host, port, "default")
-    await admin.execute(f"CREATE DATABASE IF NOT EXISTS {quote_identifier(database)}")
+    # The `default` database only for this statement: its client is closed after it.
+    admin = ch.ContentShardClient(host, port, "default")
+    await admin.connect_once()
+    try:
+        await admin.execute(f"CREATE DATABASE IF NOT EXISTS {quote_identifier(database)}")
+    finally:
+        await admin.disconnect()
     c = await ch.content_shard_client(host, port, database)
     await c.execute(_LEDGER)
     rows = await c.query_all(
         "SELECT filename, checksum FROM _migrations FINAL",
-        settings=content_placement.statement_settings(),
+        settings=content_directory.statement_settings(),
     )
     todo = plan({str(r["filename"]): str(r["checksum"]) for r in rows}, files or migration_files())
     for f in todo:
@@ -64,6 +69,6 @@ async def apply(host: str, port: int, database: str, files: list[Path] | None = 
 
 async def apply_shard(shard_id: int) -> list[str]:
     """Apply the content migrations to registered shard `shard_id`."""
-    shard = await content_directory.shard(shard_id)
-    warehouse = await content_directory.warehouse(shard.warehouse)
-    return await apply(*content_placement.route(shard, warehouse))
+    shard = await content_directory.get_shard(shard_id)
+    warehouse = await content_directory.get_warehouse(shard.warehouse)
+    return await apply(*content_directory.route(shard, warehouse))

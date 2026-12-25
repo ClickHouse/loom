@@ -6,15 +6,15 @@ claiming a case its profile's timeline does not run. The rows name the weaker gu
 ClickHouse-only documents, which its profile checks in its place.
 
 Content shards: a planted shard table, content lease kind or content worker fails until a
-content case lists it or a row names it. A content module imports the content directory or a
-content module of its own domain; the closure stops at the domain. The census reads the
-lease kinds declared in a tuple by every content module, every module of its domain a
-content module imports (a lease helper) and every content worker's module. A module that
-imports the leases must declare them when it imports the directory, is a module of its
-domain such a module imports or is a content worker's module; other modules are not asked. A
-row its owner's case covers must go, a case of another owner does not replace it, and a
-mechanism the plan gives one owner needs that owner's case or row, beside which other
-owners' cases may list it."""
+content case lists it or a row names it. A content module imports the content directory, the
+shard reader or a content module of its own domain; the closure stops at the domain. The
+census reads the lease kinds declared in a tuple by every content module, every module of
+its domain a content module imports (a lease helper) and every content worker's module. A
+module that imports the leases must declare them when it imports the directory or the
+reader, is a module of its domain such a module imports or is a content worker's module;
+other modules are not asked. A row its owner's case covers must go, a case of another owner
+does not replace it, and a mechanism the plan gives one owner needs that owner's case or
+row, beside which other owners' cases may list it."""
 
 from __future__ import annotations
 
@@ -349,19 +349,16 @@ def test_the_import_closure_stops_at_the_domain(tree: Path) -> None:
     ]
 
 
-def test_a_core_module_is_a_domain_of_its_own(tree: Path) -> None:
-    """Every domain imports server/core, so a content module there stands alone: a core
-    module it imports is not asked for its lease kinds, and a core module that imports it
-    is no content module."""
+def test_a_module_that_imports_the_shard_reader_is_a_content_module(tree: Path) -> None:
+    """A module that reaches shards through the shard reader, without importing the
+    directory, is a content module near it: it declares the lease kinds it takes."""
     reader = "server/core/planted_reader.py"
-    _plant(tree, reader, "from server.core import content_directory, planted_lease\n")
-    _plant(tree, "server/core/planted_lease.py", "from server.core import leases\n")
-    _plant(tree, "server/core/planted_user.py", "from server.core import leases, planted_reader\n")
-    assert census.check(tree, registered=()) == []
-    _plant(tree, reader, "from server.core import content_directory, leases\n")
+    _plant(tree, reader, "from server.core import content_placement, leases\n")
     assert census.check(tree, registered=()) == [
         f"{reader} imports server.core.leases and assigns no LEASE_KINDS"
     ]
+    _plant(tree, reader, "from server.core import content_placement, leases\n\nLEASE_KINDS = ()\n")
+    assert census.check(tree, registered=()) == []
 
 
 @pytest.mark.parametrize(

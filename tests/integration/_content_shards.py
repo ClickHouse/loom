@@ -86,9 +86,13 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
                 registered,
             )
         host, _, port = member.rpartition(":")
-        admin = await ch.content_shard_client(host, int(port), "default")
-        for database in databases:
-            await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+        admin = ch.ContentShardClient(host, int(port), "default")
+        await admin.connect_once()
+        try:
+            for database in databases:
+                await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+        finally:
+            await admin.disconnect()
         await ch.disconnect_content_shard_clients()
         content_directory.clear()
 
