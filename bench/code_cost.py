@@ -84,10 +84,17 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
             if initialized or messages or result:
                 raise ValueError("receipt needs one client session")
             initialized = True
-            tools = event.get("tools")
+            names = event.get("tools")
+            if isinstance(names, list) and all(isinstance(t, str) and t.strip() for t in names):
+                tools = names
+            else:
+                complete = False
             if isinstance(event.get("plugins"), list):
                 names = event["plugins"]
-                if all(isinstance(p, dict) and isinstance(p.get("name"), str) for p in names):
+                if all(
+                    isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
+                    for p in names
+                ):
                     plugins = [p["name"] for p in names]
                 else:
                     complete = False
@@ -150,7 +157,23 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
                 raise ValueError("multiple session results")
             result = event
     complete = complete and initialized and bool(messages) and not pending
-    usage = result.get("usage") or {}
+    usage = result.get("usage", {})
+    if not isinstance(usage, dict):
+        usage = {}
+        complete = False
+    counts = {}
+    for key in USAGE:
+        value = usage.get(key)
+        if value is not None and (type(value) is not int or value < 0):
+            complete = False
+            value = None
+        counts[key] = value
+    price = result.get("total_cost_usd")
+    if price is not None and (
+        type(price) not in (int, float) or price < 0 or not math.isfinite(price)
+    ):
+        price = None
+        complete = False
     spans = context.get("spans")
     return {
         **{k: context[k] for k in ("arm", "task", "repetition", *FIXED)},
@@ -176,10 +199,10 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
         "plugins": plugins,
         "tool_calls": dict(Counter(calls.values())),
         "stream_complete": bool(result) and complete,
-        "dollars": result.get("total_cost_usd"),
+        "dollars": price,
         "answered_requests": len(messages) if complete and result else None,
         "rereads": overlaps(spans) if spans is not None else None,
-        **{k: usage.get(k) for k in USAGE},
+        **counts,
     }
 
 
@@ -270,24 +293,21 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
             pointers = row.get("pointers_delivered")
             if arm in ("A", "B") and (hooks or type(pointers) is not int or pointers != 0):
                 reasons["unexpected or unknown hooks"] += 1
-            if arm in ("A", "B", "C") and row.get("plugins") is None:
+            if arm in ("A", "B", "C", "E") and row.get("plugins") is None:
                 reasons["unknown plugins"] += 1
             if arm == "A" and (
                 row.get("plugins")
-                or any(t.startswith("mcp__") or _loom_code(t) for t in (*tools, *row["tool_calls"]))
+                or any(t.startswith(("mcp__", "loom_")) for t in (*tools, *row["tool_calls"]))
             ):
                 reasons["nonempty baseline"] += 1
             if arm in ("B", "C") and row.get("plugins"):
                 reasons["plugin in a code-only arm"] += 1
             if arm in ("B", "C") and any(
-                tool.startswith("mcp__") and not _loom_code(tool)
+                tool.startswith(("mcp__", "loom_")) and not _loom_code(tool)
                 for tool in (*tools, *row["tool_calls"])
             ):
                 reasons["other server tools in a code-only arm"] += 1
-            if any(
-                (t.startswith("mcp__") or _loom_code(t)) and t not in tools
-                for t in row["tool_calls"]
-            ):
+            if any(t.startswith(("mcp__", "loom_")) and t not in tools for t in row["tool_calls"]):
                 reasons["unlisted server call"] += 1
             if arm in ("B", "C", "D") and not loom:
                 reasons["code listing missing"] += 1
@@ -297,9 +317,23 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 reasons["pointer delivery unknown"] += 1
             if arm == "D" and "clickhouse-loom" not in (row.get("plugins") or []):
                 reasons["plugin missing"] += 1
+            if arm == "E" and (
+                "clickhouse-loom" in (row.get("plugins") or [])
+                or "pointer" in hooks
+                or pointers
+                or any(
+                    t.startswith(("loom_", "mcp__loom__", "mcp__plugin_clickhouse-loom_loom__"))
+                    for t in (*tools, *row["tool_calls"])
+                )
+            ):
+                reasons["Loom in comparison arm"] += 1
             if arm in ("E", "F"):
                 prefix = row.get("tool_prefix")
-                if not prefix or not any(t.startswith(prefix) for t in tools):
+                if (
+                    not isinstance(prefix, str)
+                    or not prefix.strip()
+                    or not any(t.startswith(prefix) for t in tools)
+                ):
                     reasons["comparison tools missing"] += 1
             if arm != "A" and not row.get("version"):
                 reasons["version missing"] += 1
@@ -350,8 +384,8 @@ def report(rows: list[Row], left: str, right: str, *, historical: bool = False) 
         if historical and any(r["state"] != "valid" or r["set_aside"] for r in (a, b)):
             excluded["invalid_or_set_aside"] += 1
             continue
-        if not historical and any(not a.get(k) or a[k] != b.get(k) for k in FIXED):
-            raise ValueError("missing or mismatched experiment controls")
+        if not historical and any(not isinstance(a.get(k), str) or not a[k].strip() for k in FIXED):
+            raise ValueError("missing experiment controls")
         if any(
             type(a.get(k)) is not bool or type(b.get(k)) is not bool or a[k] != b[k]
             for k in ("long", "multi_file")

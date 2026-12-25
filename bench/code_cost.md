@@ -112,3 +112,6 @@ A malformed event marks the stream incomplete. Any price in a complete result st
 Use a single client stream for each receipt. Concatenating streams would drop earlier charges.
 For B and C, load only the code tools and keep both listings and versions identical.
 The two arms use no plugin. C installs the pointer hook separately.
+Arm E runs without Loom tools, its plugin or its pointer hook. The candidate
+in F may combine features. A malformed tool listing or token count marks the
+trace incomplete and leaves the affected field unknown. A valid price still counts.

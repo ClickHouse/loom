@@ -326,3 +326,52 @@ def test_cohort_flags_must_be_boolean_in_both_comparison_orders(flag):
     for left, right in [("B", "C"), ("C", "B")]:
         with pytest.raises(ValueError, match="task flags"):
             cost.report([a, b], left, right)
+
+
+@pytest.mark.parametrize(
+    "usage", [["bad"], None, {"input_tokens": "private"}, {"input_tokens": False}]
+)
+def test_malformed_usage_keeps_the_price(usage):
+    events = [
+        {"type": "system", "subtype": "init", "tools": [], "plugins": []},
+        {"type": "assistant", "message": {"id": "ok", "content": []}},
+        {"type": "result", "total_cost_usd": 1, "usage": usage},
+    ]
+    row = cost.receipt(events, session())
+    assert row["dollars"] == 1 and not row["stream_complete"]
+    assert row["input_tokens"] is None
+    assert "private" not in json.dumps(row)
+
+
+def test_malformed_listing_never_copies_arguments():
+    events = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "tools": [{"name": "loom_code_search", "input": "private"}],
+            "plugins": [],
+        },
+        {"type": "assistant", "message": {"id": "ok", "content": []}},
+        {"type": "result", "total_cost_usd": 1},
+    ]
+    row = cost.receipt(events, session())
+    assert row["listed"] is None and not row["stream_complete"]
+    assert "private" not in json.dumps(row)
+
+
+def test_bare_tools_and_a_mixed_comparison_fail_the_audit():
+    a = dict(session("A", calls=False), listed=["Read"])
+    b = dict(session("B", calls=False), listed=["Read", "loom_code_search"])
+    prefix = "mcp__second__"
+    e = dict(session("E", calls=False), listed=["Read", prefix + "code_read"], tool_prefix=prefix)
+    assert cost.treatment([(a, b), (a, e)])["verified"]
+    for row in (a, b, e):
+        mixed = dict(row, listed=[*row["listed"], "loom_memory_set"])
+        assert not cost.treatment([(a, mixed)])["verified"]
+    for change in (
+        dict(plugins=["clickhouse-loom"]),
+        dict(listed=[*e["listed"], "mcp__loom__loom_code_read"]),
+        dict(hooks=["pointer"]),
+    ):
+        assert not cost.treatment([(a, dict(e, **change))])["verified"]
+    assert cost.treatment([(a, dict(e, arm="F", plugins=["clickhouse-loom"]))])["verified"]
