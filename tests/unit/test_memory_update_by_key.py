@@ -23,6 +23,9 @@ from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
+from server.memory.domain.conflicts import ConflictResult
+from server.memory.domain.embed_text import _build_embed_text
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.past_time import decide
 from server.memory.store import MemoryRow
 from tests.unit.memory_store import one_holder
@@ -131,7 +134,6 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         # conflicts and runs same-key supersession; keep both inert here.
         from server.memory.app import conflicts as cf
         from server.memory.app import key_supersession as ks
-        from server.memory.domain.conflicts import ConflictResult
 
         async def _clear(**_: Any) -> ConflictResult:
             return ConflictResult(verdict="clear", peers=[])
@@ -877,6 +879,50 @@ async def test_a_metadata_only_call_closes_the_span_and_keeps_the_rest(wired, by
         assert row["content_sha256"] == update_mod._content_sha256(_VALUE)
     assert version["value"] == f'"{_VALUE}"' and out.content_sha256 == version["content_sha256"]
     assert version["tags"] == ["closed"] and version["memory_id"] == _ID_A
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_call_without_a_value_keeps_the_stored_columns(
+    wired, monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    """Fails when a version written without a new value stores the served value, which has
+    lost the null member of the stored text, as its `value`, `value_json` or hash, or
+    embeds or checks another text than the stored one."""
+    stored = '{"topic": "tide tables", "note": null}'
+    rendered = '{"topic":"tide tables"}'  # the JSON column drops a null member
+    original = update_mod._content_sha256({"topic": "tide tables", "note": None})
+    held = _row(
+        value={"topic": "tide tables"},
+        value_text=stored,
+        value_json=rendered,
+        content_sha256=original,
+    )
+    ch = wired([_cand(_ID_A)], held)
+    seen: list[str] = []
+    embed = update_mod._embed_value_and_key
+
+    async def _embed(embedder: Any, text: str, *rest: Any) -> Any:
+        seen.append(text)
+        return await embed(embedder, text, *rest)
+
+    async def _check(**sent: Any) -> Any:
+        seen.append(sent["new_value"])
+        return ConflictResult(verdict="clear", peers=[])
+
+    monkeypatch.setattr(update_mod, "_embed_value_and_key", _embed)
+    monkeypatch.setattr("server.memory.app.conflicts.check_on_commit", _check)
+
+    out = await _revise(by_id, valid_to=_END)
+
+    assert out.updated
+    version, document = _written(ch)
+    assert (version["value"], version["value_json"]) == (stored, rendered)
+    assert version["content_sha256"] == document["content_sha256"] == original
+    assert seen == [_build_embed_text(stored, memory_key="deploy_day"), stored]
+    assert document["content_excerpt"] == build_excerpt(stored, memory_key="deploy_day")
+    # The answer's hash is the one `memory.get` serves, so it passes `if_match_sha256`.
+    assert out.content_sha256 == served_content_sha256(held.value)
 
 
 @_BOTH_OPS

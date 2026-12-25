@@ -94,6 +94,7 @@ from server.memory.store.rows import (
     identity_key,
     row_field,
     serves_unread_text,
+    stored_value_text,
     version_over,
     written_now,
 )
@@ -714,12 +715,19 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     the char cap (`enforce_char_limit`)."""
     # A tags/concepts-only rewrite keeps the value; the row is still
     # re-emitted whole (never an in-place ALTER).
-    if input.value is None and serves_unread_text(existing):
-        raise nested_value_refusal()
-    new_value = existing.value if input.value is None else input.value
-    serialized_value = json.dumps(new_value)
+    if input.value is None:
+        if serves_unread_text(existing):
+            raise nested_value_refusal()
+        # The stored text and hash, not the parsed value's: the served value has lost
+        # what the JSON column does not render, such as a null member.
+        new_value = existing.value
+        serialized_value = stored_value_text(existing)
+        new_sha = row_content_sha256(existing)
+    else:
+        new_value = input.value
+        serialized_value = json.dumps(new_value)
+        new_sha = _content_sha256(new_value)
     enforce_char_limit(input.char_limit, serialized_value)
-    new_sha = _content_sha256(new_value)
     new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
@@ -1570,7 +1578,12 @@ async def _write_revision(
     memory_row = memory_repo.build_memory_version_row(
         existing,
         value=serialized_value,
-        value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
+        # Without a new value the builder carries the row's own `value_json`.
+        **(
+            {}
+            if input.value is None
+            else {"value_json": serialized_value if isinstance(new_value, dict) else "{}"}
+        ),
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=_revision_run_id(input, existing),
@@ -1687,7 +1700,10 @@ async def _write_revision(
     follow()
     if pending is not None:
         raise pending
-    return _revision_answer(memory_row, new_version, new_sha, conflict_result, duplicate_of_id)
+    # The answer's hash is the next `if_match_sha256`, which is compared with the hash of
+    # the value as served; a kept value's stored hash can be of the stored text.
+    answered = new_sha if input.value is not None else served_content_sha256(existing.value)
+    return _revision_answer(memory_row, new_version, answered, conflict_result, duplicate_of_id)
 
 
 def _revision_answer(
