@@ -184,8 +184,8 @@ class _Read:
                     self.org, self.ns, wanted[i : i + EDGE_READ_IDS_MAX], collapse=False
                 )
             )
-        self.evidence.remember_definitions(rows)
         rows = [r for r in rows if r["kind"] in FUNCTION_KINDS and self.allowed(r["path"])]
+        self.evidence.remember_definitions(rows)
         paths = sorted({r["path"] for r in rows} - self.files.keys())
         if paths:
             self.files.update(await self.repo.file_rows_for_paths(self.org, self.ns, paths))

@@ -296,7 +296,9 @@ model or retrieving history or memory.
   the compiler freshness marks it consulted. This catches a change during
   the walk even if the file hashes and head stay fixed. The check shares
   the edge limit. If it cannot fit, Loom returns `limit` without the path.
-  These checks cover the path, not a snapshot of the whole repository.
+  The definition check uses the files on the path to catch new compiler
+  IDs at the same span. At 3,584 function rows it withholds the path with
+  `node_limit`. The checks cover only the selected path.
   `repair_pending` means callers can still change at the same commit.
   `repair_state_unread` means Loom could not check for pending repairs.
   Retry against a settled index.

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from operator import itemgetter
 
-from server.code.domain.flow import Row
+from server.code.app.symbol.edit_reads import _revision
+from server.code.app.symbol.resolve import definition_key
+from server.code.domain.flow import MAX_HOPS, MAX_NODES, Row
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.core.background import gather_or_cancel
@@ -34,15 +36,55 @@ class FlowEvidence:
             if self.calls.setdefault(sid, group) != group:
                 self.changed.add(sid)
 
-    async def same_definitions(self, ids: list[str]) -> bool:
-        rows = await self.repo.symbols_by_ids(self.org, self.ns, ids, collapse=False)
-        saved = [row for sid in ids for row in self.definitions[sid]]
-        key = itemgetter("tier", "qualified_name", "symbol_id")
-        return sorted(rows, key=key) == sorted(saved, key=key)
+    async def definition_stop(self, ids: list[str]) -> str:
+        # A new compiler binding can introduce an ID the original walk never saw.
+        # Re-read by file and compare membership at each selected span.
+        selected = [row for sid in ids for row in self.definitions[sid]]
+        paths = sorted({r["path"] for r in selected})
+        if not paths or len(paths) > MAX_HOPS + 1:
+            return "node_limit"
+        limit = MAX_NODES * (MAX_HOPS + 1)
+        rows = await self.repo.functions_for_paths(
+            self.org,
+            self.ns,
+            paths,
+            collapse=False,
+            with_revision=True,
+            limit=limit,
+        )
+        if len(rows) >= limit:
+            return "node_limit"
 
-    async def same_calls(self, ids: list[str], limit: int) -> bool:
+        spans: dict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
+        for r in selected:
+            spans[r["path"], definition_key(r)].append((r["start_line"], r["end_line"]))
+
+        def members(batch: list[Row]) -> Counter[tuple[object, ...]]:
+            return Counter(
+                (
+                    r["symbol_id"],
+                    r["tier"],
+                    r["qualified_name"],
+                    r["kind"],
+                    r["path"],
+                    r["start_line"],
+                    r["end_line"],
+                    r.get("signature"),
+                    _revision(r),
+                )
+                for r in batch
+                if any(
+                    r["start_line"] <= end and start <= r["end_line"]
+                    for start, end in spans.get((r["path"], definition_key(r)), ())
+                )
+            )
+
+        held = [r for group in self.definitions.values() for r in group]
+        return "" if members(rows) == members(held) else "index_changed"
+
+    async def calls_stop(self, ids: list[str], limit: int) -> str:
         if not ids:
-            return True
+            return ""
         rows = await self.repo.edges_for_symbols(
             self.org,
             self.ns,
@@ -55,13 +97,13 @@ class FlowEvidence:
         )
         # One extra row detects a new competing binding beyond the old result.
         saved = [row for sid in ids for row in self.calls.get(sid, [])]
-        return sorted(rows, key=itemgetter("from_symbol_id")) == saved
+        return "" if sorted(rows, key=itemgetter("from_symbol_id")) == saved else "index_changed"
 
-    async def same_freshness(self, paths: set[str], stale: set[str]) -> bool:
+    async def freshness_stop(self, paths: set[str], stale: set[str]) -> str:
         if not paths:
-            return True
+            return ""
         current = await self.repo.scip_stale_paths(self.org, self.ns, sorted(paths))
-        return current == stale
+        return "" if current == stale else "index_changed"
 
     async def check(
         self,
@@ -84,9 +126,9 @@ class FlowEvidence:
         limit = sum(len(self.calls.get(sid, [])) for sid in callers) + 1
         if callers and limit > remaining:
             return "edge_limit"
-        matches = await gather_or_cancel(
-            self.same_definitions(ids),
-            self.same_calls(callers, limit),
-            self.same_freshness(checked, stale),
+        stops = await gather_or_cancel(
+            self.definition_stop(ids),
+            self.calls_stop(callers, limit),
+            self.freshness_stop(checked, stale),
         )
-        return "" if all(matches) else "index_changed"
+        return next((s for s in stops if s), "")
