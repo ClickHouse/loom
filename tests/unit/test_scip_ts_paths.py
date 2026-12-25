@@ -365,6 +365,56 @@ def test_a_tsconfig_whose_compiler_options_are_null_is_patched(tmp_path: Path) -
     assert _options(tsconfig)["paths"] == {"@acme/shared": ["../packages/shared/src/index.ts"]}
 
 
+@pytest.mark.parametrize("survived", [0, 1], ids=["at-the-backup", "at-the-patched"])
+@pytest.mark.parametrize("kind", ["file", "link"])
+def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, survived: int
+) -> None:
+    """A pass killed before the backup, or the patched config, takes its name leaves the
+    project's config at `web/tsconfig.json`. The next pass patches it, writing nothing
+    through a part a kill left that is a link, and the restore gives the project's back,
+    with nothing of either pass beside it."""
+    _workspace(tmp_path)
+    tsconfig, source = tmp_path / "web" / "tsconfig.json", tmp_path / "web" / "tsconfig.src.json"
+    if kind == "link":
+        tsconfig.rename(source)
+        tsconfig.symlink_to("tsconfig.src.json")
+    original = tsconfig.read_bytes()
+    paths = _load("scip_ts_paths")
+    packages = paths.workspace_packages(tmp_path)
+    replace, done = Path.replace, []
+
+    def killed(self: Path, target: Path) -> Path:
+        if len(done) == survived:
+            raise KeyboardInterrupt
+        done.append(target)
+        return replace(self, target)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(Path, "replace", killed)
+        paths._patch(tsconfig, tmp_path, packages, dry=False)
+    assert tsconfig.read_bytes() == original
+    assert "patched 1 tsconfig(s)" in _run(tmp_path)
+    assert kind == "file" or source.read_bytes() == original
+    _run(tmp_path, "--restore")
+    assert tsconfig.is_symlink() == (kind == "link")
+    assert tsconfig.read_bytes() == original
+    assert not [*tmp_path.rglob("*.scip-bak"), *tmp_path.rglob("*.scip-part")]
+
+
+def test_restore_puts_back_a_link_whose_target_is_gone(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    tsconfig, source = tmp_path / "web" / "tsconfig.json", tmp_path / "web" / "tsconfig.src.json"
+    tsconfig.rename(source)
+    tsconfig.symlink_to("tsconfig.src.json")
+    _run(tmp_path)
+    source.unlink()
+
+    assert "restored 1 tsconfig(s)" in _run(tmp_path, "--restore")
+    assert os.readlink(tsconfig) == "tsconfig.src.json"
+    assert not list(tmp_path.rglob("*.scip-bak"))
+
+
 def test_restore_keeps_the_mode_of_a_tsconfig(tmp_path: Path) -> None:
     _workspace(tmp_path)
     tsconfig = tmp_path / "web" / "tsconfig.json"
