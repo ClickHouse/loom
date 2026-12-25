@@ -281,7 +281,8 @@ containers keeps its own entry under the `containers` key of the source's sync-s
 | `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.              |
 
 - **A failing container.** A Slack channel or Linear project whose read fails is recorded
-  `failing` with the client's error code. Its position (a channel's `since` and
+  `failing` with the client's error code (`http_503`, `channel_not_found`, `not_found`),
+  without the method or query it failed on. Its position (a channel's `since` and
   `read_from`) and its `synced_through` stay where they were before the read that
   failed, and the other containers go on: a channel whose recent leg reached the present
   before a later leg of the same turn failed keeps that leg's time. The turn ends `ok`,
@@ -294,25 +295,31 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   `cut_reason` does not count a failing container: the turn was not cut, one of its
   readers failed.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
-  present, less the clock skew the leg allows. A Linear project's time is the start of
-  the listing, and only when the turn handled every document the listing found. A
-  container in which a document waited this turn, short of the give-up count, keeps its
-  time: that document is not in Loom yet. Once the document is given up, the container
-  advances on its next complete read.
+  present, less the clock skew the leg allows. A leg cut short hands the days below its
+  own to the walk; when the channel's `since` was older than those days (a channel that
+  failed for days, then recovered), they hold messages Loom has not read, so the channel
+  keeps its time until the walk has listed below that `since`. A Linear project's time
+  is the start of the listing, and only when the turn handled every document the
+  listing found. A container in which a document waited this turn, short of the give-up
+  count, keeps its time: that document is not in Loom yet. Once the document is given
+  up, the container advances on its next complete read.
 - **Not reached.** A channel that a turn's legs did not reach keeps its entry as
   stored, its health included. One the source has that no turn has reached yet is
   recorded `ok`, never read, and named by its id until a turn reads its name.
-- **Stopped.** A channel that turned private, was archived or deleted, or that the app
-  was removed from is `stopped`, with its status as the code. Every surface leaves it
-  out of the source's time, so it never holds the source behind. A channel the app was
-  removed from still fails the turn, as the step that fixes it, inviting the app back,
-  is the administrator's.
+- **Stopped.** A channel that turned private, was shared with another organisation, was
+  archived or deleted, or that the app was removed from is `stopped`, with its status as
+  the code. Every surface leaves it out of the source's time, so it never holds the
+  source behind. A channel the app was removed from still fails the turn, as the step
+  that fixes it, inviting the app back, is the administrator's.
 - **The source's time.** A source with containers is synced through the earlier of its
   `last_synced_at` and the earliest live container's time. A container never read whole
   counts from when it was first recorded. The source's health (a read's coverage, the
   lagging container) and its catalogue card use that time, so a source whose one
   channel lags reads `behind` once that channel passes the bound, while its status
-  stays `ok`.
+  stays `ok`. A mirrored source's entries are under its mirror, which the card reads;
+  its namespace row, which a read's coverage reads, keeps their earliest time
+  (`containers_synced_through`), a time with no name or id, so both read it `behind` at
+  the same time.
 - **Surfaces.** `knowledge.source.list` and `inspect` answer `sync.containers` (at most
   50: failing ones first, then the one synced longest ago, stopped ones last) and
   `sync.containers_total`, and name the container past the freshness bound longest in

@@ -64,8 +64,10 @@ TITLE_SEPARATOR = " · "
 # and the last completed one started, whether a stopped channel's documents are all
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
 # last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
-# highest top the pending walk listed from (`walk_top`), and how many stored copies below
-# `oldest_seen` that walk kept (`beyond_api_window`, decimal). A channel a follow item
+# highest top the pending walk listed from (`walk_top`), the `since` below which a cut
+# leg 1 handed the pending walk days with newer messages (`walk_owed`, which holds the
+# channel's synced-through time until the walk is below it), and how many stored copies
+# below `oldest_seen` that walk kept (`beyond_api_window`, decimal). A channel a follow item
 # reads also holds its state there (`follow`, one of FOLLOW_STATES; '' for a channel item),
 # when the follow item first matched it (`followed_since`), when it began to wait for its
 # notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
@@ -84,6 +86,7 @@ ENTRY_DEFAULTS = {
     "oldest_seen": "",
     "walk_oldest": "",
     "walk_top": "",
+    "walk_owed": "",
     "beyond_api_window": "",
     "follow": "",
     "followed_since": "",

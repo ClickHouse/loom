@@ -56,7 +56,7 @@ RESETS: dict[tuple[str, str, int], str] = {
     ("knowledge/app/sources.py", "retire_owner_inactive", 0): "a retired source keeps only "
     "why it was retired",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 1): "a mirrored native "
-    "source's namespace row keeps only its request, status and time; it holds no report",
+    "source's namespace row keeps only its request, status and times; it holds no report",
 }
 
 

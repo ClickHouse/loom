@@ -10,10 +10,11 @@ itself reads `behind` or `current` by how long ago it last synced against its bo
 sync interval times `knowledge_source_age_objective_factor`
 (`source_contract.content_bound_s`); for a source whose turns record containers (channels,
 projects) that is the earlier of its last turn and its live containers' earliest
-synced-through time (`source_containers.synced_through`), so one container that lags holds
-its source behind. A source with no stamp is never `current`: a
-worker's source then reads `unknown`, and one Loom syncs reads `behind` while its first
-import runs. A status this build does not know reads `unknown`, with no bound.
+synced-through time (`source_containers.source_synced_through`, which a mirrored source's
+namespace row keeps as a time), so one container that lags holds its source behind. A
+source with no stamp is never `current`: a worker's source then reads `unknown`, and one
+Loom syncs reads `behind` while its first import runs. A status this build does not know
+reads `unknown`, with no bound.
 """
 
 from __future__ import annotations
@@ -107,8 +108,8 @@ def _synced(
         verified = turns.parsed_time(turns.turn_state(detail).verified_at)
         return SourceHealth(_WORKER_STATES[freshness], verified, bound)
     shown = sync_of_state(detail)
-    at = source_containers.synced_at(
-        turns.parsed_time(shown.get("last_synced_at")), detail.get(source_containers.CONTAINERS)
+    at = source_containers.source_synced_through(
+        turns.parsed_time(shown.get("last_synced_at")), detail
     )
     status = shown.get("status", "")
     if status in FAILING:

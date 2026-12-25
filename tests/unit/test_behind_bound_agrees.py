@@ -1,6 +1,7 @@
 """One factor behind every `behind` bound: a read's coverage and the catalogue card's
 content clock move together when `knowledge_source_age_objective_factor` changes, and both
-read a source behind at the time of its one lagging channel."""
+read a source behind at the time of its one lagging channel or project, a mirrored
+source's included."""
 
 from __future__ import annotations
 
@@ -10,9 +11,10 @@ from datetime import datetime, timedelta
 import pytest
 
 from server.core.datetimes import parse_iso_aware
-from server.knowledge.app import catalog_stats, sync_health
+from server.knowledge.app import catalog_stats, source_sync, sync_health
+from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.settings import settings
-from tests.unit.catalog_stats_world import NOW, Stores, source
+from tests.unit.catalog_stats_world import NOW, NS, Stores, source
 from tests.unit.catalog_stats_world import stores as stores  # the fixture
 
 INTERVAL = 600
@@ -70,4 +72,44 @@ async def test_a_lagging_channel_holds_card_and_coverage_behind_at_its_time(
     coverage = sync_health.health_rows([src], states, {}, NOW)[src.source_id]
     assert await _both(stores) == (("behind", 1800), ("behind", 1800))
     content = stores.clocks()["clocks"]["content"]
+    assert coverage.last_synced_at == parse_iso_aware(content["at"]) == lagging
+
+
+async def test_a_failing_project_holds_a_mirrored_source_s_card_and_coverage_behind(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored source's coverage, read from its namespace row, reads current
+    while one of its projects fails, though the card, read from the mirror's row, reads
+    it behind at that project's time."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", INTERVAL)
+    mirror = "acl-" + "d" * 24
+    src = source(
+        kind="linear",
+        credential_mode="connected",
+        access=MIRRORED_ACCESS,
+        mirror=mirror,
+        items=[{"type": "project", "id": "P1"}, {"type": "project", "id": "P2"}],
+    )
+    lagging = NOW - timedelta(seconds=2400)
+    stored = {"P2": {"name": "P2", "health": "ok", "synced_through": lagging.isoformat()}}
+    # The turn a connected tracker source runs when one of its projects fails: it ends ok.
+    turn = source_sync.TurnResult(mirror=mirror, container_ids=frozenset({"P1", "P2"}))
+    turn.container("P1", name="P1", health="ok", synced_through=NOW.isoformat())
+    turn.container("P2", name="P2", health="failing", error="http_503")
+    written: dict[str, dict[str, object]] = {}
+
+    async def write_state(org, namespace, key, *, source_id, state_value, detail) -> None:
+        written[namespace] = detail
+
+    monkeypatch.setattr(source_sync.store, "write_state", write_state)
+    monkeypatch.setattr(source_sync, "_now_iso", NOW.isoformat)
+    mirror_row = {"detail": json.dumps({"containers": stored})}
+    await source_sync._write_mirrored_state(src, {}, turn, {}, mirror_row)
+    assert turn.status == "ok" and set(written) == {NS, mirror}
+    states = {(src.namespace, src.name): {"detail": json.dumps(written[NS])}}
+    coverage = sync_health.health_rows([src], states, {}, NOW)[src.source_id]
+    stores.detail = written[mirror]
+    await catalog_stats.refresh(src, now=NOW)
+    content = stores.clocks()["clocks"]["content"]
+    assert (coverage.state, content["state"]) == ("behind", "behind")
     assert coverage.last_synced_at == parse_iso_aware(content["at"]) == lagging

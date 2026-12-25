@@ -714,10 +714,18 @@ def test_container_cursors_every_project_failing_fails_the_turn(
 ) -> None:
     _three_projects(world, tracker)
     tracker.projects.clear()
+    tracker.answers[PROJECT] = httpx.Response(503)  # the first listed fails otherwise
     _sync()
     detail = _detail(world)
     assert detail["status"] == "failed"
-    assert {e["health"] for e in detail["containers"].values()} == {"failing"}
+    # The first project's client error, not a text of the turn's own.
+    assert detail["error"] == f"project {PROJECT}: http_503"
+    entries = detail["containers"]
+    assert {cid: e["error"] for cid, e in entries.items()} == {
+        PROJECT: "http_503",
+        OTHER: "not_found",
+        THIRD: "not_found",
+    }
 
 
 def test_container_cursors_a_document_given_up_is_named_under_its_project(

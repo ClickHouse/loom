@@ -13037,8 +13037,12 @@ in ClickHouse as before.
      So the entries keep the times of N's last turn, and a source whose turns run on N-1
      for longer than its freshness bound reads `behind` on N, naming the container read
      longest ago, until N's next turn reads its containers again. N-1 answers none of
-     the three fields, which a client reads as no containers. N-1 ignores the key, so a
-     rollback needs no data change. `tests/unit/test_source_containers.py` and
+     the three fields, which a client reads as no containers. A mirrored source keeps
+     the entries under its mirror and their earliest time in its namespace row
+     (`containers_synced_through`); N-1's turn writes that row without the key, so its
+     coverage reads the last turn alone, as N-1 reads it, until N's next turn. A Slack
+     channel's entry gains `walk_owed`, which N-1 keeps as stored, as it keeps every key
+     it does not know. N-1 ignores the keys, so a rollback needs no data change. `tests/unit/test_source_containers.py` and
      `tests/unit/test_container_cursors.py` check N's side, and the mixed-version gate
      does not check this rule
      ([a source's containers](document-sources.md#a-sources-containers)).

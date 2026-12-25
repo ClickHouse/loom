@@ -68,7 +68,9 @@ state's `containers` (`source_containers`). A container that fails keeps its
 synced-through time and leaves the turn incomplete, so nothing is retired and the stamp
 holds, while the others advance, the turn ends ok and the sync request it served is
 settled; a turn fails when every container failed. A container with an item still
-waiting short of the give-up count keeps its time too: that item is not in Loom yet.
+waiting short of the give-up count keeps its time too: that item is not in Loom yet. A
+mirrored source's entries are under its mirror, and its namespace row keeps their earliest
+time, so a read's coverage holds it behind as the catalogue card does.
 
 A turn of a kind whose listing cannot report a removal, a move or a child record's edit
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
@@ -2989,7 +2991,7 @@ async def _write_state(
     lease like every other write of it. Nothing is written for a source removed or
     replaced during the turn; a sync request other than the one in `read`, the state
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
-    source's namespace row keeps only its request, status and time: the rest is
+    source's namespace row keeps only its request, status and times: the rest is
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
     A turn that served a request settles it (`TurnResult.settles_request`,
     `_settle_request`), one whose only gap is a failed container included. A source that
@@ -3153,10 +3155,12 @@ async def _write_mirrored_state(
     result is then a fresh one), writes the codes only: the mirror row keeps what the
     last turn that returned recorded. The namespace row also keeps when a turn last
     read a resource early on a change notice (`HINTED_AT`), a time and nothing else,
-    until a turn records a later one."""
+    until a turn records a later one, and the earliest synced-through time of the
+    containers recorded under the mirror (`source_containers.SYNCED_THROUGH`), which a
+    read's coverage reads there, until a turn that knows its mirror records it again."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
-    kept = ("requested_at", "full", HINTED_AT)
+    kept = ("requested_at", "full", HINTED_AT, source_containers.SYNCED_THROUGH)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     shown.update(last_synced_at=now, status=turn.status)
@@ -3170,6 +3174,10 @@ async def _write_mirrored_state(
         _record_turn(detail, turn, now)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
+        floor = source_containers.synced_through(detail.get(source_containers.CONTAINERS))
+        shown.pop(source_containers.SYNCED_THROUGH, None)
+        if floor is not None:
+            shown[source_containers.SYNCED_THROUGH] = floor.isoformat()
         await store.write_state(
             src.org,
             turn.mirror,

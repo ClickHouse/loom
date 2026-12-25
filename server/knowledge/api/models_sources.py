@@ -781,7 +781,7 @@ class KnowledgeSourceContainer(BaseModel):
     health: ContainerHealth = Field(
         ...,
         description="ok, failing, rate_limited, no_access, or stopped: no longer read (private, "
-        "archived, deleted or left), which never holds the source behind.",
+        "shared externally, archived, deleted or left), which never holds the source behind.",
     )
     error: str = Field(
         default="",
@@ -796,7 +796,7 @@ class KnowledgeSourceContainer(BaseModel):
     health_since: str = Field(
         default="", description="Since when it has its health, ISO UTC; when first seen otherwise."
     )
-    failures: int = Field(default=0, ge=0, description="Sync passes in a row it failed; 0 when ok.")
+    failures: int = Field(default=0, ge=0, description="Sync turns in a row it failed; 0 when ok.")
     failing_items: int = Field(
         default=0,
         ge=0,

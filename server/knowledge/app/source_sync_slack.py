@@ -759,7 +759,8 @@ def _channel_failed(t: _Turn, cid: str, e: BaseException) -> None:
     recorded failing and keeps the position and synced-through time it had before the leg
     that failed, so a recent leg that reached the present earlier in the turn stands."""
     error = sync.client_error(e)
-    _unreadable(t, cid, error, error)
+    # Its code alone, as a Linear project's: the client's error after the method's name.
+    _unreadable(t, cid, error.rpartition(": ")[2], error)
 
 
 def _unreadable(t: _Turn, cid: str, code: str, error: str) -> None:
@@ -1275,14 +1276,28 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
         return "bound"
     if not got.done and lo < nxt:
         _hand_to_walk(t, cid, top=nxt)
+        if anchor < nxt:
+            # The days handed down hold messages newer than `since`: the walk owes them.
+            entry["walk_owed"] = entry["walk_owed"] or entry["since"]
     entry["since"] = slack_domain.ts_of(start - _SKEW)
     # The channel read without its error; its time moves only with a leg that reached the
-    # present, since a cut one moved `since` all the same.
-    synced = slack_domain.iso_second(start - _SKEW) if got.done else None
+    # present, since a cut one moved `since` all the same, and not while the walk owes
+    # newer messages a cut leg handed it.
+    synced = slack_domain.iso_second(start - _SKEW) if got.done and not _walk_owes(entry) else None
     t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
     if got.done:
         return "done"
     return "stop" if got.why == "stop" else "bound"
+
+
+def _walk_owes(entry: dict[str, Any]) -> bool:
+    """Whether the pending walk is still above the `since` a cut leg 1 handed it newer
+    days from (`walk_owed`); once it went below it, or ended, the mark is cleared."""
+    owed, before = entry["walk_owed"], entry["before"]
+    if owed and before and slack_domain.ts_key(before) > slack_domain.ts_key(owed):
+        return True
+    entry["walk_owed"] = ""
+    return False
 
 
 def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:

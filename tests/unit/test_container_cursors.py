@@ -18,7 +18,7 @@ import pytest
 from server.clients import slack as slack_client
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.api.models_sources import KnowledgeSourceListInput
-from server.knowledge.app import source_sync
+from server.knowledge.app import source_sync, source_sync_slack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_containers, sync_health
@@ -36,7 +36,7 @@ from tests.unit.test_knowledge_source_slack import (
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
-from tests.unit.test_knowledge_source_sync_slack import DAY, _Docs, _msg
+from tests.unit.test_knowledge_source_sync_slack import DAY, _busy, _Docs, _msg, _stored_entry
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
 
@@ -100,7 +100,7 @@ def test_a_failing_channel_keeps_its_position_while_the_others_advance(
     )
     assert later
     held, moved = before["containers"], after["containers"]
-    assert moved[DESIGN]["health"] == "failing" and "http_503" in moved[DESIGN]["error"]
+    assert (moved[DESIGN]["health"], moved[DESIGN]["error"]) == ("failing", "http_503")
     assert moved[DESIGN]["synced_through"] == held[DESIGN]["synced_through"]
     assert moved[DESIGN]["failures"] == 1 and moved[DESIGN]["name"] == "design"
     assert _at(moved[LEADERSHIP]["synced_through"]) == _at(
@@ -150,7 +150,57 @@ def test_a_turn_whose_every_channel_failed_keeps_the_sync_request(
     assert result.status == "failed" and not result.settles_request
     after = _detail(world)
     assert after["requested_at"] == asked["requested_at"]
+    # The first channel's client error, not a text of the turn's own.
+    assert after["error"] == "conversations.history: http_503"
     assert {e["health"] for e in after["containers"].values()} == {"failing"}
+
+
+def test_a_recovered_channel_keeps_its_time_while_the_walk_owes_newer_days(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a channel that failed for days, then recovered on a leg cut short, moves
+    its synced-through time past the days that leg handed to the walk before the walk
+    listed them: they hold messages newer than where the channel stopped."""
+    src = _added(world, links=LINKS[:2])
+    assert _turn(world, src, monkeypatch).status == "ok"
+    held = _detail(world)["containers"][DESIGN]["synced_through"]
+    read = slack_client.history
+    _design_fails(monkeypatch)
+    for _ in range(4):
+        world.advance(86400)
+        _turn(world, src, monkeypatch)
+    # Back, and busy: leg 1 stops at its page bound and hands the days below its own to
+    # the walk, which waits.
+    monkeypatch.setattr(slack_client, "history", read)
+    world.slack.page_size_history = 5
+    _busy(world, DESIGN, 40)
+    walking = False
+    walk = source_sync_slack._walk
+
+    async def waiting(t: Any, cid: str) -> str:
+        return await walk(t, cid) if walking else "bound"
+
+    monkeypatch.setattr(source_sync_slack, "_walk", waiting)
+
+    def synced() -> str:
+        return str(_detail(world)["containers"][DESIGN]["synced_through"])
+
+    world.advance(600)
+    _turn(world, src, monkeypatch)
+    assert synced() == held
+    # Leg 1 reaches the present while the walk still owes those days.
+    world.slack.page_size_history = 999
+    world.advance(600)
+    _turn(world, src, monkeypatch)
+    assert synced() == held
+    assert slack_domain.parse_ts(_stored_entry(world)["walk_owed"]) == _at(held)
+    # The walk lists them; the next leg that reaches the present moves the time.
+    walking = True
+    for _ in range(2):
+        world.advance(600)
+        _turn(world, src, monkeypatch)
+    assert _at(synced()) == world.now[0] - timedelta(seconds=60)
+    assert _stored_entry(world)["walk_owed"] == ""
 
 
 def test_the_source_reads_from_its_earliest_live_channel(

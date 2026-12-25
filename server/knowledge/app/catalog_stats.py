@@ -164,9 +164,8 @@ def clocks_of(
     content_at = (
         written
         if worker
-        else source_containers.synced_at(
-            parse_iso_aware(detail.get("last_complete_at")) or written,
-            detail.get(source_containers.CONTAINERS),
+        else source_containers.source_synced_through(
+            parse_iso_aware(detail.get("last_complete_at")) or written, detail
         )
     )
     deletion_at = written if worker else parse_iso_aware(detail.get("full_listed_at"))

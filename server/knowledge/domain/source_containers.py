@@ -10,11 +10,13 @@ and names the containers the source has now; `merge` folds that into the stored 
 dropping the ones the source no longer has and adding the ones no turn reached yet. A
 container with an item still waiting keeps its time (`record`'s `hold`).
 
-The source's synced-through time is the earliest over its live containers
-(`synced_through`): a `stopped` container (a channel turned private, archived, deleted or
-left) never counts, or one archived channel would hold its source behind for good. A
-container past the source's freshness bound is behind (`behind`), and the one behind
-longest is the one the listings name (`lagging`).
+The source's synced-through time is the earlier of its last turn and the earliest over
+its live containers (`source_synced_through`): a `stopped` container (a channel turned
+private, shared with another organisation, archived, deleted or left) never counts, or one
+archived channel would hold its source behind for good. A mirrored source's entries live in
+its mirror's row, so its namespace row, which a read's coverage reads, keeps their earliest
+time under `SYNCED_THROUGH`. A container past the source's freshness bound is behind
+(`behind`), and the one behind longest is the one the listings name (`lagging`).
 """
 
 from __future__ import annotations
@@ -30,6 +32,9 @@ HEALTHS: Final = frozenset(get_args(ContainerHealth))
 # The healths a container fails with, counted in `failures` turn after turn and shown first.
 TROUBLED: Final = frozenset({"failing", "rate_limited", "no_access"})
 CONTAINERS: Final = "containers"  # the sync-state detail key
+# A mirrored source's namespace row: its containers' earliest synced-through time, a time
+# and nothing else, as the entries live in its mirror's row.
+SYNCED_THROUGH: Final = "containers_synced_through"
 CONTAINER_ID_MAX = 256  # not a setting: characters of a container id kept
 CONTAINER_NAME_MAX = 200  # not a setting: characters of a display name kept
 CONTAINERS_SHOWN_MAX = 50  # not a setting: entries a status shows; the rest are counted
@@ -209,11 +214,17 @@ def synced_through(containers: Any) -> datetime | None:
     return min(times, default=None)
 
 
-def synced_at(last: datetime | None, containers: Any) -> datetime | None:
-    """A source's synced-through time: the earlier of its last turn (`last`) and its live
-    containers' earliest (`synced_through`); `last` for a source that records none."""
-    floor = synced_through(containers)
-    return floor if floor is not None and (last is None or floor < last) else last
+def source_synced_through(last: datetime | None, detail: Mapping[str, Any]) -> datetime | None:
+    """A source's synced-through time from its sync-state `detail`: the earlier of its last
+    turn (`last`) and its live containers' earliest, read from its entries or, on a
+    mirrored source's namespace row, from `SYNCED_THROUGH`; `last` for a source that
+    records no containers."""
+    times = (
+        last,
+        synced_through(detail.get(CONTAINERS)),
+        parse_iso_aware(detail.get(SYNCED_THROUGH)),
+    )
+    return min((at for at in times if at is not None), default=None)
 
 
 def behind(containers: Any, *, lag_bound_s: int, now: datetime) -> list[tuple[str, float]]:
@@ -273,6 +284,7 @@ __all__ = [
     "ERROR_MAX",
     "FAILING_IDS_SHOWN",
     "HEALTHS",
+    "SYNCED_THROUGH",
     "TROUBLED",
     "ContainerEntry",
     "ContainerHealth",
@@ -283,6 +295,6 @@ __all__ = [
     "merge",
     "record",
     "shown",
-    "synced_at",
+    "source_synced_through",
     "synced_through",
 ]

@@ -236,6 +236,17 @@ def test_a_detail_without_containers_is_read_as_before() -> None:
     assert (health.state, health.last_synced_at) == ("behind", NOW - timedelta(minutes=50))
 
 
+def test_a_mirrored_source_s_namespace_row_reads_from_its_containers_time() -> None:
+    """Fails when the time a mirrored source's namespace row keeps of its containers, whose
+    entries are in its mirror's row, is not its time; a malformed one is no time."""
+    row = {"status": "ok", "last_synced_at": _at(5), containers.SYNCED_THROUGH: _at(50)}
+    health = _health(row, NOW)
+    assert (health.state, health.last_synced_at) == ("behind", NOW - timedelta(minutes=50))
+    row[containers.SYNCED_THROUGH] = "not a time"
+    assert containers.source_synced_through(NOW, row) == NOW
+    assert containers.source_synced_through(None, {}) is None
+
+
 def test_an_n1_turn_leaves_containers_as_stored() -> None:
     stored = {"C1": _entry(synced=EARLIER, name="design")}
     detail: dict[str, Any] = {"containers": stored}
