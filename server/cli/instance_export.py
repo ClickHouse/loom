@@ -833,6 +833,8 @@ async def _documents(
 
 # Not a setting: the addresses or erasures a refusal names.
 _NAMED = 5
+# A refused namespace's mark when an erasure there kept nothing a confirmation finds by.
+_UNCLEARED = "no confirmation finds its copies"
 
 
 async def _refuse_owed_deletions(ch: Any, exported: dict[str, list[str]]) -> None:
@@ -865,19 +867,21 @@ def _owed_refusal(
 ) -> TransferRefused:
     """Refuse the namespaces in `owed` (documents a held-back deletion still owes there)
     and `unjudged` (erasures that left copies there unjudged), of the `total` to export. A
-    job keeps the first 2000 characters, so the remedies and the namespaces' names come
-    before what each holds. A namespace holding copies no confirmation finds is named first
-    and told to stay on the source, and the other remedies count only the rest."""
+    job keeps the first 2000 characters, so the remedies and the namespaces' names, each
+    named once, come before what each holds. A namespace holding copies no confirmation
+    finds is counted first and marked in the list of names, and the other remedies count
+    only the rest."""
     stuck = sorted(w for w, left in unjudged.items() if any(not u.findable for u in left))
     said = []
     if stuck:
         one = len(stuck) == 1
-        them = "that namespace" if one else "those namespaces"
         said.append(
-            f"{', '.join(stuck)} {'holds' if one else 'hold'} copies that quote or name a "
+            f"{len(stuck)} of the {total} namespaces to export, {'' if one else 'each '}marked "
+            f'"{_UNCLEARED}" below, {"holds" if one else "hold"} copies that quote or name a '
             "person, left by an erasure that kept no email, chat member id or name of the "
             "person, as one that names the person by upstream ids alone may: no confirmation "
-            f"finds or judges those copies, so leave {them} on the source."
+            "finds or judges those copies, and only an erasure that deletes more than the "
+            f"copies clears {'that namespace' if one else 'those namespaces'}."
         )
     if rest := sorted(w for w in owed if w not in stuck):
         said.append(
@@ -899,15 +903,14 @@ def _owed_refusal(
             "admin's confirmation reaches every namespace)."
         )
     if set(rest) & set(confirmable):
-        said.append(
-            "A namespace that owes documents and holds such copies exports once both are cleared."
-        )
+        said.append("A namespace those two sentences both count exports once both are cleared.")
     leave = sorted(owed.keys() | unjudged.keys())
     these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
+    names = ", ".join(f"{w} ({_UNCLEARED})" if w in stuck else w for w in leave)
     held = "; ".join(f"{where} ({_held(owed.get(where), unjudged.get(where))})" for where in leave)
     return TransferRefused(
         f"{' '.join(said)} Export any others by name {_BY_NAME} and leave {these} on the "
-        f"source: {', '.join(leave)}. Found: {held}."
+        f"source: {names}. Found: {held}."
     )
 
 

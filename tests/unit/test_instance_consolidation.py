@@ -2874,9 +2874,9 @@ async def test_an_export_refuses_while_a_hold_keeps_a_deletion_of_the_namespace_
 
 def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None:
     """A job keeps the first 2000 characters of a refusal, so what to do and every refused
-    namespace's name come before what each holds, however long its addresses. A namespace
-    where an erasure kept no hash of the person is named first and told to stay on the
-    source, even when it sorts after what the job keeps, and the other remedies count and
+    namespace's name, each named once, come before what each holds, however long its
+    addresses. A namespace where an erasure kept no hash of the person is counted first and
+    marked in the list of names, even when it sorts last, and the other remedies count and
     cover only the rest, so none is given that cannot clear it."""
     from server.cli import instance_export as exp
     from server.erasure.store.outside_rows import Unjudged
@@ -2884,11 +2884,13 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     found, lost = Unjudged("e1", True), Unjudged("e2", False)
     owed = {f"o/n{i}": [repr("x" * 300)] * 5 for i in range(6)}
     text = str(exp._owed_refusal(owed, {"o/a": [found], "o/z": [lost, found]}, 40))
-    names = ", ".join(sorted([*owed, "o/a", "o/z"]))
+    mark = "no confirmation finds its copies"
+    names = ", ".join([*sorted(["o/a", *owed]), f"o/z ({mark})"])
     assert f"leave these 8 namespaces on the source: {names}. Found: " in text, text
     assert text.index(names) + len(names) < 2000, text.index(names)
-    assert text.startswith("o/z holds copies"), text
-    assert "so leave that namespace on the source." in text, text
+    assert text.startswith(f'1 of the 40 namespaces to export, marked "{mark}" below, holds'), text
+    assert "clears that namespace." in text, text
+    assert text.count("o/z") == 2, text  # in the list of names, and in what it holds
     assert "still owes documents of 6 other namespaces to export," in text, text
     assert "export each once those have run" in text, text
     assert "has judged, in 1 other namespace to export," in text, text
@@ -2896,22 +2898,40 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     assert "o/z (erasures: e2 (found by no confirmation), e1)" in text, text
     alone = str(exp._owed_refusal({}, {"o/b": [lost]}, 1))
     assert "confirmed the person's erasure again" not in alone, alone
+    assert alone.count("on the source") == 1, alone
     assert alone.endswith(
-        "leave this namespace on the source: o/b. Found: o/b (erasures: e2 (found by no "
-        "confirmation))."
+        f"leave this namespace on the source: o/b ({mark}). Found: o/b (erasures: e2 (found "
+        "by no confirmation))."
     ), alone
     two = str(exp._owed_refusal({}, {"o/b": [lost], "o/c": [lost]}, 2))
-    assert two.startswith("o/b, o/c hold copies"), two
-    assert "so leave those namespaces on the source." in two, two
+    assert two.startswith(f'2 of the 2 namespaces to export, each marked "{mark}" below, hold'), two
+    assert "clears those namespaces." in two, two
+    assert f"on the source: o/b ({mark}), o/c ({mark}). Found: " in two, two
     # A namespace that also owes documents is told to stay, not to wait for its hold.
     stays = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [lost]}, 1))
-    assert stays.startswith("o/n holds copies"), stays
+    assert stays.startswith("1 of the 1 namespaces to export, marked"), stays
     assert "still owes" not in stays, stays
     assert "confirmed the person's erasure again" not in stays, stays
     assert stays.endswith(
-        "leave this namespace on the source: o/n. Found: o/n (documents owed: 'held.md'; "
-        "erasures: e2 (found by no confirmation))."
+        f"leave this namespace on the source: o/n ({mark}). Found: o/n (documents owed: "
+        "'held.md'; erasures: e2 (found by no confirmation))."
     ), stays
+    # Beside it, a namespace that owes documents and holds copies a confirmation can judge:
+    # the sentence for a namespace under both remedies speaks of the counted ones alone.
+    mixed = str(
+        exp._owed_refusal(
+            {"o/x": ["'a.md'"], "o/y": ["'b.md'"]}, {"o/x": [lost], "o/y": [found]}, 2
+        )
+    )
+    assert mixed.startswith("1 of the 2 namespaces to export, marked"), mixed
+    assert "still owes documents of 1 other namespace to export," in mixed, mixed
+    assert "has judged, in 1 other namespace to export," in mixed, mixed
+    assert "A namespace those two sentences both count exports once both are cleared." in mixed
+    assert mixed.endswith(
+        f"leave these 2 namespaces on the source: o/x ({mark}), o/y. Found: o/x (documents "
+        "owed: 'a.md'; erasures: e2 (found by no confirmation)); o/y (documents owed: "
+        "'b.md'; erasures: e1)."
+    ), mixed
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -2953,9 +2973,12 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
     assert "found by no confirmation" not in refused, refused
     assert refused.endswith(f"on the source: o/n. Found: o/n (erasures: {left})."), refused
     refused = await refusal(copy("o", "n", left, person, "", 1), copy("o", "n", unfound, "", "", 1))
-    assert refused.startswith("o/n holds copies"), refused
+    assert refused.startswith("1 of the 1 namespaces to export, marked"), refused
     assert "confirmed the person's erasure again" not in refused, refused
-    named = f"Found: o/n (erasures: {unfound} (found by no confirmation), {left})."
+    named = (
+        "on the source: o/n (no confirmation finds its copies). Found: o/n (erasures: "
+        f"{unfound} (found by no confirmation), {left})."
+    )
     assert refused.endswith(named), refused
     held = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version) "
@@ -2974,7 +2997,7 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
     assert "in 2 of the 2 namespaces" in both, both
     assert "export it once those have run" in both, both
     assert "export each once an admin" in both, both
-    assert "owes documents and holds such copies exports once both are cleared." in both, both
+    assert "A namespace those two sentences both count exports once both are cleared." in both
     assert both.endswith(
         "leave these 2 namespaces on the source: o/n, o/other. Found: o/n (documents owed: "
         f"'held.md'; erasures: {left}); o/other (erasures: {left})."
