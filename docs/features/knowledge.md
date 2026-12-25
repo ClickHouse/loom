@@ -4204,8 +4204,8 @@ true`, sent alone, and resumes it with `paused: false`; a crawl source takes eit
 its current operator too. Beside another change of a source Loom syncs itself, `paused`
 is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
 change's own refusal when that change is also one set alone: 422 `VALIDATION_FAILED`
-`screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
-and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
+`screening_alone` beside `secret_policy`, `secret_allow_patterns`, `exclude_authors` or
+`bot_threads`, and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
 `reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
 `recheck_after_s` and `rate_alone` beside `rate_budget`, except on a crawl source, which
 takes no `rate_budget` and answers 422 `BAD_CONFIG` `rate_budget` first. A pause is meant
@@ -9561,7 +9561,8 @@ With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
 purges a deleted transcript that held the person, `credential_revoked`, as a Slack
 source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote), `purged_at` when it
+source removes a thread only authors it leaves out wrote, or one no person wrote in under
+its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers
