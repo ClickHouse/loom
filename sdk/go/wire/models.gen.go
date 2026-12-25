@@ -5411,6 +5411,7 @@ type CollectionEntry struct {
 	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping    Optional[string]           `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites      Optional[bool]             `json:"label_person_writes,omitempty"`
+	LabelSettings          Optional[LabelSettingsOut] `json:"label_settings,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -5468,7 +5469,11 @@ type CollectionSettingsSetInput struct {
 	FacetPersonGrouping     Optional[string]   `json:"facet_person_grouping,omitempty"`
 	DryRun                  *bool              `json:"dry_run,omitempty"`
 	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
+	DefaultLabel            Optional[[]string] `json:"default_label,omitempty"`
+	WorkingFor              Optional[[]string] `json:"working_for,omitempty"`
+	DeclassifyRole          Optional[string]   `json:"declassify_role,omitempty"`
 	LabelPersonWrites       Optional[bool]     `json:"label_person_writes,omitempty"`
+	DeclassifyReview        Optional[bool]     `json:"declassify_review,omitempty"`
 }
 
 // CollectionSettingsSetOutput is the response from collection.settings_set.
@@ -5484,6 +5489,8 @@ type CollectionSettingsSetOutput struct {
 	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
 	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 	LabelPersonWrites      Optional[bool]               `json:"label_person_writes,omitempty"`
+	LabelPreview           Optional[LabelPreview]       `json:"label_preview,omitempty"`
+	LabelSettings          Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
 }
 
 // CommitIn is a model used by Loom operations.
@@ -9097,13 +9104,14 @@ type ErasureListInput struct {
 
 // ErasureListOutput is the response from erasure.list.
 type ErasureListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []ErasureListRow   `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
-	Truncated   *bool              `json:"truncated,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Rows                []ErasureListRow   `json:"rows"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated           *bool              `json:"truncated,omitempty"`
+	UserErasureSentence Optional[string]   `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureListRow is a model used by Loom operations.
@@ -9296,6 +9304,7 @@ type ErasureStatusOutput struct {
 	ReachedNamespaces             Optional[[]string]               `json:"reached_namespaces,omitempty"`
 	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
 	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
+	UserErasureSentence           Optional[string]                 `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -13048,6 +13057,7 @@ type KnowledgeReport struct {
 	UpdatedAt         string                         `json:"updated_at"`
 	RemoveWhat        *string                        `json:"remove_what,omitempty"`
 	ResolutionAction  Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
+	TargetDiscussion  *string                        `json:"target_discussion,omitempty"`
 }
 
 // KnowledgeReportDetail is a model used by Loom operations.
@@ -13066,6 +13076,7 @@ type KnowledgeReportDetail struct {
 	UpdatedAt           string                                `json:"updated_at"`
 	RemoveWhat          *string                               `json:"remove_what,omitempty"`
 	ResolutionAction    Optional[ResolutionActionWire]        `json:"resolution_action,omitempty"`
+	TargetDiscussion    *string                               `json:"target_discussion,omitempty"`
 	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
 	Problem             string                                `json:"problem"`
 	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`
@@ -15526,6 +15537,29 @@ type LabelMapRule struct {
 	Kind    string     `json:"kind"`
 	Path    *string    `json:"path,omitempty"`
 	Entries []MapEntry `json:"entries"`
+}
+
+// LabelPreview is a model used by Loom operations.
+type LabelPreview struct {
+	GrantHolders      int64     `json:"grant_holders"`
+	PersonsJudged     int64     `json:"persons_judged"`
+	PersonsLosing     int64     `json:"persons_losing"`
+	GroupsLosing      int64     `json:"groups_losing"`
+	RowsWithheld      *int64    `json:"rows_withheld,omitempty"`
+	AdminsLosing      *[]string `json:"admins_losing,omitempty"`
+	AdminsLosingTotal *int64    `json:"admins_losing_total,omitempty"`
+	CallerKeeps       *bool     `json:"caller_keeps,omitempty"`
+	PreviewSHA256     *string   `json:"preview_sha256,omitempty"`
+}
+
+// LabelSettingsOut is a model used by Loom operations.
+type LabelSettingsOut struct {
+	DefaultLabel       *[]string `json:"default_label,omitempty"`
+	DefaultLabelHidden *int64    `json:"default_label_hidden,omitempty"`
+	WorkingFor         *[]string `json:"working_for,omitempty"`
+	DeclassifyRole     *string   `json:"declassify_role,omitempty"`
+	LabelPersonWrites  *bool     `json:"label_person_writes,omitempty"`
+	DeclassifyReview   *bool     `json:"declassify_review,omitempty"`
 }
 
 // LagBoundsInput is a model used by Loom operations.
@@ -21205,6 +21239,7 @@ type NamespaceGetOutput struct {
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites                   Optional[bool]                         `json:"label_person_writes,omitempty"`
+	LabelSettings                       Optional[LabelSettingsOut]             `json:"label_settings,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -21632,7 +21667,11 @@ type NamespaceRegisterInput struct {
 	FacetPersonGrouping        Optional[string]                     `json:"facet_person_grouping,omitempty"`
 	DryRun                     *bool                                `json:"dry_run,omitempty"`
 	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
+	DefaultLabel               Optional[[]string]                   `json:"default_label,omitempty"`
+	WorkingFor                 Optional[[]string]                   `json:"working_for,omitempty"`
+	DeclassifyRole             Optional[string]                     `json:"declassify_role,omitempty"`
 	LabelPersonWrites          Optional[bool]                       `json:"label_person_writes,omitempty"`
+	DeclassifyReview           Optional[bool]                       `json:"declassify_review,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -21699,6 +21738,8 @@ type NamespaceRegisterOutput struct {
 	CleanUpAuto        *string                      `json:"clean_up_auto,omitempty"`
 	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`
 	AttributionPreview Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+	LabelPreview       Optional[LabelPreview]       `json:"label_preview,omitempty"`
+	LabelSettings      Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
 	LabelPersonWrites  Optional[bool]               `json:"label_person_writes,omitempty"`
 }
 

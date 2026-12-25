@@ -27,6 +27,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import Waits
+from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 UPLOADS = "loom.knowledge_uploads"
 INGESTIONS = "loom.knowledge_ingestions"
@@ -658,7 +659,8 @@ async def versions(
 # `blobs.owed_originals` read them), and a projection left open after its job ended holds
 # nothing. An audio or video upload is the job's to read, not the document's to keep: it is
 # released once a job of it has ended, unless another open job reads it. An open job holds
-# its transcript too ('' for a job with none, which names no original).
+# the file it was uploaded with, the transcript it reads and the artifact it stored ('' for
+# one it does not name, which names no original).
 HELD_SQL = (
     f"SELECT toString(sha256) AS sha FROM {UPLOADS}"
     " WHERE org = {org:String} AND namespace = {ns:String} AND expires_at > now64(3)"
@@ -667,7 +669,7 @@ HELD_SQL = (
     " WHERE org = {org:String} AND namespace = {ns:String}"
     " AND state NOT IN ('pending', 'processing')))"
     " UNION DISTINCT"
-    " SELECT arrayJoin([toString(sha256), transcript_sha256]) AS sha"
+    f" SELECT {INGESTION_SHAS} AS sha"
     f" FROM {INGESTIONS} FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND state IN ('pending', 'processing')"
 )

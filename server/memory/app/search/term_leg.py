@@ -35,7 +35,7 @@ from server.memory.domain.definitions import (
     written_names,
 )
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.search_types import SHARED_AGENT, hit_row, is_computed_row
+from server.memory.domain.search_types import SHARED_AGENT, is_computed_row, named_row
 from server.memory.domain.trust import live_sha256
 from server.memory.store import shared as shared_repo
 from server.memory.store.embeddings import live_vectors
@@ -516,7 +516,7 @@ def merge(
     keys = {(namespace, h.memory_key) for h in governed}
 
     def ordinary(rows: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
-        return [h for h in rows if hit_row(h, namespace) not in keys]
+        return [h for h in rows if named_row(h, namespace) not in keys]
 
     computed = [h for h in hits if is_computed_row(h)]
     rest = ordinary([h for h in hits if not is_computed_row(h)])

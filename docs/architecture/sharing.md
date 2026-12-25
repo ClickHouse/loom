@@ -598,6 +598,14 @@ Limits, each served as it stands:
 - A class per source: a field name means one thing in a namespace, so one class per field
   per namespace keeps a reader's view the same across its sources.
 
+A namespace with a default label is served only to a request that, and under an audience
+the audience too, reads every namespace the label names. Under an audience the caller
+alone could read it through, it is withheld with reason `labelled_namespace`. An org admin
+sets the label, and the bots a working namespace works for, after a dry run that counts who
+loses reach ([default label](labels.md#default-label), [working for](labels.md#working-for));
+a collection can let a group granted on it declassify its labelled rows ([declassify
+role](labels.md#declassify-role)).
+
 ## Invitations
 
 `grants.invite` gives a person a role by what an admin knows of them. An email verified
@@ -701,9 +709,9 @@ token a person makes with `loom token create`, the dashboard or `admin/token.min
 bot's token under a consent or a group consent) counts at most `writer` as its own role
 on a restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's
 roles say, so it never lists or decides those requests. A namespace whose settings carry
-a default label, which the gate refuses to every caller
-([labels](labels.md#a-namespace-with-a-default-label)), has its requests listed to no
-one. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
+a default label, which the gate refuses to a request that does not hold the label
+([labels](labels.md#reading-a-labelled-namespace)), has its requests listed only to a
+token that holds it. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
 at most four a poll; behind a longer run of refused rows, older requests are not listed
 until that run shrinks, while one more read past the cap takes the older requests in the
 caller's own namespaces and lists those the gate admits. On a namespace with no admin,
@@ -1017,7 +1025,8 @@ One text serves agents and people, so there is no second copy to drift.
 ## Related
 
 - [Security](security.md): tokens, the gate, restricted namespaces.
-- [Labels](labels.md): derived namespaces, the label columns and the label state.
+- [Labels](labels.md): derived namespaces, the label columns, the label state and a
+  namespace's label settings.
 - [Identities and namespaces](../concepts/identities-and-namespaces.md).
 - [Tokens and grants](../guides/tokens-and-grants.md).
 - [Choose retrieval scope from the audience](../guides/audience-scoped-retrieval.md):

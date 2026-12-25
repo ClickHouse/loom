@@ -745,9 +745,11 @@ jobs:
           assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
           # TLS on Loom's port; native tools stay in process. The remote transcriber renders with it.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}" "${remote[@]}")
+          # A test cell's fault proxy sidecars (faultProxy), on the web and workers pods.
+          faults=(--set faultProxy.enabled=true --set faultProxy.image.repository=registry.example.com/loom-fault-proxy --set faultProxy.image.tag=ci --set faultProxy.controlUrl=http://loom-fault-gate:8790 --set faultProxy.tokenSecret.name=ci --set faultProxy.gateServiceAccount=loom-fault-gate)
           # Egress lists for both components, so the per-component policies render too.
           components=(--set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"203.0.113.0/24","port":443}]' --set-json 'networkPolicy.components.workers.httpsPods=[{"namespace":"proxy","matchLabels":{"app":"egress-proxy"},"port":3128}]')
-          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}")
+          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}" "${faults[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -964,6 +966,10 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # A test cell's fault proxy: sidecars on the web and workers pods only, the gate's Role,
+      # nothing of it when off, and its refusals.
+      - name: fault proxy
+        run: python3 -m scripts.gates.helm_fault_proxy
       # The cell overlay: git mirrors cloned on the workers pods only, and settings the build has.
       - name: cell values
         run: python3 -m scripts.gates.helm_cell_values
@@ -1473,6 +1479,7 @@ jobs:
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
+          tests/integration/test_label_shadow_reads.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -1924,7 +1931,6 @@ jobs:
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
           tests/integration/test_label_sets_pg.py
-          tests/integration/test_label_shadow_reads.py::test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -1947,6 +1953,7 @@ jobs:
           tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
+          tests/integration/test_bench_documents_ladder_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
@@ -2152,6 +2159,7 @@ jobs:
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
+          tests/integration/test_write_trace.py
           tests/integration/test_authority_migrate.py
           tests/integration/test_partition_layout_live_ch.py
           tests/integration/test_cell_place.py
@@ -2546,7 +2554,10 @@ jobs:
       # only under auth, and only this authority counts an org's documents against its limit.
       # A completed answer's turn key marker is a sealed row of this authority's idempotency
       # table, so the turn key file runs here too. A plugin session on the read listing writes
-      # memory with a person's agent token, so its file runs here as well.
+      # memory with a person's agent token, so its file runs here as well. Only a server
+      # that enforces auth labels a write, and a parked memory page reads its rows' label
+      # columns from the Postgres heads, so the label shadow file runs here and in the
+      # ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2584,6 +2595,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_only_the_queuing_principal_requeues_its_failed_job
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_label_shadow_reads.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

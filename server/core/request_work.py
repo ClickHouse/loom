@@ -15,6 +15,11 @@ broker and the schema guard write into it. `event_args` flattens it onto the led
 It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
 a read the check needed failed.
+The bag also holds the wall of each traced span (`timed`, fed by `otel.traced` and the
+fences' admission and release) and when the request's first durable write returned
+(`note_accepted`), which `loom.write_trace` records. A step the request runs after its
+answer charges its spans, statements and provider waits to a `StepWork` of its own
+(`begin_step`); its statements also count in the bag, its waits do not.
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
@@ -61,11 +66,28 @@ class RequestWork:
     # lead leg's time is under its name and again under its op's own spans. Concurrent
     # spans can overlap.
     code_stage_ms: dict[str, float] = field(default_factory=dict)
+    # The wall of each timed span (`timed`: the OTel spans, the write fences' admission and
+    # release), summed over the spans of one name. Spans nest and run concurrently, so the
+    # walls overlap. loom.write_trace reads them (`server.observability.write_trace`).
+    span_ms: dict[str, float] = field(default_factory=dict)
+    # The `perf_counter()` at which the request's first durable write returned
+    # (`note_accepted`); None until one did.
+    accepted_at: float | None = None
+    # loom.write_trace's rows of the steps the request ran after its answer that ended
+    # before its own ledger row was emitted; None once it was, whether or not that row
+    # brought a trace row (`write_trace.record_answer`).
+    trace_steps: list[dict[str, Any]] | None = field(default_factory=list, repr=False)
+    # The org, namespace, operation and request id of the request's own loom.write_trace
+    # row, once recorded: a step that ends later is filed with them.
+    trace_scope: dict[str, str] | None = None
     # ClickHouse cost from the response summary header, summed per request.
     ch_statements: int = 0
     ch_read_rows: int = 0
     ch_read_bytes: int = 0
     ch_elapsed_ms: float = 0.0
+    # Those of `ch_statements` sent by a step the request left running after its answer
+    # (`StepWork`): loom.write_trace counts them on the step's row, not the request's.
+    step_statements: int = 0
     # Statements refused OVERLOADED before they were sent (no pool or share slot, a
     # best-effort lane full, which the request may still answer 200) or by ClickHouse short
     # of memory. A lower bound: the stream and heartbeat gates are not counted.
@@ -286,6 +308,12 @@ def ms_since(began: float) -> int:
     return int((time.perf_counter() - began) * 1000)
 
 
+def in_request() -> bool:
+    """Whether this context runs inside an HTTP request (`http_owner`), not a worker pass or
+    a CLI process."""
+    return _request_began.get() is not None
+
+
 def restart_request_clock() -> None:
     """Start the time of an MCP batch's next entries now, once an entry's row holds the time
     so far. Outside an HTTP request there is nothing to restart."""
@@ -376,9 +404,12 @@ def provider_wait() -> Iterator[None]:
     """Count the time inside as a wait on a model provider (an embedder, an LLM, a
     reranker) or on a live upstream (a leg's call, its wait for a slot or for the call an
     identical leg makes, the renewal of its hits), also when the call raises, in the
-    request's bag and in the bag watching it (`watch_provider_waits`). Waits that overlap
-    count once in each."""
-    bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
+    request's bag, or in the step's own work while a step the request left after its answer
+    runs (`begin_step`), and in the bag watching it (`watch_provider_waits`). Waits that
+    overlap count once in each."""
+    step = _step.get()
+    own: RequestWork | StepWork | None = step if step is not None else _current.get()
+    bags = [bag for bag in (own, _provider_watch.get()) if bag is not None]
     if len(bags) == 2 and bags[0] is bags[1]:
         bags.pop()
     began = time.perf_counter()
@@ -885,6 +916,74 @@ def claim_marked_event() -> bool:
     return True
 
 
+@dataclass
+class StepWork:
+    """The spans, statements and provider waits of a step a request left running after its
+    answer (`server.memory.app.after_write.schedule`), kept apart from the request's own.
+    Its statements also count in the request's bag, which notes them in `step_statements`
+    for the trace row to subtract."""
+
+    span_ms: dict[str, float] = field(default_factory=dict)
+    ch_statements: int = 0
+    # Provider waits during the step, counted here instead of on the request's bag.
+    provider_calls: int = 0
+    provider_since: float = 0.0
+    provider_wait_ms: float = 0.0
+
+
+_step: contextvars.ContextVar[StepWork | None] = contextvars.ContextVar(
+    "loom_request_step", default=None
+)
+
+
+def begin_step() -> StepWork:
+    """Charge the running task's spans, statements and provider waits to a step of its own
+    from here on; its statements also count in the request's bag (`StepWork`). Called inside
+    the task, whose context is its own copy of the request's."""
+    step = StepWork()
+    _step.set(step)
+    return step
+
+
+def running_step() -> StepWork | None:
+    """The step the running task charges its work to (`begin_step`), or None."""
+    return _step.get()
+
+
+def leave_work() -> None:
+    """Count what the running task sends from here on in no request's or step's work. Called
+    inside the task, whose context is its own copy of the request's."""
+    _current.set(None)
+    _step.set(None)
+
+
+@contextmanager
+def timed(name: str) -> Iterator[None]:
+    """Add the block's wall to `span_ms[name]` of the running step (`begin_step`), else of
+    the bound bag; nothing with no bag bound."""
+    bag = current()
+    if bag is None:
+        yield
+        return
+    step = _step.get()
+    spans = step.span_ms if step is not None else bag.span_ms
+    began = time.perf_counter()
+    try:
+        yield
+    finally:
+        spans[name] = spans.get(name, 0.0) + (time.perf_counter() - began) * 1000.0
+
+
+def note_accepted() -> None:
+    """Stamp the return of the request's durable write: its first one, so a `memory.set`
+    that then supersedes the peers its own row refines is stamped when its own row landed.
+    No bag bound, or a write of a step it left after its answer (`begin_step`): nothing
+    happens."""
+    bag = current()
+    if bag is not None and bag.accepted_at is None and _step.get() is None:
+        bag.accepted_at = time.perf_counter()
+
+
 def mark_stage(name: str) -> None:
     """Charge the wall since the previous mark (or the bag's start) to
     `name`. No bag bound: nothing happens."""
@@ -928,6 +1027,9 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
             bag.ch_read_rows += parsed["read_rows"]
             bag.ch_read_bytes += parsed["read_bytes"]
             bag.ch_elapsed_ms += parsed["elapsed_ms"]
+            if (step := _step.get()) is not None:
+                step.ch_statements += 1
+                bag.step_statements += 1
         return parsed
     except Exception:  # noqa: BLE001 — an unreadable summary is a null reading
         return {}

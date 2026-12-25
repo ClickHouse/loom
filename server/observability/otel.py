@@ -561,11 +561,13 @@ def traced(name: str, **attrs: Any) -> Any:
         with traced("ch.insert.memory", table="loom.memory"):
             await ch.insert(...)
 
-    A no-op when OTel is disabled or no parent span is recording —
-    returns a context manager that does nothing. Never raises.
+    The block's wall is also charged to the running step's or request's `span_ms`
+    (`request_work.timed`), which loom.write_trace reads. The span is a no-op when OTel is
+    disabled or no parent span is recording. Never raises.
     """
     import contextlib
 
+    from server.core import request_work
     from server.core.diagnostics import codes_only
 
     if codes_only():
@@ -578,7 +580,7 @@ def traced(name: str, **attrs: Any) -> Any:
 
         @contextlib.contextmanager
         def _cm() -> Iterator[trace.Span]:
-            with tracer.start_as_current_span(name) as span:
+            with request_work.timed(name), tracer.start_as_current_span(name) as span:
                 try:
                     for k, v in attrs.items():
                         if v is not None:

@@ -50,6 +50,7 @@ const base: NamespaceInfo = {
   facet_person_grouping: "allow",
   attribution_opt_out: [],
   label_person_writes: false,
+  label_settings: null,
   created_at: "",
   updated_at: "",
 };

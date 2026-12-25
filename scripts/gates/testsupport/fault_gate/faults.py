@@ -71,6 +71,8 @@ class Runner:
         self.delayed = 0
         self.killed_target = ""  # F4: the server running the erasures
         self.reclaim_from = 0.0
+        # The workers lease's term: the gate's own locally, the cell's at a hosted rung.
+        self.lease_ttl_s = schedule.LEASE_TTL_S
 
     async def blocking(self, call: Callable[..., T], *args: Any) -> T:
         return await asyncio.to_thread(call, *args)
@@ -92,7 +94,7 @@ class Runner:
     # -- the phase loop ---------------------------------------------------------------------
 
     async def run_phase(self, phase: schedule.Phase) -> None:
-        self.phase = phase.name
+        self.phase = self.wl.phase = phase.name
         self.erasures_from = len(self.wl.ledger.erasures)
         # Namespace registrations and grants go on while publication is held or a replica
         # is lost, so the security mirrors meet those faults too.
@@ -106,14 +108,22 @@ class Runner:
                 await getattr(self, f"until_{step.after}")()
             if step.opens:
                 self.marks.append((step.opens, "open", time.time()))
+                await self.opened(step.opens)
             await getattr(self, step.name)(**step.args)
             if step.closes:
                 self.marks.append((step.closes, "heal", time.time()))
+                await self.healed(step.closes)
         self.wl.churn = False
         took = (time.monotonic() - start) / 60
         self.report.setdefault("phases", {})[phase.name] = round(took, 2)
         if phase.budget_min and took > phase.budget_min:
             self.report["overruns"].append(f"{phase.name}: {took:.1f} min of {phase.budget_min}")
+
+    async def opened(self, fault: str) -> None:
+        """Called as `fault` opens, before the step that starts it."""
+
+    async def healed(self, fault: str) -> None:
+        """Called once the step that heals `fault` ended."""
 
     # -- events -----------------------------------------------------------------------------
 
@@ -177,7 +187,7 @@ class Runner:
 
     async def erase_during(self, fault: str) -> None:
         for scope_type, (org, value) in schedule.during_scopes(fault).items():
-            self._erase(scope_type, org, value)
+            self._erase(scope_type, self.wl.org(org), value)
 
     def _erase(
         self,
@@ -219,8 +229,8 @@ class Runner:
         self.fact("stop_s", round(time.monotonic() - start, 1))
 
     async def wait_two_terms(self) -> None:
-        await asyncio.sleep(2 * schedule.LEASE_TTL_S)
-        self.fact("two_term_wait_s", 2 * schedule.LEASE_TTL_S)
+        await asyncio.sleep(2 * self.lease_ttl_s)
+        self.fact("two_term_wait_s", 2 * self.lease_ttl_s)
 
     async def read_replay_point(self) -> None:
         sql = (
@@ -331,7 +341,7 @@ class Runner:
     # -- F5: process loss -------------------------------------------------------------------
 
     async def bulk_burst(self) -> None:
-        for org in schedule.ORGS[:3]:
+        for org in self.wl.orgs[:3]:
             for n in range(20):
                 keys = [f"burst-{n}-{i}" for i in range(50)]
                 self.background.append(
@@ -400,7 +410,7 @@ class Runner:
         proc.signal(signal.SIGSTOP)
 
     async def wait_new_term(self) -> None:
-        end = time.monotonic() + 4 * schedule.LEASE_TTL_S
+        end = time.monotonic() + 4 * self.lease_ttl_s
         while await self.blocking(self.d.lease_term) in (self.term, ""):
             if time.monotonic() > end:
                 raise GateError("F6: no new workers-lease term")
@@ -634,18 +644,20 @@ class Runner:
 
     async def quiesce(self) -> None:
         await self.wl.stop()
+        bound = await self.quiesce_bound()
         start = time.monotonic()
         while True:
-            owed = await self.blocking(self.d.owed, schedule.ORGS)
+            owed = await self.blocking(self.d.owed, self.wl.orgs)
             open_sagas = [t for t in self.background if not t.done()]
             if owed == 0 and not open_sagas:
                 break
-            if time.monotonic() - start > QUIESCE_S:
+            if time.monotonic() - start > bound:
                 self.violations.append(
                     oracle.Violation(
                         "quiesce",
                         self.phase,
-                        f"{owed} still owed and {len(open_sagas)} erasures open after 10 min",
+                        f"{owed} still owed and {len(open_sagas)} erasures open"
+                        f" after {bound:.0f} s",
                     )
                 )
                 break
@@ -658,6 +670,10 @@ class Runner:
         # Each finished task reported once; a later quiesce reports only its own.
         self.background = [t for t in self.background if not t.done()]
         self.fact("drain_s", round(time.monotonic() - start, 1))
+
+    async def quiesce_bound(self) -> float:
+        """How long a quiesce may take once the writers stopped."""
+        return QUIESCE_S
 
     async def oracle(self) -> None:
         wl = self.wl

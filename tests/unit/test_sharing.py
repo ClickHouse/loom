@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import gateway, sharing
+from server.auth import authz, gateway, namespace_labels, sharing
 from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
 from server.core import grant_cache
 from server.core.grant_cache import GrantMap, watermark_row
@@ -262,6 +262,52 @@ def test_another_org_s_token_reaches_no_collection(org_state: dict[str, Any]) ->
     assert _shared(alice_elsewhere) == []
 
 
+def test_a_collection_whose_default_label_the_request_does_not_hold_is_not_readable(
+    org_state: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate reads a collection whose default label the request does not hold as
+    missing, so the collections a request reads leave it out, and with them a member's
+    namespaces, its all_mine fan-out and `collection.list`."""
+    org_state["grants"] = {"group:finance": {"col-q3": 1, "col-hr": 1}}
+    held: set[str] = set()
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "col-hr", "default_label": ["k"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace in held
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    grant_cache.clear()
+    try:
+        assert _shared(_user("alice")) == ["col-q3", "col-q3-docs"]
+        held.add("k")
+        assert _shared(_user("alice")) == ["col-hr", "col-q3", "col-q3-docs"]
+    finally:
+        grant_cache.clear()
+
+
+def test_an_unread_label_state_refuses_the_collections_rather_than_list_them(
+    org_state: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the label state unread no collection is told apart by its default label, so
+    the read is refused 503, never answered with every collection the grants reach."""
+    org_state["grants"] = {"group:finance": {"col-q3": 1}}
+
+    async def down(org: str) -> None:
+        raise namespace_labels.LabelStateUnavailable()
+
+    monkeypatch.setattr(namespace_labels, "_load", down)
+    grant_cache.clear()
+    try:
+        with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+            _shared(_user("alice"))
+    finally:
+        grant_cache.clear()
+    assert refused.value.status_code == 503
+
+
 def test_an_org_admin_without_a_grant_reads_no_collection(org_state: dict[str, Any]) -> None:
     admin = AuthInfo(
         subject="root@acme.io",
@@ -423,6 +469,47 @@ def test_the_tree_is_read_from_loom_collections(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     asyncio.run(sharing.tree_rows(ORG))
     assert "FROM loom.collections FINAL" in seen[0] and "NOT deleted" in seen[0]
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+def test_each_groups_members_are_the_inverse_of_the_memberships(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Under Postgres one read of every group named, else the org's member-to-groups map
+    that `groups_of` reads, inverted: each group's members sorted, a deleted or empty group
+    with none, and `everyone` and `public`, which are no group, left out."""
+    live = {"finance": ["user:cy", "user:alice"], "ops": ["user:alice"], "empty": []}
+    reads: list[Any] = []
+
+    async def members_of(org: str, group_ids: list[str]) -> dict[str, list[str]]:
+        reads.append(group_ids)
+        return {g: sorted(live[g]) for g in group_ids if live.get(g)}
+
+    async def load_groups(org: str) -> dict[str, list[str]]:
+        reads.append(org)
+        out: dict[str, list[str]] = {}
+        for group_id, members in live.items():
+            for member in members:
+                out.setdefault(member, []).append(f"group:{group_id}")
+        return out
+
+    async def org_value(kind: str, org: str, load: Any) -> Any:
+        assert kind == grant_cache.GROUPS
+        return await load(org)
+
+    monkeypatch.setattr(sharing.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(sharing.pg_groups, "members_of", members_of)
+    monkeypatch.setattr(sharing, "_load_groups", load_groups)
+    monkeypatch.setattr(grant_cache, "org_value", org_value)
+    asked = ["group:finance", "group:empty", "group:gone", "everyone", "public"]
+    got = asyncio.run(sharing.members_by_group(ORG, asked))
+    assert got == {
+        "group:finance": ["user:alice", "user:cy"],
+        "group:empty": [],
+        "group:gone": [],
+    }
+    assert reads == ([["finance", "empty", "gone"]] if postgres else [ORG])
+    assert asyncio.run(sharing.members_by_group(ORG, ["everyone", "public"])) == {}
 
 
 def test_a_knowledge_search_reads_up_to_its_own_cap(monkeypatch: pytest.MonkeyPatch) -> None:
