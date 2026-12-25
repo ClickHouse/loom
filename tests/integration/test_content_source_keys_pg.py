@@ -9,6 +9,7 @@ match only under their own org's key."""
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import os
 import uuid
@@ -16,6 +17,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.core import content_directory, content_keys, content_placement, pg
@@ -23,8 +25,8 @@ from server.core.content_keys import RetiredKeyTable
 from server.erasure.store import key_retirement
 from server.erasure.workers import content_key_retire
 from server.knowledge.domain import content_seal as cs
-from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey
-from server.knowledge.store import content_keys as source_keys
+from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, SpeakerKey
+from server.knowledge.store import source_keys
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._pg_database import own_database
@@ -193,6 +195,25 @@ async def test_a_deleted_source_key_opens_nothing_and_the_next_key_takes_the_nex
         assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 2
         assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 0
     assert await _read(org, ("team", DIRECT, 2), ("team", other, 1)) == {}
+    # Each address keeps only its last row, keyless, as its count.
+    assert await _rows(org) == sorted([("team", DIRECT, 2, None), ("team", other, 1, None)])
+    assert (await _writer(org, ("team", DIRECT)))[("team", DIRECT)][0] == 3
+
+
+async def test_a_key_row_whose_wrap_is_gone_is_an_error_not_an_erased_key(cell: str) -> None:
+    """A source key or the speaker key that still holds its bytes but whose wrap is gone,
+    as after a retirement that missed its table, raises: never left out as if erased, nor
+    as a namespace that takes no writes."""
+    org = unique_org("keys-no-wrap")
+    await _namespace(org, "team")
+    await _writer(org, ("team", DIRECT))
+    await pg.execute_in_transaction("DELETE FROM loom.content_key_wraps WHERE org = $1", org)
+    with pytest.raises(RuntimeError, match="wrap is gone"):
+        await _read(org, ("team", DIRECT, 1))
+    with pytest.raises(RuntimeError, match="wrap is gone"):
+        await _writer(org, ("team", DIRECT))
+    with pytest.raises(RuntimeError, match="wrap is gone"):
+        await _speaker(org)
 
 
 async def test_a_new_key_takes_one_past_a_keyless_row_the_reconcile_wrote(cell: str) -> None:
@@ -242,7 +263,7 @@ async def _generations(org: str) -> list[int]:
 async def _speaker(org: str) -> tuple[bytes | None, int]:
     async with pg.transaction() as conn:
         key = await source_keys.speaker_key(conn, org)
-    wrap = await pg.fetchval("SELECT speaker_hmac_wrap FROM loom.content_orgs WHERE org = $1", org)
+    wrap = await pg.fetchval("SELECT generation FROM loom.content_speaker_keys WHERE org = $1", org)
     return key, wrap
 
 
@@ -323,18 +344,81 @@ async def test_a_stand_in_table_in_the_list_is_rewrapped_and_its_keys_still_open
     assert cs.unwrap(cs.subkeys(SourceKey(bytes(after["key"])))[0], wrapped) == document
 
 
-async def test_a_refused_orgs_retirement_rewraps_nothing(cell: str) -> None:
-    """A deleting org's retirement stops, as main's does: a turn that refuses the org
-    leaves its source keys under the old wrap."""
+async def test_a_refused_orgs_retirement_stops_before_and_during_its_table_pass(
+    cell: str,
+) -> None:
+    """A deleting org's retirement stops, as main's does: once claimed, a turn that refuses
+    the org pages none of it, before its table pass or partway through it, so the keys it
+    has not re-wrapped stay under the old wrap and that wrap stays."""
     org = unique_org("keys-refused")
     await _namespace(org, "team")
     await _writer(org, ("team", DIRECT))
     await _owe(org)
+    heap, _ = await key_retirement.heap_order(org)
+    assert await key_retirement.claim(org, heap)
+
+    async def refused_turns() -> Counter[str]:
+        outcome: Counter[str] = Counter()
+        while await content_key_retire._turn(0, [org], outcome, set()):
+            pass
+        return outcome
+
+    assert await key_retirement.next_in_progress([org]) is None
+    assert not await refused_turns()
+    assert await _generations(org) == [1, 2]
+    assert {row[3] for row in await _rows(org)} == {1}
+    assert (await _speaker(org))[1] == 1
+    # One page of the table pass re-wraps the source keys; refused, the speaker key waits.
+    r = await key_retirement.next_in_progress([])
+    assert r is not None and r.org == org
     outcome: Counter[str] = Counter()
-    while await content_key_retire._turn(0, [org], outcome, set()):
-        pass
-    assert not outcome["claimed"] and await _generations(org) == [1]
-    assert {r[3] for r in await _rows(org)} == {1}
+    await content_key_retire._step(r, outcome, set())
+    assert outcome["table_pages"] == 1 and {row[3] for row in await _rows(org)} == {2}
+    assert not await refused_turns()
+    assert (await _speaker(org))[1] == 1
+    assert await _generations(org) == [1, 2]
+
+
+async def test_a_held_row_of_a_key_table_is_waited_for_then_rewrapped(cell: str) -> None:
+    """A table page leaves a row another transaction holds; the wait for it gives up past
+    its lock timeout and leaves the org to the next pass, and once the holder ends the row
+    is re-wrapped and the retirement ends."""
+    org = unique_org("keys-held")
+    await _namespace(org, "team")
+    made = await _writer(org, ("team", DIRECT))
+    await _owe(org)
+    heap, _ = await key_retirement.heap_order(org)
+    assert await key_retirement.claim(org, heap)
+    holder = await asyncpg.connect(cell)
+    try:
+        held = holder.transaction()
+        await held.start()
+        await holder.execute(
+            "SELECT 1 FROM loom.content_source_keys WHERE org = $1 FOR UPDATE", org
+        )
+        outcome: Counter[str] = Counter()
+        skipped: set[str] = set()
+        r = await key_retirement.next_in_progress([])
+        assert r is not None
+        await content_key_retire._step(r, outcome, skipped)
+        assert outcome == {"table_pages": 1, "rows_waited": 1} and skipped == {org}
+        assert {row[3] for row in await _rows(org)} == {1}
+
+        async def release() -> None:
+            await asyncio.sleep(0.2)
+            await held.rollback()
+
+        released = asyncio.create_task(release())
+        await content_key_retire._step(r, outcome, set())
+        await released
+        assert outcome == {"table_pages": 2, "rows_waited": 1}
+        assert {row[3] for row in await _rows(org)} == {2}
+    finally:
+        await holder.close()
+    while (r := await key_retirement.next_in_progress([])) is not None:
+        await content_key_retire._step(r, outcome, set())
+    assert outcome["retired"] == 1 and await _generations(org) == [2]
+    assert await _read(org, ("team", DIRECT, 1)) == {("team", DIRECT, 1): made[("team", DIRECT)][1]}
 
 
 # -- the speaker keys on a shard ----------------------------------------------------------
@@ -347,8 +431,8 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 
 
 async def _place(org: str, namespace: str, shard: int) -> content_directory.Entry:
-    async with content_directory.writing() as w:
-        made = await content_directory.place(w, org, [namespace], shard=shard)
+    async with pg.transaction() as conn:
+        made = await content_directory.place(conn, org, [namespace], shard=shard)
     await content_placement.insert_placement(made)
     return made[0]
 
@@ -364,9 +448,9 @@ async def test_a_shards_speaker_keys_match_only_under_their_own_orgs_key(shards:
     for org in (a, b):
         key, _ = await _speaker(org)
         assert key is not None
-        keys[org] = key
+        keys[org] = SpeakerKey(key)
     assert keys[a] != keys[b]
-    client = await content_placement.client(shard)
+    client = await content_directory.client(shard)
     for org, e in entries.items():
         await client.execute(
             "INSERT INTO discussion_turns (org_id, ns_id, doc_key, content_version, org, "
@@ -389,7 +473,6 @@ async def test_a_shards_speaker_keys_match_only_under_their_own_orgs_key(shards:
             "SELECT count() AS n FROM discussion_turns WHERE org_id = {org_id:UInt64} "
             "AND ns_id = {ns_id:UInt64} AND hasAny(speaker_keys, {keys:Array(String)})",
             {"org_id": e.org_id, "ns_id": e.ns_id, "keys": asked},
-            settings=content_placement.statement_settings(),
         )
         return int(rows[0]["n"])
 

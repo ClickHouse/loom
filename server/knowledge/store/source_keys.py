@@ -1,13 +1,14 @@
 """The keys content shards seal under, under the Postgres authority (docs/architecture/
 storage-authority.md, "Content shard keys"): the statements on `loom.content_source_keys`
-and the read of an org's speaker key.
+and the read of an org's speaker key (`loom.content_speaker_keys`).
 
 A source key belongs to a (namespace, source_id) address: a connector source of the
 namespace, or `content_seal.DIRECT` for its direct writes and uploads. Postgres alone makes
 one, with `gen_random_bytes`, wrapped under the org's newest wrap key, numbered one past the
 address's last row, keyed or not. A head names the number of the key that wrapped its
 document key, so a read asks for keys by number and a key made after an erasure never
-stands in for an earlier one.
+stands in for an earlier one. A key row whose wrap is gone is an internal error, never a key
+erased: no write of Loom's deletes a wrap a key is still under.
 
 Two statements, as design section 2.4 splits them:
 - The read (`read_keys`): the unwrapped keys of the numbers a request's rows name. It makes
@@ -35,13 +36,13 @@ from server.knowledge.domain.content_seal import DIRECT
 Address = tuple[str, UUID]
 KeyRef = tuple[str, UUID, int]
 
-# The directory states whose namespaces take writes (`content_directory.READABLE`): a
-# `moving` namespace takes them for the length of its move's copy. A `restoring` or
-# `dropping` one takes none, so no key is made there.
+# The directory states whose namespaces take writes: a `moving` namespace takes them for the
+# length of its move's copy. A `restoring` or `dropping` one takes none
+# (`content_directory.LEFT_OUT_STATES`), so no key is made there.
 WRITABLE = ("active", "moving")
 
-# Each key asked for, by its number, unwrapped under its wrap: NULL once it is deleted or
-# its wrap is gone.
+# Each key asked for that is not deleted, by its number, unwrapped under its wrap: NULL when
+# the wrap is gone.
 _READ = f"""
 SELECT k.namespace, k.source_id, k.key_no,
        decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
@@ -95,14 +96,29 @@ CROSS JOIN LATERAL {_LAST} AS last
 WHERE last.wrapped IS NOT NULL AND {_WRITABLE}
 """
 
-# The keys of the addresses given: cleared, the rows kept as their addresses' counts.
-_DELETE_SOURCES = """
+# The keys of the addresses given: cleared, the rows kept.
+_CLEAR_SOURCES = """
 UPDATE loom.content_source_keys SET wrapped = NULL, generation = NULL
 WHERE org = $1 AND namespace = $2 AND source_id = ANY($3::uuid[]) AND wrapped IS NOT NULL
 """
-_DELETE_NAMESPACES = """
+_CLEAR_NAMESPACES = """
 UPDATE loom.content_source_keys SET wrapped = NULL, generation = NULL
 WHERE org = $1 AND namespace = ANY($2::text[]) AND wrapped IS NOT NULL
+"""
+
+# The keyless rows of the addresses given below each address's last row, which alone keeps
+# its count once its keys are cleared.
+_DROP_SOURCES = """
+DELETE FROM loom.content_source_keys k
+WHERE k.org = $1 AND k.namespace = $2 AND k.source_id = ANY($3::uuid[]) AND k.wrapped IS NULL
+  AND k.key_no < (SELECT max(n.key_no) FROM loom.content_source_keys n
+                  WHERE n.org = k.org AND n.namespace = k.namespace AND n.source_id = k.source_id)
+"""
+_DROP_NAMESPACES = """
+DELETE FROM loom.content_source_keys k
+WHERE k.org = $1 AND k.namespace = ANY($2::text[]) AND k.wrapped IS NULL
+  AND k.key_no < (SELECT max(n.key_no) FROM loom.content_source_keys n
+                  WHERE n.org = k.org AND n.namespace = k.namespace AND n.source_id = k.source_id)
 """
 
 # A keyless row at each number given where the address has no row at or past it.
@@ -120,14 +136,21 @@ ON CONFLICT DO NOTHING
 """
 
 _SPEAKER_KEY = f"""
-SELECT decrypt(o.speaker_hmac_key, {wrap_key_sql("o", "speaker_hmac_wrap")}, '{WRAP_MODE}')
-FROM loom.content_orgs o WHERE o.org = $1
+SELECT decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
+FROM loom.content_speaker_keys k WHERE k.org = $1
 """
 
 
 def _addresses(addresses: Iterable[Address]) -> list[list[Any]]:
     wanted = sorted(set(addresses))
     return [[a[0] for a in wanted], [a[1] for a in wanted]]
+
+
+def _unwrapped(org: str, key: Any) -> bytes:
+    """A key row's bytes as its statement unwrapped them; NULL only when its wrap is gone."""
+    if key is None:
+        raise RuntimeError(f"the org {org} has a content shard key whose wrap is gone")
+    return bytes(key)
 
 
 async def read_keys(conn: Any, org: str, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
@@ -138,9 +161,8 @@ async def read_keys(conn: Any, org: str, refs: Iterable[KeyRef]) -> dict[KeyRef,
         return {}
     columns = [[r[0] for r in wanted], [r[1] for r in wanted], [r[2] for r in wanted]]
     return {
-        (str(r["namespace"]), r["source_id"], int(r["key_no"])): bytes(r["key"])
+        (str(r["namespace"]), r["source_id"], int(r["key_no"])): _unwrapped(org, r["key"])
         for r in await conn.fetch(_READ, org, *columns)
-        if r["key"] is not None
     }
 
 
@@ -158,9 +180,8 @@ async def writer_keys(
     await lock_for_keys(conn, [org])
     await conn.execute(_MAKE, org, *columns, list(WRITABLE))
     return {
-        (str(r["namespace"]), r["source_id"]): (int(r["key_no"]), bytes(r["key"]))
+        (str(r["namespace"]), r["source_id"]): (int(r["key_no"]), _unwrapped(org, r["key"]))
         for r in await conn.fetch(_SEALING, org, *columns, list(WRITABLE))
-        if r["key"] is not None
     }
 
 
@@ -172,10 +193,14 @@ async def delete_source_keys(
     conn: Any, org: str, namespace: str, source_ids: Sequence[UUID], saga: str = ""
 ) -> int:
     """Delete every key of the `source_ids` of `org`'s `namespace` in the transaction `conn`
-    holds, keeping their rows as the addresses' counts, and mark the org owed a retirement,
-    under `saga` when given; the keys deleted."""
-    n = _count(await conn.execute(_DELETE_SOURCES, org, namespace, list(source_ids)))
+    holds, keeping each address's last row as its count and deleting its rows below it, and
+    mark the org owed a retirement, under `saga` when given; the keys deleted. The marking
+    is the transaction's last statement (`content_keys.mark_deleted`), so the caller makes
+    this call last."""
+    args = (org, namespace, list(source_ids))
+    n = _count(await conn.execute(_CLEAR_SOURCES, *args))
     if n:
+        await conn.execute(_DROP_SOURCES, *args)
         await mark_deleted(conn, org, saga)
     return n
 
@@ -183,9 +208,12 @@ async def delete_source_keys(
 async def delete_namespace_keys(
     conn: Any, org: str, namespaces: Sequence[str], saga: str = ""
 ) -> int:
-    """Delete every source key of `org`'s `namespaces`, as `delete_source_keys` does."""
-    n = _count(await conn.execute(_DELETE_NAMESPACES, org, list(namespaces)))
+    """Delete every source key of `org`'s `namespaces`, as `delete_source_keys` does: the
+    caller makes this call last in its transaction too."""
+    args = (org, list(namespaces))
+    n = _count(await conn.execute(_CLEAR_NAMESPACES, *args))
     if n:
+        await conn.execute(_DROP_NAMESPACES, *args)
         await mark_deleted(conn, org, saga)
     return n
 
@@ -208,7 +236,7 @@ async def advance_key_numbers(conn: Any, org: str, highest: Mapping[Address, int
 
 
 async def speaker_key(conn: Any, org: str) -> bytes | None:
-    """`org`'s speaker key, unwrapped, for one batch or step; None when the org has no
-    content directory row, or its wrap is gone."""
-    key = await conn.fetchval(_SPEAKER_KEY, org)
-    return bytes(key) if key is not None else None
+    """`org`'s speaker key, unwrapped, for one batch or step (`content_seal.SpeakerKey`);
+    None when the org has no content directory row, so no shard holds a turn of it."""
+    row = await conn.fetchrow(_SPEAKER_KEY, org)
+    return None if row is None else _unwrapped(org, row["key"])

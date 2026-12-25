@@ -24376,8 +24376,6 @@ async def _content_seal_rows(
     """A version's head and its one segment in `entry`'s namespace, as its writer stores
     them: the document key `wrapped` under the source key numbered `key_no`, the segment
     sealed as `enc`."""
-    from server.core import content_placement
-
     ids = {
         "org_id": entry.org_id,
         "ns_id": entry.ns_id,
@@ -24396,9 +24394,8 @@ async def _content_seal_rows(
         "wrapped_key": wrapped,
         "key_no": key_no,
     }
-    statement = content_placement.statement_settings()
-    await client.insert("heads", [head], settings=statement)
-    await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}], settings=statement)
+    await client.insert("heads", [head])
+    await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
 
 
 def _content_sealed(entry: Any, key: bytes) -> tuple[bytes, bytes, str]:
@@ -24419,7 +24416,7 @@ async def _content_opened(client: Any, entry: Any) -> list[Any]:
     place; the `SealBroken` raised in place of a version that does not open."""
     from server.core import pg
     from server.knowledge.domain import content_seal as cs
-    from server.knowledge.store import content_keys as source_keys
+    from server.knowledge.store import source_keys
 
     rows = await client.query_all(
         "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, s.enc AS enc, "
@@ -24454,9 +24451,9 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     org A."""
     if content_shards is None:
         return
-    from server.core import content_placement, pg
+    from server.core import content_directory, pg
     from server.knowledge.domain import content_seal as cs
-    from server.knowledge.store import content_keys as source_keys
+    from server.knowledge.store import source_keys
 
     a, b = unique_org("leak-seal-a"), unique_org("leak-seal-b")
     shard = content_shards.pooled[0]
@@ -24466,7 +24463,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     for org, names in ((a, ("team", "private")), (b, ("team",))):
         async with pg.transaction() as conn:
             made[org] = await source_keys.writer_keys(conn, org, [(n, cs.DIRECT) for n in names])
-    client = await content_placement.client(shard)
+    client = await content_directory.client(shard)
     sealed = {}
     for org in (a, b):
         key_no, key = made[org][("team", cs.DIRECT)]

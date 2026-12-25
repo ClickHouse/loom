@@ -672,12 +672,13 @@ grow. Every key under `g` sat below that size in that file, so a walk that ends 
 file leaves none, and no key is read again. An org with fewer keys, or one whose partition
 was rewritten since its claim (`VACUUM FULL`, `CLUSTER`, a logical restore), which can move
 a row behind the walk's cursor, gets a key pass instead of the walk or after it: the org's
-keys in key order, 1,000 a page. Then wrap `g` is deleted, and the wraps table owes a
-rewrite. The retirements in progress take pages in turn, the one whose last page is oldest
-first, so a small org's retirement never waits for a large org's walk. A suspended org's
-retirement waits in place, and a deleting org's stops. A held row whose wait timed out, or a
-claim or a page that fails, leaves its org to the next pass, so one org's wait or failure
-stops no other.
+keys in key order, 1,000 a page. Then a table pass re-wraps the org's rows in the other
+tables of keys under its wrap key ([content shard keys](#content-shard-keys)), wrap `g` is
+deleted, and the wraps table owes a rewrite. The retirements in progress take pages in turn,
+the one whose last page is oldest first, so a small org's retirement never waits for a large
+org's walk. A suspended org's retirement waits in place, and a deleting org's stops. A held
+row whose wait timed out, or a claim or a page that fails, leaves its org to the next pass,
+so one org's wait or failure stops no other.
 
 The walk paces itself by what its own statements cost. Each statement on a key partition
 runs under `EXPLAIN (ANALYZE, WAL, BUFFERS)`, which returns the WAL it wrote, the pruning
@@ -853,15 +854,16 @@ second layer, since a key per document address, as above, would be one Postgres 
 document written at ingest rate. ClickHouse-only and Loom Lite keep the keys above and run
 none of this.
 
-- **Source keys** (`loom.content_source_keys`, `server/knowledge/store/content_keys.py`):
+- **Source keys** (`loom.content_source_keys`, `server/knowledge/store/source_keys.py`):
   one per connector source of a content namespace, and one (`source_id`
   `00000000-0000-0000-0000-000000000000`) for its direct writes and uploads, made by
   Postgres with `gen_random_bytes(32)` and wrapped under the org's newest wrap, as a content
   key is. `key_no` counts the keys made at a (namespace, source) address: a new key takes
   one past the address's last row, and the newest row seals new versions while it holds a
-  key. Deleting a key clears its bytes and keeps its row, keyless, as the address's count.
-  The table is laid out as `loom.content_keys` is: 64 hash partitions by org, fillfactor 50,
-  no statistics on the key.
+  key. Deleting an address's keys clears their bytes, keeps its last row, keyless, as the
+  address's count, and deletes its rows below that one, so the table holds the live keys and
+  one row an address. The table is laid out as `loom.content_keys` is: 64 hash partitions by
+  org, fillfactor 50, no statistics on the key.
 - **Document keys**: 32 random bytes per (document, content version), drawn by the
   namespace's writer and wrapped with AES key wrap (RFC 3394, 40 bytes, no nonce) under the
   source key's wrap subkey. A shard head stores the wrapped key and the number of the source
@@ -871,20 +873,23 @@ none of this.
   (`server/knowledge/domain/content_seal.py`). Upload originals are sealed under the sealing
   subkey of their namespace's direct-write key. HKDF-SHA-256 derives the two subkeys from a
   source key under distinct labels, so no key bytes serve two algorithms.
-- **The speaker key** (`loom.content_orgs.speaker_hmac_key`): 32 random bytes Postgres makes
-  and wraps under the org's newest wrap in the transaction that makes the org's directory
-  row. A shard's `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised
-  speaker key under it, and a speaker preview asks for the HMACs of the keys it looks for.
+- **The speaker key** (`loom.content_speaker_keys`, one row an org): 32 random bytes
+  Postgres makes and wraps under the org's newest wrap in the transaction that makes the
+  org's directory row (`content_keys.make_speaker_key`). A shard's
+  `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised speaker key
+  under it, and a speaker preview asks for the HMACs of the keys it looks for. The key has a
+  table of its own, so the directory's tables hold no key and keep one writer.
 
 A request or a batch reads its source keys in one statement. The read statement returns the
 keys of the numbers a request's heads name, unwrapped, and makes none; it takes no lock. A
 number it does not return was erased, so its rows answer as missing, never as an unwrap
-error under a newer key at the same address. The writer's statement, once a batch, takes the
-org's content key lock shared, makes a key for each address whose last row holds none, and
-reads the keys back in a statement of its own, only for a namespace whose directory row is
-`active` or `moving` and a source that is direct or live in the source registry: a read
-never makes a key, and no key appears that an erasure does not track. A mirrored source's
-key is in the mirror namespace that holds its copies.
+error under a newer key at the same address. A key row whose wrap is gone is an internal
+error, as for a content key: no write of Loom's deletes a wrap a key is still under. The
+writer's statement, once a batch, takes the org's content key lock shared, makes a key for
+each address whose last row holds none, and reads the keys back in a statement of its own,
+only for a namespace whose directory row is `active` or `moving` and a source that is direct
+or live in the source registry: a read never makes a key, and no key appears that an erasure
+does not track. A mirrored source's key is in the mirror namespace that holds its copies.
 
 **Where this departs from the rule above, and what it keeps.** The rule above is that
 Postgres alone makes a key and no process supplies a key's bytes or keeps them past its
@@ -901,18 +906,19 @@ tag that does not match is an internal error, logged without key or content; not
 served plain and nothing falls back.
 
 Deleting a source's or a namespace's keys (`delete_source_keys`, `delete_namespace_keys`)
-marks the org owed a retirement in the same transaction, as a content key's delete does; a
-document key leaves with its heads. The retirement re-wraps the org's rows in every table of
-`content_keys.RETIRED_KEY_TABLES` under `g + 1` after its pass over `loom.content_keys`,
-`KEY_PAGE_ROWS` rows a page that no other transaction holds and then the held ones, waited
-for, before it deletes wrap `g`: a key table it left out would stop opening once `g` is
-gone. The pass keeps no cursor, since a re-wrapped row leaves the rows under `g` and none
-joins them after the claim, whose lock every statement that makes such a key takes shared.
-The list holds the source keys and the speaker key; a table of keys under another key, such
-as a legal hold's, needs no re-wrap. `tests/unit/test_content_source_keys.py` fails on a
-`loom.content_*_keys` table the list leaves out. A sealed row under a deleted source key
-stays readable to whoever holds the Postgres base backups and WAL from before the deletion
-until they expire, as for a content key.
+marks the org owed a retirement in the last statement of the same transaction, as a content
+key's delete does; a document key leaves with its heads. The retirement re-wraps the org's
+rows in every table of `content_keys.RETIRED_KEY_TABLES` under `g + 1` after its pass over
+`loom.content_keys`, `KEY_PAGE_ROWS` rows a page that no other transaction holds and then
+the held ones, waited for, before it deletes wrap `g`: a key table it left out would stop
+opening once `g` is gone. The pass keeps no cursor, since a re-wrapped row leaves the rows
+under `g` and none joins them after the claim, whose lock every statement that makes such a
+key takes shared. The list holds the source keys and the speaker key; a table of keys under
+another key, such as a legal hold's, needs no re-wrap.
+`tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table the list
+leaves out. A sealed row under a deleted source key stays readable to whoever holds the
+Postgres base backups and WAL from before the deletion until they expire, as for a content
+key.
 
 After a point-in-time restore of the cell's Postgres, the reconcile writes a keyless row at
 the highest number any shard head names at each address that has no row that far

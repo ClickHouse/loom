@@ -500,6 +500,10 @@ PG_ORG_KEPT: dict[str, str] = {
         "deletion deletes its wraps; kept while the org's content shard heads naming the "
         "numbers remain."
     ),
+    "loom.content_speaker_keys": (
+        "the org's speaker key, no content: it opens nothing once the org's deletion deletes "
+        "its wraps; kept while the org's content shard rows remain."
+    ),
     "loom.content_shards": (
         "a dedicated content shard's registry row, no content; kept while its database remains."
     ),

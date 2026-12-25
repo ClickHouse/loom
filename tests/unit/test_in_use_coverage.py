@@ -286,6 +286,7 @@ PG_EXEMPT: dict[str, str] = {
         "the keys a content namespace's shard rows are sealed under, wrapped, and the count "
         "of each source's keys; no content"
     ),
+    "loom.content_speaker_keys": "an org's speaker key, wrapped; no content",
     "loom.content_key_retirements": (
         "an org's retirement state; its cursor names the namespace a key pass reached, no content"
     ),

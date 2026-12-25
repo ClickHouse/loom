@@ -14,8 +14,9 @@ A writer holds the content key lock of each org it inserts keys of, shared, so a
 retirement's claim, which takes it alone, waits out every insert under the wrap it retires
 (`server/erasure/store/key_retirement.py`). A transaction that deletes keys marks their org
 owed a retirement, last (`mark_deleted`). The other tables of keys Postgres wraps under an
-org's wrap key, the content shards' source keys and the org's speaker key, are made under
-the same lock (`lock_for_keys`) and re-wrapped by the same retirement (`RETIRED_KEY_TABLES`).
+org's wrap key, the content shards' source keys and the org's speaker key
+(`make_speaker_key`), are made under the same lock (`lock_for_keys`) and re-wrapped by the
+same retirement (`RETIRED_KEY_TABLES`).
 
 A boot that finds no mark in `loom.content_seal` seals the rows an earlier build,
 `loom authority migrate`, migration 137's journal copies or the boot's copy of the shared
@@ -173,8 +174,24 @@ RETIRED_KEY_TABLES: tuple[RetiredKeyTable, ...] = (
     RetiredKeyTable(
         "loom.content_source_keys", ("namespace", "source_id", "key_no"), "wrapped", "generation"
     ),
-    RetiredKeyTable("loom.content_orgs", (), "speaker_hmac_key", "speaker_hmac_wrap"),
+    RetiredKeyTable("loom.content_speaker_keys", (), "wrapped", "generation"),
 )
+
+# The org's speaker key, wrapped under its newest wrap.
+_INSERT_SPEAKER_KEY = f"""
+INSERT INTO loom.content_speaker_keys (org, generation, wrapped)
+SELECT $1, w.generation, encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
+FROM {newest_wrap_sql("$1")} AS w
+ON CONFLICT (org) DO NOTHING
+"""
+
+
+async def make_speaker_key(conn: Any, org: str) -> None:
+    """Make `org`'s speaker key, which keys the HMACs of the speaker keys on its content
+    shards, in the transaction `conn` holds that makes the org's content directory row:
+    Postgres draws it and wraps it under the org's newest wrap, as it makes a content key."""
+    await lock_for_keys(conn, [org])
+    await conn.execute(_INSERT_SPEAKER_KEY, org)
 
 
 # The mark of org $1 after a transaction deleted its keys: owed a retirement where it is not

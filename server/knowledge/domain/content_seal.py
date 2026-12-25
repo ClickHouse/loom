@@ -20,8 +20,8 @@ doc_key, content_version) and its chunk (`place`), so a ciphertext copied to ano
 namespace or org does not open.
 
 A speaker key on a content shard is stored as its HMAC-SHA-256 under the org's speaker key
-(`loom.content_orgs.speaker_hmac_key`), so a speaker erasure still finds its turns in SQL
-and the same person in another org matches nothing.
+(`loom.content_speaker_keys`), so a speaker erasure still finds its turns in SQL and the
+same person in another org matches nothing.
 """
 
 from __future__ import annotations
@@ -82,6 +82,10 @@ class SealingKey(_Key):
 
 class DocumentKey(_Key):
     """A document key: seals and opens one content version's sealed columns."""
+
+
+class SpeakerKey(_Key):
+    """An org's speaker key as its read unwrapped it: keys the HMACs of its speaker keys."""
 
 
 def _expect(key: object, kind: type[_Key]) -> None:
@@ -163,18 +167,18 @@ def seal_original(data: bytes, key: SealingKey, at: bytes) -> bytes:
 
 
 def open_original(sealed: bytes, key: SealingKey, at: bytes) -> bytes:
-    """What `seal_original` sealed; `SealBroken` under another key or place."""
+    """What `seal_original` sealed; `SealBroken` under another key or place, or when the
+    stored bytes are cut short."""
     _expect(key, SealingKey)
     try:
         return AESGCM(key.secret).decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], at)
-    except InvalidTag:
+    except (InvalidTag, ValueError):
         raise SealBroken("an original did not open under its key and place") from None
 
 
-def speaker_hmacs(key: bytes, speaker_keys: Iterable[str]) -> list[str]:
+def speaker_hmacs(key: SpeakerKey, speaker_keys: Iterable[str]) -> list[str]:
     """The HMAC-SHA-256, in hex, of each speaker key (`discussion.speaker_key`, already
     normalised) under the org's speaker key: what a content shard's
     `discussion_turns.speaker_keys` holds, and what a speaker preview asks it for."""
-    if len(key) != KEY_BYTES:
-        raise ValueError(f"a speaker key is {KEY_BYTES} bytes")
-    return [hmac.new(key, k.encode(), hashlib.sha256).hexdigest() for k in speaker_keys]
+    _expect(key, SpeakerKey)
+    return [hmac.new(key.secret, k.encode(), hashlib.sha256).hexdigest() for k in speaker_keys]

@@ -193,12 +193,13 @@ async def _claim(org: str, outcome: Counter[str], skipped: set[str]) -> bool:
 async def _step(
     r: Retirement, outcome: Counter[str], skipped: set[str], stop_at: float = math.inf
 ) -> None:
-    """One page of `r`: of its heap walk while that runs, else of its key pass, which ends
-    the retirement once no key is left. A walk that ended in the file its claim read ends
-    the retirement with no key pass. The file is checked only until the key pass moves its
-    cursor: a rewritten partition never goes back to that file. A held row that waited past
-    its lock timeout leaves the org `skipped`, and the page and its held rows stop at
-    `stop_at` (monotonic): either way the next pass reads the page again."""
+    """One page of `r`: of its heap walk while that runs, else of its key pass, and once no
+    row of `loom.content_keys` is left under its generation, of its table pass (`_close`). A
+    walk that ended in the file its claim read goes on to the table pass with no key pass.
+    The file is checked only until the key pass moves its cursor: a rewritten partition
+    never goes back to that file. A held row that waited past its lock timeout leaves the
+    org `skipped`, and the page and its held rows stop at `stop_at` (monotonic): either way
+    the next pass reads the page again."""
     if _stopped(stop_at):
         return
     walking = r.end_block is not None and r.cursor_block < r.end_block
