@@ -17,9 +17,10 @@ apply at once. show --waiting lists the documents whose deletion or erasure wait
 hold, and with --if-removed-source, --if-removed-repository or --if-removed-document,
 those that removing these targets lets go. A repository is named by its repo:<id> tag,
 its id or its git remote.
-list --all-namespaces lists the holds of every namespace of the org, for an org admin. The
-server checks the admin role on --namespace, else on the token's default namespace; for an
-org other than the default namespace's, pass --namespace with a namespace of that org.
+list --all-namespaces lists the holds of every namespace of the org, for an org admin or a
+platform admin. The server checks the admin role on --namespace, else on the token's
+default namespace; for an org other than the default namespace's, pass --namespace with a
+namespace of that org.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
 --json prints the operation's answer on stdout and every other line (a preview, the
@@ -41,7 +42,7 @@ from typing import Any, Final, TextIO
 
 from loom import _checkout, cli_output
 from loom.cli_curator import _line, _session, _session_options
-from loom.cli_default_namespace import default_org
+from loom.cli_default_namespace import default_namespace_org
 from loom.errors import LoomError
 
 OPS: Final[Mapping[str, str]] = MappingProxyType(
@@ -309,7 +310,7 @@ def add_parser(sub: Any) -> None:
         listing,
         "--all-namespaces",
         switch=True,
-        help="every namespace of the org (org admins)",
+        help="every namespace of the org (org admins, platform admins)",
     )
     _flag(listing, "--include-released", switch=True, help="list released holds too")
     _flag(listing, "--limit", type=int, metavar="N", default=50, help="holds per page (1-200)")
@@ -877,8 +878,8 @@ class _NoNamespace(Exception):
 
 def _why_no_namespace(org: str, home: str) -> str:
     """Why an org-wide listing of `org` has no namespace for its admin check: the token's
-    default namespace is in org `home` ('' when the server named none), or it has none."""
-    if home and home != org:
+    default namespace is in org `home`, another, or it has none (`home` '')."""
+    if home:
         return _DEFAULT_ELSEWHERE.format(home=_line(home), org=_line(org))
     return _NO_DEFAULT
 
@@ -889,7 +890,7 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, 
     every = args.holds_cmd == "list" and not args.namespace
     async with _session(args, base_url, defaults_namespace=every, quiet=every) as agent:
         if not agent.namespace:
-            raise _NoNamespace(_why_no_namespace(agent.org, default_org(agent)))
+            raise _NoNamespace(_why_no_namespace(agent.org, default_namespace_org(agent)))
         return await agent.call(OPS[args.holds_cmd], body)
 
 

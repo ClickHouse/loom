@@ -1031,15 +1031,17 @@ returns the holds of every org to the backup's time: a hold placed since is abse
 released since is active, and a change of targets since is undone. After the restore, and
 before any worker or deleting request runs, start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
-holds of each org, as its org admin or a platform admin:
-`loom holds list --org <org> --namespace <ns> --all-namespaces --include-released` lists
-the holds of every namespace of `<org>` the caller may read, and the server checks the
-admin role on `<ns>`, a namespace of `<org>`. The listing names none of the namespaces it
-leaves out, and ends with "Restricted namespaces and collections you aren't a member of
-are not listed." when it left some: list the holds of each restricted namespace and
-collection of `<org>`, as an admin of it, with
-`loom holds list --org <org> --namespace <ns> --include-released`. Place again each hold
-placed since the backup and release again each one released since.
+holds of each org, as its org admin or a platform admin.
+`SELECT DISTINCT org, namespace FROM loom.legal_holds` on the restored ClickHouse names
+each org and namespace that holds one.
+`loom holds list --server <address> --org <org> --namespace <ns> --all-namespaces --include-released`
+lists the holds of every namespace of `<org>` the caller may read, and the server checks
+the admin role on `<ns>`, a namespace of `<org>`. A listing that ends with "Restricted
+namespaces and collections you aren't a member of are not listed." left some out without
+naming them: list each namespace of that org the query names and the listing does not,
+as an admin of it, with
+`loom holds list --server <address> --org <org> --namespace <ns> --include-released`.
+Place again each hold placed since the backup and release again each one released since.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
