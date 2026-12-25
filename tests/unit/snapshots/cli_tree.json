@@ -23884,7 +23884,7 @@
         "set": {
          "prog": "loom namespace set",
          "usage": null,
-         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\n`--json` prints the row a dry run would send, the server's answer to an attribution\nopt-out dry run (the apply line goes to standard error), and with `--apply` the\noperation's answer. The caller is an admin of the namespace; a refusal is printed as the\nserver gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
+         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\nA namespace's label settings are changed the same way. An org admin sets the default\nlabel, the namespaces every row here is labelled with, so a reader is served its rows\nonly while it reads each of them too, and the bots the namespace works for:\n\n  loom namespace set support default_label=hr\n  loom namespace set support default_label:='[\"hr\",\"finance\"]' working_for=triage-bot\n\nWithout `--apply` the command sends their dry run and prints who loses reach: the people\nand groups granted here who do not read every namespace of the new label, the rows a\nnamespace taken out of it withholds, the namespace's admins who lose its administration,\nand whether you keep reach; then the line that applies it with its `preview_sha256`.\n`default_label:='[]'` clears the label. A namespace admin sets `label_person_writes` and\n`declassify_review` (`true` or `false`) with `--apply` alone; `declassify_role` is\n`admin` on a namespace. A label setting the namespace already holds is printed under\n\"already held, not sent\".\n\n`--json` prints the row a dry run would send, the server's answer to a previewed dry\nrun (the apply line goes to standard error), and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -53997,11 +53997,234 @@
                "metavar": null
               }
              ]
+            },
+            "report": {
+             "prog": "loom knowledge vector-search report",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_vector_search:_cmd_report"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "every_org",
+                "vector_class",
+                "page_size",
+                "cursor",
+                "all",
+                "json",
+                "server_url",
+                "token",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "org",
+                "every_org"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--every-org"
+               ],
+               "dest": "every_org",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Every org's scopes; a platform admin's read",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--class"
+               ],
+               "dest": "vector_class",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "documents",
+                "memory",
+                "code",
+                "conversations",
+                "entities",
+                "tracker",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Only this class's scopes",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--page-size"
+               ],
+               "dest": "page_size",
+               "action": "_StoreAction",
+               "default": 50,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Scopes a page holds, 1 to 200 (default 50)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--cursor"
+               ],
+               "dest": "cursor",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The next_cursor of the page before",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--all"
+               ],
+               "dest": "all",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Read every page",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              }
+             ]
             }
            },
            "aliases_of": {
             "status": "loom knowledge vector-search status",
-            "set": "loom knowledge vector-search set"
+            "set": "loom knowledge vector-search set",
+            "report": "loom knowledge vector-search report"
            },
            "choices_help": [
             {
@@ -54013,6 +54236,11 @@
              "dest": "set",
              "help": "Set the namespace's method. Without --apply it is a dry run: it prints the trade and any refusal and changes nothing (knowledge.vector_search_set).",
              "metavar": "set"
+            },
+            {
+             "dest": "report",
+             "help": "List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the scan CPU (knowledge.vector_search_report).",
+             "metavar": "report"
             }
            ]
           }
@@ -64743,6 +64971,7 @@
         "rollback_to",
         "quiet_s",
         "writers_window_s",
+        "check",
         "capacity_org",
         "capacity_namespace",
         "token"
@@ -64915,6 +65144,21 @@
        "type": "server.cli.doctor:_bounded_int.<locals>.parse",
        "required": false,
        "help": "With --rollback-to: seconds of bot writers to list (600-2592000, default 86400).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--check"
+       ],
+       "dest": "check",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --capacity: fail when a vector scope is past its method's threshold, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
        "metavar": null
       },
       {

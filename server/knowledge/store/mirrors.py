@@ -45,18 +45,20 @@ async def _ch_mirrors_of(
 
 
 async def owners_of(
-    keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    keys: Sequence[tuple[str, str]], *, live_only: bool = False, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], str]:
     """The namespace of each (org, mirror) of `keys` the registry names, written `deleted`
-    or not: its namespace's legal holds keep a mirror's copies until its erasure."""
+    or not: its namespace's legal holds keep a mirror's copies until its erasure. With
+    `live_only`, only a mirror not written `deleted`."""
     if not keys:
         return {}
     if pg.enabled():
-        return await pg_knowledge_mirrors.owners_of(keys)
+        return await pg_knowledge_mirrors.owners_of(keys, live_only=live_only)
+    live = " AND NOT deleted" if live_only else ""
     rows = await query_all_sliced(
         ch or _default_client(),
         f"SELECT org, mirror, namespace FROM {TABLE} FINAL "
-        "WHERE (org, mirror) IN {keys:Array(Tuple(String, String))}",
+        f"WHERE (org, mirror) IN {{keys:Array(Tuple(String, String))}}{live}",
         {"keys": sorted(set(keys))},
         "keys",
     )

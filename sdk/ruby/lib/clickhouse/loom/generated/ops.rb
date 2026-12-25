@@ -292,6 +292,7 @@ module ClickHouse
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[audience org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows include_turns include_hidden].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[audience org namespace source_uri title description tags auto_anchors replaces check reindex expected_revision confirm note client_channel hidden_visible protected].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[derived_from_run labels derived_from_complete audience org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class expected_revision derived_from replaces decisions change_note expected_draft_sha256].freeze, %w[org namespace source_uri content].freeze),
+        "knowledge.vector_search_report" => OpSpec.new("knowledge.vector_search_report", "knowledge", "vector_search_report", true, false, "org_admin", "experimental", %w[org vector_class cursor page_size].freeze, [].freeze, false),
         "knowledge.vector_search_set" => OpSpec.new("knowledge.vector_search_set", "knowledge", "vector_search_set", true, false, "admin", "experimental", %w[org namespace method dry_run].freeze, %w[org namespace method].freeze),
         "knowledge.vector_search_status" => OpSpec.new("knowledge.vector_search_status", "knowledge", "vector_search_status", true, true, "viewer", "experimental", %w[reply_chars org namespace].freeze, %w[org namespace].freeze),
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[audience reply_chars org namespace status limit source_kind].freeze, %w[org namespace].freeze),
@@ -2891,6 +2892,12 @@ module ClickHouse
         # Required: org, namespace, source_uri, content.
         def upsert(body = nil, request_options: nil, **fields)
           call_op("knowledge.upsert", body, fields, request_options)
+        end
+
+        # `knowledge.vector_search_report` (org_admin, Idempotency-Key, no replay, experimental).
+        # List the vector scopes past their method's report share, or whose graph is not
+        def vector_search_report(body = nil, request_options: nil, **fields)
+          call_op("knowledge.vector_search_report", body, fields, request_options)
         end
 
         # `knowledge.vector_search_set` (admin, Idempotency-Key, experimental).

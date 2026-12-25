@@ -70,7 +70,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.read_envelope import VectorLeg
@@ -78,7 +78,7 @@ from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import Method
+from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodState
 from server.core.vectors.search_settings import codes_read
 from server.knowledge.app import copy_freshness, search
@@ -163,6 +163,11 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # Why a graph could not serve this read whatever the namespace's method: its filters
+    # or label removals (`filtered`, `permission`) or a past record time
+    # (`version_resolved`); None when nothing would keep it from a graph. A scan runs no
+    # share count, so any filter counts.
+    would_skip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -209,7 +214,20 @@ def _scan_method() -> Method:
 
 def _scanned(leg: LegPlan, reason: str) -> LegPlan:
     """`leg` sent to its scan for `reason`."""
-    return LegPlan(leg.namespace, _scan_method(), reason)
+    return LegPlan(leg.namespace, _scan_method(), reason, would_skip=leg.would_skip)
+
+
+# The skips that say a filter, label removals or a past record time keep the read from a
+# graph, whatever the namespace's method.
+FILTER_SKIPS: Final = frozenset({vi.SKIP_FILTERED, vi.SKIP_PERMISSION, vi.SKIP_VERSION_RESOLVED})
+
+
+def with_would_skip(leg: LegPlan, would: str) -> LegPlan:
+    """`leg` with why a graph could not serve it: the filter its graph read falls back
+    for, the filter that sent it to its scan, else `would`, the request's own."""
+    skipped = leg.skipped if leg.skipped in FILTER_SKIPS else None
+    why = leg.fallback or skipped or would or None
+    return leg if why == leg.would_skip else dataclasses.replace(leg, would_skip=why)
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
@@ -312,7 +330,10 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     if graph:
         served = await _graph_legs(q, graph, ch, scan=scan, removals=removals)
         legs.update((leg.namespace, leg) for leg in served)
-    return Plan(tuple(legs[ns] for ns in names))
+    would = reason if reason != vi.SKIP_REQUESTED else ""
+    if not would and search._filters(q)[0]:
+        would = vi.SKIP_FILTERED
+    return Plan(tuple(with_would_skip(legs[ns], would) for ns in names))
 
 
 async def _graph_legs(
@@ -502,14 +523,21 @@ async def default_search_skip(
     return leg.skipped or vi.SKIP_BUILDING
 
 
-def record(plan: Plan, *, op: str = "knowledge") -> None:
+def record(
+    plan: Plan, *, op: str = "knowledge", cls: VectorClass = "documents", scope: str = ""
+) -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace and the reason of each ranked otherwise than by its method. A skip that is
     no part of how the method works is named in `degraded` under `op`, without counting
     against a provider: one namespace's index does not mark the deployment. Nothing
-    outside `reporting()`. Memory search's fact leg records here too
-    (`memory_vector_leg.record`): no request runs a document leg and a memory leg under
-    one report."""
+    outside `reporting()`. Memory search's fact leg records here too, as the memory
+    class's `scope` (`memory_vector_leg.record`): no request runs a document leg and a
+    memory leg under one report. Each leg is also noted for the ledger
+    (`request_work.note_vector_leg`), which the threshold watch counts reads from."""
+    for leg in plan.legs:
+        request_work.note_vector_leg(
+            leg.namespace, cls, scope, leg.method, leg.skipped, leg.would_skip
+        )
     report = _report.get()
     if report is None:
         return

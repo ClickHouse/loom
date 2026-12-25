@@ -11,6 +11,12 @@ ClickHouse memory. Filtered searches still use brute force.
 
 The set is closed: any other word is refused as an invalid value.
 
+The status also carries what the threshold watch last found of the namespace's whole
+document scope: its share of its method's threshold, whether its graph helps its
+searches, and the methods that would bring it back under the report share.
+`knowledge.vector_search_report` lists every scope past the report share, or whose graph
+is not helping, ranked by its share of the deployment's scan CPU.
+
 The status also reports each vector class's default method, a platform setting. A
 document search ranks a namespace with no `method` row by the documents default; a memory
 search and a write's conflict check candidate read rank a scope with no memory `method`
@@ -23,9 +29,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from server.core.vectors.index import classes
+from server.knowledge.domain.vector_method_report import (
+    Binding,
+    Flag,
+    RateSource,
+    ReportState,
+    ScopeKind,
+)
 from server.knowledge.domain.vector_search_option import Method, Reason, State
 from server.operations.reply_shape import ReplyChars
 
@@ -149,8 +162,112 @@ class VectorSearchStatusOutput(BaseModel):
     # Every vector class with its default method, in the order documents, memory, code,
     # conversations, entities, tracker, other. Deployment-wide: no namespace's data.
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
+    # What the threshold watch last found of the namespace's whole document scope, each
+    # null (and `recommended` and `flags` empty) while the watch has not listed it.
+    # `clear`, `report` (past vector_method_report_share of its method's threshold) or
+    # `over` (past vector_method_check_share).
+    threshold_state: ReportState | None = None
+    # The method the watch judged the scope on: the one its reads used then.
+    evaluated_method: classes.Method | None = None
+    # The share of the bound `binding` names: 1.0 is at it.
+    share: float | None = None
+    # What `share` is a share of: `vector_rows` (the serving method's row threshold),
+    # `conflict_scan` (a memory scope's write-time conflict check p95 bound),
+    # `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild
+    # bounds); for a graph not helping with its threshold clear, `filtered_share` or
+    # `below_minimum`.
+    binding: Binding | None = None
+    # Every method this release serves that would bring the scope back under the report
+    # share, cheapest first; empty when none would, or the scope is clear.
+    recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
+    # The physical rows the serving method scans or its graph holds.
+    scope_vectors: int | None = None
+    # The p95 latency and the CPU time of one search, projected from `share`.
+    projected_p95_ms: float | None = None
+    cpu_ms_per_search: float | None = None
+    # The share of the scope's vector reads in the last hour that were filtered,
+    # key-range or version-resolved; null under 100 reads.
+    filtered_share: float | None = None
+    # The scope's share of the deployment's scan CPU.
+    scan_cpu_share: float | None = None
+    # `ledger` when the rates come from 100 reads or more in the last hour, `default`
+    # (one read a second) otherwise.
+    rate_source: RateSource | None = None
+    # `method_threshold_passed` and `method_not_helping`, each when it holds.
+    flags: list[Flag] = Field(default_factory=list, max_length=2)
+    # When the watch last evaluated the scope.
+    evaluated_at: datetime | None = None
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):
     # Whether the call wrote a state row; always false on a dry run.
     changed: bool = False
+
+
+class VectorSearchReportInput(BaseModel):
+    """List the vector scopes past their method's report share, or whose graph is not
+    helping their searches, ranked by their share of the deployment's scan CPU."""
+
+    model_config = ConfigDict(extra="forbid")
+    # The org whose scopes are listed; null lists every org's, for a platform admin only.
+    org: str | None = Field(default=None, max_length=128)
+    # Only this vector class's scopes; null lists every class.
+    vector_class: classes.VectorClass | None = None
+    # `next_cursor` of the page before; null for the first page.
+    cursor: str | None = Field(default=None, max_length=1024)
+    # Entries a page holds, 1 to 200.
+    page_size: int = Field(default=50, ge=1, le=200)
+
+
+class VectorSearchReportEntry(BaseModel):
+    """One scope past its report share, or whose graph is not helping."""
+
+    org: str
+    # The namespace whose control sets the scope: a mirror's owning namespace (scope
+    # `mirror`) and a derived shadow's target (scope `derived`).
+    namespace: str
+    # `repository@branch` for a code branch's namespace; empty elsewhere.
+    label: str = ""
+    vector_class: classes.VectorClass
+    # `''` for the whole namespace, `private`, `shared` or `chunks` for a memory scope,
+    # `mirror` or `derived`.
+    scope: str
+    scope_kind: ScopeKind
+    # The method set for the scope, and the one its reads use now.
+    configured: classes.Method
+    serving: classes.Method
+    # `clear`, `report` or `over`.
+    threshold_state: ReportState
+    not_helping: bool
+    # The share of the bound `binding` names.
+    share: float
+    binding: Binding
+    # The scope's share of the deployment's scan CPU, the same for every caller.
+    scan_cpu_share: float
+    scope_vectors: int
+    projected_p95_ms: float
+    cpu_ms_per_search: float
+    filtered_share: float | None = None
+    rate_source: RateSource
+    # Every method this release serves that would bring the scope back under the report
+    # share, cheapest first; empty for a mirror, whose method is fixed, and for a scope no
+    # served method brings under it.
+    recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
+    # What a change to the first recommended method takes: an HNSW index's estimate,
+    # nothing for a scan; null with no recommendation.
+    cost: VectorSearchEstimate | None = None
+    flags: list[Flag] = Field(default_factory=list, max_length=2)
+    evaluated_at: datetime
+
+
+class VectorSearchReportOutput(BaseModel):
+    # In the order of their scan CPU share, highest first.
+    entries: list[VectorSearchReportEntry] = Field(default_factory=list, max_length=200)
+    # The cursor of the next page; null on the last.
+    next_cursor: str | None = None
+    # When the threshold watch last completed a pass; null before its first, or when
+    # it could not be read (`degraded` then names `watch_unread`). Older than three of
+    # its intervals, `degraded` names `watch_stale`.
+    last_pass_at: datetime | None = None
+    # vector_method_report_share: the share past which a scope is listed.
+    report_share: float

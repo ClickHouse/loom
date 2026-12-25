@@ -62,6 +62,10 @@ CLOSED = {
     # The transcriber queue-age gauge's format and route: audio or video, up or down.
     "format",
     "route",
+    # The vector threshold gauges' class and method: the seven vector classes and the
+    # search methods.
+    "class",
+    "method",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

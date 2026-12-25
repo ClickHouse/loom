@@ -20,7 +20,7 @@ from server.code.app.index import repo_registry
 from server.core import org_quota, pg, readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
-from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
+from server.insights.api.models_ops import OpsIncident, OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
 from server.observability import degradations, provider_health
@@ -78,6 +78,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     # The org's limits' usage: none counted, no repository.
     monkeypatch.setattr(org_quota, "counted_usages", AsyncMock(return_value={}))
     monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
+    # No vector scope listed by the threshold watch (its own cases below and in
+    # tests/unit/test_vector_method_watch.py).
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[]))
     org_quota.reset()
     provider_health.reset()
     degradations.begin()
@@ -346,6 +349,35 @@ async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypat
 
     out = await _incidents()
 
+    assert out.incidents == []
+
+
+@pytest.mark.asyncio
+async def test_a_listed_vector_scope_is_an_incident_and_a_failed_read_is_named(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch)
+    scope = OpsIncident(
+        kind="vector_method_threshold",
+        subject="team/memory/shared",
+        severity="error",
+        detail="vector rows at 105% of the codes_first threshold",
+    )
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents()
+    assert (out.status, out.incidents) == ("degraded", [scope])
+    incidents._cache.clear()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(side_effect=RuntimeError("x")))
+    out = await _incidents()
+    assert (out.status, out.incidents) == ("ok", [])
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: vector_methods_unread"
+    ]
+    # A caller that does not read the org whole reads none of them.
+    incidents._cache.clear()
+    degradations.begin()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents(org="*")
     assert out.incidents == []
 
 
