@@ -10,8 +10,9 @@ goes (`deletion_mode`):
   `acl_domains`, `acl_anyone`) and when that list was read upstream (`acl_checked_at`).
   A row whose list was read longer ago than the profile's `permission_lag_s`, or never,
   is sent to nobody.
-- `column`: a row's document goes only when its `deleted` column says so; a row that is
-  no longer in the table keeps its copy.
+- `column`: a row's document goes only when the table marks the row deleted, or private
+  where the profile allows no private rows; a row that is no longer in the table keeps
+  its copy.
 - `snapshot`: the table holds every document, so a row that is no longer in it loses its
   copy at the end of a whole listing, under the server's share guard.
 """

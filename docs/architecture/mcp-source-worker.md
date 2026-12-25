@@ -498,12 +498,13 @@ sends is, names only the rest, and one that names no document reports nothing ab
 does one whose check the turn's time cut, or whose retirement the share guard holds, and
 either way the note is cleared for the next listing. A `selected` source names each
 document it holds and has no absence check to run. A table whose `deletion_mode` is
-`column` retires only the rows it marks deleted: the copy of a row it dropped stays as
-it was made, with what the earlier field profile let leave. Its worker still reads the
-copies after a complete full listing, and says its check ran to its end only when the
-listing named every copy, so the mark stays while such a copy is left. Writing those
-rows back marked deleted retires their copies and lets the mark clear, and removing the
-source and assigning it again starts its copies anew.
+`column` retires only the rows it marks deleted, or private under a profile without
+`allow_private`: the copy of a row it dropped stays as it was made, with what the
+earlier field profile let leave. Its worker still reads the copies after a complete full
+listing, and says its check ran to its end only when the listing named every copy, so
+the mark stays while such a copy is left. Writing those rows back marked deleted retires
+their copies and lets the mark clear, and removing the source and assigning it again
+starts its copies anew.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule
