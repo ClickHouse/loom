@@ -12,14 +12,20 @@ on:
     paths:
       - server/transport/**
       - server/auth/**
+      - server/core/mcp_revisions.py
       - tests/conformance/mcp/**
+      - pyproject.toml
+      - uv.lock
       - .github/workflows/mcp-conformance.yml
   push:
     branches: [main]
     paths:
       - server/transport/**
       - server/auth/**
+      - server/core/mcp_revisions.py
       - tests/conformance/mcp/**
+      - pyproject.toml
+      - uv.lock
       - .github/workflows/mcp-conformance.yml
 
 permissions:

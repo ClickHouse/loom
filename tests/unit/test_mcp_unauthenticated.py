@@ -194,6 +194,29 @@ def test_discovery_only_leaves_discover_open(monkeypatch) -> None:
     assert r.json()["result"]["supportedVersions"][0] == "2026-07-28"
 
 
+def test_discovery_only_gates_a_listen_stream_before_it_takes_a_held_slot(monkeypatch) -> None:
+    """A listen stream holds a slot of the process's held pool for minutes: one with no
+    bearer would hold it with no org to count it against."""
+    from server.transport import mcp_listen
+
+    held: list[object] = []
+    monkeypatch.setattr(mcp_listen, "_hold_slots", held.append)
+    c = _client(monkeypatch, mode="discovery_only")
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    params = {"notifications": {"toolsListChanged": True}, "_meta": meta}
+    r = c.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 6, "method": "subscriptions/listen", "params": params},
+        headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "subscriptions/listen"},
+    )
+    _assert_challenge(r, invalid_token=False)
+    _assert_frame_id_echoes(r, 6)
+    assert held == []
+
+
 # --- independence from OAuth; open mode unchanged ---------------------------
 
 

@@ -31,8 +31,9 @@ META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 # without it refuses them (`warn_if_narrowed_past_clients`).
 WIDELY_SPOKEN_VERSION = "2025-11-25"
 # The revision a session-based request with no `MCP-Protocol-Version` header speaks
-# (the 2025-06-18 transport rule).
+# (the 2025-06-18 transport rule), and every revision whose clients send no header.
 HEADERLESS_VERSION = "2025-03-26"
+HEADERLESS_VERSIONS = (HEADERLESS_VERSION, "2024-11-05")
 
 # Cache hints the list results carry (2026-07-28 `CacheableResult`; harmless
 # extra fields to earlier clients, whose result schemas pass unknown keys
@@ -71,6 +72,13 @@ def negotiate_protocol_version(requested: Any) -> str | None:
     return legacy[0] if legacy else None
 
 
+def headerless_served() -> bool:
+    """Whether a session request with no `MCP-Protocol-Version` header is served: it
+    speaks a revision from before the header, and one of those is served."""
+    served = served_versions()
+    return any(v in served for v in HEADERLESS_VERSIONS)
+
+
 def protocol_version_supported(version: Any, *, modern: bool) -> bool:
     """Whether a request of its era may name `version`: a served stateless revision for a
     stateless request, a served session-based one otherwise."""
@@ -80,8 +88,8 @@ def protocol_version_supported(version: Any, *, modern: bool) -> bool:
 
 
 # The value `warn_if_narrowed_past_clients` last warned about, so a live refresh warns
-# once per changed value.
-_WARNED: dict[str, str] = {}
+# once per changed value; None while the served set keeps `WIDELY_SPOKEN_VERSION`.
+_WARNED_VALUE: str | None = None
 
 
 def warn_if_narrowed_past_clients() -> None:
@@ -89,13 +97,14 @@ def warn_if_narrowed_past_clients() -> None:
     start, and once per changed value as the live settings refresh."""
     from server.settings import settings
 
+    global _WARNED_VALUE
     value = settings.mcp_protocol_versions
     if WIDELY_SPOKEN_VERSION in served_versions():
-        _WARNED.pop("value", None)
+        _WARNED_VALUE = None
         return
-    if _WARNED.get("value") == value:
+    if _WARNED_VALUE == value:
         return
-    _WARNED["value"] = value
+    _WARNED_VALUE = value
     log.warning(
         "mcp_protocol_versions=%r leaves out %s: the coding-agent plugins and the SDK "
         "toolset helper speak only that revision, so the MCP endpoint refuses them",

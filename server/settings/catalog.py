@@ -4722,7 +4722,8 @@ class McpSettings(BaseModel):
     # MCP transport auth mode (the endpoint exposes one tool per wire op, so an
     # anonymous prober could otherwise enumerate every tool):
     #   "required"        — every JSON-RPC method requires a bearer.
-    #   "discovery_only"  — initialize/tools/list/ping open; tools/call needs auth.
+    #   "discovery_only"  — initialize/tools/list/ping open; tools/call and
+    #                       subscriptions/listen need auth.
     #   "open"            — no auth on any method; a non-loopback bind refuses it.
     # Any other value fails at load: a mistyped mode must not boot as some mode.
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
@@ -4760,12 +4761,8 @@ class McpSettings(BaseModel):
     # An unknown value is "core". A 2026-07-28 connection's listen stream says when the
     # change reaches its listing.
     mcp_toolset: Annotated[str, LIVE] = "core"
-    # Protocol revisions the MCP endpoint serves, comma-separated; empty serves every
-    # revision this build speaks. A request whose `_meta` or `MCP-Protocol-Version`
-    # header names a revision outside the set is answered 400 with the served list;
-    # `initialize` agrees the newest served session revision, and is refused alike when
-    # none is served. A list without 2025-11-25 refuses every client that speaks only
-    # that revision, the coding-agent plugins and the SDK toolset helper among them.
+    # MCP protocol revisions served, comma-separated; empty serves every one this build
+    # speaks. A list without 2025-11-25 refuses the coding-agent plugins.
     mcp_protocol_versions: Annotated[str, LIVE] = ""
     # tools/list schema profile: "standard" (curated prose + inputSchema),
     # "full" (+ outputSchema) or "compact" (first paragraph, argument tree).

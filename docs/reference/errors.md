@@ -264,9 +264,13 @@ JSON-RPC error frame but show a tool result to the model:
   a request whose `id` is outside [its rule](./mcp.md#errors), or a batch outside
   1 to 64 answers 200), method
   not found `-32601`, invalid params `-32602` (a `tools/call` without a string
-  `name` or with non-object `arguments`, an unknown resource), unsupported protocol version `-32022`, and a server fault
-  `-32000`. A handler fault names the operation and request ID in its message.
-  `error.data` carries `category` and `retryable`. See the
+  `name` or with non-object `arguments`; on `2026-07-28`, an unknown resource or a
+  `_meta` that names no revision or capabilities), resource not found `-32002` (an
+  unknown resource on the session revisions), a standard header missing or differing
+  from the body `-32020` (`2026-07-28`), unsupported protocol version `-32022`, and a
+  server fault `-32000`. On `2026-07-28`, `-32600`, `-32602`, `-32020` and `-32022`
+  answer at HTTP 400 and `-32601` at HTTP 404 ([by revision](./mcp.md#errors)). A
+  handler fault names the operation and request ID in its message. `error.data` carries `category` and `retryable`. See the
   [MCP error fields and recovery guidance](./mcp.md#errors).
 
 Codes an op call answers only over MCP: `NAMESPACE_NOT_ACCESSIBLE` (a namespace the token

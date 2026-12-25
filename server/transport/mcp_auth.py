@@ -366,18 +366,24 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     return auth
 
 
+# The methods `discovery_only` gates: a call, and a listen stream, which holds one of the
+# process's held slots for minutes.
+_GATED_ON_DISCOVERY = frozenset({"tools/call", "subscriptions/listen"})
+
+
 def _requires_auth(method: str, mode: str) -> bool:
     """Whether `method` requires a verified bearer under the given auth mode.
 
     `mode` is one of:
       - "required":       every method requires a bearer (default).
-      - "discovery_only": initialize / tools/list / ping are open; tools/call needs auth.
+      - "discovery_only": initialize / tools/list / ping are open; tools/call and
+                          subscriptions/listen need auth.
       - "open":           no method requires auth (trusted-network only).
     """
     if mode == "open":
         return False
     if mode == "discovery_only":
-        return method == "tools/call"
+        return method in _GATED_ON_DISCOVERY
     # "required" (default) — every observable method needs a bearer: the listings, the
     # handshake, `server/discover` (so it is never answered unauthenticated while
     # `initialize` is gated), the prompt and the primer resource. Only notifications,

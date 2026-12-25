@@ -93,6 +93,7 @@ from server.transport.mcp_call import _call_tool, bind_stateless_run, gate_unava
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
+    HEADERLESS_VERSION,
     INVALID_PARAMS,
     INVALID_REQUEST,
     LIST_TTL_MS,
@@ -106,9 +107,11 @@ from server.transport.mcp_config import (
     _err,
     _ok,
     cache_hints,
+    headerless_served,
     negotiate_protocol_version,
     protocol_version_supported,
     requested_meta_version,
+    served_legacy_versions,
     served_versions,
     unsupported_version_error,
     warn_if_narrowed_past_clients,
@@ -1223,6 +1226,23 @@ async def _route_with_recall(
     return answer
 
 
+def _session_version_refusal(payload: Any, header_version: str | None) -> dict[str, Any] | None:
+    """-32022 naming the served revisions for a session request whose revision is not served
+    with a session: the one its `MCP-Protocol-Version` header (2025-06-18+) names, or, with
+    no header, a revision from before the header (the spec has the server assume
+    2025-03-26) when none of those is served. An `initialize` names its revision in its
+    body instead, negotiated when it runs. None for a request that is served."""
+    if header_version is not None:
+        served = protocol_version_supported(header_version, modern=False)
+    else:
+        initialize = isinstance(payload, dict) and payload.get("method") == "initialize"
+        served = initialize or headerless_served()
+    if served:
+        return None
+    requested = HEADERLESS_VERSION if header_version is None else header_version
+    return unsupported_version_error(_echo_request_id(payload), requested)
+
+
 def _arrival(
     payload: Any, request: Request, response: Response, session_id: str | None
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
@@ -1238,13 +1258,7 @@ def _arrival(
         refused = _modern_refusal(payload, request.headers)
     else:
         _echo_session(response, session_id)
-        # `MCP-Protocol-Version` (2025-06-18+) on a session request: a revision this
-        # transport does not serve with a session is a 400 naming the ones it serves.
-        # Absent, the spec has the server assume 2025-03-26.
-        served = header_version is None or protocol_version_supported(header_version, modern=False)
-        refused = (
-            None if served else unsupported_version_error(_echo_request_id(payload), header_version)
-        )
+        refused = _session_version_refusal(payload, header_version)
     if refused is not None:
         response.status_code = 400
     elif isinstance(payload, list) and not 0 < len(payload) <= MAX_BATCH_ENTRIES:
@@ -1427,8 +1441,11 @@ def attach(app: FastAPI) -> None:
                     refused = _initialize_refusal(req, auth)
                     if refused is not None:
                         return refused
-                    session_id = _opened_session(req, auth, session_id)
-                    response.headers["Mcp-Session-Id"] = session_id
+                    # With no session revision served, the handshake is refused when it
+                    # runs (`_dispatch_request`) and opens nothing.
+                    if served_legacy_versions():
+                        session_id = _opened_session(req, auth, session_id)
+                        response.headers["Mcp-Session-Id"] = session_id
                 named = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             if (refused := _bound_connection(request, req, method)) is not None:
                 return refused
