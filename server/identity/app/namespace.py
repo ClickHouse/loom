@@ -829,6 +829,17 @@ def refuse_unwritable_name(namespace: str) -> None:
         raise ValidationError(RESERVED_REFUSED)
 
 
+async def _refuse_unstorable_settings(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
+) -> None:
+    """Refuse, before anything is written, a setting this namespace cannot hold: an inbox
+    it does not own, a `warm_days` no table applies, or its own retention under a legal
+    hold."""
+    await _refuse_foreign_inboxes(input)
+    await _refuse_warm_days_without_a_volume(input, ch)
+    await _refuse_table_ttl_under_holds(input, existing)
+
+
 async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
     """Refuse an inbox setting that names anything but a task inbox this namespace owns:
     whoever reads the inbox reads what the namespace sends there. An ownership read that
@@ -1234,9 +1245,7 @@ async def handle_namespace_register(
         )
         if verdict.dry_run:
             return await _dry_run(input, existing, opt_out, labels, verdict)
-        await _refuse_foreign_inboxes(input)
-        await _refuse_warm_days_without_a_volume(input, ch)
-        await _refuse_table_ttl_under_holds(input, existing)
+        await _refuse_unstorable_settings(input, existing, ch)
         now = naive_utc_now_seconds()
         # The call's per-tag config registry; the underlying column is `memory_type`.
         types = [declared_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
