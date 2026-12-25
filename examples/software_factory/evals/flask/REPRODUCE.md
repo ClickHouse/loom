@@ -13,7 +13,8 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --ou
 Use a fresh output directory. Model changes define separate cohorts; compare arms within
 one cohort, and retain results from earlier models. The solver and blind judge use
 `claude-opus-5-5`. Loom model-backed operations use its separately recorded default
-`claude-sonnet-5-5`. `run --attempt-budget-usd` caps each coding session; [the
+`claude-sonnet-5-5`. `run --attempt-budget-usd` caps each coding session and defines a
+separate cohort; [the
 architecture](../../../../docs/architecture/software-factory-evaluation.md) says what
 the cap stops and what stays uncapped. An interrupted phase refuses automatic replay;
 inspect retained receipts before explicit resume or cleanup:
