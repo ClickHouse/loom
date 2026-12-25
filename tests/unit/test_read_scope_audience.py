@@ -74,8 +74,8 @@ def test_an_op_that_cannot_keep_to_the_scope_is_refused() -> None:
 
 def test_a_live_read_is_served_for_the_audience_but_not_to_a_pinned_token() -> None:
     """`live.query` admits each call's namespace for the audience itself, so a narrowed
-    read reaches it; a token pinned to one user is still refused it, with an audience or
-    without one."""
+    read reaches it; a token pinned to one user is refused it, with an audience or without
+    one."""
     op = OPERATIONS_BY_NAME["live.query"]
     assert _call(op) == ReadFilters(scope="own_user", user_id="-", session_id=None)
     pinned = principal("viewer", read_scope="own_user", read_user_id="alice")
@@ -86,7 +86,7 @@ def test_a_live_read_is_served_for_the_audience_but_not_to_a_pinned_token() -> N
         _call(op, auth=pinned, bound=reach.Reach(org=ORG))
 
 
-def test_a_record_query_stays_refused_under_an_audience() -> None:
+def test_a_record_query_is_refused_under_an_audience() -> None:
     """Its label scope drops a record the audience cannot read with no count of it, so
     an answer would leave records out unannounced."""
     with pytest.raises(AuthInsufficientError) as refused:

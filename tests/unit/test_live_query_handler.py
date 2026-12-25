@@ -1,8 +1,9 @@
 """`live.query` resolves each call without a read upstream, runs the calls in parallel
 through the broker and answers them in request order. An address in a namespace the caller,
 or the request's audience, cannot read answers exactly as a missing one, close matches come
-only from namespaces the caller reads, and a refused call says why in fixed words that name
-the parameter at fault."""
+only from namespaces the caller reads (under an audience, only from namespaces the audience
+reads, and only operations open to every reader), and a refused call says why in fixed words
+that name the parameter at fault."""
 
 from __future__ import annotations
 
