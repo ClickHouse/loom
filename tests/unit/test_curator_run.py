@@ -327,6 +327,62 @@ async def test_webhook_posts_only_counts(
     assert "private" not in str(calls) and "secret text" not in str(calls)
 
 
+@pytest.mark.parametrize("choose", [False, True])
+@pytest.mark.parametrize("only", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+async def test_failed_merge_groups_count_even_after_a_choice(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    choose: bool,
+    only: bool,
+    partial: bool,
+) -> None:
+    calls = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content)["text"])
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    monkeypatch.setenv("LOOM_CURATOR_WEBHOOK_URL", "https://example.org/team")
+    monkeypatch.setattr(httpx, "AsyncClient", lambda: client)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(review, "choose", AsyncMock())
+    preview = _report()
+    if not partial:
+        preview["items"] = []
+    writer = "private-writer"
+    if only:
+        preview["merges_only"] = writer
+    checked = {**preview, "notes": []}
+    preview["weekly"] = {
+        "examined": 6,
+        "clusters_found": 1 + int(partial),
+        "clusters_failed": 1,
+        "skipped_protected": 0,
+    }
+    monkeypatch.setattr(review, "run", AsyncMock(side_effect=[preview, checked]))
+    args = SimpleNamespace(
+        plan=None,
+        recover=None,
+        choose=choose,
+        post=True,
+        dry_run=True,
+        weekly=None if only else writer,
+        prefix=None,
+        merges_only=writer if only else None,
+        json=False,
+        questions=False,
+    )
+    assert await review.command(None, args) == 1
+    text = capsys.readouterr().out
+    assert len(calls) == 1 and calls[0] in text
+    assert "Failed merge previews 1" in calls[0] and "check 1" in calls[0]
+    assert "private" not in calls[0]
+    assert ("merge 1" if partial else "Review incomplete") in calls[0]
+    assert "No actions" not in text and "Add --apply" not in text
+
+
 def test_summary_counts_expiries_and_confirmed_guide_edits_without_quoting_them() -> None:
     report = _report()
     report.update(mode="apply", trials_at_preview=2)

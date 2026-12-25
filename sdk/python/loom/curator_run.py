@@ -1263,6 +1263,11 @@ async def run(
     return report
 
 
+def _failed_previews(report: Row) -> int:
+    # A failed group has no item to mark for review.
+    return int(report.get("weekly", {}).get("clusters_failed", 0))
+
+
 def summary(report: Row) -> str:
     """Only fixed labels and counts cross the webhook boundary."""
     primer = report["primer"]
@@ -1275,8 +1280,11 @@ def summary(report: Row) -> str:
     )
     counted = [i for i in report["items"] if i.get("result") != "check"]
     counts = Counter(i["action"] for i in counted)
-    failed = len(report["items"]) - len(counted)
+    previews = _failed_previews(report)
+    failed = len(report["items"]) - len(counted) + previews
     details = []
+    if previews:
+        details.append(f"Failed merge previews {previews}. Review the originals before retrying.")
     if counts["expire"]:
         # Reasons also appear on recovery receipts. Send only fixed category names.
         expiry = Counter(i["reason"] for i in counted if i["action"] == "expire")
@@ -1300,7 +1308,9 @@ def summary(report: Row) -> str:
         if report.get("prefix")
         else ""
     )
-    totals = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "No actions"
+    totals = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    if not totals:
+        totals = "Review incomplete" if failed else "No actions"
     gap = report["gaps"]
     return "\n".join(
         [
@@ -1354,7 +1364,13 @@ async def command(agent: Any, args: Any) -> int:
         recover=bool(args.recover),
         apply=not args.dry_run,
     )
-    failed = any(item.get("result") == "check" for item in report["items"])
+    # --choose checks the selection without running the model a second time.
+    # Only carry counts from this command's preview. A saved file is user input.
+    if args.choose and "weekly" in preview:
+        report["weekly"] = preview["weekly"]
+    failed = _failed_previews(report) > 0 or any(
+        item.get("result") == "check" for item in report["items"]
+    )
     if args.post:
         try:
             async with httpx.AsyncClient() as client:

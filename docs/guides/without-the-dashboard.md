@@ -709,6 +709,11 @@ writer's groups without scanning other queues. Like `--weekly AGENT`, preparing
 the groups can call the model. The saved plan uses those same groups. Review
 all members before applying a merge. `--recover` cannot undo one.
 
+If a group could not be prepared, the command exits with status 1. The summary
+and webhook count each failed preview under **check**. Other groups can still
+have a summary to review or an applied change in the receipt. Check those
+results and the original entries before retrying.
+
 A saved merge preview names the first original it cannot verify. Check for an
 edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
 or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
