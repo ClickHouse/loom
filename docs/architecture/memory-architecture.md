@@ -2009,7 +2009,9 @@ tags are the union of its sources'. A summary its writer tags `consolidated` and
 tag names a key of the row's own namespace, and a user erasure retires the row only
 through a key the user wrote there. A `definition` never joins a cluster, and neither does
 a session, branch or person row (`fact_scope.scoped_sql` in the candidate statement): a
-summary applies everywhere. Where the namespace's
+summary applies everywhere. Nor does an `external` row, attested or not: the summary is
+written with no attestation, so it would be an `external` row nobody attested, which
+`memory.ask` holds out of its pool. Where the namespace's
 [memory protection](security.md#memory-protection) judges the call, a row a person verified
 never joins one either, and `skipped_protected` counts it (0, with `protected_uncounted`
 in `degraded`, when the count fails or takes over 2 seconds).

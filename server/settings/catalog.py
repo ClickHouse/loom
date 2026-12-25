@@ -683,7 +683,9 @@ class AuthSettings(BaseModel):
     # every refresh reads them in full.
     jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
-    # (refreshes keep failing) every bearer is refused with a retryable 503.
+    # (refreshes keep failing) every bearer is refused with a retryable 503 and,
+    # with auth required, /v1/health/ready answers 503; the turn of a crawl
+    # source is refused and the weekly reminder pass holds.
     # A subject's cached grants, and an org's namespace classifications, are trusted
     # as long when a re-read fails.
     jwt_revocation_max_stale_seconds: float = 600.0
@@ -5611,8 +5613,9 @@ class MemoryAskSettings(BaseModel):
     # Passages the knowledge.search leg appends to the synthesis window.
     memory_ask_knowledge_top_k: Annotated[int, LIVE] = Field(default=5, ge=1)
 
-    # memory.ask keeps declared-external, unattested rows out of the synthesis
-    # pool (they still surface as hits). Off = they are synthesized like any other row.
+    # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
+    # derived aggregate its searches compute (they still surface as hits). Off = they are
+    # synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,

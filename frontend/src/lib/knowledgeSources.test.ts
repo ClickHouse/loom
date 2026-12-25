@@ -1411,6 +1411,11 @@ describe("a transcription projection", () => {
       },
       { text: "First sync: at least 0.5 h of audio, about 1 day at the daily quota.", warning: false },
     ]);
+    // A floor of lengths partly estimated from file size stays a floor.
+    expect(transcriptionLines({ ...drive, cut: true, estimated: true }).map((l) => l.text)).toEqual([
+      "At least 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+      "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+    ]);
     const none = transcriptionLines({ ...drive, daily_quota_hours: 0, fits: false, backfill_days_at_quota: null });
     expect(none.map((l) => l.text)).toEqual([
       "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 0.0 h a day.",
@@ -1442,8 +1447,8 @@ describe("a transcription projection", () => {
   it("says the hours of an unread route and that its cost is not known", () => {
     const lines = transcriptionLines({ ...drive, route: "unread", estimated: true });
     expect(lines.map((l) => l.text)).toEqual([
-      "At least 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
-      "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+      "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+      "First sync: about 2.0 h of audio, about 2 days at the daily quota.",
       "The transcriber could not be read just now, so its cost is not known.",
     ]);
     expect(lines.some((l) => l.warning)).toBe(false);
@@ -1484,6 +1489,12 @@ describe("a transcription projection", () => {
     expect(transcriptionLines({ ...kept, cut: true }).map((l) => l.text)).toEqual([
       "At least 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
       "First backfill: at least 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
+      why,
+    ]);
+    // Hours scaled from the people read are an estimate, neither a floor nor a ceiling.
+    expect(transcriptionLines({ ...kept, estimated: true }).map((l) => l.text)).toEqual([
+      "About 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
+      "First backfill: about 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
       why,
     ]);
   });

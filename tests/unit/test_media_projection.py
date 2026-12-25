@@ -370,7 +370,8 @@ def test_a_listing_stopped_short_is_a_floor_when_its_files_were_already_counted(
 def test_file_items_are_read_one_by_one_and_only_media_counts(drive: Drive) -> None:
     """A listed file is counted once; a file item out of a listing is read on its own, a
     trashed one, one of another kind and one the account no longer sees count nothing,
-    and a file the store gives no length for counts as none, estimated."""
+    a file the store gives no length for counts by its size, estimated, and one it gives
+    neither a length nor a size for counts as none, a floor."""
     drive.files = [_video("v1", HOUR_MS)]
     drive.items = {
         "v1": _video("v1", HOUR_MS),
@@ -385,7 +386,7 @@ def test_file_items_are_read_one_by_one_and_only_media_counts(drive: Drive) -> N
     got = _project(_drive(items=items))
     assert got is not None
     assert drive.looked_up == ["a1", "a2", "t1", "d1", "gone"]
-    assert (got.files_counted, got.backfill_hours, got.estimated) == (3, 1.5, True)
+    assert (got.files_counted, got.backfill_hours, got.estimated, got.cut) == (3, 1.5, True, True)
 
 
 def test_a_source_that_transcribes_nothing_projects_nothing(
@@ -611,7 +612,8 @@ def store(monkeypatch: pytest.MonkeyPatch, draw_scope: Any) -> Iterator[Recordin
 def test_a_scope_of_fifty_people_read_twenty_scales_their_hours(store: Recordings) -> None:
     """The probe listed the first person's newest month; the projection lists the next
     19, never the first again and never the store's users, and scales the 20 people's
-    hours to the 50 the scope reads: cut, since 30 were not read."""
+    hours to the 50 the scope reads: estimated, since 30 were not read, and not cut, since
+    no count stopped."""
     s = store.store
     for n, email in enumerate(USERS[:20]):
         s.add_meeting(email, _meeting(s, f"m-{n}", 60, transcript=False))
@@ -622,7 +624,35 @@ def test_a_scope_of_fifty_people_read_twenty_scales_their_hours(store: Recording
     assert [user for user, *_ in s.listings()] == USERS[1:20]
     assert s.user_listings() == []
     assert (got.files_counted, got.audio_hours_per_window) == (20, 50.0)
-    assert (got.cut, got.estimated, got.window_days, got.backfill_days) == (True, False, 30, 30)
+    assert (got.cut, got.estimated, got.window_days, got.backfill_days) == (False, True, 30, 30)
+
+
+def test_a_scope_whose_people_were_not_read_is_cut_and_not_scaled(store: Recordings) -> None:
+    """Fails when hours read from no one are scaled or answered as an estimate: the probe
+    read none of the scope's three people, so the answer is what was counted, a floor."""
+    got = _project(_recording(), credential=ZOOM_KEY, listed=[], users=3, scope_users=[])
+    assert got is not None and store.store.requests == []
+    assert (got.files_counted, got.audio_hours_per_window) == (0, 0.0)
+    assert (got.cut, got.estimated) == (True, False)
+
+
+def test_a_meeting_the_probe_listed_with_no_length_or_size_makes_a_floor(
+    store: Recordings,
+) -> None:
+    """Fails when a meeting of the probe's own listing that names neither a length nor a
+    file size is answered as counted whole: it counts as none, so the hours are a floor."""
+    s = store.store
+    listed = [_meeting(s, "m-0", 60, transcript=False), _meeting(s, "m-1", 0, transcript=False)]
+    got = _project(
+        _recording(users=USERS[:1]),
+        credential=ZOOM_KEY,
+        listed=listed,
+        users=1,
+        scope_users=USERS[:1],
+    )
+    assert got is not None and s.requests == []
+    assert (got.files_counted, got.audio_hours_per_window) == (2, 1.0)
+    assert (got.cut, got.estimated) == (True, False)
 
 
 def test_a_first_listing_the_probe_cut_makes_a_floor(store: Recordings) -> None:
@@ -667,9 +697,10 @@ def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
     store: Recordings,
 ) -> None:
     """Each request takes 0.5 s and 1.75 s of the probe's bound is left, less than the
-    token exchange and the four more people's listings take: the listings stop, cut, and
-    the hours of the people read, whoever finished in time, stand for the five the scope
-    reads."""
+    token exchange and the four more people's listings take: the listings stop, and the
+    hours of the people read, whoever finished in time, stand for the five the scope reads,
+    estimated and not cut, since the people not read may hold more or less than those
+    read."""
     s = store.store
     s.latency_s = 0.5
     for n, email in enumerate(USERS[:5]):
@@ -683,7 +714,7 @@ def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
         users=5,
         scope_users=USERS[:5],
     )
-    assert got is not None and got.cut
+    assert got is not None and (got.cut, got.estimated) == (False, True)
     listed = [user for user, *_ in s.listings()]
     assert len(listed) < 4 and listed == USERS[1 : 1 + len(listed)]
     assert (got.files_counted, got.audio_hours_per_window) == (1 + len(listed), 5.0)
@@ -700,8 +731,32 @@ def test_a_bound_already_passed_answers_from_what_the_probe_listed(store: Record
         users=4,
         scope_users=USERS[:4],
     )
-    assert got is not None and got.cut and s.requests == []
+    assert got is not None and (got.cut, got.estimated) == (False, True) and s.requests == []
     assert (got.files_counted, got.audio_hours_per_window) == (1, 6.0)
+
+
+def test_a_scaled_scope_whose_listing_stopped_at_its_page_bound_is_an_estimate(
+    store: Recordings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a scaled scope answers `cut` because a person's listing stopped at its
+    page bound: the scaling stands for the people not read, so the hours are an estimate,
+    not a floor."""
+    s = store.store
+    s.page_size = 1
+    monkeypatch.setattr(media_projection, "_PAGES", 1)
+    s.add_meeting(USERS[1], _meeting(s, "m-1", 60, transcript=False))
+    s.add_meeting(USERS[1], _meeting(s, "m-2", 60, transcript=False))
+    first = [_meeting(s, "m-0", 60, transcript=False)]
+    got = _project(
+        _recording(users=USERS[:2]),
+        credential=ZOOM_KEY,
+        listed=first,
+        users=4,
+        scope_users=USERS[:2],
+    )
+    assert got is not None and [user for user, *_ in s.listings()] == [USERS[1]]
+    assert (got.files_counted, got.audio_hours_per_window) == (2, 4.0)
+    assert (got.cut, got.estimated) == (False, True)
 
 
 def test_a_backfill_is_the_window_s_hours_over_its_days(
