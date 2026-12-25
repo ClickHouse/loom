@@ -135,6 +135,18 @@ async def test_a_canonical_whose_head_carries_a_removal_the_request_lacks_is_not
     assert await _served(*versions) == []
 
 
+async def test_the_key_set_and_the_read_take_one_snapshot_with_the_condition_cache_off() -> None:
+    """The set's rows change while the parts do not: a second snapshot or a cached granule
+    mask could leave a key's head out of the set."""
+    ch = RecordedCH(*_PARTS, _version("a", _ID, 1, "canonical"))
+
+    await dedup.canonical_rows_by_ids("o", ["n"], [_ID], scope=WHOLE_NAMESPACE, ch=ch)
+
+    sql, _, _ = ch.answers[-1]
+    assert "enable_shared_storage_snapshot_in_query = 1" in sql
+    assert "use_query_condition_cache = 0" in sql
+
+
 async def test_the_read_takes_the_value_of_the_canonical_and_not_of_its_neighbours() -> None:
     """The canonical's key sorts between 2,048 others of its namespace, written before it:
     the read tests the sort key before it reads a value, so it reads none of theirs, where

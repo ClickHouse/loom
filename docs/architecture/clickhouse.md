@@ -437,12 +437,15 @@ namespace, so `FINAL` merges every head of the namespace. The heads behind a set
 key names can be read in two steps instead: the sort keys of the stored versions that match,
 without `FINAL` (`final_reads.keys_holding` builds that term), then the heads of those keys
 under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids` and
-`heads_sql` in `server/memory/store/sql.py`, the merge covers only their granules.
-`heads_sql` serves the `graph_relink` worker's reads of a page of rows and the write path's
-judgement the worker calls on a page with candidates. A key's head can carry another id than
-an older version of that key, so a condition on ids is tested again after `FINAL`. A write
-keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
-them in a small namespace, the chain read included.
+`heads_sql` in `server/memory/store/sql.py`, `FINAL` merges only those keys' rows and reads
+the other columns only in the granules they sit in. `dedup.canonical_rows_by_ids` sends
+`enable_shared_storage_snapshot_in_query = 1` and `use_query_condition_cache = 0`, as the
+fact leg does ([the fact leg's head test](#the-fact-legs-head-test)). `heads_sql` serves the
+`graph_relink` worker's reads of a page of rows and the write path's judgement the worker
+calls on a page with candidates. A key's head can carry another id than an older version of
+that key, so a condition on ids is tested again after `FINAL`. A write keeps one `FINAL`
+read (`final_sql`) for its own few rows: two steps measured slower for them in a small
+namespace, the chain read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
@@ -3935,20 +3938,21 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache, except the fact leg's statement, which turns it off for a reason
-of its own ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not
-a decision read, so the mirror candidate stream, whose every candidate still passes the
-permission check, keeps what the cache skips. Two registry reads keep it too: the repository
-counts of a quota report and the join policy the retirement row of an operator entry keeps.
-Of the reads of legal holds that only fill an answer, those with a statement of their
-own keep it (the holds an admin's document and source reads show, a hold's counts by
-source and by repository, the pages of the hold ops, the head tags of the document
-targets in the answer of a get, a list or a release that writes no hold row), and so
-does the version of a namespace's holds, which only tells a leg where to look again; the
+Other reads keep the cache, except the fact leg's statement and the canonical rows read
+(`dedup.canonical_rows_by_ids`), which turn it off for a reason of their own: a subquery
+builds a set in their filter ([the fact leg's head test](#the-fact-legs-head-test)). A
+sequential read is not a decision read, so the mirror candidate stream, whose every
+candidate still passes the permission check, keeps what the cache skips. Two registry reads
+keep it too: the repository counts of a quota report and the join policy the retirement row
+of an operator entry keeps. Of the reads of legal holds that only fill an answer, those with
+a statement of their own keep it (the holds an admin's document and source reads show, a
+hold's counts by source and by repository, the pages of the hold ops, the head tags of the
+document targets in the answer of a get, a list or a release that writes no hold row), and
+so does the version of a namespace's holds, which only tells a leg where to look again; the
 head tags of the document targets in the answer of a place, an update or a release that
-writes one, the title of the one document an admin's refusal names and, for the
-documents a hold lists, the erasures waiting on them and the other holds that keep them
-are read through the reads above and are decision statements with them.
+writes one, the title of the one document an admin's refusal names and, for the documents a
+hold lists, the erasures waiting on them and the other holds that keep them are read through
+the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
