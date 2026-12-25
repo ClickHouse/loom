@@ -870,8 +870,10 @@ def test_a_trusted_judge_leaves_the_verdicts_the_statistics_give(
             lambda w: w.plan["judge"].update(model="model-a-20250101"),
             "circular judge: a0: model-a; a5: model-a; b: model-a",
         ),
+        # No judged item carried gold, so no person checked any.
+        (lambda w: w.plan["judge"].update(gold=None), "gold no person wrote or verified"),
     ],
-    ids=["stale snapshot", "no snapshot", "circular judge"],
+    ids=["stale snapshot", "no snapshot", "circular judge", "no gold checked"],
 )
 def test_an_untrusted_judge_reads_advisory_claims_no_saving_and_takes_a_notice(
     change: Callable[[gw.World], None],

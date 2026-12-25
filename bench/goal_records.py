@@ -119,7 +119,9 @@ class Plan:
     cohorts: tuple[CohortPlan, ...]
     judge_model: str
     judge_fingerprint: str  # the label judge's fingerprint under judge_model
-    judge_gold: GoldProvenance  # who wrote or verified the gold the judge grades against
+    # Who wrote or verified the gold the judge grades against; None: no person did, so
+    # every answer-quality verdict reads advisory.
+    judge_gold: GoldProvenance | None
     trust_thresholds: TrustThresholds  # the figures the judge's trust snapshot must reach
     judge_youden_j: float | None
     time_sd_log_ratio: float | None
@@ -416,9 +418,10 @@ def load_plan(path: Path) -> Plan:
     fingerprint, gold = at.get(judge, "fingerprint", "judge"), at.get(judge, "gold", "judge")
     if not isinstance(fingerprint, str) or not FINGERPRINT_RE.fullmatch(fingerprint):
         raise ValueError(f"{path.name}: judge.fingerprint {fingerprint!r} is not a fingerprint")
-    if gold not in GOLD_PROVENANCE:
+    if gold is not None and gold not in GOLD_PROVENANCE:
         raise ValueError(
-            f"{path.name}: judge.gold {gold!r} is not one of {', '.join(sorted(GOLD_PROVENANCE))}"
+            f"{path.name}: judge.gold {gold!r} is not null or one of "
+            f"{', '.join(sorted(GOLD_PROVENANCE))}"
         )
     try:
         thresholds = thresholds_from(at.obj(gate, "trust_thresholds", "gate"))

@@ -382,7 +382,7 @@ class JudgeContext:
     fingerprint: str
     judge_models: tuple[str, ...]
     snapshot: TrustSnapshot | None
-    gold: GoldProvenance | None  # None: a model built the gold and no person verified it
+    gold: GoldProvenance | None  # None: no person wrote or verified the gold
     thresholds: TrustThresholds | None = None  # None: the defaults
     # "<arm>: <model>" for each compared arm a judge model answers in (`circular_arms`)
     circular: tuple[str, ...] = ()
@@ -402,13 +402,17 @@ def snapshot_calibration(s: TrustSnapshot) -> JudgeCalibration:
     return JudgeCalibration(s.tpr, s.fpr, s.n_pos, s.n_neg, judge_model=s.fingerprint)
 
 
-def require_people_gold(items: Iterable[Mapping[str, Any]], *, key: str = "id") -> GoldProvenance:
+def require_people_gold(
+    items: Iterable[Mapping[str, Any]], *, key: str = "id"
+) -> GoldProvenance | None:
     """The gold provenance of a judged item set: "person_verified" when any item's gold a
-    person verified, else "person_written". Each item's `gold` is {provenance, by, answer?,
-    nuggets?, evidence[], no_answer}, where `by` is a pseudonymous key, never a name.
-    Raises GoldProvenanceError on the first item whose gold no person wrote or verified,
-    or that has no evidence or neither answer nor nuggets and is not a no-answer item."""
-    verified = False
+    person verified, "person_written" when people wrote every item's gold, and None for
+    an empty set, whose gold no person checked. Each item's `gold` is {provenance, by,
+    answer?, nuggets?, evidence[], no_answer}, where `by` is a pseudonymous key, never a
+    name. Raises GoldProvenanceError on the first item whose gold no person wrote or
+    verified, or that has no evidence or neither answer nor nuggets and is not a
+    no-answer item."""
+    found: set[str] = set()
     for item in items:
         gold = item.get("gold")
         provenance = gold.get("provenance") if isinstance(gold, Mapping) else None
@@ -424,8 +428,10 @@ def require_people_gold(items: Iterable[Mapping[str, Any]], *, key: str = "id") 
                 raise GoldProvenanceError(
                     f"item {item.get(key)}: gold has neither answer nor nuggets"
                 )
-        verified = verified or provenance == "person_verified"
-    return "person_verified" if verified else "person_written"
+        found.add(provenance)
+    if not found:
+        return None
+    return "person_verified" if "person_verified" in found else "person_written"
 
 
 def _is_fingerprint(value: object) -> bool:

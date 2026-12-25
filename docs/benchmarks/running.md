@@ -2103,10 +2103,11 @@ prompt or model changes. Loops, judges and embeddings add their planning figures
    the pilot record reads healthy, with one line per failed condition.
 4. `make bench-raw-vs-extracted STAGE=beam` runs BEAM 500K, then BEAM 100K. It
    refuses unless the `lme` record is healthy, and exits 0 with `BEAM skipped` when the
-   `lme` results already decide. The 100K run starts only when the 500K record reads
-   healthy (a 500K run that exits 0 can still fail an arm's proof). Once the 500K run has a
-   record, the 100K run starts or continues only with `STAGE=beam RESUME=1`; a plain
-   `STAGE=beam` then runs nothing and prints that command.
+   `lme` gate fails and both is not clearly best. An advisory gate counts by its
+   statistical verdict: the same judge would grade BEAM. The 100K run starts only when
+   the 500K record reads healthy (a 500K run that exits 0 can still fail an arm's proof).
+   Once the 500K run has a record, the 100K run starts or continues only with
+   `STAGE=beam RESUME=1`; a plain `STAGE=beam` then runs nothing and prints that command.
 5. Print the matched decision rows ("Gap widens with scale" needs both BEAM records). When
    BEAM was skipped, pass the `lme` record alone:
 

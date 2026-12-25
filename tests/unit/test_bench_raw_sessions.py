@@ -1919,6 +1919,45 @@ def test_stage_check_codes(tmp_path: Path) -> None:
     )
 
 
+def test_advisory_lme_gate_that_fails_statistically_skips_beam(tmp_path: Path) -> None:
+    # One model answers and judges, so the gate reads advisory. The skip reads its
+    # statistics: BEAM would be graded by the same judge.
+    items = [f"q{i}" for i in range(40)]
+    rows = [_row(i, "extracted", "CORRECT") for i in items]
+    rows += [_row(i, "raw_sessions", "WRONG") for i in items]
+    plan = _plan_for(("extracted", "raw_sessions"), items) | {"stage": "lme"}
+    analysis = _analyse(rows, plan)
+    assert (analysis["gate"]["verdict"], analysis["gate"]["statistical_verdict"]) == (
+        "advisory",
+        "fail",
+    )
+    (tmp_path / "plan.json").write_bytes(b"{}")
+    record = {
+        "title": "LongMemEval-S",
+        "plan": plan,
+        "plan_sha256": hashlib.sha256(b"{}").hexdigest(),
+        "analysis": analysis,
+        "failure_limit": DEFAULT_FAILURE_LIMIT,
+        "spend_cap_stop": "",
+        "withheld": [],
+    }
+    record["stage_health"] = raw_sessions.stage_health(record)
+    code, lines = stage_check(record, tmp_path)
+    assert code == 4 and lines[0].startswith("stage-check: healthy; BEAM skipped: raw clearly")
+    # decide reads the same skip, so no row asks for a BEAM record.
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["gate"] = analysis["gate"]
+    lines = raw_sessions.decide(evidence)
+    assert "not matched: Gap widens with scale (BEAM skipped)" in lines
+    assert not any("--beam" in line for line in lines)
+    # A withheld lme gate skips nothing, and a row it holds up names it once.
+    evidence.lme.analysis["gate"] = {"verdict": "withheld", "reason": "spend_cap"}
+    assert (
+        "not decidable: Raw is as good and cheaper (the LongMemEval-S record's gate was "
+        "withheld: spend_cap)"
+    ) in raw_sessions.decide(evidence)
+
+
 def test_stage_check_prints_each_failed_condition(tmp_path: Path) -> None:
     record = _record_for_check(
         tmp_path,
@@ -2101,7 +2140,9 @@ def test_one_model_that_answers_and_judges_gives_advisory_verdicts(tmp_path: Pat
     assert f"verdict advisory (statistically pass; {circular})" in raw_sessions.report(record)
     # No decision row reads an advisory comparison.
     evidence = _lme_evidence(tmp_path)
-    evidence.lme.analysis["gate"].update(verdict="advisory", trust=circular)
+    evidence.lme.analysis["gate"].update(
+        verdict="advisory", statistical_verdict="pass", trust=circular
+    )
     lines = raw_sessions.decide(evidence)
     assert (
         f"not decidable: Raw clearly worse (the LongMemEval-S record's gate is advisory: "

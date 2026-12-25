@@ -3798,7 +3798,9 @@ def stage_health(record: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "plan_sha256": record["plan_sha256"],
         "gate_withheld": a["gate"].get("reason", "") if a["gate"]["verdict"] == "withheld" else "",
-        "gate_verdict": a["gate"]["verdict"],
+        # The BEAM skip saves runs the same judge would grade, so it reads an advisory
+        # gate's statistical verdict.
+        "gate_verdict": a["gate"].get("statistical_verdict") or a["gate"]["verdict"],
         "both_clearly_best": a["both_clearly_best"],
         "proofs_failed": {arm: p["detail"] for arm, p in a["proofs"].items() if not p["passed"]},
         "broken_share": sum(broken.values()) / max(1, planned),
@@ -3964,13 +3966,18 @@ def _need(record: StageRecord | None, flag: str) -> StageRecord:
     return record
 
 
-def _comparison(record: StageRecord, key: str = "gate") -> dict[str, Any]:
+def _comparison(
+    record: StageRecord, key: str = "gate", *, statistical: bool = False
+) -> dict[str, Any]:
     """One comparison of the record's analysis. One withheld, never run, or advisory
-    (its judge is not trusted, `bench/_gate.py`) is undecidable."""
+    (its judge is not trusted, `bench/_gate.py`) is undecidable; `statistical` reads an
+    advisory one by its statistical verdict instead."""
     g = record.analysis.get(key)
     what = "gate" if key == "gate" else key.replace("_minus_", " − ")
     if not g:
         raise Undecidable(f"the {record.title} record has no {what} comparison")
+    if statistical and g["verdict"] == "advisory":
+        return {**g, "verdict": g["statistical_verdict"]}
     _decidable(record, what, g)
     comparison: dict[str, Any] = g
     return comparison
@@ -4012,6 +4019,8 @@ def _lme_passes(ev: Evidence) -> tuple[bool, str]:
 
 
 def _beam_passes(ev: Evidence) -> tuple[bool, str]:
+    if _beam_skipped(ev):  # only after an advisory lme gate; a failing one ends the row first
+        raise Undecidable("BEAM skipped")
     return _gate_passes(_need(ev.beam_500k, "--beam-500k"))
 
 
@@ -4088,10 +4097,10 @@ def _routing_candidates(ev: Evidence) -> tuple[bool, str]:
 
 def _beam_skipped(ev: Evidence) -> bool:
     """No BEAM record, and the lme record is one stage-check skips BEAM on: raw clearly
-    worse and both not clearly best."""
+    worse by the statistics, an advisory gate's included, and both not clearly best."""
     return (
         ev.beam_500k is None
-        and _comparison(ev.lme)["verdict"] == "fail"
+        and _comparison(ev.lme, statistical=True)["verdict"] == "fail"
         and not ev.lme.analysis["both_clearly_best"]
     )
 
@@ -4400,8 +4409,8 @@ def read_rule(rule: DecisionRule, ev: Evidence) -> Reading:
         if not ok:
             return Reading(False, text)
         held.append(text)
-    if missing:
-        return Reading(None, "; ".join(missing))
+    if missing:  # two conditions held up by one record name it once
+        return Reading(None, "; ".join(dict.fromkeys(missing)))
     return Reading(True, " | ".join(held))
 
 

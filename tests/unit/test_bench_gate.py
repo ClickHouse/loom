@@ -1326,6 +1326,7 @@ def test_a_judged_item_needs_gold_a_person_wrote_or_verified() -> None:
     assert require_people_gold(mixed) == "person_verified"
     unanswerable = {"id": "q4", "gold": _gold(evidence=[], answer="", no_answer=True)}
     assert require_people_gold([unanswerable]) == "person_written"
+    assert require_people_gold([]) is None  # no judged item: no person checked any gold
     refused = [
         ({"id": "q5", "gold": _gold("model_written")}, "item q5: gold provenance is model_written"),
         ({"id": "q6"}, "item q6: gold provenance is missing"),

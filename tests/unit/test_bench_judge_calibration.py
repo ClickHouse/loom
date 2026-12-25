@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 from pathlib import Path
 
 import httpx
@@ -181,7 +182,7 @@ def test_snapshot_mode_measures_the_judge_against_peoples_labels(
     assert {**written, "created_at": ""} == {**golden, "created_at": ""}
     printed = capsys.readouterr().out
     assert printed.splitlines() == [
-        "1 labelled answers have no judgment; they are not in the snapshot",
+        "1 labelled answer has no judgment; it is not in the snapshot",
         f"trust snapshot {FP}: PASSING -> {out}",
     ]
     # No labeler reaches the snapshot or the output.
@@ -279,7 +280,19 @@ def _row(answer: str, *labels: str, judge: str = FP) -> dict[str, object]:
         ([_row("ans 001", "CORRECT", "CORRECT")], "judgments.jsonl:1: answer_id 'ans 001' is not"),
         ([_row("ans-001", "RIGHT", "RIGHT")], "judgments.jsonl:1: repeat_labels are not each one"),
         ([{**_row("ans-001", "CORRECT", "CORRECT"), "usd": -1}], "usd and budget_usd are not"),
+        ([{**_row("ans-001", "CORRECT", "CORRECT"), "usd": math.inf}], "not finite amounts"),
+        ([{**_row("ans-001", "CORRECT", "CORRECT"), "budget_usd": math.inf}], "not finite"),
+        ([{**_row("ans-001", "CORRECT", "CORRECT"), "cohort": ""}], "cohort '' is not a cohort"),
+        ([{**_row("ans-001", "CORRECT", "CORRECT"), "cohort": None}], "cohort None is not"),
         ([{"answer_id": "ans-001"}], "judgments.jsonl:1: 'repeat_labels'"),
+        # Long cohort names push the snapshot past the size a gate reads.
+        (
+            [
+                {**_row(f"ans-{n:03d}", "CORRECT", "CORRECT"), "cohort": f"{n:03d}" + "c" * 1000}
+                for n in range(1, 20)
+            ],
+            "trust snapshot is 20,014 characters; at most 16,384",
+        ),
     ],
 )
 def test_judgments_that_cannot_measure_the_judge_write_nothing(
@@ -290,10 +303,10 @@ def test_judgments_that_cannot_measure_the_judge_write_nothing(
     jc.write_labels(
         labels, [_label(f"ans-{n:03d}", "correct", p) for n in range(1, 20) for p in ("p1", "p2")]
     )
-    out = tmp_path / "snapshot.json"
+    out = tmp_path / "out" / "snapshot.json"
     argv = ["--mode", "snapshot", "--judgments", str(judgments), "--labels", str(labels)]
     assert jc.main([*argv, "--out", str(out)]) == 2
-    assert not out.exists()
+    assert not out.parent.exists()
     err = capsys.readouterr().err
     assert err.startswith("no trust snapshot: ") and message in err
 

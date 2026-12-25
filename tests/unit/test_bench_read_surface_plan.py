@@ -593,7 +593,10 @@ def test_the_identifier_stratum_is_no_judged_gold(tmp_path: Path) -> None:
     gold = {"answer": "a", "evidence": [{"namespace": "n", "source_uri": "u"}]}
     row = {"id": "rs-i01", "cohort": "c", "stratum": "identifier", "question": "q", "gold": gold}
     path.write_text(json.dumps(row) + "\n")
-    assert [it.id for it in rs.load_items(path)] == ["rs-i01"]
+    items = rs.load_items(path)
+    assert [it.id for it in items] == ["rs-i01"]
+    # With no judged item, no person checked any gold: the plan records none.
+    assert rs.judged_gold(items) is None
 
 
 def test_a_plan_names_its_judge_and_its_judged_set_size(tmp_path: Path) -> None:

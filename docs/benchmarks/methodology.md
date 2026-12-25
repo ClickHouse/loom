@@ -61,7 +61,9 @@ each evidence entry names its namespace, its source and an excerpt.
 `require_people_gold` (`bench/_gate.py`) refuses an item whose provenance is missing or
 anything else, an item with no evidence, and an item with neither answer nor nuggets,
 unless the item has no answer by design. The identifier stratum is scored against its
-identifiers, not by a judge, and is not checked.
+identifiers, not by a judge, and is not checked. A read-surface plan records the
+provenance as `judge.gold`, which is `null` when no judged item carries gold: no person
+checked any, so its answer-quality verdicts read `advisory`.
 
 A dataset harness reads third-party gold that has no record per item, and declares its
 provenance in the module constant `GOLD`:
@@ -196,7 +198,9 @@ with its own, and the run names neither, so neither is checked.
 
 `raw_sessions.py` uses one `--model` as the agent and the judge, so every comparison it
 records reads `advisory`, and `python -m bench.raw_sessions decide` reads no advisory
-comparison: each decision row reads not decidable and names the trust state.
+comparison: a decision row that needs one reads not decidable and names the trust state.
+`stage-check` still skips BEAM when the `lme` gate fails by its statistics and both is not
+clearly best: the same judge would grade BEAM, so the skip claims no verdict.
 
 ## Metrics
 

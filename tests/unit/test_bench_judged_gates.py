@@ -15,8 +15,8 @@ import pytest
 from bench import beam, locomo_qa, longmemeval, route_replay
 from bench._gate import GOLD_PROVENANCE
 from bench.judge_configs import PINNED_PATH, fingerprint_of
+from tests.unit.tracked_files import ROOT, tracked
 
-BENCH = Path(__file__).resolve().parents[2] / "bench"
 GATES = frozenset({"paired_gate", "paired_score_gate", "gate_from_args"})
 FP = "jf1:" + "a" * 32
 OTHER = "jf1:" + "b" * 32
@@ -24,8 +24,12 @@ OTHER = "jf1:" + "b" * 32
 
 def test_every_gate_call_in_bench_names_its_judge() -> None:
     missing, calls = [], 0
-    for path in sorted(BENCH.rglob("*.py")):  # harnesses in packages too
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    # Tracked files only, harnesses in packages too: bench/official/ and bench/out/ are
+    # gitignored and may hold third-party code.
+    for rel in tracked("bench"):
+        if not rel.endswith(".py"):
+            continue
+        for node in ast.walk(ast.parse((ROOT / rel).read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call):
                 continue
             f = node.func
@@ -36,7 +40,7 @@ def test_every_gate_call_in_bench_names_its_judge() -> None:
                 continue
             calls += 1
             if not any(k.arg == "judge" for k in node.keywords):
-                missing.append(f"{path.relative_to(BENCH.parent)}:{node.lineno}")
+                missing.append(f"{rel}:{node.lineno}")
     assert calls > 10  # the walk reaches the harnesses
     assert missing == [], "a gate call without judge= (None for fixed labels): " + ", ".join(
         missing
@@ -93,8 +97,8 @@ def test_locomo_compare_refuses_results_of_two_judges(
     rows = {"a.csv": _locomo_rows(a), "b.csv": _locomo_rows(b)}
     monkeypatch.setattr(locomo_qa, "_load_rows", rows.__getitem__)
     assert locomo_qa.compare_command("a.csv", "b.csv", argparse.Namespace(gate=True)) == 2
-    printed = capsys.readouterr().out
-    assert printed.startswith(message) and "VERDICT" not in printed and "{" not in printed
+    out, err = capsys.readouterr()
+    assert err.startswith(message) and not out
 
 
 def test_locomo_compare_of_one_judge_reads_its_trust(
@@ -116,7 +120,7 @@ def test_locomo_compare_of_one_judge_reads_its_trust(
     # A snapshot that is not readable stops the comparison before it runs.
     args = argparse.Namespace(trust_snapshot=str(tmp_path / "missing.json"))
     assert locomo_qa.compare_command("a.csv", "b.csv", args) == 2
-    assert "cannot read the trust snapshot" in capsys.readouterr().out
+    assert "cannot read the trust snapshot" in capsys.readouterr().err
 
 
 def test_longmemeval_builds_one_judge_per_compared_arm() -> None:

@@ -63,7 +63,6 @@ from bench._gate import (
     judged_set_size,
     majority_label,
     paired_gate,
-    snapshot_calibration,
 )
 from bench.bootstrap import (
     BootResult,
@@ -1100,9 +1099,8 @@ def _arm_figures(arm: _Arm) -> dict[str, Any]:
 def _judge_j(m: Manifest) -> tuple[float | None, str]:
     """The label judge's Youden J: its trust snapshot's, the run's calibration, else the
     plan's; the gates' Δ/J correction reads the same calibration (`_quality_gate`)."""
-    s = m.trust_snapshot
-    if s is not None and m.plan is not None and s.fingerprint == m.plan.judge_fingerprint:
-        return round(snapshot_calibration(s).youden, 4), "trust snapshot"
+    if m.plan is not None and (own := judge_context_for(m).calibration) is not None:
+        return round(own.youden, 4), "trust snapshot"
     if m.calibration is not None:
         return round(m.calibration.youden, 4), "calibration"
     if m.plan is not None and m.plan.judge_youden_j is not None:

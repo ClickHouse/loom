@@ -307,10 +307,10 @@ def load_items(path: Path) -> list[Item]:
     return items
 
 
-def judged_gold(items: Sequence[Item]) -> GoldProvenance:
+def judged_gold(items: Sequence[Item]) -> GoldProvenance | None:
     """The provenance of the judged items' gold (`require_people_gold`): every item with
-    gold outside the stratum no label judge grades. Raises PlanInputError for an item
-    whose gold no person wrote or verified."""
+    gold outside the stratum no label judge grades; None when no such item has gold.
+    Raises PlanInputError for an item whose gold no person wrote or verified."""
     try:
         return require_people_gold(
             {"id": it.id, "gold": it.gold}

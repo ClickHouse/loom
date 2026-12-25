@@ -51,6 +51,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import math
 import os
 import random
 import re
@@ -241,11 +242,14 @@ def _judged_answer(row: Mapping[str, Any]) -> JudgedAnswer:
     labels = tuple(row["repeat_labels"])
     if not labels or not set(labels) <= JUDGE_LABELS:
         raise ValueError(f"repeat_labels are not each one of {', '.join(sorted(JUDGE_LABELS))}")
+    cohort = row["cohort"]
+    if not isinstance(cohort, str) or not cohort:
+        raise ValueError(f"cohort {cohort!r} is not a cohort name")
     usd, budget = float(row["usd"]), float(row["budget_usd"])
-    if not (usd >= 0 and budget >= 0):
-        raise ValueError("usd and budget_usd are not amounts")
+    if not all(math.isfinite(x) and x >= 0 for x in (usd, budget)):
+        raise ValueError("usd and budget_usd are not finite amounts")
     return JudgedAnswer(
-        answer_id, str(row["item_id"]), str(row["cohort"]), str(row["judge"]), labels, usd, budget
+        answer_id, str(row["item_id"]), cohort, str(row["judge"]), labels, usd, budget
     )
 
 
@@ -370,15 +374,18 @@ def snapshot_command(args: argparse.Namespace) -> int:
         snapshot = build_snapshot(
             judged, majority, failure_limit=args.failure_limit, created_at=created_at
         )
+        text = snapshot_json(snapshot)
     except (OSError, ValueError, httpx.HTTPError) as e:
         print(f"no trust snapshot: {e}", file=sys.stderr)
         return 2
     unjudged = len(majority.keys() - {j.answer_id for j in judged})
-    if unjudged:
+    if unjudged == 1:
+        print("1 labelled answer has no judgment; it is not in the snapshot")
+    elif unjudged:
         print(f"{unjudged} labelled answers have no judgment; they are not in the snapshot")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(snapshot_json(snapshot), encoding="utf-8")
+    out.write_text(text, encoding="utf-8")
     ok, reasons = passes(snapshot, thresholds)
     state = "PASSING" if ok else "FAILING — " + "; ".join(reasons)
     print(f"trust snapshot {snapshot.fingerprint}: {state} -> {out}")

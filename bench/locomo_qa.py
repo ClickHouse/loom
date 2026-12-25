@@ -58,6 +58,7 @@ import math
 import os
 import re
 import statistics
+import sys
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -1711,7 +1712,7 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
             gold=GOLD,
         )
     except ValueError as e:
-        print(e)
+        print(e, file=sys.stderr)
         return 2
     report = paired_compare(rows_a, rows_b)
     # The gate reads the per-question MAJORITY labels (the `repeat_labels`
