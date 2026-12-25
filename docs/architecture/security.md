@@ -101,6 +101,26 @@ outright or by a cutoff after the sign-in, and refuses while the revocation list
 loaded. Its Approve records nothing through an org connection that no longer serves at the
 version the sign-in started at, as a connect approval mints nothing then.
 
+**Public clients.** A client that holds no key may present the https URL of its client ID
+metadata document as its OAuth `client_id`, once an org admin registers the URL as a bot
+with `public_client` (`server/auth/client_metadata.py`,
+[public clients](../operations/sso.md#public-clients)). Loom fetches the document only
+when some org registers the URL, and only from a host `outbound_hosts_allowlist` lists,
+whatever `outbound_hosts_mode` says: a registration cannot make the server send a request
+to a host the operator never listed. The host is resolved once, to public addresses only,
+and the one GET goes to the checked address (`webhooks.pinned_target`), follows no
+redirect and reads a bounded, uncompressed answer, so a name that resolves elsewhere on a
+second lookup reaches nothing. The document never decides who the client reads as: after
+sign-in, the bot is the one the person's own org registers the URL to
+(`machines.by_client_id_url`), read again under the bot's claim when the person approves.
+Another org's registration of the same URL is never read, shown or used. The page records
+nothing before Approve. The code is a signed artifact for an audience of its own,
+`<LOOM_JWT_AUDIENCE>#delegation-public-code`, that names the client, the redirect URI and the
+PKCE challenge. The client redeems it with the verifier alone, once
+(`consent.redeem_public_code`), for a token that reads as the person under the consent and
+carries no refresh token. A build that knows only dynamically registered clients answers
+`invalid_client` to such a `client_id`, and finds no such code in its store.
+
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
 and no `creator` reads as its own subject. A delegated token reads as its creator only
