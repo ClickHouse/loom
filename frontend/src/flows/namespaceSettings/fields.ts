@@ -6,9 +6,9 @@ import {
   getNamespace,
   reregisterNamespace,
   setCollectionSettings,
+  type CollectionSettingsFields,
   type NamespaceInfo,
   type OptOutEntry,
-  type SharedSettingsFields,
 } from "../../api";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
@@ -18,10 +18,13 @@ import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
-/** How a row is set: a date, a list of names, an allow-or-deny or an on-or-off choice edited
- *  in place and sent by the tab's Save, or a list of people changed through its own dry run
- *  and confirm. */
-export type ControlKind = "date" | "namespaces" | "emails" | "allow_deny" | "on_off";
+/** How a row is set: a date, a list of names, an allow-or-deny, an on-or-off or a pick
+ *  among the row's `options` edited in place and sent by the tab's Save, or a list of people
+ *  changed through its own dry run and confirm. */
+export type ControlKind = "date" | "namespaces" | "emails" | "allow_deny" | "on_off" | "choice";
+
+/** The subjects whose settings show a row. */
+export type SubjectKind = SettingsSubject["kind"];
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -31,10 +34,28 @@ export interface SettingField {
   governance: boolean;
   label: string;
   control: ControlKind;
+  /** A `choice` row's picks, in the order they show: each value as sent, and its words. */
+  options?: readonly { value: string; label: string }[];
+  /** The subjects that take the setting; absent: both. A collection's own setting is one
+   *  `namespace.register` does not take (`COLLECTION_ONLY` in
+   *  `tests/unit/test_collection_settings_census.py`). */
+  subjects?: readonly SubjectKind[];
   /** Only an admin changes it: the owner completing a namespace's registration sees it
    *  locked. */
   adminOnly?: true;
 }
+
+/** The pick of a per-item limit that leaves it to the deployment's default, sent as "". */
+export const DEPLOYMENT_DEFAULT = "default";
+
+// A collection's limit on the per-item content (documents read through their own access
+// lists) agents, bots, tokens and the CLI are served from it.
+const PER_ITEM_LIMITS = [
+  { value: DEPLOYMENT_DEFAULT, label: "The deployment's default" },
+  { value: "any", label: "Any caller" },
+  { value: "people", label: "People's own calls only" },
+  { value: "off", label: "Off" },
+] as const;
 
 /** The rows of the General and Governance tabs, in the order they show. */
 export const SETTING_FIELDS: readonly SettingField[] = [
@@ -74,11 +95,33 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     control: "on_off",
     adminOnly: true,
   },
+  {
+    name: "recall_per_item",
+    tab: "governance",
+    governance: true,
+    label: "Per-item content in recall, for agents, bots, tokens and the CLI",
+    control: "choice",
+    options: PER_ITEM_LIMITS,
+    subjects: ["collection"],
+  },
+  {
+    name: "bulk_per_item",
+    tab: "governance",
+    governance: true,
+    label: "Per-item content in bulk reads, for agents, bots, tokens and the CLI",
+    control: "choice",
+    options: PER_ITEM_LIMITS,
+    subjects: ["collection"],
+  },
 ];
+
+/** Whether `subject`'s settings show `field`'s row. */
+export const shownFor = (field: SettingField, subject: SettingsSubject): boolean =>
+  !field.subjects || field.subjects.includes(subject.kind);
 
 /** The values a save sends: each a row's field, the opt-out list as its additions and
  *  removals. */
-export type SettingValues = Omit<SharedSettingsFields, "dry_run" | "preview_sha256">;
+export type SettingValues = Omit<CollectionSettingsFields, "dry_run" | "preview_sha256">;
 
 const SENT_AS: Readonly<Record<string, readonly (keyof SettingValues)[]>> = {
   attribution_opt_out: ["attribution_opt_out_add", "attribution_opt_out_remove"],
@@ -119,7 +162,7 @@ export async function saveFields(
 ): Promise<Preview | null> {
   const fields = Object.keys(values);
   const rows = fields.map(rowOf);
-  const body: SharedSettingsFields = {
+  const body: CollectionSettingsFields = {
     ...values,
     ...(opts.dryRun && { dry_run: true }),
     ...(opts.previewSha256 && { preview_sha256: opts.previewSha256 }),
@@ -202,20 +245,24 @@ export function valueUnread(field: SettingField, info: NamespaceInfo | null): bo
 }
 
 /** A draft row's stored value as its control holds it: a date, names separated by commas,
- *  or the choice, which reads as allow unless the server stored deny, and as on or off as
- *  stored, off from a server that does not serve it and neither when it was unread. */
+ *  or the choice, which reads as allow unless the server stored deny, as on or off as
+ *  stored, off from a server that does not serve it and neither when it was unread, and as
+ *  the pick stored, the deployment's default for none. */
 export function storedText(field: SettingField, info: NamespaceInfo | null): string {
   const value: unknown = info?.[field.name];
   if (field.control === "allow_deny") return value === "deny" ? "deny" : "allow";
   if (field.control === "on_off") return value === true ? "on" : value === null ? "" : "off";
+  if (field.control === "choice") return typeof value === "string" && value ? value : DEPLOYMENT_DEFAULT;
   if (field.control === "date") return typeof value === "string" ? value : "";
   return Array.isArray(value) ? value.join(", ") : "";
 }
 
 /** What a draft row's control sends for `text`: an emptied date clears it, a list is its
- *  names as typed, each once, and a choice is sent as picked, on and off as true and false. */
+ *  names as typed, each once, and a choice is sent as picked, on and off as true and false,
+ *  and the deployment's default as "". */
 export function sentValue(field: SettingField, text: string): SettingValues {
   if (field.control === "allow_deny") return { [field.name]: text } as SettingValues;
+  if (field.control === "choice") return { [field.name]: text === DEPLOYMENT_DEFAULT ? "" : text } as SettingValues;
   if (field.control === "on_off") return { [field.name]: text === "on" } as SettingValues;
   return { [field.name]: field.control === "date" ? text || null : commaEntries(text) } as SettingValues;
 }

@@ -3,7 +3,8 @@
  *  the row read-only on a server that does not serve it, and locked with why to the owner
  *  completing a namespace's registration, who is not its admin; and the labelling of
  *  people's writes, an off-or-on choice each subject saves through its own call, read-only
- *  when the server could not read it. */
+ *  when the server could not read it; and a collection's per-item limits, a choice among
+ *  the deployment's default and three limits that only a collection's settings show. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { NamespaceInfo } from "../../api";
@@ -37,6 +38,8 @@ const INFO: NamespaceInfo = {
   archived_down_rank_factor: null,
   attribution_opt_out: [{ hint: "a•••@example.com", added_at: "2026-03-02T10:00:00Z" }],
   label_person_writes: false,
+  recall_per_item: "",
+  bulk_per_item: "",
   created_at: "",
   updated_at: "",
 };
@@ -468,6 +471,88 @@ describe("the Governance tab's labelling of people's writes", () => {
     await tab(subject, older);
     expect(labelled()).toBeDisabled();
     expect(screen.getByText(NOT_SERVED)).toBeInTheDocument();
+    expect(posted()).toEqual([]);
+  });
+});
+
+const RECALL = "Per-item content in recall, for agents, bots, tokens and the CLI";
+const BULK = "Per-item content in bulk reads, for agents, bots, tokens and the CLI";
+const LIMITED: Partial<NamespaceInfo> = { ...INFO, namespace: "col-plans", bulk_per_item: "people" };
+
+async function pickLimit(label: string, option: string) {
+  await userEvent.click(screen.getByLabelText(label));
+  await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText(option));
+}
+
+describe("the Governance tab's per-item limits", () => {
+  // Fails when a collection's admin misses either limit, or a namespace's dialog, whose save
+  // goes through namespace.register, which does not take them, shows one.
+  it("shows both limits on a collection's settings and neither on a namespace's", async () => {
+    await renderAsRoles(
+      () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />,
+      ["admin", "org_admin"],
+      async (_role, view) => {
+        stored = INFO;
+        await settle();
+        fireEvent.mouseDown(view.getByRole("tab", { name: "Governance" }));
+        const panel = view.getByRole("tabpanel", { name: "Governance" });
+        expect(within(panel).queryByLabelText(RECALL)).toBeNull();
+        expect(within(panel).queryByLabelText(BULK)).toBeNull();
+      },
+    );
+
+    stored = LIMITED;
+    useStore.setState({ whoami: { authenticated: true, subject: "c@example.com", org: "dev", roles: ["USER"] } });
+    const collection = { namespace: "col-plans", parent: "", personal: false, role: "admin" as const };
+    render(<CollectionSettingsDialog org="dev" collection={collection} open onOpenChange={() => {}} />);
+    await settle();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
+    const panel = screen.getByRole("tabpanel", { name: "Governance" });
+    expect(within(panel).getByLabelText(RECALL)).toHaveTextContent("The deployment's default");
+    expect(within(panel).getByLabelText(BULK)).toHaveTextContent("People's own calls only");
+  });
+
+  // Fails when the dialog loses what each limit binds and what neither binds, or a pick goes
+  // anywhere but collection.settings_set, carries another field, or sends the default as
+  // anything but "".
+  it("says what each limit binds, and saves a pick, the default as an empty value", async () => {
+    await tab(COLLECTION, LIMITED);
+    expect(screen.getByText(/on the recall reads, deliberate or not/)).toHaveTextContent(
+      "an earlier release's integration still recalls the per-item documents",
+    );
+    expect(screen.getByText(/on every bulk read, deliberate or not/)).toHaveTextContent(
+      "a person's own reads on the dashboard or a person's data export",
+    );
+    await pickLimit(RECALL, "Off");
+    await pickLimit(BULK, "The deployment's default");
+    await userEvent.click(saveChanges());
+    await settle();
+    expect(posted()).toEqual([
+      [
+        "/v1/collection.settings_set",
+        { org: "dev", namespace: "col-plans", recall_per_item: "off", bulk_per_item: "" },
+      ],
+    ]);
+  });
+
+  // Fails when a server that did not apply a limit reads as saved: a limit that is not in
+  // force would let agents read what the admin meant to keep from them.
+  it("is a failure, keeping the pick, when the server did not apply it", async () => {
+    await tab(COLLECTION, LIMITED);
+    answers = [{ ignored_args: ["recall_per_item"] }];
+    await pickLimit(RECALL, "Off");
+    await userEvent.click(saveChanges());
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(`Not applied by this server: ${RECALL}.`);
+    expect(screen.getByLabelText(RECALL)).toHaveTextContent("Off");
+  });
+
+  // Fails when a server that does not serve the limits gets a control that sends one.
+  it("is read-only on a server that does not serve them", async () => {
+    const { recall_per_item: _recall, bulk_per_item: _bulk, ...older } = LIMITED;
+    await tab(COLLECTION, older);
+    expect(screen.getByLabelText(RECALL)).toBeDisabled();
+    expect(screen.getByLabelText(BULK)).toBeDisabled();
     expect(posted()).toEqual([]);
   });
 });

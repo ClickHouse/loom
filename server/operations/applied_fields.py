@@ -75,13 +75,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # answers no `attribution_preview` for empty lists, which change nothing; a current
     # server echoes `label_person_writes`. A call that sends `facet_person_grouping` or
     # `label_person_writes` alone sends no setting that server knows, so it refuses it
-    # with a 422 (`supply at least one collection setting`) and stores nothing.
+    # with a 422 (`supply at least one collection setting`) and stores nothing. So does a
+    # call that sends only the per-item limits, which a current server echoes.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "bulk_per_item": "bulk_per_item",
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "recall_per_item": "recall_per_item",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.

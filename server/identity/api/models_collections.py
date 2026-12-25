@@ -10,13 +10,16 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
+from server.core.per_item_scope import StoredLimit
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models import (
     ArchivedOnField,
+    BulkPerItemField,
     DownRankFactorField,
     FacetPersonGroupingField,
     LabelPersonWritesField,
     PreferredNamespacesField,
+    RecallPerItemField,
 )
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
@@ -173,8 +176,9 @@ class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
     hits by), its attribution opt-out list, previewed then confirmed, whether reads may
-    group by its person facets, and whether people's writes into it are labelled from their
-    runs' reads."""
+    group by its person facets, whether people's writes into it are labelled from their
+    runs' reads, and its limits on the per-item content agents, bots, tokens and CLI
+    logins are served from it."""
 
     org: str
     namespace: str
@@ -187,6 +191,8 @@ class CollectionSettingsSetInput(BaseModel):
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
     label_person_writes: LabelPersonWritesField = None
+    recall_per_item: RecallPerItemField = None
+    bulk_per_item: BulkPerItemField = None
 
 
 class CollectionSettingsSetOutput(BaseModel):
@@ -211,6 +217,18 @@ class CollectionSettingsSetOutput(BaseModel):
         description="Whether people's writes here are labelled from their runs' reads, as "
         "this call stores it (a dry run: would store it); null when the call did not name "
         "label_person_writes.",
+    )
+    recall_per_item: StoredLimit | None = Field(
+        default=None,
+        description="The collection's recall limit as this call stores it (a dry run: "
+        "would store it), '' for the deployment default; null when the call did not name "
+        "recall_per_item.",
+    )
+    bulk_per_item: StoredLimit | None = Field(
+        default=None,
+        description="The collection's bulk limit as this call stores it (a dry run: would "
+        "store it), '' for the deployment default; null when the call did not name "
+        "bulk_per_item.",
     )
 
 
@@ -301,6 +319,11 @@ class _CollectionEntry(BaseModel):
     # Whether people's writes here are labelled from their runs' reads
     # (`label_person_writes`); null when the label settings could not be read.
     label_person_writes: bool | None = None
+    # Its limits on the per-item content agents, bots, tokens and CLI logins are served
+    # from it (`collection.settings_set`), '' for the deployment default; null when they
+    # could not be read.
+    recall_per_item: StoredLimit | None = None
+    bulk_per_item: StoredLimit | None = None
 
 
 class CollectionListOutput(AudienceEcho):

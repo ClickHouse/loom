@@ -106,8 +106,8 @@ describe("review requests", () => {
       await listProposals(scope, { keys: ["deploy_window"] });
       await listProposals(scope);
     });
-    expect(keyed).toEqual({ ...scope, limit: 100, memory_keys: ["deploy_window"] });
-    expect(whole).toEqual({ ...scope, limit: 100 });
+    expect(keyed).toEqual({ ...scope, include_per_item: true, limit: 100, memory_keys: ["deploy_window"] });
+    expect(whole).toEqual({ ...scope, include_per_item: true, limit: 100 });
   });
 
   it("the oldest order is sent, and the newest is the request with no order", async () => {
@@ -116,8 +116,8 @@ describe("review requests", () => {
       await listProposals(scope, { order: "oldest" });
       await listProposals(scope, { order: "newest" });
     });
-    expect(oldest).toEqual({ ...scope, limit: 100, order: "oldest" });
-    expect(newest).toEqual({ ...scope, limit: 100 });
+    expect(oldest).toEqual({ ...scope, include_per_item: true, limit: 100, order: "oldest" });
+    expect(newest).toEqual({ ...scope, include_per_item: true, limit: 100 });
   });
 
   it("the default list sends no cursor", async () => {
@@ -128,9 +128,9 @@ describe("review requests", () => {
       await listProposals(scope, { cursor: "" });
       await listProposals(scope, { order: "oldest", cursor: "c1" });
     });
-    expect(first).toEqual({ ...scope, limit: 100 });
-    expect(blank).toEqual({ ...scope, limit: 100 });
-    expect(next).toEqual({ ...scope, limit: 100, order: "oldest", cursor: "c1" });
+    expect(first).toEqual({ ...scope, include_per_item: true, limit: 100 });
+    expect(blank).toEqual({ ...scope, include_per_item: true, limit: 100 });
+    expect(next).toEqual({ ...scope, include_per_item: true, limit: 100, order: "oldest", cursor: "c1" });
   });
 
   it("a rejection sends the hash it read and the reason", async () => {

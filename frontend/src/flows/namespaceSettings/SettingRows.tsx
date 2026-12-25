@@ -14,6 +14,7 @@ import {
   SETTING_FIELDS,
   type SettingValues,
   sentValue,
+  shownFor,
   storedText,
   UNREAD,
   valueUnread,
@@ -24,8 +25,8 @@ import { fieldServed, type SettingsSubject, type SettingsTab } from "./tabs";
 const unheld: Hold = (run) => run();
 
 /**
- * The `SETTING_FIELDS` rows of one tab, for a namespace or a collection. A date, list or
- * choice row is edited in place, and Save changes sends every changed one in one call; a
+ * The `SETTING_FIELDS` rows of one tab that the subject takes, for a namespace or a
+ * collection. A date, list or choice row is edited in place, and Save changes sends every changed one in one call; a
  * row that is a dry run first saves through its own control. A row whose field the server
  * did not return, or answered as unread, renders disabled and says why. After a save the subject is read again, a
  * field the server did not apply keeps its draft, and the others show what is stored. When
@@ -57,7 +58,7 @@ export function SettingRows({
    *  undo it. `collection.settings_set` changes only what it is sent, and needs none. */
   hold?: Hold;
 }) {
-  const rows = SETTING_FIELDS.filter((f) => f.tab === tab);
+  const rows = SETTING_FIELDS.filter((f) => f.tab === tab && shownFor(f, subject));
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);

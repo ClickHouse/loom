@@ -36,9 +36,10 @@ from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 def _settings_person_fields(input: CollectionSettingsSetInput) -> tuple[str, ...]:
     """The fields of a settings change only a person sends, which MCP refuses: the
-    attribution opt-out lists, and `label_person_writes`, which decides how people's
-    writes are labelled."""
-    sent = ("label_person_writes",) if input.label_person_writes is not None else ()
+    attribution opt-out lists, `label_person_writes`, which decides how people's writes
+    are labelled, and the per-item limits, which bind agents."""
+    person = ("label_person_writes", "recall_per_item", "bulk_per_item")
+    sent = tuple(name for name in person if getattr(input, name) is not None)
     return attribution_person_fields(input) + sent
 
 

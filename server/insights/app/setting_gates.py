@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.auth import machines
-from server.core import hosts, settings_overrides
+from server.core import hosts, per_item_scope, settings_overrides
 from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError
 from server.core.repo_base import _CHClient
@@ -38,6 +38,7 @@ from server.settings import (
     OUTBOUND_HOSTS_ALLOWLIST_SETTING,
     OUTBOUND_HOSTS_IMPLICIT_SETTING,
     OUTBOUND_HOSTS_MODE_SETTING,
+    PER_ITEM_DEFAULT_SETTINGS,
     settings,
 )
 from server.settings.catalog import outbound_written
@@ -84,6 +85,12 @@ FLEET_GATED: dict[str, Gate] = {
     DOCUMENTS_METHOD_DEFAULT_SETTING: Gate(
         lambda: CENTROIDS_MIGRATION, lambda method: method != "ivf"
     ),
+    # A process before the limits' migration serves per-item content with no limit, so a
+    # narrower default would bind only part of the fleet.
+    **{
+        name: Gate(lambda: per_item_scope.LIMITS_MIGRATION, lambda limit: limit == "any")
+        for name in PER_ITEM_DEFAULT_SETTINGS.values()
+    },
 }
 
 # What each outbound host setting holds where `enforce` is in force with no allowlist

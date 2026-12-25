@@ -35,6 +35,8 @@ const INFO: NamespaceInfo = {
   attribution_opt_out: [],
   facet_person_grouping: "allow",
   label_person_writes: false,
+  recall_per_item: "",
+  bulk_per_item: "",
   created_at: "",
   updated_at: "",
 };

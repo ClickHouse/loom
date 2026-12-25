@@ -4571,6 +4571,8 @@ export interface CollectionEntry {
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
 }
 
 export interface OptOutEntryOut {
@@ -4622,6 +4624,10 @@ export interface CollectionSettingsSetInput {
   preview_sha256?: string | null;
   /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
   label_person_writes?: boolean | null;
+  /** Per-item content the recall reads (context.pack, memory.for_file, session.brief_get) and the reads a client makes on its own serve from this collection to an ag */
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  /** Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence) serve from this collection to an agent, bot, token or CLI lo */
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
 }
 
 export interface AttributionPreview {
@@ -4653,6 +4659,10 @@ export interface CollectionSettingsSetOutput {
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
   label_person_writes?: boolean | null;
+  /** The collection's recall limit as this call stores it (a dry run: would store it), '' for the deployment default; null when the call did not name recall_per_item */
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  /** The collection's bulk limit as this call stores it (a dry run: would store it), '' for the deployment default; null when the call did not name bulk_per_item. */
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
 }
 
 export interface ComplianceExportInput {
@@ -22659,6 +22669,8 @@ export interface NamespaceGetOutput {
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
+  recall_per_item?: "" | "any" | "people" | "off" | null;
+  bulk_per_item?: "" | "any" | "people" | "off" | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -30145,7 +30157,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes"} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "recall_per_item": "recall_per_item"} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

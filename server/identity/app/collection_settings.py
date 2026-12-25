@@ -1,8 +1,9 @@
 """A collection's settings stored in its directory row: its archive (the date it is
 archived from, the namespaces that replace it, the down-rank factor of its hits), its
-attribution opt-out list (`attribution_settings`) and whether reads may group by its
-person facets (`facet_grouping`); and in its label settings, whether people's writes into
-it are labelled from their runs' reads (`namespace_labels.label_person_writes`), which the
+attribution opt-out list (`attribution_settings`), whether reads may group by its
+person facets (`facet_grouping`) and its limits on the per-item content a clamped read
+serves (`per_item_limits`); and in its label settings, whether people's writes into it are
+labelled from their runs' reads (`namespace_labels.label_person_writes`), which the
 write-label path reads by the collection's name as it does a namespace's."""
 
 from __future__ import annotations
@@ -21,7 +22,12 @@ from server.identity.api.models_collections import (
     CollectionSettingsSetInput,
     CollectionSettingsSetOutput,
 )
-from server.identity.app import attribution_settings, facet_grouping, namespace_lifecycle
+from server.identity.app import (
+    attribution_settings,
+    facet_grouping,
+    namespace_lifecycle,
+    per_item_limits,
+)
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
@@ -38,10 +44,12 @@ async def handle_collection_settings_set(
     org, namespace = input.org, input.namespace
     patch = namespace_lifecycle.patch_of(input)
     grouping = input.facet_person_grouping
+    limits = {"recall_per_item": input.recall_per_item, "bulk_per_item": input.bulk_per_item}
     if (
         not patch
         and grouping is None
         and input.label_person_writes is None
+        and not any(v is not None for v in limits.values())
         and not attribution_settings.changes(input)
         and not input.dry_run
     ):
@@ -61,6 +69,7 @@ async def handle_collection_settings_set(
             return await _answer(input, row, False, opt_out)
         grouped_was = facet_grouping.policy_of(row)
         regrouped = await facet_grouping.admit(grouping, row, ch)
+        limited = await per_item_limits.admit(limits, row, ch)
         relabelled = False
         if input.label_person_writes is not None:
             # Before the directory row: a failure here leaves a confirmed opt-out list
@@ -75,19 +84,23 @@ async def handle_collection_settings_set(
         changed = regrouped or any(held[key] != value for key, value in patch.items())
         if regrouped:
             patch = {**patch, "facet_person_grouping": grouping}
+        if limited:
+            patch, changed = {**patch, **limited}, True
         if opt_out is not None:
             patch, changed = {**patch, **opt_out.column()}, True
         if changed:
             stamp = max(naive_utc_now_seconds(), row["updated_at"])
             new = {**row, **patch, "updated_at": stamp}
-            # A changed opt-out list or person grouping is in the table before the call
-            # answers: the next meeting write or search, through any replica, reads it.
+            # A changed opt-out list, person grouping or per-item limit is in the table
+            # before the call answers: the next meeting write or read, through any
+            # replica, reads it.
+            committed = opt_out is not None or regrouped or bool(limited)
             written = await namespace_rows.write(
                 org,
                 [new],
                 edit=lambda held: held and {**held, **patch},
                 ch=ch,
-                settings=committed_insert_settings() if opt_out is not None or regrouped else None,
+                settings=committed_insert_settings() if committed else None,
             )
             row = written[0] if written else row
             if regrouped:
@@ -116,4 +129,6 @@ async def _answer(
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
         label_person_writes=input.label_person_writes,
+        recall_per_item=input.recall_per_item,
+        bulk_per_item=input.bulk_per_item,
     )

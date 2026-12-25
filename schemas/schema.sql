@@ -6570,7 +6570,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `attribution_opt_out` String DEFAULT '[]',
     `memory_protection` LowCardinality(String) DEFAULT '',
     `clean_up_auto` LowCardinality(String) DEFAULT '',
-    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow'
+    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
+    `recall_per_item` LowCardinality(String) DEFAULT '',
+    `bulk_per_item` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

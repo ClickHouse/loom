@@ -14,6 +14,7 @@ from server.core.content_tag import CONTENT
 from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.per_item_scope import StoredLimit
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
@@ -109,6 +110,37 @@ LabelPersonWritesField = Annotated[
         description=(
             "Label people's writes in this namespace or collection from their runs' reads "
             "too. Default unchanged (off)."
+        ),
+    ),
+]
+
+# A collection's limits on the per-item content (documents read through their own access
+# lists) an agent, a bot, a token or a CLI login is served when it asks for it, set by
+# collection.settings_set: a person's decision, refused on MCP, since they bind agents.
+# Neither binds a caller's own rows, a question or keyed read an agent calls deliberately,
+# a person's dashboard reads or a person's data export.
+RecallPerItemField = Annotated[
+    StoredLimit | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Per-item content the recall reads (context.pack, memory.for_file, "
+            "session.brief_get) and the reads a client makes on its own serve from this "
+            "collection to an agent, bot, token or CLI login that asks for it: `any`, "
+            "`people` (a person's own calls) or `off`; '' takes the deployment's "
+            "knowledge_recall_per_item_default. Null keeps the stored value."
+        ),
+    ),
+]
+BulkPerItemField = Annotated[
+    StoredLimit | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, "
+            "memory.export_evidence) serve from this collection to an agent, bot, token or "
+            "CLI login that asks for it: `any`, `people` or `off`; '' takes the "
+            "deployment's knowledge_bulk_per_item_default. Null keeps the stored value."
         ),
     ),
 ]
@@ -674,6 +706,11 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
+    # A collection's limits on the per-item content a clamped read serves
+    # (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default
+    # (a stored value this build does not know reads as off); None when not found.
+    recall_per_item: StoredLimit | None = None
+    bulk_per_item: StoredLimit | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

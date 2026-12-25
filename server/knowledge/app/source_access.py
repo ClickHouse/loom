@@ -36,6 +36,7 @@ from server.core.diagnostics import private_work
 from server.core.fresh import RecheckOutcome
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
+from server.identity.app import per_item_limits
 from server.knowledge.app import coverage_tally, permission_recheck
 from server.knowledge.domain import access_list, group_cap
 from server.knowledge.domain.access_list import (
@@ -1105,9 +1106,11 @@ async def prepare(
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
     counts when the scope counts, binds the sources it would serve to `left_out_sources`
     without marking the request, which it serves nothing from. A failed read then binds
-    none, and the answer names no count. A request cut to an audience gets the plain
-    plan: a mirrored copy is checked for one reader, never for an audience, so none is
-    read (`note_audience_mirrors`), and the per-item scope leaves none out."""
+    none, and the answer names no count. Under a scope a collection limit clamps, the
+    sources of each collection whose limit refuses the caller go to `left_out_sources`
+    the same way (`_clamp`). A request cut to an audience gets the plain plan: a mirrored
+    copy is checked for one reader, never for an audience, so none is read
+    (`note_audience_mirrors`), and the per-item scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -1144,6 +1147,8 @@ async def prepare(
                 await _prepare(plan, sources, plan._reader_subject)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
+                elif scope.clamp:
+                    await _clamp(plan, scope)
                 _bind(plan)
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         if not serves:
@@ -1155,6 +1160,27 @@ async def prepare(
         plan.marked = plan.unread = True
         request_work.mark_mirrored()
     return plan
+
+
+async def _clamp(plan: ReadPlan, scope: per_item_scope.PerItemScope) -> None:
+    """Move to `left_out_sources` each source of `plan` whose collection, the namespace
+    that registers it, sets a limit that refuses the caller (`per_item_scope.refusing`),
+    and name that limit in the answer (`note_clamped`): its copies are served to no one,
+    and a read that counts what the scope leaves out counts those the caller's check
+    admits. Such a source whose listing is stale is dropped from `stale_sources`: no sync
+    would serve its copies. Decided by the sources the plan binds, never by a copy, so the
+    answer is the same whether or not a copy matched. A failed read of the limits raises,
+    and `prepare` then serves no copy."""
+    collections = sorted({*plan.sources.values(), *plan.stale_sources.values()})
+    limits = await per_item_limits.limits_for(plan.org, collections)
+    refused = {ns: per_item_scope.refusing(scope, limits[ns]) for ns in collections}
+    for limit in refused.values():
+        if limit is not None:
+            per_item_scope.note_clamped(limit)
+    for key, collection in list(plan.sources.items()):
+        if refused[collection] is not None:
+            plan.left_out_sources[key] = plan.sources.pop(key)
+    plan.stale_sources = {k: ns for k, ns in plan.stale_sources.items() if refused[ns] is None}
 
 
 def _bind(plan: ReadPlan) -> None:

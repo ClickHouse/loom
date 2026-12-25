@@ -986,7 +986,9 @@ describe("RunReliance", () => {
       await file(user);
       // Not the list's "reported as used": the confirmation names a problem report.
       expect(await screen.findByText("Problem report filed")).toBeVisible();
-      expect(sentTo("memory.get")).toEqual([{ ...identity, agent: "*", memory_key: "deploy_window" }]);
+      expect(sentTo("memory.get")).toEqual([
+        { ...identity, agent: "*", memory_key: "deploy_window", include_per_item: true },
+      ]);
       expect(sentTo("knowledge.reports.submit")).toEqual([
         {
           ...identity,
@@ -1141,7 +1143,9 @@ describe("RunReliance", () => {
       expect(await screen.findByText(/This item changed since the run read it\.$/)).toBeVisible();
       await file(user);
       await screen.findByText("Problem report filed");
-      expect(sentTo("knowledge.get")).toEqual([{ org: "dev", namespace: "platform", source_uri: "file:///guide.md" }]);
+      expect(sentTo("knowledge.get")).toEqual([
+        { include_per_item: true, org: "dev", namespace: "platform", source_uri: "file:///guide.md" },
+      ]);
       expect(sentTo("knowledge.reports.submit")).toEqual([
         {
           org: "dev",
