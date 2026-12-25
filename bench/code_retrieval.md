@@ -77,7 +77,7 @@ reported site path. Duplicate paths and unresolved edges earn no extra credit.
 Hit at k means any expected path is in the first k files. Recall at k divides
 distinct expected paths found by the number expected. MRR averages reciprocal
 first-hit rank, with zero for a miss. The summaries include every task. They give
-mean estimated response tokens and median and p95 cumulative request latency.
+mean estimated response tokens and nearest-rank p50 and p95 cumulative request latency.
 Group prediction rows by repository and language to compare the same cohorts.
 
 The estimate is compact JSON characters divided by four per reply. Elapsed

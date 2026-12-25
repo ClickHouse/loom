@@ -214,3 +214,16 @@ def test_each_scope_has_one_spelling(key, value):
     task[key] = value
     with pytest.raises(ValueError, match="explicit scope"):
         task_from_row(task)
+
+
+@pytest.mark.parametrize("field", ["contexts_partial", "definitions_partial"])
+def test_grep_keeps_partial_hits(field):
+    task = query_fixture("python")
+    task["followups"] = [{"op": "code.grep", "args": {"pattern": "checkout"}}]
+    steps = task["recorded"]
+    reply = {field: True, "matches": [{"path": "cart.py"}], "as_of": steps[0]["reply"]["as_of"]}
+    steps[1] = dict(op="code.grep", ms=2, reply=reply)
+    result = score(task, steps, "interactive")
+    assert result["state"] == "partial" and result["hit@5"]
+    steps[0]["reply"]["epistemic"] = "partial"
+    assert score(task, steps, "static")["state"] == "partial"

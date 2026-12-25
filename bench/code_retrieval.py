@@ -160,6 +160,10 @@ def score(task, steps, mode):
         if (
             reply.get("partial")
             or reply.get("degraded")
+            or reply.get("definitions_partial")
+            or reply.get("contexts_partial")
+            or reply.get("epistemic") == "partial"
+            or reply.get("uses_truncated")
             or reply.get("cut")
             or reply.get("truncated")
             or stamp.get("failing_tiers")
