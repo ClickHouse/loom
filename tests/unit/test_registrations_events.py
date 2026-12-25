@@ -761,3 +761,53 @@ function pay() { bus.dispatchEvent(new CustomEvent<string>(`paid`, {detail: "x"}
     first, second = _facts(source, "src/pay.ts")
     assert first == Registration("listen", "", 5, "", "bus", "conditional:" + BUS)
     assert second == Registration("dispatch", "paid", 7, "src.pay::pay", "bus", BUS)
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+@pytest.mark.parametrize(
+    ("expression", "scope"),
+    [
+        ("class Event { pay() { %s } }", "Other::pay"),
+        ("function Event() { %s }", "Other"),
+        ("function* Event() { %s }", "Other"),
+    ],
+)
+def test_constructor_binding_of_an_expression_stays_inside_it(
+    path: str, expression: str, scope: str
+) -> None:
+    call = "bus.dispatchEvent(new Event('paid'));"
+    source = f"import {{bus}} from './bus';\nconst Other = {expression % call};\nfunction next() {{ {call} }}"
+    inside, outside = _facts(source, path)
+    assert (inside.key, inside.symbol, inside.line) == ("", f"src.pay::{scope}", 2)
+    assert (outside.key, outside.symbol, outside.line) == ("paid", "src.pay::next", 3)
+
+
+@pytest.mark.parametrize(
+    ("statement", "key"),
+    [
+        ("import { Event as Other } from './lib';", "paid"),
+        ("import { bus } from './Event';", "paid"),
+        ("import { Other as Event } from './lib';", ""),
+    ],
+)
+def test_only_local_import_bindings_shadow_the_event_constructor(statement: str, key: str) -> None:
+    source = statement + "\nfunction pay() { bus.dispatchEvent(new Event('paid')); }"
+    [fact] = _facts(source, "src/pay.ts")
+    assert fact.key == key
+
+
+@pytest.mark.parametrize(
+    ("owner", "name"),
+    [
+        ("class Checkout {\n  @Start()\n  pay() { %s }\n}", "Checkout::pay"),
+        ("class Checkout {\n  @Start()\n  pay = () => { %s };\n}", "Checkout::pay"),
+        ("export\nfunction pay() { %s }", "pay"),
+        ("export const\npay = () => { %s };", "pay"),
+    ],
+)
+def test_dispatch_uses_the_owner_including_export_and_decorator_spans(
+    owner: str, name: str
+) -> None:
+    source = owner % "bus.dispatchEvent(new Event('paid'));"
+    [fact] = _facts(source, "src/pay.ts")
+    assert (fact.key, fact.symbol) == ("paid", f"src.pay::{name}")

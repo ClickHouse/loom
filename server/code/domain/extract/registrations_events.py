@@ -24,6 +24,7 @@ from typing import Any
 
 from server.code.domain.extract.edges_treesitter import _fallback_caller
 from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.lang_typescript import _with_decorators
 from server.code.domain.extract.lang_typescript_nodes import _is_function_like, _unwrap
 from server.code.domain.extract.package_keys import py_import_bindings, ts_import_bindings
 from server.code.domain.extract.py_receivers import PyReceiverTyper
@@ -394,9 +395,22 @@ class _File:
             return self._path
         if owner.type not in _FUNCTION_NODES:
             return ""
-        name = self._method(owner)
+        # Match the span and binding used by the symbol extractor. A named
+        # expression has its own inner name, but its variable names the symbol.
         declared = owner.parent if owner.parent.type in _HOLDERS else owner
-        return self._symbols.get((name, _line(declared)), "")
+        named = declared.child_by_field_name(_HOLDERS.get(declared.type, "name"))
+        if named is None:
+            return ""
+        if declared.type == "variable_declarator":
+            siblings = declared.parent.named_children
+            if sum(n.type == "variable_declarator" for n in siblings) == 1:
+                declared = declared.parent
+        if declared.parent.type == "export_statement":
+            declared = declared.parent
+        elif declared.parent.type == "class_body":
+            declared = _with_decorators(declared)
+        symbol = self._symbols.get((self._text(named), _line(declared)), "")
+        return symbol if symbol in self._functions else ""
 
     def _dispatch_name(self, value: Any) -> str:
         """Only an inline construction with an unshadowed Event or CustomEvent."""
@@ -410,11 +424,17 @@ class _File:
         if (
             name not in ("Event", "CustomEvent")
             or name in self._top
-            or name in self._import_words
+            or self._is_imported(name)
             or self._local(constructor, name) is not None
             or f"{module_scope(self._path)}::{name}" in self._functions
         ):
             return ""
+        # A named expression binds its name only inside the expression.
+        for scope in self._around(constructor):
+            if scope.type in ("class", "function_expression", "function", "generator_function"):
+                local = scope.child_by_field_name("name")
+                if local is not None and self._text(local) == name:
+                    return ""
         arguments = _arguments(node)
         return self._literal(arguments[0]) if arguments else ""
 
