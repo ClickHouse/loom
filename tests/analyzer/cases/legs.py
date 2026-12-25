@@ -101,11 +101,11 @@ async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG,
         namespace=NS,
         agent=AGENT,
-        query="Where was Bernard Arnault born?",
+        query="Where was Ambroise Dufresnel born?",
         user_id="alice" if c["user_id"] else None,
         tags=["kind:fact"] if c["tags"] else [],
     )
-    await bridge_rows_by_key(asked, "Bernard Arnault")
+    await bridge_rows_by_key(asked, "Ambroise Dufresnel")
 
 
 async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:

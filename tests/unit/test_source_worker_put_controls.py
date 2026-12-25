@@ -9,8 +9,9 @@ nothing out by controls it kept from before its switch."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,8 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
 from server.knowledge.store import documents as documents_repo
 from tests.unit import test_source_worker_ops as ops
+from tests.unit.hold_deferral_fakes import Records
+from tests.unit.hold_deferral_fakes import records as records  # the fixture
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_source_worker_mirrored import _list, _mirrored, _Mirrors
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
@@ -247,6 +250,52 @@ def test_a_copy_reported_gone_past_retention_is_removed_for_good(
     assert _retired(src, "kept", "new") == ["kept", "new"] and len(removed) == 1
 
 
+def _revoked_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    library: ops._Library,
+    heads: dict[str, HeadFacts],
+    *,
+    unread: bool = False,
+    held: dict[str, tuple[int, ...]] | None = None,
+    before_remove: Callable[[], None] = lambda: None,
+) -> list[tuple[list[str], str]]:
+    """The reads of a revoked commit's retention step and its retirement: the copies'
+    `heads`, and the holds, `unread` or keeping the addresses `held`; and the funnel,
+    which calls `before_remove`, then removes its copies from `library`. Each removal,
+    with its cause."""
+    holds = dict(held or {})
+    removed: list[tuple[list[str], str]] = []
+
+    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, HeadFacts]:
+        return {u: heads[u] for u in uris if u in heads}
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        if unread:
+            raise HoldsUnreadable("the holds did not answer")
+        return HeldSet({}, holds)
+
+    async def held_documents(org: str, namespace: str, uris: Any) -> dict[str, tuple[int, ...]]:
+        if unread:
+            raise HoldsUnreadable("the holds did not answer")
+        return {u: holds[u] for u in uris if u in holds}
+
+    async def privacy_remove(org: str, namespace: str, uris: Any, **kw: Any) -> RemoveResult:
+        before_remove()
+        removed.append((list(uris), kw["cause"]))
+        for uri in uris:
+            library.docs.pop(uri)
+        return RemoveResult(removed=list(uris))
+
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(turns.document_removals, "privacy_remove", privacy_remove)
+    return removed
+
+
+_GONE = [{"document_id": d, "kind": "gone"} for d in ("old", "new")]
+
+
 @pytest.mark.parametrize("holds", ["read", "unread"])
 def test_a_revoked_commit_removes_a_reported_copy_past_retention_for_good(
     world: ops._World,
@@ -265,33 +314,8 @@ def test_a_revoked_commit_removes_a_reported_copy_past_retention_for_good(
     controls["now"] = Controls(src.source_id, 30, "all")
     old, new = (library.seed(src.source_id, d) for d in ("old", "new"))
     heads = {old: _head(40), new: _head(5)}
-    removed: list[tuple[list[str], str]] = []
-
-    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, HeadFacts]:
-        return {u: heads[u] for u in uris if u in heads}
-
-    async def held_set(org: str, namespace: str) -> HeldSet:
-        if holds == "unread":
-            raise HoldsUnreadable("the holds did not answer")
-        return HeldSet({}, {})
-
-    async def held_documents(org: str, namespace: str, uris: Any) -> dict[str, tuple[int, ...]]:
-        if holds == "unread":
-            raise HoldsUnreadable("the holds did not answer")
-        return {}
-
-    async def privacy_remove(org: str, namespace: str, uris: Any, **kw: Any) -> RemoveResult:
-        removed.append((list(uris), kw["cause"]))
-        for uri in uris:
-            library.docs.pop(uri)
-        return RemoveResult(removed=list(uris))
-
-    monkeypatch.setattr(document_state, "head_facts", head_facts)
-    monkeypatch.setattr(legal_holds, "held_set", held_set)
-    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    monkeypatch.setattr(turns.document_removals, "privacy_remove", privacy_remove)
-    gone = [{"document_id": d, "kind": "gone"} for d in ("old", "new")]
-    answer = ops._done(claim, error="access_revoked", listing="partial", observations=gone)
+    removed = _revoked_reads(monkeypatch, library, heads, unread=holds == "unread")
+    answer = ops._done(claim, error="access_revoked", listing="partial", observations=_GONE)
     assert answer.status == "ok" and world.detail()["status"] == "revoked"
     if holds == "read":
         assert removed == [([old], "retention")] and library.deletes == [[new]]
@@ -299,6 +323,106 @@ def test_a_revoked_commit_removes_a_reported_copy_past_retention_for_good(
     else:
         assert removed == [] and library.deletes == [] and answer.retired == 0
         assert sorted(library.copies(src.source_id)) == sorted([old, new])
+
+
+def test_a_revoked_commit_keeps_a_held_copy_past_retention_for_its_entry(
+    world: ops._World,
+    library: ops._Library,
+    records: Records,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revoked last commit removes for good, through the retention funnel, a
+    copy it reports gone that is past retention but that a legal hold it read keeps, or
+    retires that copy under the revocation: the copy stays with a deferral, the
+    revocation's entry keeps it until nothing holds it, and the other copy is retired."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, 30, "all")
+    old, new = (library.seed(src.source_id, d) for d in ("old", "new"))
+    heads = {old: _head(40), new: _head(5)}
+    removed = _revoked_reads(monkeypatch, library, heads, held={old: (7,)})
+    answer = ops._done(claim, error="access_revoked", listing="partial", observations=_GONE)
+    assert answer.status == "ok" and world.detail()["status"] == "revoked"
+    assert removed == [] and library.deletes == [[new]]
+    assert library.copies(src.source_id) == [old] and answer.retired == 1
+    (deferral,) = records.deferrals
+    assert deferral["docs"] == {old: (7,)}
+    ((entry, _),) = world.queued
+    assert (entry.source_id, entry.reason) == (src.source_id, "revoked")
+    assert world.leases == {}
+
+
+def test_a_revoked_commit_lands_when_its_retention_funnel_fails(
+    world: ops._World,
+    library: ops._Library,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retention funnel failing on a revoked last commit, which runs once
+    the commit is recorded, fails the commit, leaves the revocation unqueued or keeps the
+    turn's lease: the revocation's entry and the retirement worker retire the copies
+    restorably, as when the controls cannot be read."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, 30, "all")
+    old, new = (library.seed(src.source_id, d) for d in ("old", "new"))
+
+    asked: list[str] = []
+
+    def fails() -> None:
+        asked.append("funnel")
+        raise RuntimeError("the funnel did not answer")
+
+    heads = {old: _head(40), new: _head(5)}
+    removed = _revoked_reads(monkeypatch, library, heads, before_remove=fails)
+    answer = ops._done(claim, error="access_revoked", listing="partial", observations=_GONE)
+    assert (answer.status, answer.retired) == ("ok", 0)
+    assert (world.detail()["status"], world.detail()["retired"]) == ("revoked", 2)
+    ((entry, _),) = world.queued
+    assert (entry.source_id, entry.reason) == (src.source_id, "revoked")
+    assert world.purges == [(src.source_id, "access_revoked")]
+    assert asked == ["funnel"] and removed == []
+    assert sorted(library.copies(src.source_id)) == sorted([old, new]) and world.leases == {}
+
+
+def test_a_revoked_commits_retention_funnel_runs_under_the_turn_lease_alone(
+    world: ops._World,
+    library: ops._Library,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revoked last commit's retention funnel runs while the commit holds the
+    namespace's sources lease, which every other write of the namespace's sources waits
+    for, or after it gave the turn's lease back, which the retirement worker would take
+    and retire the same copies beside the request."""
+    sources_held = False
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        nonlocal sources_held
+        sources_held = True
+        try:
+            yield
+        finally:
+            sources_held = False
+
+    monkeypatch.setattr(ops.source_ops, "sources_lease", lease)
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, 30, "all")
+    old, new = (library.seed(src.source_id, d) for d in ("old", "new"))
+    turn_lease = ops.domain.turn_lease_name(ops.ORG, ops.HOME, "notes")
+    seen: list[tuple[bool, bool, str]] = []
+
+    def leases() -> None:
+        seen.append((sources_held, turn_lease in world.leases, world.detail()["status"]))
+
+    heads = {old: _head(40), new: _head(5)}
+    removed = _revoked_reads(monkeypatch, library, heads, before_remove=leases)
+    answer = ops._done(claim, error="access_revoked", listing="partial", observations=_GONE)
+    assert seen == [(False, True, "revoked")] and removed == [([old], "retention")]
+    assert answer.retired == 2 and world.leases == {}
 
 
 def test_every_reported_copy_retires_as_reported_without_retention_or_a_read(

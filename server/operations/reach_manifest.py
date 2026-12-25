@@ -19,6 +19,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "assistant.ask": ("sdk_method",),
     "audit.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "audit.reads": (
