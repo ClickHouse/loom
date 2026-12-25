@@ -326,6 +326,10 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             *HEAD_COLUMNS,
         }
     )
+    # Preserve hashes made before the timer existed. A live timer is part
+    # of the head even when a concurrent clear drew the same version.
+    if row.capture_demote_days is not None:
+        state["capture_demote_days"] = row.capture_demote_days
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state

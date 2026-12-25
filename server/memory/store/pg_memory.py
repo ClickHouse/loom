@@ -386,7 +386,7 @@ class HeadMoved(Exception):
 
 def protection(row: Any) -> tuple[Any, ...] | None:
     """What a write built from `row` must not overwrite unseen: whether it is live, its
-    pin, lock and lifecycle status, and a redaction of it. None for no live row. Takes a
+    pin, lock, lifecycle status, redaction and pending capture timer. None for no live row. Takes a
     stored row (dict) or a MemoryRow."""
     if row is None or _field(row, "tombstoned_at") is not None:
         return None
@@ -397,6 +397,7 @@ def protection(row: Any) -> tuple[Any, ...] | None:
         to_naive_utc_second(lock_until) if isinstance(lock_until, datetime) else None,
         str(_field(row, "status") or "active"),
         _field(row, "redacted_at") is not None,
+        _field(row, "capture_demote_days"),
     )
 
 

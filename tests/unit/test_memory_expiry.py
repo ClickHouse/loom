@@ -60,6 +60,69 @@ def test_effective_action_defaults_to_tombstone() -> None:
     assert X.effective_action(_row(on_expire="bogus")) == "tombstone"
 
 
+@pytest.mark.parametrize("bulk", [False, True])
+@pytest.mark.parametrize("swept", [False, True])
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_restatement_cannot_restart_a_canceled_timer(
+    monkeypatch: pytest.MonkeyPatch, bulk: bool, swept: bool, postgres: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import bulk_set, set_commit
+    from server.memory.store import pg_memory, write_fence
+    from server.memory.store.rows import _hydrate, build_revision_row
+    from tests.unit.bulk_stubs import StubCH
+
+    read = _row(
+        memory_type="episodic", expires_at=None, capture_demote_days=7, content_sha256="ab" * 32
+    )
+    # The read saw the timer. Before this higher version lands, a sweep or
+    # an explicit clear commits and removes the timer from the same text.
+    repeated = build_revision_row(read, {"version": 104, "tags": ["notes"]})
+    assert repeated["capture_demote_days"] == 7
+    changes = X.plan(read, now=_NOW, cfg=X.ExpiryConfig()) if swept else {"expires_at": None}
+    cleared = build_memory_version_row(read, version=102, **changes)
+    assert cleared["capture_demote_days"] is None
+    key = identity_key(read)
+    batch = SimpleNamespace(
+        memory_rows=[repeated],
+        embedding_rows=[],
+        existing_rows={read.memory_key: read},
+        existing_sha={read.memory_key: read.content_sha256},
+        deleted_heads={},
+    )
+    if postgres:
+        if bulk:
+            recheck = bulk_set._batch_recheck(batch)
+            with pytest.raises(pg_memory.HeadMoved):
+                recheck(key, cleared)
+        else:
+            with pytest.raises(pg_memory.HeadMoved):
+                pg_memory.write_recheck(read, repeated, restates=True)(cleared)
+        return
+    monkeypatch.setattr(
+        write_fence,
+        "memory_rows_by_identity_keys",
+        AsyncMock(return_value={key: _hydrate(cleared)}),
+    )
+    ch = StubCH(lookup_rows=[])
+    insert = AsyncMock(side_effect=AssertionError("wrote a stale timer"))
+    monkeypatch.setattr(ch, "insert", insert)
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        if bulk:
+            await bulk_set._insert_batch(batch, ch)
+        else:
+            point = SimpleNamespace(
+                head=read,
+                existing=read,
+                memory_row=repeated,
+                inserted=False,
+                input=SimpleNamespace(if_match_sha256=""),
+            )
+            await set_commit._land_plain_clickhouse(point, ch, high=False)
+    insert.assert_not_awaited()
+
+
 def test_capture_timer_cannot_delete_or_override_expiry() -> None:
     from server.memory.store.rows import build_memory_version_row
 

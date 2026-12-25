@@ -816,6 +816,14 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
         w.pending = w.pending or error
 
 
+def _timer_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None] | None:
+    """A restatement carries the old timer. A sweep or a clear between
+    the read and the insert must not give the timer a second turn."""
+    if w.memory_row.get("capture_demote_days") is None:
+        return None
+    return {identity_key(w.memory_row): w.head, **_other_name_guard(w)}
+
+
 async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
     import server.memory.store as memory_repo
     from server.observability.otel import traced
@@ -843,7 +851,11 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
         try:
             with traced("ch.insert.memory", table="loom.memory"):
                 await insert_memory_versions(
-                    [memory_row], ch=ch, on_send=mark_sent, on_inserted=mark_inserted
+                    [memory_row],
+                    ch=ch,
+                    expected_heads=_timer_heads(w),
+                    on_send=mark_sent,
+                    on_inserted=mark_inserted,
                 )
         finally:
             if w.inserted:
@@ -1385,7 +1397,9 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions([memory_row], ch=ch, on_inserted=mark_inserted)
+            await insert_memory_versions(
+                [memory_row], ch=ch, expected_heads=_timer_heads(w), on_inserted=mark_inserted
+            )
 
     async def _insert_embedding() -> None:
         with traced(
