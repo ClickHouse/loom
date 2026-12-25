@@ -1139,14 +1139,14 @@ async def purged_heads(
     entered the state: each text write of the removed document stored another id.
     `named` for a head that is the purged document's whatever ClickHouse holds: it
     carries the id a record names, or it was committed before a record entered the state
-    and stands at or below the version that record holds, so it is the head the removal
-    read or an earlier text. `timed` for a head committed before a record that holds no
-    version entered the state: it is the purged document's unless ClickHouse holds a row
-    of the address at or above its version, one the purge kept or a later write. An
-    answered head that is neither was written above the version its record holds, after
-    the removal's read, and is kept. A head written since the purge carries another id
-    and was committed later, and is not answered, whatever its version. Postgres reads a
-    head only at an address `purged` names."""
+    and stands at or below the version that record holds, so, while the address kept a
+    head, it is the head the removal read or an earlier text. `timed` for a head
+    committed before a record that holds no version entered the state: it is the purged
+    document's unless ClickHouse holds a row of the address at or above its version, one
+    the purge kept or a later write. An answered head that is neither was written above
+    the version its record holds, after the removal's read, and is kept. A head written
+    since the purge carries another id and was committed later, and is not answered,
+    whatever its version. Postgres reads a head only at an address `purged` names."""
     if not purged:
         return {}
     rows = await pg.fetch(

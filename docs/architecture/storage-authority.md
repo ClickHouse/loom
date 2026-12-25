@@ -3078,16 +3078,17 @@ entered `purged` at a version at or below the one the record holds, whatever Cli
 holds: the record names the id of the text it removed, and a restore can bring back the
 head of an earlier text. A document written at the address above that version was
 written after the removal read the head, and one written since the purge is committed
-later, so both keep their heads, and the reconcile of a ClickHouse restore holds and
-publishes them. For a record that holds no version, a head committed before the record
-entered `purged` is such a document's when ClickHouse holds no row of the address at or
-above its version: a document written between the removal and the purge whose row
-ClickHouse holds keeps its head, and one whose delivery ClickHouse has not taken is
-deleted with the head of the purged document. The command names the first twenty heads
-its commit time alone matched, each at the address of a record that holds no version,
-and counts the rest, in the dry run too. Under a head committed before the purge that
-stays, the reconcile deletes only the deliveries of older versions, which the purge
-deleted. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+later, so both keep their heads, and the reconcile of a ClickHouse restore holds them
+and publishes each one whose delivery its publication sends (item 3 above). For a record
+that holds no version, a head committed before the record entered `purged` is such a
+document's when ClickHouse holds no row of the address at or above its version: a
+document written between the removal and the purge whose row ClickHouse holds keeps its
+head, and one whose delivery ClickHouse has not taken is deleted with the head of the
+purged document. The command names the first twenty heads its commit time alone matched,
+each at the address of a record that holds no version, and counts the rest, in the dry
+run too. Under a head committed before the purge that stays, the reconcile deletes only
+the deliveries of older versions, which the purge deleted. The retention TTL on
+`loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so

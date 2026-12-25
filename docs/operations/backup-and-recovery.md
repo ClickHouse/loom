@@ -1296,9 +1296,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   version, when it was committed before the record entered `purged` and ClickHouse holds
   no row of the address at or above its version. A document written at the address
   above the version the record holds, or since the purge, is kept, and the reconcile of
-  a ClickHouse restore holds and publishes it; under a head committed before the purge
-  that is kept, the deliveries of older versions are deleted. At the address of a record
-  that holds no version, a document written between the removal and the purge whose row
+  a ClickHouse restore holds it, and publishes it unless its delivery is one a
+  publication does not send (below); under a head committed before the purge that is
+  kept, the deliveries of older versions are deleted. At the address of a record that
+  holds no version, a document written between the removal and the purge whose row
   ClickHouse holds is kept, and one whose delivery ClickHouse has not taken carries
   another id, was committed before the record entered `purged` and has no row in
   ClickHouse, so its head, that delivery and its key are deleted.
