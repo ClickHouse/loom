@@ -20106,6 +20106,10 @@ pub struct CodeCallersOutput {
     pub registrations: Vec<RegistrationWire>,
     #[serde(default = "default_code_callers_output_registrations_more")]
     pub registrations_more: Integer,
+    #[serde(default = "default_code_callers_output_boundaries")]
+    pub boundaries: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_callers_output_boundaries_more")]
+    pub boundaries_more: Integer,
     #[serde(default = "default_code_callers_output_cross_repo")]
     pub cross_repo: Option<CrossRepoBlock>,
     #[serde(default = "default_code_callers_output_trace_run_id")]
@@ -26523,6 +26527,10 @@ pub struct CodeImpactOutput {
     pub registrations: Vec<RegistrationWire>,
     #[serde(default = "default_code_impact_output_registrations_more")]
     pub registrations_more: Integer,
+    #[serde(default = "default_code_impact_output_boundaries")]
+    pub boundaries: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_impact_output_boundaries_more")]
+    pub boundaries_more: Integer,
     #[serde(default = "default_code_impact_output_note")]
     pub note: String,
     #[serde(default = "default_code_impact_output_overlay")]
@@ -36589,6 +36597,10 @@ pub struct CodeVerifyOutput {
     pub registrations: Vec<RegistrationWire>,
     #[serde(default = "default_code_verify_output_registrations_more")]
     pub registrations_more: Integer,
+    #[serde(default = "default_code_verify_output_boundaries")]
+    pub boundaries: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_code_verify_output_boundaries_more")]
+    pub boundaries_more: Integer,
     #[serde(default = "default_code_verify_output_trace_run_id")]
     pub trace_run_id: String,
 }
@@ -159236,6 +159248,12 @@ fn default_code_callers_output_registrations() -> Vec<RegistrationWire> {
 fn default_code_callers_output_registrations_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_code_callers_output_boundaries() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_callers_output_boundaries_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_cross_repo_block_epistemic() -> CrossRepoBlockEpistemic {
     serde_json::from_str("\"lower_bound\"").expect("schema default")
 }
@@ -160518,6 +160536,12 @@ fn default_code_impact_output_registrations() -> Vec<RegistrationWire> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_impact_output_registrations_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_impact_output_boundaries() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_boundaries_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_code_impact_output_note() -> String {
@@ -162045,6 +162069,12 @@ fn default_code_verify_output_registrations() -> Vec<RegistrationWire> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_verify_output_registrations_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_verify_output_boundaries() -> Vec<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_verify_output_boundaries_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_code_verify_output_trace_run_id() -> String {

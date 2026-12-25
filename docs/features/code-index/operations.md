@@ -1167,6 +1167,25 @@ function, `note` gives the first unresolved site and the count of other such sit
 `include_ambiguous: false` leaves the block and that note out. Read `epistemic` and `causes` on the answer
 ([overview.md](overview.md#reading-an-answer)).
 
+`code.callers`, `code.callees` and `code.impact` show where the queried functions
+can dispatch work dynamically. `code.verify` checks the subject and the last
+callees visited when a `calls` or `reaches` claim has no path. It checks the
+subject of an `unused` claim when the index has no caller.
+
+Each `boundaries` entry gives the owning symbol ID (`owner`), `path`, one-based
+`line`, a one-line `snippet` of up to 200 characters and the dispatch `form`.
+The forms are `computed_call`, `dynamic_import`, `reflection` and `keyed_dispatch`.
+For example, `table["paid"]()` gives the key `paid`. With `table[event]()` the
+`key` is empty. Sites suggest where to look. They leave edges, counts and
+verdicts unchanged.
+
+The scan reads up to four current indexed function bodies, starting with
+the requested functions. It shows up to eight sites and counts additional
+sites it found in `boundaries_more`. It skips overlays, impact summaries
+and bodies it cannot verify or parse within the request budget.
+Missing sites leave `boundaries` off the wire. This can happen even when
+a dynamic call exists.
+
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
 handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:
 "registered in `redisCommandTable` (field `proc` of `struct redisCommand`) at

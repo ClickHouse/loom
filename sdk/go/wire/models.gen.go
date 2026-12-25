@@ -2448,6 +2448,8 @@ type CodeCallersOutput struct {
 	CandidateSites      Optional[CodeCandidateSitesWire] `json:"candidate_sites,omitempty"`
 	Registrations       *[]RegistrationWire              `json:"registrations,omitempty"`
 	RegistrationsMore   *int64                           `json:"registrations_more,omitempty"`
+	Boundaries          *[]map[string]json.RawMessage    `json:"boundaries,omitempty"`
+	BoundariesMore      *int64                           `json:"boundaries_more,omitempty"`
 	CrossRepo           Optional[CrossRepoBlock]         `json:"cross_repo,omitempty"`
 	TraceRunID          *string                          `json:"trace_run_id,omitempty"`
 }
@@ -3450,6 +3452,8 @@ type CodeImpactOutput struct {
 	PathsSeen            *[]map[string]string          `json:"paths_seen,omitempty"`
 	Registrations        *[]RegistrationWire           `json:"registrations,omitempty"`
 	RegistrationsMore    *int64                        `json:"registrations_more,omitempty"`
+	Boundaries           *[]map[string]json.RawMessage `json:"boundaries,omitempty"`
+	BoundariesMore       *int64                        `json:"boundaries_more,omitempty"`
 	Note                 *string                       `json:"note,omitempty"`
 	Overlay              *bool                         `json:"overlay,omitempty"`
 	OverlayHeadSHA       *string                       `json:"overlay_head_sha,omitempty"`
@@ -5272,6 +5276,8 @@ type CodeVerifyOutput struct {
 	IndexVerdict      *string                       `json:"index_verdict,omitempty"`
 	Registrations     *[]RegistrationWire           `json:"registrations,omitempty"`
 	RegistrationsMore *int64                        `json:"registrations_more,omitempty"`
+	Boundaries        *[]map[string]json.RawMessage `json:"boundaries,omitempty"`
+	BoundariesMore    *int64                        `json:"boundaries_more,omitempty"`
 	TraceRunID        *string                       `json:"trace_run_id,omitempty"`
 }
 

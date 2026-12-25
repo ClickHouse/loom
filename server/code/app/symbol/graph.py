@@ -40,6 +40,7 @@ from server.code.app.spans import (
     span_attrs,
     start_stage_wall,
 )
+from server.code.app.symbol.boundaries import dispatch_boundaries
 from server.code.app.symbol.coverage import (
     _CTOR_NOTE,
     EXPANDED_UNREAD,
@@ -209,6 +210,11 @@ async def _hop(
         if widen
         else _no_candidates(),
     )
+    sites = (
+        await dispatch_boundaries(repo, org, ns, seeds, op=f"code.{direction}")
+        if registered and overlay is None
+        else {}
+    )
     note = _joined_note(walk.note, found.note)
     if found.sure and not (edges_out or input.edge_kinds or input.min_confidence):
         note = _joined_note(note, REGISTERED_NOTE)
@@ -255,6 +261,7 @@ async def _hop(
         candidate_sites=candidate_block,
         registrations=list(found.facts),
         registrations_more=found.more,
+        **sites,
         unresolved_calls=walk.unresolved,
         ambiguous_calls=walk.ambiguous_calls,
         by_hop_counts=walk.by_hop_counts,
