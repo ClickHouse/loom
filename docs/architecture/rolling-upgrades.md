@@ -21069,8 +21069,9 @@ in ClickHouse as before.
 
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
-     (`430_person_erasure_per_item_rows.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`).
-     The migration adds `per_item`, default 0, and `mirror_line`, default '', to
+     (`430_person_erasure_per_item_rows.sql`, `433_person_erasure_mirrored_rows.sql`;
+     `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which names 433).
+     Migration 430 adds `per_item`, default 0, and `mirror_line`, default '', to
      `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
      or whose label carries items with `per_item` and its mirror line, keeps the ones the
      requester's lists do not admit out of every figure but the line's, and N's saga
@@ -21085,25 +21086,38 @@ in ClickHouse as before.
      whose preview record holds a per-item row, in any state, with 503 `OVERLOADED`,
      reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 430 (`handlers.require_per_item_rollout`); the preview is served
-     meanwhile. No write stores a label that carries items yet. A row stored in a mirror
-     can exist while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica
-     counts such a row as any derived row. The new answer and status fields
-     (`mirrors[].derived` on the preview, `mirror_lines[].derived` on `erasure.status`,
-     `mirror_lines` on `erasure.list`) are additions an N-1 client ignores. A
-     rollback keeps the columns, which N-1 writes with their defaults and never reads,
-     and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
+     migration 433 (`handlers.require_per_item_rollout`); the preview is served
+     meanwhile. N's preview also finds the rows built from the person's copies behind a
+     mirror line, per-item by those copies, and its export serves such a row only when
+     the request's per-item check admits every copy; N-1's export checks no copy among a
+     recorded row's sources and would serve it to any admin of its namespace. So N's
+     preview searches the copies only once `machines.fleet_at` says every live process
+     runs migration 433, and finds no row through them before, as N-1's preview does;
+     N-1's saga keeps a row built only from copies, as N's does. Migration 433 also adds
+     the `label_set_bloom` skip index to `loom.memory` and `loom.memory_versions`, which
+     no statement of N-1 names. No write stores a label that carries items yet. A row
+     stored in a mirror can exist while N-1 runs, and N-1 has no gate: a confirmation
+     sent to an N-1 replica counts such a row as any derived row. The new answer and
+     status fields (`mirrors[].derived` on the preview, `mirror_lines[].derived` on
+     `erasure.status`, `mirror_lines` on `erasure.list`) are additions an N-1 client
+     ignores. A rollback keeps the columns, which N-1 writes with their defaults and never
+     reads, and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
      filter on no `per_item`, so its preview lists and counts the rows N recorded with
      `per_item` = 1 to any admin of their namespace, as it lists any row left outside;
      its `status_fields` reads no `per_item:<line>` wait key, so the receipt names a held
      per-item document in `held_derived` to any admin of its namespace while the
-     document waits and counts its release in `derived_erased`; and a saga it resumes
+     document waits and counts its release in `derived_erased`; a saga it resumes
      counts per-item rows in `derived_erased`, `derived_scrubbed`,
      `derived_outside_scope` and `outside_left`, and a replay it runs after a restore
-     writes the rows it left outside again with `per_item` = 0.
-     `tests/unit/test_speaker_derived_step.py` checks the
-     gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
-     the mixed-version gate does not check this rule.
+     writes the rows it left outside again with `per_item` = 0; its export serves the
+     rows N recorded through a copy to any admin of their namespace; and its identifier
+     search covers an added row with any recorded derived row of its key, so a key N
+     recorded `per_item` reads `covered_by_selection`, which tells the requester the
+     preview recorded a row hidden from them, and a key recorded `mirrored` is left to a
+     confirmation that keeps it. `tests/unit/test_speaker_derived_step.py` checks the
+     confirmation's gate, `tests/unit/test_speaker_preview.py` the preview's, and
+     `tests/unit/test_erasure_census_speaker.py` ties the constant to the file; the
+     mixed-version gate does not check this rule.
 869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
      migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
      candidates its verdict already found and answers them with a `next`; N-1 answers without
@@ -21137,8 +21151,44 @@ in ClickHouse as before.
      check this rule, since its processes run with source push off and no public HTTPS
      origin, which every setup and delivery needs.
 
-871. **An erasure's audit rows around its ledger rows** (migration
-     `432_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+871. **A document source's unfurl option is stored once every process runs the migration
+     that adds it** (`432_unfurl.sql`; `unfurl.UNFURL_MIGRATION`). The migration adds
+     `unfurl_json` to `loom.documents` and to `loom.knowledge_source_controls`. N's
+     `knowledge.source.update` takes `unfurl`, and its source writes quote the pages an
+     item's links point to and record the sections in the document row. N-1's controls
+     write drops the column, so N answers every update that sends `unfurl` with 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and writes nothing until
+     `machines.fleet_at` says every live process runs migration 432: no source unfurls, and
+     no row holds a section or an external chunk, while an N-1 process runs. N-1 serves
+     `unfurl` as a field it does not know and names it in `ignored_args`. `loom.documents`
+     carries the column through N-1's rewrites (`rmt_carry`): a metadata edit keeps it, and
+     a text write leaves a value over other text, which N's readers ignore because its
+     `content_sha256` is not that of the row's text, and a worker's unchanged check ignores
+     because its `row_sha256` is not the row's. Rolled back to N-1 with options stored: N-1
+     quotes nothing, and its next write of a source's controls (a retention change, a
+     secret policy) resets the option to off; once N is back a namespace admin sets it
+     again. `scripts/gates/mixed_version.py` checks the gate (`unfurl_option_across`) and
+     the carry of the sections (`unfurl_sections_across`).
+
+872. **A full listing's unread sample is stored once every replica runs the table**
+     (`loom.knowledge_source_unread`, migration `434_knowledge_source_unread.sql`): N
+     records the summary of what a complete full listing did not read in the sync
+     state's `unread` at every such listing, and inserts its sample of addresses only
+     once every live replica runs migration 434 (`source_unread.flush`,
+     `machines.fleet_at_cached`), since N-1's namespace erasure has no statement for the
+     table. Before the mark inspect answers the summary's counts and keep-out lines with
+     no sampled row. N-1 copies the `unread` key it does not know when it rewrites a state
+     and never moves it, so while both builds run a source shows the last listing a turn
+     on N recorded; N-1 answers no `unread` field, and the dashboard then draws no Not
+     read section. A rollback leaves rows nothing reads, which the table's 30-day TTL
+     removes; erasing a namespace on N-1 leaves its rows until then.
+     `tests/unit/test_knowledge_source_sync.py` checks the gate. The mixed-version gate
+     does not check this rule: N-1 keeps the key because its turn and commit update the
+     state they read in place, and a complete full listing there comes only from a
+     worker source, whose listing writes no row on either build.
+
+873. **An erasure's audit rows around its ledger rows** (migration
+     `435_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -21171,14 +21221,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 431: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 434: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 432 when that is later, or from when the last `loom`
+     first process applied migration 435 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -21211,7 +21261,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-872. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+874. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

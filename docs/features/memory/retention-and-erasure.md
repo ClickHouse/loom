@@ -634,9 +634,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 431 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 434 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `432_erasure_receipts.sql`
+holds erasures from the last time any build before migration `435_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1214,7 +1214,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`432_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`435_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1713,10 +1713,13 @@ answers, per namespace:
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`. A row stored in a mirror, or whose label carries
-  per-item entries, is listed only when every item's permission list admits the caller;
+  its reach in `derived_outside_scope`. A row stored in a mirror, a row whose label
+  carries per-item entries, or a row also built from one of the person's copies behind a
+  mirror line (a document's `derived_from` link, or a shadow row whose label carries the
+  copy) is listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
-  `derived`, which a platform admin alone sees
+  `derived`, which a platform admin alone sees. A row built only from the person's
+  copies behind a mirror line is in none of them: the erasure keeps it
   ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
@@ -1784,9 +1787,9 @@ current text quotes the person's words from those items, or, for one its writer 
 any version it still stores, and removes from the ones it keeps the earlier versions that
 quote them; `include_naming_decisions` extends both to
 the rows that only name the person. A derived row is judged against the person's words in
-the items it records as its sources only, so a row built from other items, or from an
-item the request leaves out, is kept, and a row written again after its judgement is
-judged again on its new text. It also purges the older versions
+the items it records as its sources only, so a row built from other items, from an item
+the request leaves out or only from the person's copies behind a mirror line is kept, and
+a row written again after its judgement is judged again on its new text. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
 edited at its source before the preview, which the preview does not list. Such a

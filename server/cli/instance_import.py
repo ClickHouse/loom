@@ -1930,7 +1930,8 @@ async def _documents(run: _Run) -> None:
     """Each document through `knowledge.upsert`, with its original, the passages the
     original hid and who wrote it and how its writer knew it (`author_kind`,
     `evidence_class`; none in a bundle of a build before them): chunked and embedded by the
-    target's embedder, each hidden passage apart and left out of agent reads. A
+    target's embedder, each hidden passage apart and left out of agent reads, and the
+    pages its source quoted after its text kept as external text. A
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
     is read just before its write. A document a required regression suite of the target
@@ -1943,7 +1944,7 @@ async def _documents(run: _Run) -> None:
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
-    from server.knowledge.domain import hidden_text
+    from server.knowledge.domain import hidden_text, unfurl
     from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 
     written: dict[tuple[str, str], set[str]] = {}
@@ -1991,6 +1992,10 @@ async def _documents(run: _Run) -> None:
                     request,
                     review_route="instance.import",
                     hidden=hidden,
+                    # The pages its source quoted after its text stay external text.
+                    unfurled=unfurl.Sections.from_json(
+                        doc.get("unfurl_json") or "", doc["content"]
+                    ),
                     # The target's source of the same name screens it; text another
                     # instance stored is masked where a policy refuses, never left out.
                     rewrite=True,

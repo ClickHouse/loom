@@ -14,7 +14,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -584,18 +584,31 @@ async def preview_person(
 
 
 async def preview_keys(
-    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    preview_id: str,
+    kind: str,
+    keys: Sequence[str],
+    *,
+    except_states: Collection[str] = (),
+    ch: _CHClient | None = None,
 ) -> set[str]:
-    """Of `keys`, those a preview record holds as `kind` in any namespace, read a form
-    field's worth of keys at a time."""
+    """Of `keys`, those a preview record holds as `kind` in any namespace, with
+    `except_states` in a row whose value's `state` is none of them, read a form field's
+    worth of keys at a time."""
     if not keys:
         return set()
+    params: dict[str, Any] = {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))}
+    other = ""
+    if except_states:
+        other = " AND JSONExtractString(value, 'state') NOT IN {states:Array(String)}"
+        params["states"] = sorted(except_states)
     with sequential_reads():
         found = await query_all_sliced(
             ch or _default_client(),
             f"SELECT DISTINCT key FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
-            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            f" AND key IN {{keys:Array(String)}}{other}",
+            params,
             "keys",
         )
     return {str(r["key"]) for r in found}

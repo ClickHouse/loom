@@ -105,6 +105,7 @@ _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
 _hidden_marked: Any = None
 _secrets: Any = None
+_unfurl_links: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
@@ -135,6 +136,7 @@ _catalog_requests: Any = None
 _source_pass_records: Any = None
 _source_hint_events: Any = None
 _source_hint_turns: Any = None
+_source_unread_items: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -716,6 +718,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_revalidation_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
+    _init_unfurl_instruments(meter)
     _init_document_purge_instruments(meter)
     _init_rolling_instruments(meter)
     _init_unshare_instruments(meter)
@@ -860,6 +863,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
+    global _source_unread_items
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -874,8 +878,10 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_pass_records = meter.create_counter(
         name="loom.source.pass_records",
         description="Records of document source passes, by result (written, waiting while "
-        "a replica runs an older build, failed, or unfolded: a lapsed worker turn whose "
-        "counts its claim could not fold into the listing)",
+        "a replica runs an older build, or failed; up to two per pass of a mirrored "
+        "source), and unfolded: one per failed fold of a lapsed worker turn into the "
+        "listing, whatever the source's record count; a later claim can fold that turn "
+        "again, and its counts are lost once the new turn commits",
         unit="1",
     )
     _source_hint_events = meter.create_counter(
@@ -887,6 +893,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_hint_turns = meter.create_counter(
         name="loom.source.hint_turns",
         description="Sync requests a change notification recorded or made full",
+        unit="1",
+    )
+    _source_unread_items = meter.create_counter(
+        name="loom.source.unread_items",
+        description="Items the complete full listings of document sources saw and did not "
+        "read, by reason, added once a listing is recorded",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -1098,6 +1110,20 @@ def _init_screen_instruments(meter: Any) -> None:
         "held, refused (a document or a bulk call not stored) or detector_error (a text "
         "held, or refused before every replica screens, because the detector failed); and "
         "held values a namespace admin released or purged",
+        unit="1",
+    )
+
+
+def _init_unfurl_instruments(meter: Any) -> None:
+    """The instrument of unfurled links."""
+    global _unfurl_links
+    _unfurl_links = meter.create_counter(
+        name="loom.unfurl.links",
+        description="Links in source items' text a write met while its source unfurls links, "
+        "by outcome: fetched (quoted after the item), capability_url (it may carry a key: "
+        "never requested), not_allowlisted (its host is not on the source's list or the "
+        "outbound allowlist refuses it), over_limit (past the per-item limit) or failed "
+        "(not quoted)",
         unit="1",
     )
 
@@ -3457,6 +3483,18 @@ def record_secrets(action: str, n: int = 1) -> None:
         pass
 
 
+@public_only
+def record_unfurl_links(outcome: str, n: int) -> None:
+    """Count `n` links an item write met with `outcome` while its source unfurls links;
+    nothing for 0. No host is a label. Never raises."""
+    if _unfurl_links is None or n <= 0:
+        return
+    try:
+        _unfurl_links.add(n, attributes={"outcome": str(outcome)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
     """Count the hidden passages one write stored as its caller marked them, by (reason,
     excluded)."""
@@ -3573,9 +3611,10 @@ def record_catalog_request(result: str) -> None:
 
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
-    """Add `count` records of document source passes. `result`: written, waiting,
-    failed, or unfolded (a lapsed worker turn whose fold failed, so the listing misses its
-    counts and no record is written). No org, namespace or source. Never raises."""
+    """Add `count` records of document source passes. `result`: written, waiting or
+    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn,
+    which a later claim can fold again, and whose counts are lost and record never
+    written once the new turn commits. No org, namespace or source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})
@@ -3600,6 +3639,19 @@ def record_source_hint_turn() -> None:
     try:
         if _source_hint_turns is not None:
             _source_hint_turns.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_unread(counts: Mapping[str, int]) -> None:
+    """Add the items one recorded listing did not read, by reason. No org, namespace or
+    source. Never raises."""
+    try:
+        if _source_unread_items is not None:
+            for reason, n in counts.items():
+                if n > 0:
+                    _source_unread_items.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -4912,6 +4912,25 @@ settings:
   # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
   # knowledge_unresolved_samples_max: 20
 
+  # --- unfurled links ---
+
+  # Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every
+  # source. A source may set less, never more. [live]
+  # knowledge_unfurl_links_per_item_max: 3
+
+  # Seconds the fetches of one item's links may take together, 1 to 30. A source may set
+  # less, never more. [live]
+  # knowledge_unfurl_timeout_s: 10
+
+  # Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never
+  # more. [live]
+  # knowledge_unfurl_max_chars: 10000
+
+  # Comma-separated hosts or IP literals, no port, that unfurl may reach on a private
+  # address and over http on any port; list only a host that serves nothing else. "" =
+  # none. [restart]
+  # knowledge_unfurl_private_hosts: ""
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its

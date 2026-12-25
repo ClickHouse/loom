@@ -150,6 +150,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.retired_purge:delete_copies": "knowledge.retired_purge",
     "server.knowledge.store.source_controls:delete_namespaces": "erasure.request",
     "server.knowledge.store.source_rules:delete_namespaces": "erasure.request",
+    "server.knowledge.store.source_unread:delete_namespaces": "erasure.request",
     "server.knowledge.store.sources:erase_connected_owner": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_accounts": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_owner": "source_worker.owner_delete",
