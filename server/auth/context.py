@@ -749,21 +749,30 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     restricted gate admits a viewer, a namespace with a default label only where the
     request holds every namespace the label names, a repository only where the token
     without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
-    a label namespace's reach included, or the restricted set could not be read. Raises
+    a label namespace's reach included, or the restricted set could not be read. Inside
+    any handler that calls it, a status read too, a labelled name it shows keeps its
+    viewer checks for the call's stored answer (`namespace_labels.admits`). Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
+    from server.auth import sharing
     from server.auth.authz import restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
     try:
-        if await directory().is_restricted(org, ns):
+        restricted = await directory().is_restricted(org, ns)
+        if restricted:
             verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:
         return None
-    held = await namespace_labels.admits(gate.auth, org, ns)
+    # A collection is erased though not read: a viewer check of its own name refuses. A
+    # restricted name is kept itself, so a repeat asks its grant and claim as this read did.
+    keep: namespace_labels.LabelKeep = "labels"
+    if not sharing.is_collection(ns):
+        keep = "namespace" if restricted else "labels_or_namespace"
+    held = await namespace_labels.admits(gate.auth, org, ns, keep=keep)
     if not held:
         return held
     if _reads_repository_unasked(gate.auth, org, ns):

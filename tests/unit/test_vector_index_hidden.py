@@ -13,6 +13,7 @@ index never holds, and a request for hidden chunks sent to an index. CH-free.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -79,16 +80,5 @@ def test_a_request_for_hidden_chunks_reads_no_index() -> None:
         top_k=10,
         include_hidden=True,
     )
-    assert vector_index_read._request_refusal(q) == vi.SKIP_FILTERED
-    assert (
-        vector_index_read._request_refusal(
-            HybridSearchQuery(
-                org="acme",
-                namespaces=("docs",),
-                embedding_model=MODEL,
-                query_vec=[0.5] * WIDTH,
-                top_k=10,
-            )
-        )
-        == ""
-    )
+    assert vector_index_read._request_reason(q) == vi.SKIP_FILTERED
+    assert vector_index_read._request_reason(dataclasses.replace(q, include_hidden=False)) == ""

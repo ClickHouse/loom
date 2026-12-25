@@ -843,13 +843,19 @@ async def item_masking(org: str, stored: Item) -> ItemMasking | None:
 _MASKING_READS: Final = (
     "read its items with knowledge.search, knowledge.get or knowledge.list, which mask the values"
 )
+# The second way out each `field_class_not_granted` refusal names. A request reads a class
+# only where each of its parties does, and the refusal does not say which one lacks it.
+_GRANT_STEP: Final = (
+    "ask an admin of the namespace to add the class to the grant that lacks it: yours, that "
+    "of a bot the request runs through, or that of the audience it reads for"
+)
 
 
 async def refuse_hidden(
     org: str, namespaces: Iterable[str], op: str, *, instead: str = _MASKING_READS
 ) -> None:
     """403 `field_class_not_granted` for a read of `op` that serves the text of many items
-    of `namespaces` and masks none of it, when a field class is hidden from the caller in
+    of `namespaces` and masks none of it, when a field class is hidden from the request in
     any of them; `instead` says what the caller may do. Called once the gate admitted the
     caller to each, so it tells nothing of a namespace the caller does not read."""
     masking = await masking_for(org, namespaces)
@@ -858,8 +864,8 @@ async def refuse_hidden(
         ns, cls = hidden[0]
         raise AuthInsufficientError(
             f"{op} does not mask field values, and namespace {quoted_name(ns)} has a field "
-            f"of the class {quoted_name(cls)}, which your access there does not include; "
-            f"{instead}, or ask an admin of the namespace to add the class to your grant.",
+            f"of the class {quoted_name(cls)}, which this request does not read there; "
+            f"{instead}, or {_GRANT_STEP}.",
             reason="field_class_not_granted",
         )
 
@@ -878,9 +884,8 @@ def refuse_hidden_filters(masking: Masking, filters: Iterable[FacetPredicate]) -
             ns, cls = found[0]
             raise AuthInsufficientError(
                 f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
-                f"your access to namespace {quoted_name(ns)} does not include, so it cannot be "
-                "filtered on; drop the filter, or ask an admin of the namespace to add the "
-                "class to your grant.",
+                f"this request does not read in namespace {quoted_name(ns)}, so it cannot be "
+                f"filtered on; drop the filter, or {_GRANT_STEP}.",
                 reason="field_class_not_granted",
                 field=field,
             )
@@ -904,9 +909,8 @@ async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None
     if classes:
         raise AuthInsufficientError(
             f"{op} reads items that hold values of the field class {quoted_name(classes[0])}, "
-            "which your access to the namespace does not include, and cannot mask them; read "
-            "the items with knowledge.get, which masks them, or ask an admin of the namespace "
-            "to add the class to your grant.",
+            "which this request does not read in the namespace, and cannot mask them; read "
+            f"the items with knowledge.get, which masks them, or {_GRANT_STEP}.",
             reason="field_class_not_granted",
         )
 
@@ -916,8 +920,8 @@ def original_refused(item: ItemMasking) -> AuthInsufficientError:
     read: its bytes cannot be masked."""
     return AuthInsufficientError(
         f'the original file holds values of the field class "{min(item.value_classes)}", which '
-        "your access to the namespace does not include; read its text with knowledge.get, "
-        "which masks them, or ask an admin of the namespace to add the class to your grant.",
+        "this request does not read in the namespace; read its text with knowledge.get, "
+        f"which masks them, or {_GRANT_STEP}.",
         reason="field_class_not_granted",
     )
 

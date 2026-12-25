@@ -11,7 +11,9 @@ loses a race to another write leaves the decision to the document's next write.
 On a mirrored source the namespace is an access mirror: the list, a release and a purge
 admit only the documents the admin may read, and a check that cannot run refuses. A purge
 of a document a legal hold covers is refused, as `knowledge.delete` refuses its delete.
-A decision is stored only once every live replica's purge of older versions keeps it."""
+A decision is stored only once every live replica's purge of older versions keeps it.
+The list, and a release or a purge sent without its confirm, are refused where a field
+class of the namespace is hidden from the request: they mask no title and no preview."""
 
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from server.knowledge.api.models_held import (
 from server.knowledge.app import (
     copy_freshness,
     discussion_reads,
+    field_masking,
     legal_holds,
     mirrors,
     screening,
@@ -83,6 +86,10 @@ _CURSOR_FIELDS: Final = {"at": is_text}
 async def handle_knowledge_source_held(
     input: KnowledgeSourceHeldInput,
 ) -> KnowledgeSourceHeldOutput:
+    if input.action == "list" or input.confirm != input.item_id:
+        # A list answers each document's title and the text around its value, and an
+        # unconfirmed call the title, none of it masked.
+        await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.source.held")
     # A registry row names no mirror: a mirrored source's held rows live in its
     # namespace's live one.
     src = await mirrors.homed(
@@ -321,7 +328,8 @@ async def _confirm_required(
     """The refusal of an unconfirmed release or purge: what the call would act on, never
     the value. It names the document's title and address, whose proof the call retained
     on a mirror (`_admitted_item`), so the refusal is checked before it is sent, as a
-    purge's legal hold refusal is."""
+    purge's legal hold refusal is. The handler refuses the call first where a field class
+    is hidden from the request, as the title is not masked."""
     uri = str(row["source_uri"])
     head = (await documents_repo.admitted_heads(src.org, _home(src), [uri])).get(uri) or {}
     after = " Earlier versions of this document are deleted for good." if action == "purge" else ""
