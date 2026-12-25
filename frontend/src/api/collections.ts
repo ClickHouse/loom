@@ -5,6 +5,8 @@ import { LONG_CALL_MS, post } from "../api";
 import type {
   AttributionPreview,
   GrantRole,
+  LabelPreview,
+  LabelSettings,
   OptOutEntry,
   PersonGrouping,
   RequestOpts,
@@ -64,10 +66,12 @@ export interface CollectionEntry {
   /** Whether people's writes into it are labelled from what their runs read; null when it
    *  could not be read, absent from a server a release behind. */
   label_person_writes?: boolean | null;
+  /** Its label settings; null while each holds its default. */
+  label_settings?: LabelSettings | null;
 }
 
-/** `collection.settings_set`'s answer: the archive as stored, and the count of the call's
- *  change to the attribution opt-out list (null for none). */
+/** `collection.settings_set`'s answer: the archive as stored, the count of the call's
+ *  change to the attribution opt-out list (null for none), and of its label change. */
 export interface CollectionSettingsResult {
   namespace: string;
   changed: boolean;
@@ -77,6 +81,8 @@ export interface CollectionSettingsResult {
   attribution_preview?: AttributionPreview | null;
   /** The labelling of people's writes as the call stored it; null when it sent none. */
   label_person_writes?: boolean | null;
+  label_preview?: LabelPreview | null;
+  label_settings?: LabelSettings | null;
   ignored_args?: string[];
 }
 

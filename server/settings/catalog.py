@@ -5615,8 +5615,9 @@ class MemoryAskSettings(BaseModel):
     memory_ask_knowledge_top_k: Annotated[int, LIVE] = Field(default=5, ge=1)
 
     # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
-    # derived aggregate its searches compute (they still surface as hits). Off = they are
-    # synthesized and counted like any other row.
+    # derived aggregate its searches compute (they still surface as hits), and the chunks,
+    # session digests, observations and shared-scope lifted facts that repeat one out of the
+    # pool. Off = they are synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
@@ -6736,6 +6737,9 @@ class ObservabilitySettings(BaseModel):
     # (operation worker.<name>.pass, kind='worker'); loom.worker_status records
     # every pass.
     worker_ledger_rows: bool = True
+    # loom.write_trace rows: a memory, record, working memory or conversation write's stages
+    # and acceptance, and each step it ran after its answer. false writes none.
+    write_trace_enabled: Annotated[bool, LIVE] = True
 
     # Self-hosted adoption reports, including public aggregate activity for contact domains.
     # Set false to stop adoption reporting.

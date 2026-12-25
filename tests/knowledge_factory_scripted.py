@@ -562,7 +562,7 @@ class ScriptedLoom:
         row = {"memory_key": body["memory_key"], "value": value, "version": self.clock}
         row.update(content_sha256=sha256(text).hexdigest(), actor=actor(who), status="active")
         row.update({"memory_type": "semantic", "source_resource_id": "", "agent": body["agent"]})
-        row.update(source_class="agent", source_trace="")
+        row.update(source_class="asserted", source_trace="")
         row.update(more)
         key = "|".join((body["namespace"], body["agent"], body["memory_key"]))
         # A key keeps its row's id through every version.

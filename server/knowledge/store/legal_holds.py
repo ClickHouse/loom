@@ -604,8 +604,8 @@ SELECT hold_no, uniqExact(source_uri) AS n FROM (
 
 
 # The addresses of the namespace with a deferred removal record or an erasure waiting on
-# them: what waits on a hold.
-_WAITING = (
+# them: what waits on a hold. An instance export refuses a namespace that holds one.
+WAITING_ON_HOLD = (
     " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_removals"
     " FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = 'deferred'"
     " UNION DISTINCT SELECT namespace, source_uri FROM loom.erasure_hold_waits FINAL"
@@ -636,7 +636,7 @@ async def documents_page(
             "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} "
             f"AND (namespace, source_uri) IN ({covered})"
-            f"{_WAITING if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
+            f"{WAITING_ON_HOLD if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
             params={
                 **held_params(org, [namespace], owners={}),
                 "ns": namespace,

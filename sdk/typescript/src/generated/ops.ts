@@ -4571,12 +4571,29 @@ export interface CollectionEntry {
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
+  /** The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). */
+  label_settings?: LabelSettingsOut | null;
 }
 
 export interface OptOutEntryOut {
   /** The email masked: its first character and its domain. */
   hint: string;
   added_at: string; // date-time
+}
+
+export interface LabelSettingsOut {
+  /** The default label's namespaces the caller reads. */
+  default_label?: string[];
+  /** How many other namespaces it names, never named. */
+  default_label_hidden?: number;
+  /** The bots it works for. */
+  working_for?: string[];
+  /** Who may declassify its rows. */
+  declassify_role?: string;
+  /** Whether people's writes here are labelled from their run's reads too. */
+  label_person_writes?: boolean;
+  /** Whether labelled rows written here are listed for review by who may declassify them. */
+  declassify_review?: boolean;
 }
 
 export interface CollectionListOutput {
@@ -4616,12 +4633,20 @@ export interface CollectionSettingsSetInput {
   attribution_opt_out_remove?: string[] | null;
   /** `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows the */
   facet_person_grouping?: "allow" | "deny" | null;
-  /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
+  /** Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. */
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
-  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
+  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it. An */
+  default_label?: string[] | null;
+  /** The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. Needs a default label; [ */
+  working_for?: string[] | null;
+  /** Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. Null keeps it; refused on MCP. */
+  declassify_role?: string | null;
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off); refused on MCP. */
   label_person_writes?: boolean | null;
+  /** List labelled rows written here for review by who may declassify them. Default unchanged (off); refused on MCP. */
+  declassify_review?: boolean | null;
 }
 
 export interface AttributionPreview {
@@ -4635,6 +4660,27 @@ export interface AttributionPreview {
   added?: number;
   /** People the change takes off the list. */
   removed?: number;
+  /** Send it back to confirm the change; '' on the answer that wrote it. */
+  preview_sha256?: string;
+}
+
+export interface LabelPreview {
+  /** People who hold a grant on the namespace, directly or through a group; a bot or an agent is not one. */
+  grant_holders: number;
+  /** Of them, those judged. A change that adds a namespace to the label judges at most 200 one by one, the caller and then admins first; any other judges every one w */
+  persons_judged: number;
+  /** Of those judged, those who read every namespace of the stored default label and not every one of the new label. */
+  persons_losing: number;
+  /** Groups granted on the namespace that read every namespace of the stored default label and not every one of the new label. */
+  groups_losing: number;
+  /** Rows a namespace taken out of the default label now withholds, estimated. */
+  rows_withheld?: number;
+  /** The namespace's admins among the people losing it, who lose its administration too; sorted, at most 20. */
+  admins_losing?: string[];
+  /** How many admins lose it. */
+  admins_losing_total?: number;
+  /** False when the caller is among the people losing it. A change names only namespaces the caller reads, so false means the caller's reach changed during the call. */
+  caller_keeps?: boolean;
   /** Send it back to confirm the change; '' on the answer that wrote it. */
   preview_sha256?: string;
 }
@@ -4653,6 +4699,10 @@ export interface CollectionSettingsSetOutput {
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
   label_person_writes?: boolean | null;
+  /** The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the  */
+  label_preview?: LabelPreview | null;
+  /** The label settings as this call stores them (a dry run: as stored now) when it sends a label field; null when it sends none or each holds its default. */
+  label_settings?: LabelSettingsOut | null;
 }
 
 export interface ComplianceExportInput {
@@ -7200,6 +7250,7 @@ export interface ErasureListOutput {
   rows: ErasureListRow[];
   next_cursor?: string | null;
   truncated?: boolean;
+  user_erasure_sentence?: string | null;
 }
 
 export interface ErasureRequestInput {
@@ -7614,6 +7665,7 @@ export interface ErasureStatusOutput {
   reached_namespaces?: string[] | null;
   outside_left?: number | null;
   outside_line?: string | null;
+  user_erasure_sentence?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -12074,6 +12126,8 @@ export interface KnowledgeReportDetail {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
+  /** For a removal request: what its document is, meeting for a transcript, chat for a chat, issue, change request or email thread, or page for another page that nam */
+  target_discussion?: "" | "meeting" | "chat" | "page";
   target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
@@ -12187,6 +12241,8 @@ export interface KnowledgeReport {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
+  /** For a removal request: what its document is, meeting for a transcript, chat for a chat, issue, change request or email thread, or page for another page that nam */
+  target_discussion?: "" | "meeting" | "chat" | "page";
 }
 
 export interface KnowledgeReportTarget {
@@ -12218,7 +12274,7 @@ export interface KnowledgeReportsListOutput {
 }
 
 export interface RemovalTarget {
-  /** A transcript's or thread's address, or a Slack or Drive link to it. */
+  /** The address of a transcript, of a chat, issue, change request or email thread, or of a page that names who wrote its blocks, or a Slack or Drive link to it. */
   source_uri?: string;
   /** A discussion decision's memory id. */
   memory_id?: string;
@@ -12228,7 +12284,7 @@ export interface KnowledgeReportsRequestRemovalInput {
   org: string;
   namespace: string;
   target: RemovalTarget;
-  /** item keeps the meeting or thread out of Loom; my_words removes your words from it. */
+  /** item keeps the meeting, thread or page out of Loom; my_words removes your words from it. */
   remove_what: "item" | "my_words";
   /** An optional note for the admins. */
   note?: string;
@@ -22659,6 +22715,8 @@ export interface NamespaceGetOutput {
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
+  /** The label settings; null when each holds its default, or when they could not be read, which the answer's degraded notes name (label_settings_unread). */
+  label_settings?: LabelSettingsOut | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -23024,6 +23082,7 @@ export interface OntologyEntry {
   rejected?: boolean;
   delivered?: boolean;
   entity?: EntitySpec | null;
+  parent_type?: string;
   derived?: OntologyDerivedRule | null;
   sha256?: string;
   reserved?: boolean;
@@ -23222,12 +23281,20 @@ export interface NamespaceRegisterInput {
   attribution_opt_out_remove?: string[] | null;
   /** `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows the */
   facet_person_grouping?: "allow" | "deny" | null;
-  /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
+  /** Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. */
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
-  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
+  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it. An */
+  default_label?: string[] | null;
+  /** The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. Needs a default label; [ */
+  working_for?: string[] | null;
+  /** Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. Null keeps it; refused on MCP. */
+  declassify_role?: string | null;
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off); refused on MCP. */
   label_person_writes?: boolean | null;
+  /** List labelled rows written here for review by who may declassify them. Default unchanged (off); refused on MCP. */
+  declassify_review?: boolean | null;
 }
 
 export interface NamespaceRegisterOutput {
@@ -23243,6 +23310,10 @@ export interface NamespaceRegisterOutput {
   document_rules?: DocumentRulesOut | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  /** The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the  */
+  label_preview?: LabelPreview | null;
+  /** The label settings as this call stores them (a dry run: as stored now) when it sends a label field; null when it sends none or each holds its default. */
+  label_settings?: LabelSettingsOut | null;
   label_person_writes?: boolean | null;
 }
 
@@ -23301,6 +23372,7 @@ export interface NamespaceRegisterOntologyInput {
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
   entity?: EntitySpec | null;
+  parent_type?: string | null;
   derived?: DerivedIn | null;
   if_match_sha256?: string | null;
   include_per_item?: boolean | "own" | null;
@@ -23623,6 +23695,7 @@ export interface TryEntry {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  parent_type?: string | null;
 }
 
 export interface NamespaceTryOntologyInput {
@@ -30142,7 +30215,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes"} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -30497,9 +30570,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
+  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30774,7 +30847,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_erasure_export": "erasure.export",
   "loom_erasure_list": "erasure.list",
   "loom_erasure_request": "erasure.request",
-  "loom_erasure_speaker_preview": "erasure.speaker_preview",
   "loom_erasure_suppressions_list": "erasure.suppressions_list",
   "loom_experiment_record": "experiment.record",
   "loom_extraction_policy_get": "extraction_policy.get",

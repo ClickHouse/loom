@@ -459,9 +459,6 @@ def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ran.append("upsert")
         raise AssertionError("the write is refused before it is stored")
 
-    monkeypatch.setattr(
-        write_labels.WriteContext, "current", classmethod(lambda cls, org, target, op: None)
-    )
     monkeypatch.setattr(write_labels, "label_for_write", label_for_write)
     monkeypatch.setattr(write_labels, "record_write", record_write)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
@@ -482,8 +479,14 @@ async def test_a_write_stored_apart_from_a_protected_document_is_refused(
     world.put(_doc(NS, 1, protected_by=PERSON))
     _scope(monkeypatch, served=True)
     ran = _upsert_apart(monkeypatch)
-    with pytest.raises(DocumentLockedError):
+    with pytest.raises(DocumentLockedError) as refused:
         await _upsert()
+    # Judged as the write's own op over the target's document.
+    assert str(refused.value).startswith("knowledge.upsert refused: ")
+    assert (refused.value.extra["reason"], refused.value.extra["refused_action"]) == (
+        "document_protected",
+        "upsert",
+    )
     assert (ran, list(world.live)) == ([], [NS])
 
 
@@ -498,7 +501,8 @@ async def test_a_write_stored_apart_that_would_be_a_draft_is_refused(
     ran = _upsert_apart(monkeypatch)
     with pytest.raises(AuthInsufficientError) as refused:
         await _upsert()
-    assert refused.value.extra["reason"] == "review_required"
+    assert str(refused.value).startswith("knowledge.upsert refused: ")
+    assert refused.value.extra == {"reason": "review_required", "refused_action": "upsert"}
     assert (ran, world.rules_read) == ([], [{NS}])
 
 

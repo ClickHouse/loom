@@ -101,6 +101,7 @@ from server.erasure.domain.scope_sentences import (
     OUTSIDE_LINE,
     SCOPE_SENTENCES,
     UNATTRIBUTED_CLAUSE,
+    USER_ERASURE_SENTENCE,
     requester_view,
 )
 from server.erasure.domain.scopes import (
@@ -173,15 +174,17 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     """An org admin's org-wide view erases a namespace, a session or a namespace list only
     where an org-wide read shows every namespace it names
     (`auth_context.org_wide_read_shows`). One the read hides
-    (a restricted namespace it holds no grant and claim for, a repository its reach does
-    not cover) refuses the whole request, before any saga, with the 404 `namespace.adopt`
+    (a restricted namespace it holds no grant and claim for, a namespace whose default
+    label it does not hold, a repository its reach does not cover) refuses the whole
+    request, before any saga, with the 404 `namespace.adopt`
     answers an unknown name with. That 404 names no reason, though an unknown name's
     erasure is admitted, so it tells a hidden name from a missing one. No namespace saga
     is left that its requester cannot read; a session saga's status still asks admin of
     the namespace of anyone but the session's owner. Only the names sent are read, and a
     name refused for sure is refused whatever else could not be read. Otherwise a
-    restricted namespace's direct grant or the restricted set that could not be read
-    answers a retryable 403 that names no classification, as the gate's own refusal does,
+    restricted namespace's direct grant, the restricted set or the grant behind a
+    namespace a default label names that could not be read answers a retryable 403 that
+    names no classification, as the gate's own refusal does,
     and the repository registry or a repository's cached grant map that could not be read
     the gate's 503. A user erasure reaches every namespace, and a collection is erased
     though not read."""
@@ -894,17 +897,13 @@ async def _export_shown(
     authorized against the namespace itself (a restricted one needs the two-factor ADMIN
     check). A user export spans every namespace of the org, and a namespace-list export
     names several: both need the org-wide view, and read less the restricted namespaces,
-    the repositories its reach does not cover, the namespaces the gate refuses for their
-    label settings and the collections this caller may not read (an org admin may erase
-    what it may not read); the personal collections of `users` are theirs to have
-    exported. With auth off no check names a namespace, so every export leaves the
-    label-hidden ones out by name."""
+    the repositories its reach does not cover, the namespaces whose default label it does
+    not hold and the collections this caller may not read (an org admin may erase what it
+    may not read); the personal collections of `users` are theirs to have exported."""
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
     readable_collections: list[str] | None = None
-    if auth is None:
-        hidden = set(await auth_context.org_wide_hidden_names(input.org))
-    else:
+    if auth is not None:
         if input.scope_type == "namespace":
             try:
                 await authz.check_authorized(
@@ -915,7 +914,7 @@ async def _export_shown(
             if input.scope_value == "-":
                 # The org's own audit rows hold the erasures that span namespaces, shown as
                 # an org-wide read shows them (`erasure_audit.erasure_rows_shown`).
-                hidden = set(await auth_context.org_wide_hidden_names(input.org))
+                hidden = set(await auth_context.org_wide_read_hidden(input.org))
                 readable_collections = await auth_context.readable_collections(input.org)
         else:
             if not authz.org_wide_admin(auth, input.org):
@@ -927,7 +926,7 @@ async def _export_shown(
                         auth,
                     )
                 )
-            hidden = set(await auth_context.org_wide_hidden_names(input.org))
+            hidden = set(await auth_context.org_wide_read_hidden(input.org))
             if "*" in hidden:  # the restricted set or the registry is unread: an outage
                 raise AuthInsufficientError(
                     f"cannot export {quoted_name(input.org)}: Loom could not tell which "
@@ -1260,6 +1259,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         _set_speaker_counts(out, counts)
         _set_speaker_receipt(out, speaker, detail, auth)
         _set_outside_fields(out, auth, speaker, detail, view)
+        out.user_erasure_sentence = USER_ERASURE_SENTENCE
     if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1662,12 +1662,12 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     """The erasure.list rows the caller may see, as (WHERE fragment, params); None = none.
 
     The org-wide view (every scope type, user_id sagas included) is erasure.request's. Even
-    that view leaves out the restricted namespaces the caller holds no grant + claim for
-    and the repositories an org admin's reach does not cover
-    (`auth_context.org_wide_read_hidden`), session sagas in them and namespace-list sagas
-    naming one included. A namespace-wildcard flat token sees every namespace's sagas under
-    the same restricted rule; everyone else sees the namespace sagas of the namespaces it
-    may read (restricted ones only with the grant).
+    that view leaves out the restricted namespaces the caller holds no grant + claim for,
+    the namespaces whose default label it does not hold and the repositories an org
+    admin's reach does not cover (`auth_context.org_wide_read_hidden`), session sagas in
+    them and namespace-list sagas naming one included. A namespace-wildcard flat token
+    sees every namespace's sagas under the same restricted rule; everyone else sees the
+    namespace sagas of the namespaces it may read (restricted ones only with the grant).
     Outside the org-wide view a caller sees only its own session sagas
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
@@ -1858,9 +1858,12 @@ def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
 async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
-    namespaces otherwise."""
+    namespaces otherwise. Every answer, an empty one included, says what a user
+    erasure erases."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
-        return await _erasure_list(input)
+        out = await _erasure_list(input)
+    out.user_erasure_sentence = USER_ERASURE_SENTENCE
+    return out
 
 
 async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:

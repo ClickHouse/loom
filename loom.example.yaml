@@ -6339,8 +6339,9 @@ settings:
   # memory_ask_knowledge_top_k: 5
 
   # memory.ask keeps declared-external, unattested rows out of the synthesis pool and
-  # the derived aggregate its searches compute (they still surface as hits). Off = they
-  # are synthesized and counted like any other row. [live]
+  # the derived aggregate its searches compute (they still surface as hits), and the
+  # chunks, session digests, observations and shared-scope lifted facts that repeat one
+  # out of the pool. Off = they are synthesized and counted like any other row. [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
@@ -7278,6 +7279,11 @@ settings:
   # One agent_events row per worker pass that spent something or failed (operation
   # worker.<name>.pass, kind='worker'); loom.worker_status records every pass. [restart]
   # worker_ledger_rows: true
+
+  # loom.write_trace rows: a memory, record, working memory or conversation write's
+  # stages and acceptance, and each step it ran after its answer. false writes none.
+  # [live]
+  # write_trace_enabled: true
 
   # Self-hosted adoption reports, including public aggregate activity for contact
   # domains. Set false to stop adoption reporting. [restart]

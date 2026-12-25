@@ -36,6 +36,7 @@ test runner.
 | Scale                    | Which ceiling does memory hit first as namespaces, orgs and keys grow?                                   | `scale_load.py`                                                                                                                                                                |
 | Web CPU                  | What does each call cost a web process's main thread, and does capacity grow with the processes?         | `web_cpu_per_op.py`                                                                                                                                                            |
 | Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                                                           |
+| Document growth          | How does each document figure grow with the corpus, under both storage authorities?                      | `documents_scale_ladder.py`                                                                                                                                                    |
 | Graph read cost          | What do the graph reads read and take on a hub and on ten million relations?                             | `graph_read_cost.py`                                                                                                                                                           |
 | Upstream note cost       | What do upstream notes add to get, search, health and the worklist beside a million edges?               | `upstream_note_cost.py`                                                                                                                                                        |
 | Consumer acceptance      | Does one kind of deployment get precise answers at an acceptable cost?                                   | `acceptance/{code_agent,memory_app,plugin,harness}.py`                                                                                                                         |
@@ -70,6 +71,11 @@ a statement a cap cut counting until it was cut. The row records the ClickHouse 
 of the analyst statements that failed. An analyst statement on a serving replica is a miss,
 whatever the load. One URL of a compute reads the query log of every replica of its
 cluster `default`; for a server with no such cluster, repeat the flag for each node.
+
+`documents_scale_ladder.py` measures the document legs at growing sizes, one namespace a
+point, under both storage authorities, and fits each figure's growth exponent, so a figure
+that would cross its bar before 10^10 documents shows at sizes a host can load
+([running it](./running.md#documents-scale-ladder)).
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

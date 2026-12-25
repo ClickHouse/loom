@@ -39,7 +39,7 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 
 # The first build that reads by the remote. An older one would read by the name again, so
 # nothing is deleted or read while one is live.
-PR_HISTORY_SOURCE_MIGRATION: Final = 409
+PR_HISTORY_SOURCE_MIGRATION: Final = 411
 # The `code_index_state` key that names the repository an entry's history was read from,
 # written only by the step: an entry without it was read from the repository of its name.
 STATE_KEY: Final = "pr_history_source"

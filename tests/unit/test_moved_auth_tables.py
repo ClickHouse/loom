@@ -385,6 +385,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/memory/app/extraction_queue.py:drop_waiting": (
             "pg:server.core.pg_model_calls.long_off"
         ),
+        # The export's left-behind leg (`_LEFT_BEHIND`): under Postgres `_left_behind`
+        # leaves it out and counts the table there (`_PG_LEFT_BEHIND`).
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -483,6 +486,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/retention_backfill.py:_org_items": (
             "pg:server.core.pg_org_retention.page"
         ),
+        # The export's left-behind leg, as for org_model_calls.
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
         "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
         "server/knowledge/store/conversations.py:session_reach_rows": (

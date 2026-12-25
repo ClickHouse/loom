@@ -70,6 +70,13 @@ class RulesRow(TypedDict):
     review_channel: str
 
 
+# A row that sets a rule away from `default_rules()`; an instance export counts these.
+SETS_A_RULE = (
+    "(document_repo != '' OR document_auto_anchors != 1 OR notEmpty(protected_prefixes) "
+    "OR document_review != 'off')"
+)
+
+
 def default_rules() -> dict[str, Any]:
     """The rule columns, with who set each, of a namespace that holds no row."""
     return {

@@ -292,10 +292,11 @@ def _coverage(
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
     Every path that answers the op (a search, a parked page) passes here. The memories the
-    search withheld for the audience are `tally`'s. The first page of a search over the
-    fan-out counted what the audience cost it (`audience_count`), and its leg reads
-    partly searched for the audience when part of that went uncounted; any other leg
-    does when the request lost a namespace to its audience."""
+    search withheld for the audience are `tally`'s, and the namespaces the request withheld
+    for their default label are counted apart (`reach.withheld_counts`). The first page of
+    a search over the fan-out counted what the audience cost it (`audience_count`), and its
+    leg reads partly searched for the audience when part of that went uncounted; any other
+    leg does when the request lost a namespace to its audience."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
@@ -304,7 +305,7 @@ def _coverage(
     lost = coverage_tally.uncounted(tally) if counted else reach.audience_cut()
     return present_coverage(
         [audience_marked(leg, lost)],
-        withheld=tally.counts(),
+        withheld=tally.counts() | reach.withheld_counts(),
         empty=empty,
         view=input.coverage,
         narrowed=reach.narrowed(),

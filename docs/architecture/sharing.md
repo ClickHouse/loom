@@ -265,9 +265,9 @@ Under any other audience a read also leaves out:
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
   live sources' search operations of the namespaces read were searched;
-- the legal hold fields of documents and sources, and the holds a source's revocation
-  purge names, which a namespace's administrators read
-  ([who sees a hold](legal-holds.md#who-sees-a-hold)).
+- the legal hold fields of documents and sources, the holds a source's revocation purge
+  names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
+  namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 The gate decides the audience after the caller, in every form it takes
 (`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
@@ -439,6 +439,8 @@ A person audience reads as that person, every class when the person is an admin 
 namespace by grants. A group, everyone or the public reads the classes the grants of its
 principals list and never every class, as the gate reads such an audience as a viewer at
 most. A bot reads the classes its own grants list, an agent of a bot no more than its bot.
+An admin of the namespace is a party like any other, so an admin's read run through a bot
+or narrowed to an audience shows only the classes that bot or audience reads too.
 
 A grant lists its classes in `grants.create`'s `field_classes`; a write that leaves the
 field out keeps the classes of the subject's live grant, `[]` clears them, and a
@@ -596,6 +598,14 @@ Limits, each served as it stands:
 - A class per source: a field name means one thing in a namespace, so one class per field
   per namespace keeps a reader's view the same across its sources.
 
+A namespace with a default label is served only to a request that, and under an audience
+the audience too, reads every namespace the label names. Under an audience the caller
+alone could read it through, it is withheld with reason `labelled_namespace`. An org admin
+sets the label, and the bots a working namespace works for, after a dry run that counts who
+loses reach ([default label](labels.md#default-label), [working for](labels.md#working-for));
+a collection can let a group granted on it declassify its labelled rows ([declassify
+role](labels.md#declassify-role)).
+
 ## Invitations
 
 `grants.invite` gives a person a role by what an admin knows of them. An email verified
@@ -699,9 +709,9 @@ token a person makes with `loom token create`, the dashboard or `admin/token.min
 bot's token under a consent or a group consent) counts at most `writer` as its own role
 on a restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's
 roles say, so it never lists or decides those requests. A namespace whose settings carry
-a default label, which the gate refuses to every caller
-([labels](labels.md#a-namespace-with-a-default-label)), has its requests listed to no
-one. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
+a default label, which the gate refuses to a request that does not hold the label
+([labels](labels.md#reading-a-labelled-namespace)), has its requests listed only to a
+token that holds it. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
 at most four a poll; behind a longer run of refused rows, older requests are not listed
 until that run shrinks, while one more read past the cap takes the older requests in the
 caller's own namespaces and lists those the gate admits. On a namespace with no admin,
@@ -1015,7 +1025,8 @@ One text serves agents and people, so there is no second copy to drift.
 ## Related
 
 - [Security](security.md): tokens, the gate, restricted namespaces.
-- [Labels](labels.md): derived namespaces, the label columns and the label state.
+- [Labels](labels.md): derived namespaces, the label columns, the label state and a
+  namespace's label settings.
 - [Identities and namespaces](../concepts/identities-and-namespaces.md).
 - [Tokens and grants](../guides/tokens-and-grants.md).
 - [Choose retrieval scope from the audience](../guides/audience-scoped-retrieval.md):

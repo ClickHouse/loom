@@ -23,7 +23,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import jobs, pg, pg_lease, rmt_carry
+from server.core import jobs, pg, pg_lease, request_work, rmt_carry
 from server.core.ch_writes import (
     Partition,
     batched_insert_settings,
@@ -162,7 +162,7 @@ async def commit(
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
     try:
         async with protection_gate.refusals():
-            return await pg_memory.commit_versions(
+            committed = await pg_memory.commit_versions(
                 rows,
                 # the caller, never the earlier writer a copy carries
                 [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
@@ -185,6 +185,8 @@ async def commit(
                 "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    request_work.note_accepted()
+    return committed
 
 
 # What a read of ClickHouse sees of a commit, which its writer waits for: all it owes

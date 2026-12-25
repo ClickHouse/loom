@@ -86,7 +86,7 @@ NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
 NO_COPY_TEXT: Final = "holds no text of a copy"
 # A log whose text a copy can reach, kept to the log's own TTL: no step removes it within
 # the window.
-KEPT_TO_TTL: Final = "keeps what a copy lent it to its own TTL, past the window"
+KEPT_TO_TTL: Final = "keeps what a copy lent it to its own TTL, which can outlast the window"
 # Every such store, with its class and the reason (tests/unit/test_rolling_derived_stores.py
 # pins the list against the schema and the code that writes each).
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {

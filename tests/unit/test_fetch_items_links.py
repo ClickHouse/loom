@@ -14,7 +14,7 @@ import pytest
 
 from server.code.domain import units
 from server.core.errors import ReplyBudgetTooSmallError
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import (
     DocumentAnswer,
     KnowledgeGetInput,
@@ -319,7 +319,7 @@ async def test_over_mcp_the_least_graph_is_held_beside_the_items_as_loom_op_name
     budget with the room a page keeps."""
     from types import SimpleNamespace
 
-    from server.knowledge.domain import fetch_page, hidden_text
+    from server.knowledge.domain import hidden_text
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_outcome
     from server.transport.lean_results import sent_form
@@ -377,4 +377,4 @@ async def test_over_mcp_the_least_graph_is_held_beside_the_items_as_loom_op_name
     cuts = [n["cut"] for n in sent["graph"]["nodes"] if "cut" in n]
     assert len(cuts) == 8 and cuts[0]["next"]["tool"] == LOOM_OP_TOOL_NAME
     assert sent["items"][0]["cut"]["next"]["arguments"]["arguments"]["reply_offset"] > 0
-    assert units.reply_chars(sent) + fetch_page.PAGE_MARGIN_CHARS <= chars
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= chars
