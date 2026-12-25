@@ -10,8 +10,11 @@ intervals on, so every process reads it before any note carries it. A retired ke
 its private half for a day, so it can co-sign the note that records its rotation, and for
 as long after as the governance journal still signs under it (its rotation record not yet
 appended), then `ensure` blanks it; its public half stays, so every earlier note still
-verifies. Every process reads the table whole and keeps it for
-`jwt_keyring_refresh_seconds`.
+verifies. Every process reads the table whole, with the store's clock, and keeps both
+for `jwt_keyring_refresh_seconds`, counting the store's time on from that clock by
+`datetimes.elapsed_s`, which a wall-clock step does not move and which counts a suspend: a
+key activates and retires on the store's clock, whatever this host's wall clock says or
+does.
 
 Under the Postgres authority the table is Postgres's (`server.core.pg_audit_keys`), copied
 from ClickHouse at the upgrade's boot (`copy_step`), which then deletes the rows it copied
@@ -32,8 +35,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core import leases, mode_steps, pg, pg_audit_keys
-from server.core.datetimes import naive_utc_now as _now
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import elapsed_s
 from server.core.errors import BackendUnavailableError
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
 from server.settings import settings
@@ -67,6 +69,8 @@ _READ_SQL: Final = (
     f"SELECT {', '.join(_COLUMNS)}, version, now64(3) AS server_now "
     f"FROM {TABLE} FINAL ORDER BY activate_at, kid"
 )
+# The store's clock alone, for a read of an empty table, whose rows carry none.
+_CLOCK_SQL: Final = "SELECT now64(3) AS server_now"
 
 
 class AuditKeyUnavailable(BackendUnavailableError):
@@ -105,16 +109,20 @@ class _View:
     """The table as one read gave it."""
 
     rows: tuple[_Row, ...] = ()
-    # The store's clock minus this host's: `activate_at` and `retired_at` are on it.
-    skew: timedelta = timedelta(0)
-    read_at: float | None = None  # time.monotonic() of the read
+    # The store's clock at the read: `activate_at` and `retired_at` are on it.
+    server_now: datetime | None = None
+    read_at: float | None = None  # elapsed_s() at the read
     # Each private part opened since the read, by kid.
     opened: dict[str, Any] = field(default_factory=dict)
 
     def store_now(self) -> datetime:
-        """The store's time as of the read: this host's UTC clock moved by the skew the
-        read measured, none when the table was empty."""
-        return _now() + self.skew
+        """The store's time: its clock at the read, which the read of an empty table takes
+        alone, moved on by the time `elapsed_s` counted since, which neither a step of the
+        wall clock nor a suspend of the host leaves out of step with the store.
+        AuditKeyUnavailable for a view no read gave."""
+        if self.server_now is None or self.read_at is None:
+            raise AuditKeyUnavailable()
+        return self.server_now + timedelta(seconds=elapsed_s() - self.read_at)
 
     def get(self, kid: str) -> _Row | None:
         return next((r for r in self.rows if r.key.kid == kid), None)
@@ -195,17 +203,33 @@ async def _read(ch: Any = None) -> _View:
     it, from whichever store holds it."""
     if pg.enabled():
         await _step_ready()
-        return _view_of(await pg_audit_keys.rows())
+        return await _pg_view()
     from server.core.ch import get_client, sequential_reads
 
+    client = ch or get_client()
     with sequential_reads():
-        return _view_of(await (ch or get_client()).query_all(_READ_SQL))
+        rows = await client.query_all(_READ_SQL)
+        server_now = rows[0]["server_now"] if rows else await _ch_clock(client)
+    return _view_of(rows, server_now)
 
 
-def _view_of(rows: list[dict[str, Any]]) -> _View:
-    at = rows[0].get("server_now") if rows else None
-    skew = at.replace(tzinfo=None) - _now() if isinstance(at, datetime) else timedelta(0)
-    return _View(tuple(_row(r) for r in rows), skew, time.monotonic())
+async def _ch_clock(client: Any) -> Any:
+    """The store's clock alone: a `SELECT` with no table answers one row."""
+    return (await client.query_all(_CLOCK_SQL))[0]["server_now"]
+
+
+async def _pg_view(conn: Any = None) -> _View:
+    """The Postgres table, on `conn` or else a pooled connection, with its clock."""
+    rows = await pg_audit_keys.rows(conn)
+    return _view_of(rows, rows[0]["server_now"] if rows else await pg_audit_keys.clock(conn))
+
+
+def _view_of(rows: list[dict[str, Any]], server_now: Any) -> _View:
+    """The rows of a read, with the store's clock at it, which an empty table's read takes
+    alone; AuditKeyUnavailable when the store answered no time."""
+    if not isinstance(server_now, datetime):
+        raise AuditKeyUnavailable()
+    return _View(tuple(_row(r) for r in rows), server_now.replace(tzinfo=None), elapsed_s())
 
 
 async def _current() -> _View:
@@ -230,7 +254,7 @@ async def _current() -> _View:
 
 def _fresh(view: _View) -> bool:
     period = max(1.0, float(settings.jwt_keyring_refresh_seconds))
-    return view.read_at is not None and time.monotonic() - view.read_at < period
+    return view.read_at is not None and elapsed_s() - view.read_at < period
 
 
 def _forget() -> None:
@@ -476,7 +500,7 @@ async def _pg_ensure(keep: Collection[str] | None) -> str | None:
     async with pg.transaction() as conn:
         if not await pg_audit_keys.lock(conn):
             return None
-        view = _view_of(await pg_audit_keys.rows(conn))
+        view = await _pg_view(conn)
         made = None
         if view.needs_key():
             now = view.store_now()
@@ -494,7 +518,7 @@ async def rotate() -> str:
     period = 2 * max(1.0, float(settings.jwt_keyring_refresh_seconds))
     if pg.enabled():
         await _step_ready()
-        now = to_naive_utc(await pg.fetchval("SELECT clock_timestamp()"))
+        now = await pg_audit_keys.clock()
         row = _new_row(now, now + timedelta(seconds=period))
         await pg_audit_keys.rotate(row)
     else:

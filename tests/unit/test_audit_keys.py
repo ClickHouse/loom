@@ -11,15 +11,16 @@ import base64
 import contextlib
 import time
 from collections.abc import AsyncIterator, Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
 
-from server.core import audit_keys, secrets_at_rest
+from server.core import audit_keys, datetimes, secrets_at_rest
 from server.core.audit_keys import AuditKeyGone, AuditKeyUnavailable
 from server.settings import settings
 from tests.unit._audit_key_table import REFRESH_S, SEALING, SEALING_FIRST, Table, audit_key_table
+from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names
 
 
@@ -277,3 +278,81 @@ def test_a_rotation_before_the_first_key_leaves_ensure_nothing_to_make(table: Ta
     table.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     assert _run(audit_keys.active()).kid == kid
     assert _run(audit_keys.ensure(keep=())) is None
+
+
+@pytest.mark.parametrize("ahead_s", [600, -600])
+def test_the_first_key_is_stamped_on_the_stores_clock(table: Table, ahead_s: int) -> None:
+    """An empty table's read has no row to carry the store's clock, so the clock is read
+    alone: the first key activates at the store's time, and signs at once whether the
+    store is ahead of this host or behind it."""
+    table.ahead = timedelta(seconds=ahead_s)
+    kid = _run(audit_keys.ensure(keep=()))
+    [row] = table.newest()
+    assert abs(row["activate_at"] - table.now()) < timedelta(seconds=5)
+    assert _run(audit_keys.active()).kid == kid
+
+
+@pytest.mark.parametrize("forward", [True, False])
+def test_a_wall_clock_step_between_reads_moves_no_key(
+    table: Table, monkeypatch: pytest.MonkeyPatch, forward: bool
+) -> None:
+    """Between two reads a view counts the store's time on this host's monotonic clock, so
+    a step of the wall clock neither starts a waiting key early nor keeps a retired key
+    signing."""
+    first = _run(audit_keys.ensure(keep=()))
+    second = _run(audit_keys.rotate())
+    step = timedelta(seconds=2 * REFRESH_S + 1)
+    if not forward:
+        table.ahead = step  # the second key signs and the first is retired
+    signing = first if forward else second
+    moved = step if forward else -step
+
+    class Stepped(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Stepped:
+            return super().now(tz) + moved
+
+    async def read_then_step() -> tuple[str, str]:
+        before = (await audit_keys.active()).kid
+        # This host's wall clock steps past the rotation, or back before it.
+        monkeypatch.setattr(datetimes, "datetime", Stepped)
+        return before, (await audit_keys.active()).kid
+
+    assert _run(read_then_step()) == (signing, signing)
+
+
+def test_a_view_counts_the_stores_time_on_until_its_next_read(
+    table: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a view stops the store's time at its read, or counts it backwards: a key
+    due 10 s after the read signs 15 s on, from the same view."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(audit_keys, "elapsed_s", clock)
+    first = _run(audit_keys.ensure(keep=()))
+    second = _run(audit_keys.rotate())
+    table.ahead = timedelta(seconds=2 * REFRESH_S - 10)  # the second key activates 10 s on
+
+    async def read_then_wait() -> tuple[str, str]:
+        before = (await audit_keys.active()).kid
+        clock.advance(15)  # within the refresh interval: the view is not read again
+        table.fail = True  # nor could it be
+        return before, (await audit_keys.active()).kid
+
+    assert _run(read_then_wait()) == (first, second)
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_a_read_that_brings_no_store_time_signs_and_makes_nothing(
+    table: Table, monkeypatch: pytest.MonkeyPatch, keyed: bool
+) -> None:
+    """A view counts time from the store's clock alone: when the read answers none, on its
+    rows or on the clock read an empty table takes, no key signs and no key is made."""
+    if keyed:
+        _run(audit_keys.ensure(keep=()))
+    versions = list(table.versions)
+    monkeypatch.setattr(table, "now", lambda: None)
+    with pytest.raises(AuditKeyUnavailable):
+        _run(audit_keys.active())
+    with pytest.raises(AuditKeyUnavailable):
+        _run(audit_keys.ensure(keep=()))
+    assert table.versions == versions

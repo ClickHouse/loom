@@ -46,6 +46,8 @@ class Table:
         await asyncio.sleep(0)
         if self.fail:
             raise ConnectionError("store down")
+        if sql == audit_keys._CLOCK_SQL:
+            return [{"server_now": self.now()}]
         assert sql == audit_keys._READ_SQL, sql
         return [r | {"server_now": self.now()} for r in self.newest()]
 
