@@ -745,8 +745,8 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     ambiguous_calls: int = 0
     # Epistemic envelope. `epistemic` is "exact" when the compiler tier
     # covers every seed file, no call site named like a seed was declined,
-    # and no override seed lacks its base — the edges ARE the callers
-    # (static dispatch only). Otherwise "lower_bound", and `causes` says
+    # every override seed has its base and the index has finished repairing
+    # dependent files. Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
@@ -754,6 +754,7 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
     # in such a file; for callers, any file the namespace holds marked skipped),
+    # repair_pending or repair_state_unread (dependent files may have stale links),
     # truncated (the walk stopped short of the graph), contract_match (`repo_group` was
     # given and the seed carries a contract: callers in other repositories may exist),
     # cross_repo_not_searched:<group> (a group holds the namespace beside another
@@ -930,13 +931,14 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     ambiguous_calls: int = 0
     # Epistemic envelope. `epistemic` is "exact" when the compiler tier
     # covers every seed file, no call site named like a seed was declined,
-    # and no override seed lacks its base — the edges ARE the callers
-    # (static dispatch only). Otherwise "lower_bound", and `causes` says
+    # every override seed has its base and the index has finished repairing
+    # dependent files. Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
-    # marked skipped may hold a caller), truncated (the walk or its page stopped short
+    # marked skipped may hold a caller), repair_pending or repair_state_unread
+    # (dependent files may have stale links), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
     # no function and is placed on no definition, such as module-level code, a class
     # body line that is no member line, a file with no definition, or a line the diff

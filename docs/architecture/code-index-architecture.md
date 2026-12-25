@@ -662,6 +662,13 @@ resumes at the first batch that did not fit. `code.index_status` warns
 while repairs remain. The value of `dependents_scans` counts pending lookups
 and retry batches. Its `since` records when the backlog began in Unix seconds.
 
+A graph read checks the counts in `dependents_owed`, `dependents_pending` and
+`dependents_scans` together. Any outstanding work makes caller and callee lists
+and impact counts lower bounds across the namespace (`repair_pending`). A failed
+read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes
+all three rows because a repair can finish at the same indexed commit.
+
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write, a commit's round of files and a reconciliation's batch

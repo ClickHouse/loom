@@ -323,6 +323,7 @@ async def _envelope_line(
     """One line under the section header saying whether the caller counts below are
     exact or a floor. ~20 tokens. Fails open to no line: the pack's other sections never
     depend on it."""
+    from server.code.app.symbol.coverage import repair_gap
     from server.code.domain.index.epistemic import envelope, scip_coverage_from_rows
 
     try:
@@ -348,6 +349,7 @@ async def _envelope_line(
             seed_paths=paths,
             scip_paths=covered,
             scip_stale=bool(marked),
+            repair_gap=await repair_gap(repo, org, ns),
         )
     except Exception:  # noqa: BLE001 — a pack line degrades to absence
         return ""
