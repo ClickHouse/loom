@@ -97,15 +97,33 @@ async def test_user_id_erasure_deletes_memory(admin_agent, ch_client) -> None:
         base_url=admin_agent.transport._base_url,
     ) as a:
         # Alice writes a few memories
-        await a.memory.set("prefers_json", True, memory_type="preference", user_id=target_user)
-        await a.memory.set("favorite_table", "events", memory_type="semantic", user_id=target_user)
+        await a.memory.set(
+            "prefers_json",
+            True,
+            memory_type="preference",
+            user_id=target_user,
+            wait_for_verdict=True,  # the erasure below counts its vector
+        )
+        await a.memory.set(
+            "favorite_table",
+            "events",
+            memory_type="semantic",
+            user_id=target_user,
+            wait_for_verdict=True,
+        )
         # Bob also writes (control). Distinct value from alice's
         # "prefers_json: True" — server/memory/app/conflicts.py canonicalizes
         # values and merges across users when the canonical form
         # matches (scope is (org, ns, customer, memory_type) — no
         # user_id filter). bob's True would merge into alice's row
         # and never reach loom.memory under bob's user_id.
-        await a.memory.set("prefers_yaml", "yaml-please", memory_type="preference", user_id="bob")
+        await a.memory.set(
+            "prefers_yaml",
+            "yaml-please",
+            memory_type="preference",
+            user_id="bob",
+            wait_for_verdict=True,  # his vector is read below
+        )
         # The ClickHouse assertions require the committed seeds to be published.
         listed = await a.memory.list(user_id=target_user)
         assert {"prefers_json", "favorite_table"} <= {
@@ -444,7 +462,12 @@ async def test_namespace_erasure_deletes_only_target(admin_agent, ch_client) -> 
             agent="dwaine",
             base_url=admin_agent.transport._base_url,
         ) as a:
-            await a.memory.set("k1", {"data": ns}, memory_type="semantic")
+            await a.memory.set(
+                "k1",
+                {"data": ns},
+                memory_type="semantic",
+                wait_for_verdict=True,  # the kept namespace's vector is read below
+            )
             await a.knowledge.add(
                 "Some content for the namespace",
                 source_uri=f"src://{ns}",

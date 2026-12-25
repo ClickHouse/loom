@@ -221,7 +221,9 @@ async def test_search_marks_a_disputed_definition_and_notes_the_other_claim_as_s
     lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-mark")
     async with lead as admin, reader as bot:
         finance = await _disputed(admin)
-        await bot.memory.set("on_call", "The on-call shift starts on Monday")
+        await bot.memory.set(
+            "on_call", "The on-call shift starts on Monday", wait_for_verdict=True
+        )  # searched below
         rid, hit = await _marked(bot)
         assert hit["memory_key"] == PLAIN_KEY and THIRTY["body"] in hit["content_excerpt"]
         detail = hit["use_guidance"]["definition_dispute"]
