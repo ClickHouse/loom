@@ -76,7 +76,7 @@ import { focusInMain, ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
-import { RunGrade } from "../flows/RunGrade";
+import { RunGrade, type RunGradeFields } from "../flows/RunGrade";
 import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { DETAILS_LOADING, goalText, NO_RUN_HERE } from "../lib/runWords";
 import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
@@ -716,6 +716,9 @@ interface Shown {
   servedKind: RevisionRunsKind;
   /** What the answer says it covers; null when it says nothing. */
   coverage: Coverage | null;
+  /** The count of grades made in a run's panel when the rows were asked for; a read that
+   *  failed after them leaves its own count. */
+  gradesMade: number;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -767,10 +770,12 @@ interface RunHistoryProps {
   onOpen: (r: RunRow) => void;
   /** A run is open over the list: the keys are the dialog's. */
   dialogOpen: boolean;
+  /** How many grades the open run's panel has made: each one reads the list again. */
+  gradesMade: number;
 }
 
 /** The History tab: the runs of the namespace picked, paged, searched and filtered. */
-function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
+function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps) {
   const identity = useIdentity();
   const roleHere = useNamespaceRoleRead(identity.namespace).role;
   // Below Tailwind's sm breakpoint the toolbar holds the search alone; below Click UI's
@@ -915,7 +920,9 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
 
   // A response that lands after the page, a filter or the namespace moved on is dropped,
   // so A's rows never render under B's filter. Within a namespace the rows on screen stay,
-  // marked busy, until the next page answers.
+  // marked busy, until the next page answers. A grade made in the open run's panel reads
+  // the page again: the run's row takes the grade, and the server's grade filter says
+  // whether the row stays.
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -972,6 +979,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
           servedKey,
           servedKind,
           coverage: p.coverage ?? null,
+          gradesMade,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -981,6 +989,9 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
         if (!live) return;
         setError(e);
         setLoading(false);
+        // The error takes the rows' place on screen, and with them the row that had the focus:
+        // what is shown takes this read's count of grades, so the focus is handed on.
+        setShown((prev) => prev && { ...prev, gradesMade });
       });
     return () => {
       live = false;
@@ -1000,7 +1011,20 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
     readSize,
     local,
     retry,
+    gradesMade,
   ]);
+
+  // When the read that carries a newer count of grades lands with no dialog open and the
+  // focus on the page's body (the row that held it left the list, or the read failed), the
+  // list takes the focus, or the heading when no row is left. The focus on any other element
+  // stays there. The count starts at the one History opens with: its first read, which no
+  // grade caused, carries no newer one.
+  const gradesRead = useRef(gradesMade);
+  useLayoutEffect(() => {
+    if (!shown || shown.gradesMade === gradesRead.current) return;
+    gradesRead.current = shown.gradesMade;
+    if (!dialogOpen && document.activeElement === document.body) focusList();
+  }, [shown, dialogOpen]);
 
   // Against a server that does not page: its newest runs, searched, sorted and paged here.
   const localRows = useMemo(
@@ -1443,6 +1467,21 @@ export function Runs() {
   const [detailRetry, setDetailRetry] = useState(0);
   // The id the address named that this namespace holds no run for.
   const [missing, setMissing] = useState<string | null>(null);
+  // A grade made in the open run's panel is written into the run.get answer on screen, which
+  // the panel's status and its grade control draw, and counted for History, which reads its
+  // list again. The answer takes the grade only while it is that run's: the grade can answer
+  // after another run opened. A run closed and opened again may still be read when its grade
+  // answers: no answer on screen takes the grade, and the read in flight may be older than
+  // it, so the run is read again. `unread` is the open run from the start of its read until
+  // its answer is set: a grade that answers in the same turn, before that answer is drawn,
+  // is written into it.
+  const [gradesMade, setGradesMade] = useState(0);
+  const unread = useRef<string | null>(null);
+  const graded = (runId: string, fields: RunGradeFields) => {
+    setDetail((d) => (d?.run?.run_id === runId ? { ...d, run: { ...d.run, ...fields } } : d));
+    if (unread.current === runId) setDetailRetry((n) => n + 1);
+    setGradesMade((n) => n + 1);
+  };
   // The goal button (or row) that opened the replay — refocused on close,
   // since a triggerless Radix dialog restores nothing on its own.
   const openerRef = useRef<HTMLElement | null>(null);
@@ -1539,11 +1578,15 @@ export function Runs() {
     setDetailError("");
     setMissing(null);
     setDetailLoading(true);
+    unread.current = opened.id;
     getRun({ org: identity.org, namespace: opened.namespace }, opened.id)
       .then((d) => {
         if (!live) return;
         if (linked && !d.run) setMissing(opened.id);
-        else setDetail(d);
+        else {
+          unread.current = null;
+          setDetail(d);
+        }
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -1558,6 +1601,7 @@ export function Runs() {
       });
     return () => {
       live = false;
+      unread.current = null;
     };
   }, [opened, identity.org, detailRetry]);
 
@@ -1645,7 +1689,9 @@ export function Runs() {
           )}
         </Tabs.Content>
         <Tabs.Content value="history" className={TOOLBAR_ROOM}>
-          {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} />}
+          {tab === "history" && (
+            <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} gradesMade={gradesMade} />
+          )}
         </Tabs.Content>
       </Tabs>
 
@@ -1765,7 +1811,13 @@ export function Runs() {
           {/* A pass is owed no grade, and the server refuses one. */}
           {fetched && fetched.status !== "active" && !isPassRun(fetched) && (
             <Section title="Did it hold up?">
-              <RunGrade key={fetched.run_id} identity={runScope} run={fetched} unavailable={gradeReason} />
+              <RunGrade
+                key={fetched.run_id}
+                identity={runScope}
+                run={fetched}
+                unavailable={gradeReason}
+                onGraded={(fields) => graded(fetched.run_id, fields)}
+              />
             </Section>
           )}
           {replayed && <ReportedMemories run={replayed} namespace={runScope.namespace} />}
@@ -1917,10 +1969,14 @@ const UNFOLD_ID = "runs-show-unfolded";
 const LIST_ID = "runs-list";
 
 /** Where the focus goes when what closes has no row to hand it back to: the list of the tab
- *  drawn. Both lists are this page's own, so a replay that closes because the page was left
- *  moves no focus. */
+ *  drawn, or the page's heading when that list's box is empty, since an empty box has no
+ *  name to say. History's box holds its rows alone, and a grade can take the last one out of
+ *  a grade filter. Both lists are this page's own, so a replay that closes because the page
+ *  was left moves no focus. */
 function focusList(): void {
-  (document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID))?.focus({ preventScroll: true });
+  const list = document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID);
+  if (list?.childElementCount) list.focus({ preventScroll: true });
+  else if (list) focusViewHeading();
 }
 
 /** After the empty state's unfold: the toolbar's toggle, else the page's heading. */

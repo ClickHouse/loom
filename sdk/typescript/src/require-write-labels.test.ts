@@ -66,7 +66,14 @@ describe("requireWriteLabels", () => {
     const { state, transport } = fakeServer("enforced");
     const t = transport();
     const stores = OPS.filter((o) => o.storesContent).map((o) => o.name);
-    expect(stores).toEqual(["knowledge.upsert", "memory.pin", "memory.set"]);
+    expect(stores).toEqual([
+      "knowledge.upsert",
+      "memory.pin",
+      "memory.set",
+      "working_memory.append",
+      "working_memory.replace",
+      "working_memory.set",
+    ]);
     for (const op of stores) expect(await t.post(op, SET)).toEqual(SET_ANSWER);
     expect(state.seen).toEqual(["ops.capabilities", ...stores]);
   });

@@ -1717,8 +1717,10 @@ async def start_token_snapshots() -> list[asyncio.Task[None]]:
     list and the signing keyring: each read once now, then on its cadence by the loop
     returned. A read that fails leaves its snapshot unread, its loop reads again, and
     what is judged against it refuses meanwhile. The serving process starts here
-    (`start_token_state`) and so does the workers child (`worker_main._start_services`),
-    whose passes judge a stored registration and sign for themselves."""
+    (`start_token_state`), so does the workers child (`worker_main._start_services`),
+    whose passes judge a stored registration and sign for themselves, and so does
+    `loom knowledge sync` (`server.cli.knowledge`), whose pass judges a stored
+    registration too."""
     from server.auth import keyring, revocation
     from server.core.ch import query_tag
 
