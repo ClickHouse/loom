@@ -398,9 +398,27 @@ async def lightweight_tables(ch: Any) -> frozenset[str]:
     return frozenset(f"{SCHEMA}.{r['name']}" for r in rows)
 
 
+# From this release ClickHouse refuses a lightweight UPDATE of a column a TTL expression
+# reads (CANNOT_UPDATE_COLUMN): a patch part does not recalculate TTL. A restamp writes
+# the stamps its table's TTL reads.
+PATCH_REFUSED_FROM = (26, 12)
+
+
+async def restamp_patches(ch: Any) -> frozenset[str]:
+    """The tables a restamp may write a patch part to: `lightweight_tables`, and none once
+    a replica runs a release that refuses a lightweight UPDATE of a stamp
+    (`PATCH_REFUSED_FROM`). Any replica may run the statement."""
+    from server.core.schema import preflight
+
+    newest = preflight.version_key(await preflight.newest_replica_version(ch))
+    if newest[:2] >= PATCH_REFUSED_FROM:
+        return frozenset()
+    return await lightweight_tables(ch)
+
+
 def rewrite_path(table: str, lightweight: frozenset[str]) -> bool:
     """Whether a restamp of `table` rewrites its parts instead of writing a patch;
-    `lightweight` is what `lightweight_tables` answered."""
+    `lightweight` is what `restamp_patches` answered."""
     return table not in lightweight or table in REWRITE_TABLES
 
 
@@ -460,6 +478,7 @@ __all__ = [
     "readings",
     "reads_stamps",
     "reset_after_restore",
+    "restamp_patches",
     "rewrite_path",
     "stamped_clauses",
     "table_states",

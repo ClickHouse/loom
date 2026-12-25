@@ -53,7 +53,7 @@ async def test_the_worker_folds_a_due_partition_and_again_after_a_later_patch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = own_database.ch
-    if retention_state.rewrite_path(TABLE, await retention_state.lightweight_tables(ch)):
+    if retention_state.rewrite_path(TABLE, await retention_state.restamp_patches(ch)):
         pytest.skip("a restamp of loom.documents is a mutation here: it writes no patch part")
     # Every unfolded partition is due at once.
     monkeypatch.setattr(patch_fold, "FOLD_AGE", timedelta(0))

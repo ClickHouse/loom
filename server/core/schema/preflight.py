@@ -351,6 +351,13 @@ async def oldest_replica_version(ch: _CHClient) -> str:
     return min((str(value) for row in rows for value in row.values()), key=version_key)
 
 
+async def newest_replica_version(ch: _CHClient) -> str:
+    """The newest version among the server's replicas (`replica_rows`): any replica may
+    run a statement, so one a release refuses is refused once one replica runs it."""
+    rows = await replica_rows(ch, "version()")
+    return max((str(value) for row in rows for value in row.values()), key=version_key)
+
+
 def _require(ch: Client, user: str, grants: str) -> None:
     """Raise, naming only the missing ones, unless `user` holds all of `grants`."""
     if missing := _missing(ch, grants):

@@ -35,7 +35,7 @@ ORG = "acme"
 
 
 async def _lightweight(ch: Any) -> None:
-    lightweight = await retention_state.lightweight_tables(ch)
+    lightweight = await retention_state.restamp_patches(ch)
     if retention_state.rewrite_path(TABLE, lightweight):
         pytest.skip("a restamp of loom.documents is a mutation here: it writes no patch part")
 

@@ -9,8 +9,10 @@ every change past the eligibility delay, at most `retention_restamp_pairs_per_or
 org. A hold run takes the lengthened changes the table's clause holds, at most once per
 `retention_hold_restamp_interval_s`, early once the hold list is half full or an org
 reaches its share, so the list empties at each one. A table restamped by rewriting its
-parts has one run per `retention_restamp_rewrite_interval_s` that does both. No run starts
-while the table's previous one or a TTL recalculation is unfinished.
+parts has one run per `retention_restamp_rewrite_interval_s` that does both: every table
+where a replica refuses a lightweight UPDATE of a stamp
+(`retention_state.restamp_patches`). No run starts while the table's previous one or a
+TTL recalculation is unfinished.
 
 A lightweight UPDATE writes a patch part; the run keeps the table's patch bytes under
 half of `max_uncompressed_bytes_in_patches`, counting each statement's rows before it
@@ -116,7 +118,7 @@ async def _run_pass() -> dict[str, Any]:
             rec.outcome = {"waiting": "a live process runs an older build"}
             return rec.outcome
         stamps = await retention_overrides.backfilled_stamps(settings, ch, fresh=True)
-        lightweight = await retention_state.lightweight_tables(ch)
+        lightweight = await retention_state.restamp_patches(ch)
         states = await retention_state.table_states(ch)
         outcome: dict[str, Any] = {}
         gauges: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(dict)

@@ -54,7 +54,7 @@ def _held(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
 
     monkeypatch.setattr(retention_admission, "held_tables", held_tables)
     monkeypatch.setattr(retention_state, "table_states", states)
-    monkeypatch.setattr(retention_state, "lightweight_tables", lightweight)
+    monkeypatch.setattr(retention_state, "restamp_patches", lightweight)
     monkeypatch.setattr(retention_admission, "_org_backlog", backlog)
 
 
