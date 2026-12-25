@@ -15,8 +15,12 @@ import {
   portProblem,
   LIMIT_DEFAULTS,
   lineProblem,
+  mappedProblems,
   matcherProblem,
+  MODE_LINES,
+  modeLine,
   paramText,
+  postOperations,
   probeLabel,
   probeState,
   stateLine,
@@ -263,6 +267,94 @@ describe("engine modes", () => {
     expect(choosesMode("clickhouse")).toBe(false);
     expect(choosesMode("promql")).toBe(false);
     expect(choosesMode("mapped")).toBe(true);
+  });
+});
+
+describe("modeLine", () => {
+  // Fails when an operation's mode is not worded, or a server a release behind, which sends
+  // none, reads as anything but the service.
+  it("words each credential mode and an attested POST", () => {
+    expect(modeLine({ credential_mode: "service" })).toBe("The source's service credential");
+    expect(modeLine({ credential_mode: "connected" })).toBe("Each person's own account");
+    expect(modeLine({ credential_mode: "obo" })).toBe("Each person's own account, also for an agent acting for them");
+    expect(modeLine({ credential_mode: "none" })).toBe("No credential");
+    expect(modeLine({})).toBe(MODE_LINES.service);
+    expect(modeLine({ credential_mode: "none", attested: true })).toBe("No credential; POST attested as a read");
+  });
+});
+
+describe("postOperations", () => {
+  it("names a mapped spec's POST operations and nothing of other text", () => {
+    const spec = {
+      live_ops: [
+        { name: "find_incidents", call: { method: "POST", path: ["v1", "search"] } },
+        { name: "service_status", call: { path: ["v1", "status"] } },
+        { name: "tool", call: null },
+      ],
+    };
+    expect(postOperations(JSON.stringify(spec))).toEqual(["find_incidents"]);
+    expect(postOperations('{"operations": []}')).toEqual([]);
+    expect(postOperations("{")).toEqual([]);
+    expect(postOperations("null")).toEqual([]);
+  });
+});
+
+describe("a mapped source's form", () => {
+  const WORKER = "83d061b4-2542-4db7-adc0-4b81b3280c08";
+  const mapped = liveRow({
+    name: "status",
+    engine: "mapped",
+    host: "",
+    login: "",
+    port: null,
+    database: null,
+    objects: [],
+    worker_id: WORKER,
+    profile_digest: DIGEST,
+    account_profile_digest: null,
+    placement_values: ["team-a"],
+  });
+
+  it("adds with the worker and the profile, and no database field", () => {
+    const form = { ...emptyForm("mapped"), name: "status", workerId: WORKER, profileDigest: DIGEST, host: "h" };
+    expect(addBody(form)).toEqual({ name: "status", engine: "mapped", worker_id: WORKER, profile_digest: DIGEST });
+    form.accountProfileDigest = "cd".repeat(32);
+    form.placementValues = "team-a\n\nteam-b";
+    expect(addBody(form)).toMatchObject({
+      account_profile_digest: "cd".repeat(32),
+      placement_values: ["team-a", "team-b"],
+    });
+  });
+
+  // Fails when an Edit of a mapped source re-sends what did not change or a field the
+  // engine refuses.
+  it("sends only the mapped fields that changed", () => {
+    const form = formOf(mapped);
+    expect(form).toMatchObject({ workerId: WORKER, profileDigest: DIGEST, placementValues: "team-a" });
+    expect(changedFields(mapped, form)).toEqual({});
+    expect(changedFields(mapped, { ...form, placementValues: "team-a\nteam-b", adHocSql: true })).toEqual({
+      placement_values: ["team-a", "team-b"],
+    });
+    expect(changedFields(mapped, { ...form, accountProfileDigest: "cd".repeat(32) })).toEqual({
+      account_profile_digest: "cd".repeat(32),
+    });
+  });
+
+  it("checks the worker id and each digest as the server does", () => {
+    expect(mappedProblems({ ...emptyForm("mapped"), workerId: WORKER, profileDigest: DIGEST })).toEqual({
+      workerId: null,
+      profileDigest: null,
+      accountProfileDigest: null,
+      placementValues: null,
+    });
+    expect(
+      mappedProblems({ ...emptyForm("mapped"), workerId: "w-1", profileDigest: "AB", accountProfileDigest: "x" }),
+    ).toEqual({
+      workerId: "Use the worker's UUID",
+      profileDigest: "Use the 64 hex characters of the digest",
+      accountProfileDigest: "Use the 64 hex characters of the digest",
+      placementValues: null,
+    });
   });
 });
 

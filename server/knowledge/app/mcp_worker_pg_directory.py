@@ -6,6 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from server.core import pg
 from server.knowledge.app import connected_accounts
 from server.knowledge.app.mcp_worker_authority import CurrentConnection, ReaderEnrollment
 from server.knowledge.app.mcp_worker_protected import Deliver, LiveSourceDirectory
@@ -31,6 +32,25 @@ async def current_connection(
     profile_digest, state = row
     binding = ReaderConnection(owner, worker_id, connection_id, state.generation, profile_digest)
     return CurrentConnection(binding, state.active, state.resource_space)
+
+
+async def active_account(
+    org: str, namespace: str, owner: str, worker_id: UUID, profile_digest: str | None
+) -> CurrentConnection | None:
+    """The active account `owner` holds on one profile of the collection, for a call that
+    names no source; None with none, and with no profile named."""
+    if profile_digest is None:
+        return None
+    async with pg.connection() as conn:
+        found = await accounts.accounts_of(
+            conn, org, namespace, owner, worker_id, profile_digest, limit=1
+        )
+    # Active accounts come first, so the one row read is active or there is none.
+    if not found or not found[0][2]:
+        return None
+    connection_id, generation, _ = found[0]
+    binding = ReaderConnection(owner, worker_id, connection_id, generation, profile_digest)
+    return CurrentConnection(binding, True)
 
 
 async def current_enrollment(

@@ -297,6 +297,8 @@ export interface LiveOperationView {
   probed_at: string | null;
   /** Why the last probe failed; "" when it passed or none ran. */
   probe_reason: string;
+  /** Whose credential a call is sent with: the operation's own mode, else the source's. */
+  credential_mode: string;
   example: { op: string; arguments: Record<string, unknown> };
 }
 

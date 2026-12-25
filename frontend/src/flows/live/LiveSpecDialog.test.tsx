@@ -9,7 +9,14 @@ import {
   type LiveSourceRow,
 } from "../../api/live";
 import { ApiError } from "../../lib/errors";
-import { ALREADY_ACTIVE, CHECKING, HOSTS_LINE, NO_OPERATION_CHANGES } from "../../lib/liveSources";
+import {
+  ALREADY_ACTIVE,
+  ATTEST_POSTS_LEGEND,
+  attestPostLabel,
+  CHECKING,
+  HOSTS_LINE,
+  NO_OPERATION_CHANGES,
+} from "../../lib/liveSources";
 import { liveRow } from "../../test/liveRows";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { LiveSpecDialog } from "./LiveSpecDialog";
@@ -112,6 +119,28 @@ describe("setting a spec", () => {
     expect(within(newOne).getByText("New operation")).toBeInTheDocument();
     expect(newOne).toHaveTextContent("Writers and admins");
     expect(within(newOne).queryByText("Widens audience")).toBeNull();
+  });
+
+  // Fails when a mapped spec's POST operation offers no attestation, or the set sends one
+  // the admin did not tick.
+  it("offers each POST operation's attestation and sends the ones ticked", async () => {
+    set.mockResolvedValue(answer());
+    dialog(liveRow({ name: "status", engine: "mapped" }));
+    const spec = {
+      live_ops: [
+        { name: "find_incidents", call: { method: "POST", path: ["v1", "incidents", "search"] } },
+        { name: "list_tickets", call: { method: "POST", path: ["v1", "tickets"] } },
+        { name: "service_status", call: { path: ["v1", "status"] } },
+      ],
+    };
+    fireEvent.change(screen.getByLabelText("Spec (JSON)"), { target: { value: JSON.stringify(spec) } });
+    const boxes = within(screen.getByRole("group", { name: ATTEST_POSTS_LEGEND })).getAllByRole("checkbox");
+    expect(boxes).toHaveLength(2);
+    expect(screen.queryByRole("checkbox", { name: attestPostLabel("service_status") })).toBeNull();
+    await userEvent.click(screen.getByRole("checkbox", { name: attestPostLabel("find_incidents") }));
+    fireEvent.click(screen.getByRole("button", { name: "Set spec" }));
+    await screen.findByText(DIGEST);
+    expect(set).toHaveBeenCalledWith(ID, "status", spec, { attestReadPosts: ["find_incidents"] });
   });
 
   // Fails when approve sends a digest other than the whole one this answer named.

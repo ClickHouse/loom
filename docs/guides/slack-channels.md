@@ -610,8 +610,15 @@ Who can find the copies is set when the source is added, and an update never cha
 
 | Access      | Who finds the copies                                                                                                            |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in on the server.           |
+| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in and mirrored sources.    |
 | `namespace` | Every reader of the namespace, including people who are not members of the channel. A person states that they are the audience. |
+
+Member access keeps the copies in the namespace's mirror, so the operator also sets
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true` once every Loom client and hook declares
+session protection ([mirrored sources](../architecture/document-sources.md#the-session-rule)).
+Off, a members add is refused with `mirrored_sources_off` (`members_need_auth` without
+sign-in), and `knowledge.source.list` answers `slack_private_channel_members: false`, so
+the dashboard offers namespace access alone. A source added before keeps its turns.
 
 ```bash
 loom knowledge source add --namespace research --name research-chat --kind slack \

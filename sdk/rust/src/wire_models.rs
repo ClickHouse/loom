@@ -15204,6 +15204,8 @@ pub struct OpsCapabilitiesOutput {
     pub egress: OpsCapabilitiesOutputEgress,
     #[serde(default = "default_ops_capabilities_output_access_lists")]
     pub access_lists: OpsCapabilitiesOutputAccessLists,
+    #[serde(default = "default_ops_capabilities_output_mirrored_sources")]
+    pub mirrored_sources: Option<bool>,
     #[serde(default = "default_ops_capabilities_output_bot_flags")]
     pub bot_flags: OpsCapabilitiesOutputBotFlags,
     #[serde(default = "default_ops_capabilities_output_audience")]
@@ -57584,6 +57586,19 @@ pub enum LiveOperationViewProbeState {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOperationViewCredentialMode {
+    #[serde(rename = "service")]
+    Service,
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "obo")]
+    Obo,
+    #[serde(rename = "none")]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveOperationView {
@@ -57603,6 +57618,8 @@ pub struct LiveOperationView {
     pub probed_at: Option<String>,
     #[serde(default = "default_live_operation_view_probe_reason")]
     pub probe_reason: String,
+    #[serde(default = "default_live_operation_view_credential_mode")]
+    pub credential_mode: LiveOperationViewCredentialMode,
     pub example: NextCall,
 }
 
@@ -76625,6 +76642,8 @@ pub struct KnowledgeSourceListOutput {
     pub self_service: bool,
     #[serde(default = "default_knowledge_source_list_output_slack_private_channels")]
     pub slack_private_channels: bool,
+    #[serde(default = "default_knowledge_source_list_output_slack_private_channel_members")]
+    pub slack_private_channel_members: bool,
     #[serde(default = "default_knowledge_source_list_output_linear_private_team_members")]
     pub linear_private_team_members: bool,
     #[serde(default = "default_knowledge_source_list_output_revoked_sources")]
@@ -89508,6 +89527,19 @@ pub enum LiveOperationCardProbeState {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOperationCardCredentialMode {
+    #[serde(rename = "service")]
+    Service,
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "obo")]
+    Obo,
+    #[serde(rename = "none")]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveOperationCard {
@@ -89528,6 +89560,10 @@ pub struct LiveOperationCard {
     pub probed_at: Option<String>,
     #[serde(default = "default_live_operation_card_probe_reason")]
     pub probe_reason: String,
+    #[serde(default = "default_live_operation_card_credential_mode")]
+    pub credential_mode: LiveOperationCardCredentialMode,
+    #[serde(default = "default_live_operation_card_attested")]
+    pub attested: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89893,6 +89929,30 @@ pub struct LiveSourceRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub worker_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub profile_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub account_profile_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub placement_values: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub ad_hoc_sql_stored: Option<Option<bool>>,
     #[serde(
         default,
@@ -89947,6 +90007,8 @@ pub enum LiveSourceAddInputEngine {
     Postgres,
     #[serde(rename = "promql")]
     Promql,
+    #[serde(rename = "mapped")]
+    Mapped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90316,6 +90378,30 @@ pub struct LiveSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub worker_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub profile_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub account_profile_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub placement_values: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceAddInput {
@@ -90341,6 +90427,10 @@ impl std::fmt::Debug for LiveSourceAddInput {
             .field("required_filters", &self.required_filters)
             .field("ad_hoc_sql", &self.ad_hoc_sql)
             .field("promql", &self.promql)
+            .field("worker_id", &self.worker_id)
+            .field("profile_digest", &self.profile_digest)
+            .field("account_profile_digest", &self.account_profile_digest)
+            .field("placement_values", &self.placement_values)
             .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
@@ -90369,6 +90459,10 @@ impl LiveSourceAddInput {
             required_filters: None,
             ad_hoc_sql: None,
             promql: None,
+            worker_id: None,
+            profile_digest: None,
+            account_profile_digest: None,
+            placement_values: None,
             include_per_item: None,
         }
     }
@@ -90506,6 +90600,41 @@ impl LiveSourceAddInput {
     }
     pub fn promql_null(mut self) -> Self {
         self.promql = Some(None);
+        self
+    }
+    pub fn worker_id(mut self, worker_id: impl Into<String>) -> Self {
+        self.worker_id = Some(Some(worker_id.into()));
+        self
+    }
+    pub fn worker_id_null(mut self) -> Self {
+        self.worker_id = Some(None);
+        self
+    }
+    pub fn profile_digest(mut self, profile_digest: impl Into<String>) -> Self {
+        self.profile_digest = Some(Some(profile_digest.into()));
+        self
+    }
+    pub fn profile_digest_null(mut self) -> Self {
+        self.profile_digest = Some(None);
+        self
+    }
+    pub fn account_profile_digest(mut self, account_profile_digest: impl Into<String>) -> Self {
+        self.account_profile_digest = Some(Some(account_profile_digest.into()));
+        self
+    }
+    pub fn account_profile_digest_null(mut self) -> Self {
+        self.account_profile_digest = Some(None);
+        self
+    }
+    pub fn placement_values(
+        mut self,
+        placement_values: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.placement_values = Some(Some(placement_values.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn placement_values_null(mut self) -> Self {
+        self.placement_values = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -90904,6 +91033,30 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub promql: Option<Option<PromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub worker_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub profile_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub account_profile_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub placement_values: Option<Option<Vec<String>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -91339,6 +91492,12 @@ pub struct LiveSourceSetSpecInput {
     pub namespace: Option<String>,
     pub name: String,
     pub spec: std::collections::HashMap<String, Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub attest_read_posts: Option<Vec<String>>,
 }
 impl LiveSourceSetSpecInput {
     pub fn new(name: impl Into<String>, spec: std::collections::HashMap<String, Value>) -> Self {
@@ -91347,6 +91506,7 @@ impl LiveSourceSetSpecInput {
             namespace: None,
             name: name.into(),
             spec,
+            attest_read_posts: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -91355,6 +91515,13 @@ impl LiveSourceSetSpecInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn attest_read_posts(
+        mut self,
+        attest_read_posts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.attest_read_posts = Some(attest_read_posts.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -158031,6 +158198,9 @@ fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
 fn default_ops_capabilities_output_access_lists() -> OpsCapabilitiesOutputAccessLists {
     serde_json::from_str("\"pending\"").expect("schema default")
 }
+fn default_ops_capabilities_output_mirrored_sources() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_ops_capabilities_output_bot_flags() -> OpsCapabilitiesOutputBotFlags {
     serde_json::from_str("\"pending\"").expect("schema default")
 }
@@ -165170,6 +165340,9 @@ fn default_live_operation_view_probed_at() -> Option<String> {
 fn default_live_operation_view_probe_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_live_operation_view_credential_mode() -> LiveOperationViewCredentialMode {
+    serde_json::from_str("\"service\"").expect("schema default")
+}
 fn default_live_card_view_operations() -> Vec<LiveOperationView> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -168997,6 +169170,9 @@ fn default_knowledge_source_list_output_self_service() -> bool {
 fn default_knowledge_source_list_output_slack_private_channels() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_list_output_slack_private_channel_members() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_list_output_linear_private_team_members() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -170666,6 +170842,12 @@ fn default_live_operation_card_probed_at() -> Option<String> {
 }
 fn default_live_operation_card_probe_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_operation_card_credential_mode() -> LiveOperationCardCredentialMode {
+    serde_json::from_str("\"service\"").expect("schema default")
+}
+fn default_live_operation_card_attested() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_live_check_item_statement() -> String {
     serde_json::from_str("\"\"").expect("schema default")
