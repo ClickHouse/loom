@@ -1283,8 +1283,8 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 `loomTools(agent, scope)` returns Loom's agent verbs as Mastra tools built with
 `createTool`, keyed by name as a Mastra `Agent` takes them: the same `AgentTools` as the
 [OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` is an optional peer
-dependency whose dependencies need Node 22.22 or later: 1.83.x in `@clickhouse/loom` 1.3.0
-through 1.4.2, and 1.83.x or 1.91.x in later releases. Install with
+dependency: 1.83.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and 1.83.x or 1.91.x in later
+releases. Its dependencies need Node 22.22 or later. Install with
 `npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts

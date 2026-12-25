@@ -3132,8 +3132,8 @@ jobs:
           npx vitest run src/integrations/openai-agents.test.ts
           npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
       # The ADK and Mastra bands' dependencies need Node 22.17 and 22.22, above the floor
-      # the steps above end on, so those bands run last, on the development runtime,
-      # against the same source.
+      # the steps above end on, so those bands run last, on the development runtime, against
+      # the same source.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
