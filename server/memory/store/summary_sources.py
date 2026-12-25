@@ -129,7 +129,8 @@ async def current_summary_sources(
     its memories word for word. With `classed` each row comes back as a copy that names the
     class its text is served with (`source_class`): copied when any of its sources is
     (`provenance.copied_of`), the class of each read from the head it was verified by; and
-    whether every one of those heads attests its content (`sources_attested`)."""
+    whether one of those heads is an `external` head no attestation covers
+    (`repeats_unattested_external`)."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
@@ -156,14 +157,14 @@ def _classed(
 ) -> dict[str, Any]:
     """The verified digest `row` with the class its text is served with, that of the heads
     its key facts were checked against (`_verified`), copied when any of them is, and
-    whether every `external` one of them attests its content (`trust.attests`), which
-    probation reads for the digest."""
+    whether one of them is an `external` head that does not attest its content
+    (`trust.attests`), which probation reads for the digest."""
     sources = [heads[(org, namespace, *_identity(row), key)] for key in row["derived_from"]]
     return {
         **row,
         "source_class": copied_of(*(h.source_class for h in sources)),
-        "sources_attested": all(
-            attests(h.verified_by, h.verified_sha256, h.content_sha256)
+        "repeats_unattested_external": any(
+            not attests(h.verified_by, h.verified_sha256, h.content_sha256)
             for h in sources
             if h.source_class == "external"
         ),

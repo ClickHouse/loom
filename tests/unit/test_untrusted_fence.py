@@ -3354,7 +3354,11 @@ async def test_a_chunk_of_a_copied_memory_is_fenced_wherever_a_read_serves_it(
     class _Chunks:
         async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
             if "FROM loom.memory_embeddings FINAL" in sql:  # the parent key's classes
-                found = {"memory_key": "refunds", "parent_classes": classes, "parent_attested": 0}
+                found = {
+                    "memory_key": "refunds",
+                    "parent_classes": classes,
+                    "parent_unattested_external": 0,
+                }
                 return [found] if classes else []
             return [row, _chunk_row(classes, "", index=1)]
 

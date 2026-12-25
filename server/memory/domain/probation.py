@@ -25,18 +25,20 @@ _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
 
 
 def is_probationary(hit: Any) -> bool:
-    """Whether `hit` names `external` and no attestation stands behind the text it shows:
-    its row's (`verified`), or, for a chunk, a fact hit that shows a copied chunk's passage
-    and a session digest, that of the memories its text repeats (the private
-    `_text_attested`); a figure computed for memory.ask's pool, which counted no such row
-    (`_probation_read`), is kept."""
-    if str(getattr(hit, "source_class", "") or "") != "external":
-        return False
-    shown = getattr(hit, "_text_attested", None)
-    if shown is not None:
-        return not shown
-    return not bool(getattr(hit, "verified", False)) and not bool(
-        getattr(hit, "_probation_read", False)
+    """Whether the text `hit` shows comes from an `external` row nobody attested. A hit
+    whose text repeats other rows (a chunk, a session digest, a current-state observation,
+    a fact that shows a set chunk's passage) is held when one of them is such a row
+    (`_repeats_unattested_external`), whatever class it names, since a strictest class of
+    `imported` hides an `external` row beside it. Any other hit is held when it names
+    `external` and no attestation is live on it (`verified`), unless it is a figure
+    computed for memory.ask's pool, which counted no such row (`_probation_read`)."""
+    repeats = getattr(hit, "_repeats_unattested_external", None)
+    if repeats is not None:
+        return bool(repeats)
+    return (
+        str(getattr(hit, "source_class", "") or "") == "external"
+        and not bool(getattr(hit, "verified", False))
+        and not bool(getattr(hit, "_probation_read", False))
     )
 
 

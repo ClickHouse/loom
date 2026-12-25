@@ -217,7 +217,7 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
             degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
-        hit._text_attested = bool(r.get("parent_attested"))
+        hit._repeats_unattested_external = bool(r.get("parent_unattested_external"))
         out.append(hit)
     return out
 
@@ -551,7 +551,7 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
         if chunk:
-            hit._text_attested = bool(r.get("parent_attested"))
+            hit._repeats_unattested_external = bool(r.get("parent_unattested_external"))
         out.append(hit)
     return out
 

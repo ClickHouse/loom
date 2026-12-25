@@ -188,9 +188,9 @@ async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestat
     stored: str, verified: int, served: str
 ) -> None:
     """The observation repeats its row's text, so it names the copied class of the row's
-    (`imported` for a row that names none) and takes the row's attestation, which
-    memory.ask's probation reads: an attested `external` row's observation speaks, an
-    unattested one's is held."""
+    (`imported` for a row that names none) and whether the row is `external` with no
+    attestation live, which memory.ask's probation reads: an attested `external` row's
+    observation speaks, an unattested one's is held."""
     from server.memory.app.search.assemble import _summary_hit_to_wire
     from server.memory.domain.probation import is_probationary
 
@@ -219,9 +219,10 @@ async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestat
     ((sql, _),) = ch.calls
     assert "source_class, verified, event_date" in sql
     wire = _summary_hit_to_wire("ns", hit)
-    assert (wire.source, wire.source_class, wire._text_attested) == (
+    held = stored == "external" and not verified
+    assert (wire.source, wire.source_class, wire._repeats_unattested_external) == (
         "observation",
         served,
-        bool(verified),
+        held,
     )
-    assert is_probationary(wire) is (served == "external" and not verified)
+    assert is_probationary(wire) is held

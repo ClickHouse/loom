@@ -780,11 +780,10 @@ class _MemorySearchHit(
     _row_version: int = 0
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
-    # Private: for a chunk hit, a fact hit that shows a copied chunk's passage and a session
-    # digest hit, whether the `external` memories its text repeats attest their content
-    # (`SearchHit.text_attested`), which probation reads in place of `verified`. None for
-    # every other hit.
-    _text_attested: bool | None = None
+    # Private: for a hit whose text repeats other rows, whether one of them is an `external`
+    # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
+    # reads in place of the hit's class and `verified`. None for every other hit.
+    _repeats_unattested_external: bool | None = None
     # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
     _row_content_sha256: str = ""
     _guidance_content_sha256: str = ""
@@ -988,9 +987,10 @@ class _MemorySearchHit(
     source_resource_id: str = ""
     # Provenance class: asserted | extracted | observed | derived | imported | external; ''
     # when unrecorded. A chunk hit, the neighbour served beside it, a session digest hit, an
-    # entity summary hit and a set chunk converted into its row's hit name only the copied
-    # class (imported | external), '' meaning Loom's own text; a fact hit that shows a
-    # copied set chunk's passage names the stricter of its own class and the chunk's.
+    # entity summary hit, a current-state observation hit and, under shared scope, a set
+    # chunk made its row's hit name only the copied class (imported | external), '' meaning
+    # Loom's own text; under shared scope a fact hit that shows a copied set chunk's passage
+    # names the stricter of its own class and the chunk's.
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row

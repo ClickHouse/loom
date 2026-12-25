@@ -104,7 +104,7 @@ class _CH:
             # the read of the chunks' parent classes (`with_parent_heads`)
             keys = (params or {})["keys"]
             return [
-                {"memory_key": k, "parent_classes": c, "parent_attested": 0}
+                {"memory_key": k, "parent_classes": c, "parent_unattested_external": 0}
                 for k, c in self.classes.items()
                 if k in keys
             ]

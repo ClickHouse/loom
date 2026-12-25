@@ -88,8 +88,8 @@ async def fetch_session_summaries(
     them; None / empty = every session. `rule` is a pack's: a digest of any memory the
     pack would not serve is left out (`current_summary_sources`). A digest repeats its
     memories word for word, so its hit names the copied class of the strictest of them,
-    read from the heads its text was checked against, and counts as attested when every
-    one of those heads attests its content.
+    read from the heads its text was checked against, and whether one of those heads is an
+    `external` head no attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -203,7 +203,7 @@ async def fetch_session_summaries(
                 session_id=session_id,
                 derived_from=[str(k) for k in (r.get("derived_from") or []) if str(k)],
                 source_class=str(r["source_class"]),
-                text_attested=bool(r["sources_attested"]),
+                repeats_unattested_external=bool(r["repeats_unattested_external"]),
                 score_components={"summary_cosine": sim, "rank_score": sim},
             )
         )

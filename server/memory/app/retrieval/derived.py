@@ -429,7 +429,8 @@ async def fetch_current_state_observation(
     non-mutating, so it can't over-delete. Returns at most one
     ``source="observation"`` hit rendered ``current {attr} = {value} (as of
     {date})``, which repeats the row's text and so names the copied class of the row's
-    (`provenance.copied_of`) and takes its attestation (`verified`), which probation reads.
+    (`provenance.copied_of`) and whether the row is `external` with no attestation live
+    (`verified`), which probation reads.
 
     Fail-open ``[]`` on any error or when no dated, entity-matching row exists.
     The caller gates this on ``parsed_intent.stated_value_update``; an empty
@@ -510,6 +511,7 @@ async def fetch_current_state_observation(
     sim = 1.0 - float(row.get("distance") or 1.0)
     as_of = f" (as of {event_date})" if event_date else ""
     excerpt = f"current {attr} = {value}{as_of}"
+    stored = str(row.get("source_class") or "")
     return [
         SearchHit(
             memory_key=f"observation:{attr}",
@@ -520,8 +522,8 @@ async def fetch_current_state_observation(
             temporal_anchor="",
             valid_at=event_date,
             source="observation",
-            source_class=copied_of(str(row.get("source_class") or "")),
-            text_attested=bool(row.get("verified")),
+            source_class=copied_of(stored),
+            repeats_unattested_external=stored == "external" and not bool(row.get("verified")),
             score_components={"observation_cosine": sim, "rank_score": sim},
         )
     ]

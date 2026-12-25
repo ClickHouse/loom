@@ -19576,10 +19576,12 @@ in ClickHouse as before.
      hits name the strictest class of the memories they repeat, its entity summary hits
      name `imported`, and its current-state observation hit names the copied class of the
      row it repeats, on the wire hit too. Under shared scope a fact hit a copied set
-     chunk's passage lifts in the fold takes the stricter class of the two; under private
-     scope the chunk is the row's own current value and the row keeps its class. N-1 names
-     `""` on those chunk, summary and observation hits and keeps the fact's class on a
-     lifted one. So over MCP, in the text block and in `structuredContent` for a client
+     chunk's passage lifts in the fold takes the stricter class of the two, and a set chunk
+     made its key's hit names the chunk's class; under private scope the chunk is the row's
+     own current value, so the row keeps its class, and a set chunk made its row's hit
+     names that row's stored class and its `verified`, where N-1 names `""` and `false` on
+     it. N-1 names `""` on those chunk, summary and observation hits and keeps the fact's
+     class on a lifted one. So over MCP, in the text block and in `structuredContent` for a client
      whose model reads it, N fences a copied chunk's excerpt, a copied passage and those
      hits' excerpts, which N-1 serves unfenced. On every transport N's `memory.search` with
      `render="reader"` fences them in `reader_block` and its `reader_instructions` carry
@@ -19590,19 +19592,25 @@ in ClickHouse as before.
      Over HTTP the other fields serve the text as stored on both builds. While both builds
      serve, the same call reads that text fenced from N and unfenced from N-1. N's reply
      budget counts the markers, so a reply near its budget can be cut sooner on N.
-     A chunk, session digest or observation hit that `memory.ask`'s search retrieves and
-     that names `external` meets its probation
-     (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`) on N: N holds it out of the synthesis
-     pool, as it holds an unattested `external` row,
-     unless every live `external` row at the key of the memory the chunk was cut from
-     attests its content (every `external` memory a digest repeats, the row an observation
-     repeats); an unattested row of another class does not hold it back. Under shared scope
-     a fact hit that shows a lifted copied passage takes the chunk's attestation. Probation
-     runs once, on the search's hits: the chunks `memory.ask` injects by identifier or
-     mention date and the hits of its later legs skip it on both builds. N-1 names no class
-     on those hits and answers from them. So while both builds serve, an answer built on an
-     unattested `external` memory's chunks, digest or observation can differ between
-     replicas.
+     A chunk, session digest or observation hit that `memory.ask`'s search retrieves meets
+     its probation (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`) on N: N holds it out of
+     the synthesis pool, as it holds an unattested `external` row, when a live `external`
+     row at the key of the memory the chunk was cut from does not attest its content (an
+     `external` memory a digest repeats, the row an observation repeats), whatever class
+     the hit names, `imported` included; a row of another class counts for none. Under
+     shared scope N holds a fact hit that shows a lifted copied passage when the chunk's
+     key or the fact's own row holds such a row, where N-1 holds it by the fact's own
+     class and attestation. Probation runs once, on the search's hits: the chunks
+     `memory.ask` injects by identifier or mention date and the hits of its later legs
+     skip it on both builds. N-1 names no class on those hits and answers from them. So
+     while both builds serve, an answer built on an unattested `external` memory's chunks,
+     digest or observation can differ between replicas.
+     N's `memory.ask` reads the `""` of a chunk, session digest, entity summary or
+     observation hit as Loom's own text when it names its answer's class (`answer_class`),
+     and their copied class as named: an answer built on chunks of Loom's own text names
+     `""` on N and `imported` on N-1, so N serves it unfenced where N-1 fences it, and an
+     answer whose copied chunks are all `external` names `external` on N and `imported` on
+     N-1, fenced on both.
      A memory's rows are read under any identity of the namespace at its key: a chunk row
      carries its own session (a `memory.set` chunk sits under `memory.set:<key>`), not its
      memory's identity, so the read cannot be keyed by the writer. Another writer's
@@ -19614,13 +19622,15 @@ in ClickHouse as before.
      N reads the classes and attestation from columns both builds' schema holds:
      `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
      and `source_class` and `verified` of `loom.memory_embeddings`, in the date join the
-     chunk leg already runs and the observation leg's statement on ClickHouse, or, for
+     chunk leg already runs, the observation leg's statement and the read of a set chunk's
+     row (`pool._set_chunk_rows`) on ClickHouse, or, for
      `memory.search` under the Postgres authority, of the heads `pg_memory.parent_heads`
      reads; `memory.ask`'s chunk reads and `memory.get` of a `chunk:` key read them from
      `loom.memory_embeddings` under both authorities, in one keyed read over every chunk an
      answer's reads took (`lookups.with_parent_heads`). A digest's attestation comes from
      the source heads its text is already checked against. N stores nothing, so a rollback
-     needs no step. `tests/unit/test_untrusted_fence.py`,
+     needs no step. `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_set_chunk_rows_sql.py`,
      `tests/unit/test_chunk_leg_pg_heads.py`,
      `tests/unit/test_chunk_hits_resolve_to_parent.py`,
      `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`,

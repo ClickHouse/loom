@@ -143,8 +143,8 @@ def _is_set_chunk(h: Any) -> bool:
 def _folded_fields(row: SearchHit, chunk: SearchHit, *, lift_class: bool) -> dict[str, Any]:
     """The fields a row takes when a chunk of its value folds onto it: one more folded
     chunk and, when the chunk out-scored it, the chunk's score, distance and passage, with
-    (`lift_class`) the stricter class of the two and the chunk's attestation when the
-    chunk's text was copied."""
+    (`lift_class`) the stricter class of the two when the chunk's text was copied, and
+    whether that passage or the row repeats an `external` row nobody attested."""
     components = dict(row.score_components or {})
     components["folded_chunks"] = float(components.get("folded_chunks", 0.0)) + 1.0
     if float(chunk.rank_score or 0.0) <= float(row.rank_score or 0.0):
@@ -160,27 +160,33 @@ def _folded_fields(row: SearchHit, chunk: SearchHit, *, lift_class: bool) -> dic
     }
     # A chunk names only a copied class, '' for Loom's own text, and the row its stored
     # one: the row keeps its own unless the passage was copied. Under shared scope the
-    # chunk may be another writer's, cut from a copied value at the same key, so the
-    # passage is attested only as the chunk is, whatever the row's own attestation. Under
-    # private scope the chunk is cut from the row's own current value (`_set_chunk_rows`),
-    # which the row's class and attestation already describe, where the chunk's are read
-    # over every writer's rows at the key.
+    # chunk may be another writer's, cut from a copied value at the same key, so the hit
+    # is held when the chunk's key holds an `external` row nobody attested, or the row is
+    # one, whatever the stricter class names. Under private scope the chunk is cut from the
+    # row's own current value (`_set_chunk_rows`), which the row's class and attestation
+    # already describe, where the chunk's are read over every writer's rows at the key.
     if lift_class and chunk.source_class:
         lifted["source_class"] = copied_of(row.source_class, chunk.source_class)
-        lifted["text_attested"] = chunk.text_attested
+        lifted["repeats_unattested_external"] = bool(chunk.repeats_unattested_external) or (
+            row.source_class == "external" and not row.verified
+        )
     return lifted
 
 
 class SetChunkRow(NamedTuple):
-    """The row a memory.set chunk was cut from, its vector's version and tags."""
+    """The row a memory.set chunk was cut from, its vector's version, tags, class and
+    whether an attestation binds its text."""
 
     identity: RowIdentity
     version: int
     tags: tuple[str, ...]
+    source_class: str
+    verified: bool
 
 
-# the key's promoted row: tags unknown, so alone it fails a hard tag filter
-_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, ())
+# the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class and
+# attestation unread, so a chunk made its hit keeps the chunk's (`_fold`)
+_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "", False)
 
 
 class ChunkId(NamedTuple):
@@ -225,8 +231,11 @@ def _fold(
 ) -> list[SearchHit]:
     """Fold each set chunk onto the pooled hit of the row `named` gives it, or add it as
     that row's hit (a chunk `named` gives none is dropped). `place` keys a row, pooled or
-    named, by its identity and key, so a chunk meets its pooled row; `lift_class` lets a
-    copied passage lift its class and attestation onto the row (`_folded_fields`)."""
+    named, by its identity and key, so a chunk meets its pooled row. Under shared scope
+    (`lift_class`) a copied passage lifts its class and the unattested `external` row it
+    repeats onto the row (`_folded_fields`), and a chunk made its row's hit keeps its own,
+    as the key's promoted row is not read; under private scope that hit takes the class and
+    attestation of the row `named` gives, whose current value cuts the chunk."""
     if not hits or not any(_is_set_chunk(h) for h in hits):
         return hits
     out = [h for h in hits if not _is_set_chunk(h)]
@@ -253,6 +262,7 @@ def _fold(
             session_id=session,
             version=row.version,
             tags=list(row.tags),
+            **({} if lift_class else _row_class(row)),
             chunk=_chunk_of(h),
             score_components={
                 **dict(h.score_components or {}),
@@ -267,6 +277,16 @@ def _fold(
         out.append(converted)
     out.sort(key=hit_sort_key)
     return out
+
+
+def _row_class(row: SetChunkRow) -> dict[str, Any]:
+    """The class and attestation a chunk made its row's hit takes under private scope: its
+    row's, which probation reads as any memory row's."""
+    return {
+        "source_class": row.source_class,
+        "verified": row.verified,
+        "repeats_unattested_external": None,
+    }
 
 
 def _chunk_index(h: SearchHit) -> int | None:
@@ -312,7 +332,9 @@ async def _set_chunk_rows(
             f"""
             SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                    e.memory_key AS memory_key, max(e.version) AS version,
-                   argMax(e.tags, e.version) AS tags
+                   argMax(e.tags, e.version) AS tags,
+                   argMax(e.source_class, e.version) AS source_class,
+                   argMax(e.verified, e.version) AS verified
             FROM loom.memory_embeddings AS e FINAL
             WHERE e.org = {{org:String}}
               AND {names}
@@ -351,7 +373,16 @@ async def _set_chunk_rows(
         for c in by_writer.get((row.agent, row.user_id, row.memory_key), []):
             if (c.chunk_index, c.sha) in cuts:
                 identity = (row.agent, row.user_id, row.session_id)
-                out.setdefault(c, SetChunkRow(identity, int(r["version"]), tuple(r["tags"])))
+                out.setdefault(
+                    c,
+                    SetChunkRow(
+                        identity,
+                        int(r["version"]),
+                        tuple(r["tags"]),
+                        str(r.get("source_class") or ""),
+                        bool(int(r.get("verified") or 0)),
+                    ),
+                )
     return out
 
 

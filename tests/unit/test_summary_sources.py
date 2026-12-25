@@ -301,23 +301,29 @@ def _attested(row: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("other", "attested", "held"),
+    ("other", "attested", "served", "held"),
     [
-        ("external", (), True),
-        ("external", ("source",), True),
-        ("external", ("source", "other"), False),
+        ("external", (), "external", True),
+        ("external", ("source",), "external", True),
+        ("external", ("source", "other"), "external", False),
         # a mixed session: the attested external memory beside an unattested one of Loom's
-        ("asserted", ("source",), False),
-        ("asserted", (), True),
+        ("asserted", ("source",), "external", False),
+        ("asserted", (), "external", True),
+        # an external memory beside an imported one names `imported`, and is still held
+        # while the external one is unattested
+        ("imported", (), "imported", True),
+        ("imported", ("other",), "imported", True),
+        ("imported", ("source",), "imported", False),
     ],
 )
 async def test_a_digest_of_external_memories_speaks_to_memory_ask_when_every_one_is_attested(
-    sources: Any, other: str, attested: tuple[str, ...], held: bool
+    sources: Any, other: str, attested: tuple[str, ...], served: str, held: bool
 ) -> None:
-    """A digest hit counts as attested when every `external` memory its text repeats
-    attests its content, so memory.ask's probation holds a digest of an unattested external
-    memory out of its pool as it holds the memory, and keeps one whose external memories
-    all attest, whatever the attestation of the memories of Loom's own beside them."""
+    """A digest hit is held when an `external` memory its text repeats does not attest its
+    content, so memory.ask's probation holds a digest of an unattested external memory out
+    of its pool as it holds the memory, whatever class the digest names, and keeps one
+    whose external memories all attest, whatever the attestation of the memories of other
+    classes beside them."""
     from server.core.hashing import sha256_value
     from server.memory.domain.probation import is_probationary
 
@@ -345,8 +351,8 @@ async def test_a_digest_of_external_memories_speaks_to_memory_ask_when_every_one
         Shortlist(), **where, query_vec=[0.1], embedding_model="m"
     )
     wire = _summary_hit_to_wire("ns", hit)
-    assert (wire.source_class, wire.verified) == ("external", False)
-    assert wire._text_attested is (not held) and is_probationary(wire) is held
+    assert (wire.source_class, wire.verified) == (served, False)
+    assert wire._repeats_unattested_external is held and is_probationary(wire) is held
 
 
 def test_an_entity_summary_hit_keeps_its_class_on_the_wire() -> None:
@@ -362,7 +368,7 @@ def test_an_entity_summary_hit_keeps_its_class_on_the_wire() -> None:
         source_class="imported",
     )
     wire = _summary_hit_to_wire("ns", hit)
-    assert (wire.source, wire.source_class, wire._text_attested) == (
+    assert (wire.source, wire.source_class, wire._repeats_unattested_external) == (
         "entity_summary",
         "imported",
         None,

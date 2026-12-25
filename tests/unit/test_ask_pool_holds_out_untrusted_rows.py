@@ -98,7 +98,7 @@ async def test_a_caller_asking_for_retired_rows_keeps_them_in_the_pool(
     assert "vendor_doc" not in _keys(run.ranked), "probation is independent of supersession"
 
 
-def _chunk_hit(index: int, classes: list[str], attested: bool) -> Any:
+def _chunk_hit(index: int, classes: list[str], unattested: bool) -> Any:
     """A memory.search chunk hit as its leg builds it from a stage 2 row and the wire
     conversion keeps it."""
     from server.memory.api.models_search import _MemorySearchHit
@@ -107,7 +107,7 @@ def _chunk_hit(index: int, classes: list[str], attested: bool) -> Any:
     from tests.unit.test_memory_search_service import _q
     from tests.unit.test_untrusted_fence import _chunk_row
 
-    row = {**_chunk_row(classes, "", index=index), "parent_attested": int(attested)}
+    row = {**_chunk_row(classes, "", index=index), "parent_unattested_external": int(unattested)}
     hit = _chunk_primary_hit(
         row, _q(query_text="refunds"), set(), set(), boost=0.0, parity=False, alpha=0.5
     )
@@ -129,18 +129,21 @@ def _chunk_hit(index: int, classes: list[str], attested: bool) -> Any:
 async def test_a_chunk_speaks_as_the_memory_it_was_cut_from(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A chunk of an external memory takes the memory's attestation: it stays in the pool
-    when every live row of the memory attests its content and is held out when one does
-    not, as the memory's own hit is; a chunk of Loom's own text stays. The hits the caller
-    sees are untouched."""
+    """A chunk of an external memory takes the memory's attestation: it is held out when
+    one of the memory's live `external` rows does not attest its content and stays when
+    every one does, as the memory's own hit is, whatever class it names, so a chunk of an
+    unattested `external` row beside an `imported` one, which names `imported`, is held
+    too; a chunk of Loom's own text stays. The hits the caller sees are untouched."""
     hits = [
-        _chunk_hit(0, ["external"], attested=True),
-        _chunk_hit(1, ["external"], attested=False),
-        _chunk_hit(2, ["asserted"], attested=False),
+        _chunk_hit(0, ["external"], unattested=False),
+        _chunk_hit(1, ["external"], unattested=True),
+        _chunk_hit(2, ["asserted"], unattested=False),
+        _chunk_hit(3, ["external", "imported"], unattested=True),
+        _chunk_hit(4, ["external", "imported"], unattested=False),
     ]
-    assert [h.source_class for h in hits] == ["external", "external", ""]
+    assert [h.source_class for h in hits] == ["external", "external", "", "imported", "imported"]
     assert all(h.verified is False for h in hits)  # the wire field is the row's alone
     run = _run(monkeypatch, hits=hits)
     await pool._retrieve(run)
-    assert _keys(run.ranked) == ["chunk:s1:0", "chunk:s1:2"]
+    assert _keys(run.ranked) == ["chunk:s1:0", "chunk:s1:2", "chunk:s1:4"]
     assert _keys(run.retrieval.results) == _keys(hits)

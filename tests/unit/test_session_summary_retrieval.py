@@ -21,11 +21,12 @@ from server.memory.app.retrieval.summaries import (
 @pytest.fixture(autouse=True)
 def _qualified_sources(monkeypatch):
     # These cases isolate ranking and hit mapping; source proof has its own suite. A
-    # classed read names each row's class and attestation, as Loom's own unattested text.
+    # classed read names each row's class and whether it repeats an unattested `external`
+    # memory, as Loom's own text that repeats none.
     async def qualified(ch, rows, **kwargs):
         if not kwargs.get("classed"):
             return rows
-        return [{**r, "source_class": "", "sources_attested": False} for r in rows]
+        return [{**r, "source_class": "", "repeats_unattested_external": False} for r in rows]
 
     monkeypatch.setattr("server.memory.store.summary_sources.current_summary_sources", qualified)
 
