@@ -22380,43 +22380,45 @@ type ObserveCrystallizeOutput struct {
 
 // ObserveRecordInput is the request to observe.record.
 type ObserveRecordInput struct {
-	Audience        Optional[string]            `json:"audience,omitempty"`
-	Org             string                      `json:"org"`
-	Namespace       string                      `json:"namespace"`
-	Agent           string                      `json:"agent"`
-	UserID          *string                     `json:"user_id,omitempty"`
-	SessionID       *string                     `json:"session_id,omitempty"`
-	RunID           *string                     `json:"run_id,omitempty"`
-	ToolName        string                      `json:"tool_name"`
-	ToolInput       json.RawMessage             `json:"tool_input,omitempty"`
-	ToolOutput      json.RawMessage             `json:"tool_output,omitempty"`
-	FilePaths       *[]string                   `json:"file_paths,omitempty"`
-	Error           Optional[string]            `json:"error,omitempty"`
-	Tags            *[]string                   `json:"tags,omitempty"`
-	ObservationDate *string                     `json:"observation_date,omitempty"`
-	ActionType      *string                     `json:"action_type,omitempty"`
-	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
-	ObservedAt      *string                     `json:"observed_at,omitempty"`
-	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
+	Audience           Optional[string]            `json:"audience,omitempty"`
+	Org                string                      `json:"org"`
+	Namespace          string                      `json:"namespace"`
+	Agent              string                      `json:"agent"`
+	UserID             *string                     `json:"user_id,omitempty"`
+	SessionID          *string                     `json:"session_id,omitempty"`
+	RunID              *string                     `json:"run_id,omitempty"`
+	ToolName           string                      `json:"tool_name"`
+	ToolInput          json.RawMessage             `json:"tool_input,omitempty"`
+	ToolOutput         json.RawMessage             `json:"tool_output,omitempty"`
+	FilePaths          *[]string                   `json:"file_paths,omitempty"`
+	Error              Optional[string]            `json:"error,omitempty"`
+	Tags               *[]string                   `json:"tags,omitempty"`
+	ObservationDate    *string                     `json:"observation_date,omitempty"`
+	ActionType         *string                     `json:"action_type,omitempty"`
+	Metadata           *map[string]json.RawMessage `json:"metadata,omitempty"`
+	ObservedAt         *string                     `json:"observed_at,omitempty"`
+	DemoteAfterCapture *bool                       `json:"demote_after_capture,omitempty"`
+	IncludePerItem     json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // ObserveRecordOutput is the response from observe.record.
 type ObserveRecordOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Audience       Optional[string]   `json:"audience,omitempty"`
-	MemoryKey      string             `json:"memory_key"`
-	MemoryID       *string            `json:"memory_id,omitempty"`
-	Kind           *string            `json:"kind,omitempty"`
-	Tags           *[]string          `json:"tags,omitempty"`
-	FilePaths      *[]string          `json:"file_paths,omitempty"`
-	ContentSHA256  *string            `json:"content_sha256,omitempty"`
-	ToolName       *string            `json:"tool_name,omitempty"`
-	HasError       *bool              `json:"has_error,omitempty"`
-	NarrativeChars *int64             `json:"narrative_chars,omitempty"`
-	SkippedReason  *string            `json:"skipped_reason,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Audience          Optional[string]   `json:"audience,omitempty"`
+	MemoryKey         string             `json:"memory_key"`
+	MemoryID          *string            `json:"memory_id,omitempty"`
+	CaptureDemoteDays Optional[int64]    `json:"capture_demote_days,omitempty"`
+	Kind              *string            `json:"kind,omitempty"`
+	Tags              *[]string          `json:"tags,omitempty"`
+	FilePaths         *[]string          `json:"file_paths,omitempty"`
+	ContentSHA256     *string            `json:"content_sha256,omitempty"`
+	ToolName          *string            `json:"tool_name,omitempty"`
+	HasError          *bool              `json:"has_error,omitempty"`
+	NarrativeChars    *int64             `json:"narrative_chars,omitempty"`
+	SkippedReason     *string            `json:"skipped_reason,omitempty"`
 }
 
 // OntologyDerivedRule is a model used by Loom operations.

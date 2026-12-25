@@ -5832,8 +5832,8 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
 ) -> None:
     """Scaled down tenfold, as above: the 9,000 users counted from one users page, the
     projection lists the people after the first until the probe's bound of 2 s ends, then
-    answers the hours of the people it read, scaled to the account, as a floor. It never
-    lists the store's users again nor the first person's month."""
+    answers the hours of the people it read, scaled to the account, as an estimate, not a
+    floor. It never lists the store's users again nor the first person's month."""
     from server.auth import machines
     from server.clients import _vendor
     from server.knowledge.app import extractors
@@ -5862,7 +5862,8 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
     dry = asyncio.run(app.handle_knowledge_source_add(body))
     assert dry.probe is not None and dry.probe.users == 9_000
     t = dry.transcription
-    assert t is not None and t.cut and t.route == "local" and t.files_counted == 2
+    assert t is not None and t.estimated and not t.cut
+    assert t.route == "local" and t.files_counted == 2
     listed = [user for user, *_ in account_store.listings()]
     assert account_store.user_listings() == [""]
     assert listed[:3] == ["u-0", "u-1", "u-2"] and 3 < len(listed) < 20

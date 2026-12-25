@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
@@ -64,10 +64,12 @@ class Listed:
 class Page:
     """One page of a listing. `complete` is true only on the last page of a listing
     that the call read from its start and that named every document of its scope: a
-    call that resumes a listing names only the rest of it. `more` is true when the
-    listing has pages after this one, so a call that stops before the listing's end
-    leaves it true on its last page. `gone` names ids the upstream reported removed.
-    The checkpoint resumes the listing after this page."""
+    call that resumes a listing names only the rest of it. A `ConfirmsAbsence` reader's
+    complete listing may leave out a document that moved while it ran, which the engine
+    asks `still_held` about. `more` is true when the listing has pages after this one,
+    so a call that stops before the listing's end leaves it true on its last page.
+    `gone` names ids the upstream reported removed. The checkpoint resumes the listing
+    after this page."""
 
     items: list[Listed]
     gone: list[str]
@@ -316,4 +318,23 @@ class FollowsMoves(Protocol):
         """The id this turn's fetch or `locate` of `document_id` found the document
         moved to, also when that call failed there; None when it found no move, or
         found nothing at that id."""
+        ...
+
+
+@runtime_checkable
+class ConfirmsAbsence(Protocol):
+    """A reader whose complete listing may leave out a document that moved while it ran,
+    as a walk newest first leaves out a row an edit moved above its cursor. Before the
+    engine reports absent the copies a full listing did not name, it asks `still_held`
+    about them, one of `held_batches` a call, and reports only those the upstream no
+    longer holds."""
+
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        """`document_ids` in order, cut into batches that one request to the upstream
+        can name, each of one id at least."""
+        ...
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        """The ids of `document_ids` the upstream still holds, in one request. A
+        failure raises `ReaderError`, which ends the turn as at any step."""
         ...

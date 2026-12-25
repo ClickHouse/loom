@@ -127988,6 +127988,8 @@ pub struct ObserveRecordOutput {
     pub memory_key: String,
     #[serde(default = "default_observe_record_output_memory_id")]
     pub memory_id: String,
+    #[serde(default = "default_observe_record_output_capture_demote_days")]
+    pub capture_demote_days: Option<Integer>,
     #[serde(default = "default_observe_record_output_kind")]
     pub kind: String,
     #[serde(default = "default_observe_record_output_tags")]
@@ -128109,6 +128111,12 @@ pub struct ObserveRecordInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub demote_after_capture: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -128133,6 +128141,7 @@ impl ObserveRecordInput {
             action_type: None,
             metadata: None,
             observed_at: None,
+            demote_after_capture: None,
             include_per_item: None,
         }
     }
@@ -128206,6 +128215,10 @@ impl ObserveRecordInput {
     }
     pub fn observed_at(mut self, observed_at: impl Into<String>) -> Self {
         self.observed_at = Some(observed_at.into());
+        self
+    }
+    pub fn demote_after_capture(mut self, demote_after_capture: bool) -> Self {
+        self.demote_after_capture = Some(demote_after_capture);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -174580,6 +174593,9 @@ fn default_observe_record_output_audience() -> Option<String> {
 }
 fn default_observe_record_output_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_observe_record_output_capture_demote_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_observe_record_output_kind() -> String {
     serde_json::from_str("\"\"").expect("schema default")

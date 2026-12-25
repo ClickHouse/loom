@@ -24264,6 +24264,8 @@ export interface ObserveRecordInput {
   action_type?: string;
   metadata?: Record<string, unknown>;
   observed_at?: string;
+  /** Lower the observation's confidence once after the run expiry interval from receipt, even without a run. This leaves the deletion schedule unchanged. */
+  demote_after_capture?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -24271,6 +24273,8 @@ export interface ObserveRecordOutput {
   audience?: string | null;
   memory_key: string;
   memory_id?: string;
+  /** Days from receipt to a single confidence reduction. Null when none is scheduled. */
+  capture_demote_days?: number | null;
   kind?: string;
   tags?: string[];
   file_paths?: string[];

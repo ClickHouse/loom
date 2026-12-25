@@ -430,14 +430,22 @@ source's turns go on under the assigned profile until `worker_assign` approves t
 digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after
 that.
 
-**Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
-in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
-for ends at once, and a turn that is reading its upstream goes on until its next op,
-within the turn's lease. The turn's lease ends by its age and the next claim resumes
-from the committed checkpoint. A settings file with an unknown key, a `loom_origin`
-that is not an `https` origin, a `profiles_dir` that cannot be listed, a file that is
-no profile, a profile its reader does not admit and an unreadable token file stop the
-process when it starts.
+**Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
+each one turn at a time, in one process that shares the client, the profiles and their
+readers. Each lane claims as a single worker does, and the turn lease a claim takes
+holds each source to one turn, so the lanes sync different sources and need nothing of
+the server. Each lane draws its own jitter for each wait, so lanes that ran out of due
+sources together do not claim together. The lanes spend the namespace's rate buckets and
+the worker connection's upstream budget, which split across every turn that draws on
+them, as several processes under one subject would.
+
+**Stopping.** `SIGTERM` ends every lane: a request to Loom in flight is awaited to its
+answer and no further op is sent, a wait a rate limit asked for ends at once, and a turn
+that is reading its upstream goes on until its next op, within the turn's lease. The
+turn's lease ends by its age and the next claim resumes from the committed checkpoint.
+A settings file with an unknown key, a `loom_origin` that is not an `https` origin, a
+`profiles_dir` that cannot be listed, a file that is no profile, a profile its reader
+does not admit and an unreadable token file stop the process when it starts.
 
 ## Live read statuses
 

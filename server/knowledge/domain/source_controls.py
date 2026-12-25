@@ -52,8 +52,8 @@ HELD_DECISIONS_MIGRATION = 312
 GITHUB_RETENTION_MIGRATION = 376
 # The migration that adds a chat source's bot thread rule (`Controls.bot_threads`): the
 # rule is written only once every live replica runs it, since an older build's controls
-# write leaves its columns to their defaults (schemas/migrations/413_bot_thread_controls.sql).
-BOT_THREADS_MIGRATION = 413
+# write leaves its columns to their defaults (schemas/migrations/415_bot_thread_controls.sql).
+BOT_THREADS_MIGRATION = 415
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract

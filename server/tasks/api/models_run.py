@@ -1400,8 +1400,9 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
     # The run whose reads and report are listed; "" or "-" names none. Send it or
     # `request_id`, not both.
     run_id: str = Field(default="", max_length=128)
-    # List what this one request served instead of a run: the id its answer carried.
-    # Every item is `returned`; a request has no report.
+    # List what this one request served instead of a run, by the id its answer carried:
+    # your own receipts, and every reader's where you administer the namespace. Every
+    # item is `returned`; a request has no report.
     request_id: str = Field(default="", max_length=128)
     # Also list what the run was served from these namespaces (`@me` is the end user's
     # personal collection). Each must be one the caller may read as a viewer, else the
@@ -1543,7 +1544,7 @@ class RunRelianceItem(BaseModel):
 
 class RunRelianceOutput(AudienceEcho):
     # False when the namespace holds no run with this id, or no receipt of the request
-    # id; `items` is then empty.
+    # id that is the caller's to list; `items` is then empty.
     found: bool
     # One entry per item: `returned` (served, not reported), `reported` (the client's
     # claim, for an item the record holds), `reported_and_served` (the claim names a

@@ -89,7 +89,7 @@ const SCOPE = { org: "dev", namespace: "ns" };
 const HOME = "/runs?namespace=ns&runs_tab=history";
 const ID = "req-0123456789";
 const address = () => window.location.pathname + window.location.search;
-const NOTHING = "This request served nothing that was recorded.";
+const NOTHING = "This request served nothing that was recorded, or nothing that you may list.";
 const LOOK = "Look for a request with this id";
 
 function show(at: string) {
@@ -140,8 +140,8 @@ describe("Runs shows what the request its address names served", () => {
     expect(address()).toBe(`${HOME}&request=${ID}`);
   });
 
-  // Fails when a request with no receipt here is drawn as a run that was not found, or
-  // without what the answer covers.
+  // Fails when a request with no receipt here, or none the reader may list, is drawn as a
+  // run that was not found, or without what the answer covers.
   it("a request that served nothing says so, with the server's coverage line", async () => {
     vi.mocked(getRequestServed).mockImplementation(async () => served([], { found: false }));
     show(`${HOME}&request=${ID}`);

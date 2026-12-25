@@ -7,6 +7,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -171,8 +172,10 @@ class Table(httpx.AsyncBaseTransport):
         self.stale = False
         # Whether a connection to the origin fails.
         self.down = False
-        # An answer sent in place of the n-th statement of a kind, counted from 1.
+        # An answer sent in place of the n-th statement of a kind, counted from 1, and
+        # what changes the table just before the n-th statement of a kind is answered.
         self.instead: dict[tuple[str, int], httpx.Response] = {}
+        self.before: dict[tuple[str, int], Callable[[], None]] = {}
         self.requests: list[httpx.Request] = []
         # Every statement that was sent: its kind, its text and its parameters.
         self.sent: list[tuple[str, str, dict[str, str]]] = []
@@ -201,8 +204,10 @@ class Table(httpx.AsyncBaseTransport):
             return "body"
         if "1 AS found" in statement:
             return "marks"
+        if " LIMIT 1 BY " in statement:
+            return "held"
         assert "LIMIT {page_rows:UInt32}" in statement, statement
-        return "listing"
+        return "walk" if "DESC LIMIT" in statement else "listing"
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -216,7 +221,11 @@ class Table(httpx.AsyncBaseTransport):
         }
         kind = self._kind(statement)
         self.sent.append((kind, statement, values))
-        instead = self.instead.pop((kind, self.kinds().count(kind)), None)
+        number = self.kinds().count(kind)
+        change = self.before.pop((kind, number), None)
+        if change is not None:
+            change()
+        instead = self.instead.pop((kind, number), None)
         if instead is not None:
             return instead
         rows = getattr(self, "_" + kind)(statement, values)
@@ -250,15 +259,33 @@ class Table(httpx.AsyncBaseTransport):
         return None if value is None else str(value)
 
     def _count(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
-        # ClickHouse writes a UInt64 as text.
-        return [{"total": str(len(self._inside(values)))}]
+        # The rows from 1970 on, as a listing bounds them; ClickHouse writes a UInt64 as
+        # text.
+        return [{"total": str(sum(row.at >= 0 for row in self._inside(values)))}]
 
     def _listing(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        return self._page(statement, values, newest_first=False)
+
+    def _walk(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        return self._page(statement, values, newest_first=True)
+
+    def _page(
+        self, statement: str, values: dict[str, str], *, newest_first: bool
+    ) -> list[dict[str, Any]]:
+        """The rows after the cursor by `(at, id)`, or before it newest first; with the
+        walk's lower bound, none before 1970."""
         seconds, _, fraction = values["at"].partition(".")
-        after = (int(seconds) * 1000 + int(fraction), values["id"])
+        cursor = (int(seconds) * 1000 + int(fraction), values["id"])
+        since = 0 if ">= toDateTime64(0, 3)" in statement else -(10**15)
         found = sorted(
-            (row for row in self._inside(values) if (row.at, row.id) > after),
+            (
+                row
+                for row in self._inside(values)
+                if ((row.at, row.id) < cursor if newest_first else (row.at, row.id) > cursor)
+                and row.at >= since
+            ),
             key=lambda row: (row.at, row.id),
+            reverse=newest_first,
         )
         listed = []
         for row in found[: int(values["page_rows"])]:
@@ -321,6 +348,13 @@ class Table(httpx.AsyncBaseTransport):
     def _marks(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         row = self._one(values)
         return [] if row is None else [{"found": 1, **self._marks_of(statement, row)}]
+
+    def _held(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        """The newest row of the item of each asked id, `id_<n>`, with its marks."""
+        asked = {name: value for name, value in values.items() if name.startswith("id_")}
+        assert all(f"{{{name}:String}}" in statement for name in asked), statement
+        rows = (self._one({**values, "id": key}) for key in sorted(set(asked.values())))
+        return [{"id": row.id, **self._marks_of(statement, row)} for row in rows if row]
 
     def source(self, held: Profile, **options: Any) -> TableSource:
         """The reader class of `held` over this table."""

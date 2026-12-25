@@ -847,8 +847,9 @@ restore leaves it as the backup held it.
 
 ### A worker subject's turn
 
-The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
-(experimental) answers the next due source assigned to the caller, and
+The worker subject syncs each of its sources one turn at a time, and may run turns of
+several sources at once. `knowledge.source.worker.claim` (experimental) answers the next
+due source assigned to the caller, and
 `knowledge.source.worker.commit` (experimental) records how far the turn got and how it
 ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
 `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and
@@ -4459,7 +4460,7 @@ holds. An entry is kept while its thread starts at or above its channel's walk f
 resolve (a followed channel whose follow listing failed) are kept as they were. The map
 holds at most `knowledge_source_max_documents` entries, the threads that started first
 dropped first and counted in `bot_threads_forgotten`. The turn applies the rule only once
-every live process runs migration 413 (`BOT_THREADS_MIGRATION`), and until then a released
+every live process runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released
 hold keeps (`keep`) the copies it deferred under the rule.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
