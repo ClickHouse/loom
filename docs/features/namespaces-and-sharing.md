@@ -323,7 +323,7 @@ admits no sign-up, and there an email no account holds is granted as typed inste
 `grants.invite` answers `signs_up: true` for a link that admits a sign-up, and the
 dashboard's add says which a link is. A sign-up through any other link is refused
 (`SELF_SIGNUP_DISABLED`), and the dashboard's gate turns to Sign in, keeping the link to
-accept.
+accept, with the link's org in its Org field.
 
 The server emails a link that admits a sign-up to the invited address, whoever holds it, and
 any other link only to an address a password account of the org signs in with; a person

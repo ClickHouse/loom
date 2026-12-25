@@ -43,12 +43,13 @@ export function InviteLinks({
  *  someone with no account can sign up through it. */
 function InviteSent({ email, result }: { email: string; result: InviteResult }) {
   const link = inviteLink(result);
+  const sendIt = result.signs_up ? "Send them this link:" : "If they have an account here, send them this link:";
   return (
     <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
       <p>
         {result.emailed
           ? `Emailed an invitation to ${email}. You can also send them this link:`
-          : `No account in this org has verified ${email}. Send them this link:`}
+          : `No account in this org has verified ${email}. ${sendIt}`}
       </p>
       <div className="flex items-center gap-2">
         <code className="code-inline min-w-0 flex-1 truncate text-xs">{link}</code>
@@ -59,7 +60,7 @@ function InviteSent({ email, result }: { email: string; result: InviteResult }) 
         account they sign in with
         {result.signs_up
           ? ", and someone with no account signs up through it."
-          : ". It makes no new account, so it is for someone who already has one in this org."}
+          : ". It makes no new account, so it is for someone who already has one in this org. To add someone with no account, ask an org admin to invite them."}
       </p>
     </div>
   );

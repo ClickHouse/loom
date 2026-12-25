@@ -570,8 +570,12 @@ async def _signs_up(org: str, maker: str) -> bool:
     """Whether a link `maker` makes in `org` admits a sign-up: where self-signup admits one
     there anyway, or when the maker holds a live org admin row of the org, as an org admin
     adds people to it (a Postgres deployment with no router keeps no such rows). Any other
-    link gives its role only to an account that exists."""
-    return self_signup.admits(org) or await org_admins.is_admin(org, maker)
+    link gives its role only to an account that exists. The org admin row is read as
+    `_maker_admin` reads it, so an admin row just written on another replica counts."""
+    if self_signup.admits(org):
+        return True
+    with own_write_reads():
+        return await org_admins.is_admin(org, maker)
 
 
 async def _refuse_unless_open(invite: domain.Invite) -> None:

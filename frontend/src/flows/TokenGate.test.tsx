@@ -114,6 +114,12 @@ describe("TokenGate", () => {
       expect(screen.getByRole("tab", { name: "Sign in" })).toHaveAttribute("aria-selected", "true");
       // The link stays in the address, for the account that signs in to accept.
       expect(window.location.hash).toBe("#invite=s3cret&org=acme&namespace=alerts");
+      // The sign-in goes to the link's org, where the account that accepts it is.
+      expect(screen.getByLabelText("Org")).toHaveValue("acme");
+      vi.mocked(loginWithPassword).mockReturnValue(new Promise(() => undefined));
+      await userEvent.type(screen.getByLabelText("Email or namespace"), "jo@example.com");
+      await userEvent.type(screen.getByLabelText("Password"), "a-password{Enter}");
+      expect(loginWithPassword).toHaveBeenLastCalledWith("jo@example.com", "a-password", "acme");
     } finally {
       delete window.__LOOM_SELF_SIGNUP;
       history.replaceState(null, "", "/");

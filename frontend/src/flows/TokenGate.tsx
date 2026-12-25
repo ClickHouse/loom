@@ -225,8 +225,15 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   // Sign-in fields
   const [signinIdent, setSigninIdent] = useState("");
   const [signinPassword, setSigninPassword] = useState("");
-  // A link may name the org (the page an org's owner claim ends on does).
-  const [signinOrg, setSigninOrg] = useState(() => new URLSearchParams(window.location.search).get("org") ?? "");
+  // An invitation link in the address offers a sign-up whatever the server's sign-up says,
+  // with the account's email the invitation's. Whether the link admits one is the server's
+  // call (`self_signup` with `invite`).
+  const [invite] = useState(linkInAddress);
+  // A link may name the org: the page an org's owner claim ends on does, and so does an
+  // invitation link, which an account in its org accepts.
+  const [signinOrg, setSigninOrg] = useState(
+    () => new URLSearchParams(window.location.search).get("org") ?? invite?.org ?? "",
+  );
   // An org host names its own org; elsewhere a sign-in names one, or the default org.
   const onOrgHost = Boolean(window.__LOOM_HOST_ORG);
   // Sign-up fields
@@ -236,10 +243,6 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [errRequestId, setErrRequestId] = useState<string>("");
-  // An invitation link in the address offers a sign-up whatever the server's sign-up says,
-  // with the account's email the invitation's. Whether the link admits one is the server's
-  // call (`self_signup` with `invite`).
-  const [invite] = useState(linkInAddress);
   // Read availability off the boot snippet the dashboard handler templates in. The server knows
   // the answer; probing with a real signup for a throwaway namespace would be a read that
   // writes (it claims the namespace on a fresh instance).

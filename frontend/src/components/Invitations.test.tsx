@@ -63,7 +63,11 @@ describe("InviteLinks", () => {
     unmount();
     render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "It makes no new account, so it is for someone who already has one in this org.",
+      "No account in this org has verified pat@example.com. If they have an account here, send them this link:",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "It makes no new account, so it is for someone who already has one in this org. " +
+        "To add someone with no account, ask an org admin to invite them.",
     );
     expect(screen.getByRole("status")).not.toHaveTextContent("signs up through it");
   });

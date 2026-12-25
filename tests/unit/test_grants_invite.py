@@ -690,6 +690,24 @@ async def test_the_makers_grant_is_read_as_the_gate_reads_it(
 
 
 @pytest.mark.asyncio
+async def test_the_makers_org_admin_row_is_read_as_the_gate_reads_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner whose org admin row was just written on another replica invites someone
+    with no account: a lagging read would say the link signs nobody up, and mail no one."""
+    seen: list[bool] = []
+
+    async def is_admin(org: str, subject: str) -> bool:
+        seen.append(sequential_reads_active())
+        return sequential_reads_active()  # a replica that has not seen the row says no
+
+    monkeypatch.setattr("server.core.org_admins.is_admin", is_admin)
+    out = await invite("stranger@example.net")
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, True)
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_secret_no_invitation_holds_takes_no_claim(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
