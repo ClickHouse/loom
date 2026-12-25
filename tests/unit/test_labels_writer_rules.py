@@ -25,6 +25,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.principals import CREDENTIAL_KINDS
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import (
     RULE_OF,
@@ -55,7 +56,7 @@ AGENT = principal_of(
 PUBLIC_CLIENT = principal_of(
     Claims("p1@example.com", token_id="jti-c", act="sa:app", credential_kind="public_client")
 )
-STABLE = SimpleNamespace(name="memory.set", maturity="stable")
+STABLE = SimpleNamespace(name="memory.set", maturity="stable", input_model=MemorySetInput)
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in WRITER_RULE_CASES])
@@ -280,7 +281,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
         await _label(AGENT)
     assert e.value.to_detail() == {
         "code": "VALIDATION_FAILED",
-        "message": labels.PERSONAL_AGENT_TEXT,
+        "message": labels.PERSONAL_AGENT_TEXT.format(fields="derived_from, derived_from_run"),
         "reason": "derivation_required",
         "namespaces": [],
         "setting": "label_person_writes",
