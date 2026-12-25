@@ -14,8 +14,8 @@ line on who erases them; B's admin's preview scoped to B lists them, and its con
 erases them, whether B's admin took that preview before A's confirmation or after it.
 Once judged, no later preview lists them. A's meeting deleted between A's admin's preview
 and its confirmation still decides the decision and the memory quoting it, which the
-confirmation erases. Ana named by her tracker user id alone: B's decision quoting her
-comment on an issue of A, which A's admin's erasure leaves, is listed by a later preview by
+confirmation erases. Ana named by her tracker user id alone: B's decision quoting the
+issue she opened in A, which A's admin's erasure leaves, is listed by a later preview by
 that id whose blocks match it (B's admin's where B holds a tracker source, the org admin's
 over every namespace where B holds none) and erased by its confirmation.
 
@@ -153,7 +153,7 @@ def _seed(org: str, meeting_in: list[str], decisions_in: list[str]) -> tuple[str
 def _seed_issue(org: str, namespaces: list[str], decisions_in: list[str]) -> dict[str, str]:
     """A tracker source reading issues alone, whose authors it keys by user id, in each
     namespace of `namespaces`; an issue of the first that Ana opens and Ben answers; and a
-    decision mined from that issue, quoting Ana's comment, in each namespace of
+    decision mined from that issue, quoting Ana's words, in each namespace of
     `decisions_in`: namespace -> the decision's key."""
     home = namespaces[0]
 
@@ -292,7 +292,7 @@ def test_a_copy_left_by_an_erasure_naming_the_person_by_a_user_id_alone_is_erase
     control_plane_url: str, mint_test_token: Callable[..., str], b_holds_tracker: bool
 ) -> None:
     """A's admin erases Ana by her tracker user id alone, with no email or name: the
-    decision in B quoting her comment on A's issue stays, recorded with that id's hash.
+    decision in B quoting the issue she opened in A stays, recorded with that id's hash.
     Where B holds a tracker source, B's admin's preview by the same id matches it in B,
     lists the copy, and its confirmation erases it. Where B holds none, the org admin's
     preview over every namespace matches it in A, lists the copy, and its confirmation,

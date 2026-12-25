@@ -886,10 +886,9 @@ def _owed_refusal(
             "reach holds it has confirmed the person's erasure again with the identifiers its "
             "first request gave (`erasure.list` with `person_email` finds a person's erasures "
             "by an email; an org admin's confirmation reaches every namespace). A preview lists "
-            "the copies an erasure by upstream ids alone left only where it searches a "
-            "namespace that holds a source of one of the ids' kinds, or for a login a "
-            "repository; while none does, no confirmation judges them and the namespace stays "
-            "on the source."
+            "the copies an erasure by upstream ids alone left only where it matches one of "
+            "those ids in a namespace it searches, as one holding a source of the id's kind, "
+            "or for a login a repository, does."
         )
     if set(owed) & set(unjudged):
         said.append(

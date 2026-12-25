@@ -78,11 +78,10 @@ vector search once the worker's walk over every memory reaches them, one slice o
      once an admin whose reach holds it has previewed and confirmed the person's erasure
      again with the identifiers its first request gave, which judges each copy; an org
      admin's confirmation reaches every namespace. A preview lists the copies an erasure
-     that named the person by upstream ids alone left only where it searches a namespace
-     that holds a source of one of the ids' kinds, or for a login a repository; while none
-     does, no confirmation judges them and the namespace stays on the source. The person's
-     identifiers come from
-     whoever asked for the erasure, since the ledger keeps none in the clear;
+     that named the person by upstream ids alone left only where it matches one of those
+     ids in a namespace it searches, as one holding a source of the id's kind, or for a
+     login a repository, does. The person's identifiers come from whoever asked for the
+     erasure, since the ledger keeps none in the clear;
      `erasure.list` with `person_email` finds a person's erasures by an email.
    - Under the Postgres memory authority, a selected namespace has documents waiting for
      publication, or the upgrade's one-time steps have not passed (`loom migrate` runs

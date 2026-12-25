@@ -935,21 +935,20 @@ source writes it, and a block matches a login as the histories it searches write
 as given where none holds it, so a row recorded under a login spelled otherwise is found
 by no preview. A row left by an erasure that named the person by upstream ids alone is
 found only by a preview one of whose blocks matches one of the ids: a block of a namespace
-that holds a source of the id's kind, or for a login of a repository namespace (under
-`["*"]`, one whose history holds the login). An org-wide admin's preview over every
-namespace finds it while such a namespace exists; while none does, no preview lists it and
-no confirmation judges it. A name finds a row only for a request that gives no email or
-chat member id either, never for a request for someone else of that name that gives one.
-It lists in `outside_rows`, each once with its kind, namespace, key, basis and, for a
-decision, memory or shadow row, the agent, user and session its row key holds, those in
-namespaces the caller administers, a row stored in a derived shadow only where the caller
-reads every namespace of each label set it was left under (as the preview lists a shadow
-row it finds), at most 500, read a page at a time until the list is full so a row the
-caller may not list takes none of its places, and counts the rest in `outside_rows_more`.
-Its `decisions_reach` says what its confirmation reaches of the rows counted outside:
-`org` for an org-wide admin's, which reaches every namespace, those it cannot read
-included; `scope` for another's, which reaches the namespaces it names and records the
-rest.
+that holds a source of the id's kind or whose documents the preview reads in full, or for
+a login of a repository namespace (under `["*"]`, one whose history holds the login). An
+org-wide admin's preview over every namespace finds it while a namespace holds such a
+source. A name finds a row only for a request that gives no email or chat member id
+either, never for a request for someone else of that name that gives one. It lists in
+`outside_rows`, each once with its kind, namespace, key, basis and, for a decision, memory
+or shadow row, the agent, user and session its row key holds, those in namespaces the
+caller administers, a row stored in a derived shadow only where the caller reads every
+namespace of each label set it was left under (as the preview lists a shadow row it
+finds), at most 500, read a page at a time until the list is full so a row the caller may
+not list takes none of its places, and counts the rest in `outside_rows_more`. Its
+`decisions_reach` says what its confirmation reaches of the rows counted outside: `org`
+for an org-wide admin's, which reaches every namespace, those it cannot read included;
+`scope` for another's, which reaches the namespaces it names and records the rest.
 
 A later confirmation, in `speaker.decisions` and `speaker.derived`, reads the rows its
 reach holds a page at a time, records each as judged before its step writes, and judges it
@@ -992,14 +991,13 @@ line is the same words on every preview answer and such receipt
 (`scope_sentences.OUTSIDE_LINE`): an org-wide admin's confirmation erases these copies;
 otherwise they stay until an admin of their namespace or an org-wide admin previews the
 person again and confirms; those an erasure by upstream ids alone leaves are listed only
-by a preview that searches a namespace holding a source of one of the ids' kinds, or for a
-login a repository. A receipt whose steps ran on a build that records
-no copies answers neither, and the CLI and the dashboard say an org admin's erasure
-deletes its copies, as no later preview lists them. On a preview they say
-what its confirmation does with the rows counted outside by `decisions_reach`: an
-org-wide admin's reaches them; another's leaves those outside its namespaces and records
-each it would erase; an answer without the field, from a build that records none,
-promises no later preview.
+by a preview that matches one of those ids in a namespace it searches. A receipt whose
+steps ran on a build that records no copies answers neither, and the CLI and the dashboard
+say an org admin's erasure deletes its copies, as no later preview lists them. On a
+preview they say what its confirmation does with the rows counted outside by
+`decisions_reach`: an org-wide admin's reaches them; another's leaves those outside its
+namespaces and records each it would erase; an answer without the field, from a build that
+records none, promises no later preview.
 
 ## Rows added from the identifier search
 
