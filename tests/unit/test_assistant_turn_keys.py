@@ -674,6 +674,7 @@ def test_a_holder_never_reaches_the_client(
         subject="alice",
         operation="assistant.ask",
         pinned_user="",
+        acting_parties={},
         filed_under=ORG,
     )
     cluster.locks[f"assistant-turn:{owner.key}"] = {
