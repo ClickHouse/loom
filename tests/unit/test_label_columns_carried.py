@@ -373,7 +373,7 @@ async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_wr
 
 # Account `alice`, with label settings, owns `team` and holds a grant on `notes`; `bob`,
 # no account, owns `notes` and `wiki`.
-_ALICE_BROUGHT = [
+_ALICE_WITH_SETTINGS = [
     "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) VALUES "
     "('acme', 'alice', 'alice', 'h'), ('acme', 'notes', 'bob', ''), "
     "('acme', 'team', 'alice', ''), ('acme', 'wiki', 'bob', '')",
@@ -382,34 +382,41 @@ _ALICE_BROUGHT = [
     "INSERT INTO loom.namespace_label_settings (org, namespace, working_for, version) "
     "VALUES ('acme', 'alice', ['bot:triage'], 1)",
 ]
+_HELD = "acme/alice holds label settings, which a bundle of this release does not carry"
+_OTHERS = "Export any others by name (--namespace, or namespaces in instance.export) and leave"
 
 
 @_LOCAL
 @pytest.mark.label_state
+@pytest.mark.parametrize(
+    ("named", "leave"),
+    [
+        (["notes", "team", "wiki"], "these 2 namespaces on the source: acme/notes, acme/team"),
+        (["notes", "wiki"], "this namespace on the source: acme/notes"),
+    ],
+)
 async def test_an_account_brought_for_its_grant_names_the_namespaces_that_bring_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    named: list[str], leave: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An account that a named namespace brings, as its owner or for a grant on it, lands
     with no label setting either, and every export that names such a namespace brings it:
-    the refusal names those namespaces to leave on the source. A named namespace that
-    brings no such account exports."""
+    the refusal counts and names those namespaces to leave on the source. A named
+    namespace that brings no such account exports."""
     from server.cli import instance_export as exp
     from server.cli.instance_bundle import TransferRefused
 
-    client = _label_settings_export(monkeypatch, _ALICE_BROUGHT)
+    client = _label_settings_export(monkeypatch, _ALICE_WITH_SETTINGS)
     out = tmp_path / "bundle"
     match = (
         "^"
         + re.escape(
-            "acme/alice holds label settings, which a bundle of this release does not carry, "
-            "and the export brings that account because it owns or holds a grant on a "
-            "namespace to export. Export any others by name (--namespace, or namespaces in "
-            "instance.export) and leave these on the source: acme/notes, acme/team."
+            f"{_HELD}, and the export brings that account because it owns or holds a grant "
+            f"on a namespace to export. {_OTHERS} {leave}."
         )
         + "$"
     )
     with pytest.raises(TransferRefused, match=match):
-        await exp.export(client, orgs=["acme"], namespaces=["notes", "team", "wiki"], out=out)
+        await exp.export(client, orgs=["acme"], namespaces=named, out=out)
     assert not out.exists()
     with pytest.raises(_Written):
         await exp.export(client, orgs=["acme"], namespaces=["wiki"], out=out)
@@ -417,30 +424,52 @@ async def test_an_account_brought_for_its_grant_names_the_namespaces_that_bring_
 
 @_LOCAL
 @pytest.mark.label_state
+@pytest.mark.parametrize(
+    ("rows", "named", "refused"),
+    [
+        (
+            _ALICE_WITH_SETTINGS,
+            None,
+            f"{_HELD}, and an export brings that account with any namespace it owns or holds "
+            f"a grant on. {_OTHERS} these 3 namespaces on the source: acme/alice, acme/notes, "
+            "acme/team.",
+        ),
+        (
+            _ALICE_WITH_SETTINGS,
+            ["alice", "team", "wiki"],
+            f"{_HELD}, and an export brings that account with any namespace it owns or holds "
+            f"a grant on. {_OTHERS} these 2 namespaces on the source: acme/alice, acme/team.",
+        ),
+        (
+            [
+                "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) "
+                "VALUES ('acme', 'alice', 'alice', 'h'), ('acme', 'wiki', 'bob', '')",
+                _ALICE_WITH_SETTINGS[2],
+            ],
+            None,
+            f"{_HELD}. {_OTHERS} this namespace on the source.",
+        ),
+    ],
+)
 async def test_an_account_whose_content_moves_names_itself_and_the_namespaces_that_bring_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    rows: list[str],
+    named: list[str] | None,
+    refused: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A whole-org export carries the account's own content: leaving the account alone on
-    the source would not do, since an export of the others still brings it for the
-    namespaces it owns or holds a grant on. The refusal names the account with them, and
-    an export of the rest exports."""
+    """An export that carries the account's own content, of the whole org or naming the
+    account, refuses for its label settings. Leaving the account alone on the source would
+    not do while an export of the others still brings it for a namespace it owns or holds a
+    grant on: the refusal names the account with those namespaces, and an account that no
+    other namespace brings alone. An export of the rest exports."""
     from server.cli import instance_export as exp
     from server.cli.instance_bundle import TransferRefused
 
-    client = _label_settings_export(monkeypatch, _ALICE_BROUGHT)
+    client = _label_settings_export(monkeypatch, rows)
     out = tmp_path / "bundle"
-    match = (
-        "^"
-        + re.escape(
-            "acme/alice holds label settings, which a bundle of this release does not carry, "
-            "and an export brings that account with any namespace it owns or holds a grant "
-            "on. Export any others by name (--namespace, or namespaces in instance.export) "
-            "and leave these on the source: acme/alice, acme/notes, acme/team."
-        )
-        + "$"
-    )
-    with pytest.raises(TransferRefused, match=match):
-        await exp.export(client, orgs=["acme"], namespaces=None, out=out)
+    with pytest.raises(TransferRefused, match="^" + re.escape(refused) + "$"):
+        await exp.export(client, orgs=["acme"], namespaces=named, out=out)
     assert not out.exists()
     with pytest.raises(_Written):
         await exp.export(client, orgs=["acme"], namespaces=["wiki"], out=out)

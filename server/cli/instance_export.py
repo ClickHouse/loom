@@ -616,8 +616,10 @@ async def refuse_label_settings(
             else "the export brings that account because it owns or holds a grant on a "
             "namespace to export"
         )
+        # Counted before the list: a job keeps the first 2000 characters.
+        these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
         raise TransferRefused(
-            f"{said}, and {why}. Export any others by name {_BY_NAME} and leave these on the "
+            f"{said}, and {why}. Export any others by name {_BY_NAME} and leave {these} on the "
             f"source: {', '.join(f'{org}/{n}' for n in leave)}."
         )
 

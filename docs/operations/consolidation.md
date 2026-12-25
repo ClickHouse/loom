@@ -92,11 +92,11 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
    A bundle carries no label settings either: a namespace to export whose settings
    differ from the defaults refuses the export before anything is written. So does such
-   an account that a namespace to export brings as its owner or for a grant on it, an
-   export of the whole org included, and the refusal names the namespaces that bring it.
-   After a refusal for anything a bundle does not carry, export the other namespaces,
-   each named with `--namespace`, and leave on the source the refused one and those that
-   bring the refused account.
+   an account that a namespace to export brings as its owner or for a grant on it, in an
+   export of the whole org too: the refusal names the account's own namespace when its
+   content moves, and those that bring it. After any refusal for what a bundle does not
+   carry, export the other namespaces, each named with `--namespace`, and leave on the
+   source the refused ones and those that bring a refused account.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
