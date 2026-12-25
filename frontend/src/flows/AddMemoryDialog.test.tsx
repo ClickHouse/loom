@@ -120,6 +120,34 @@ describe("AddMemoryDialog", () => {
     expect(!!screen.queryByRole("switch", { name: "Request review" })).toBe(!held);
   });
 
+  it.each(["own_user", "own_session"] as const)("keeps a %s write out of the shared review flow", async (scope) => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "writer@example.com",
+        read_scope: scope,
+        read_user_pinned: true,
+        is_service_account: false,
+      },
+    });
+    vi.mocked(getNamespace).mockResolvedValue({ writer_proposals: "required" } as NamespaceInfo);
+    vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });
+    try {
+      const { onAdded } = await mount();
+      expect(onAdded).toHaveBeenCalledOnce();
+      expect(
+        screen.getByText(
+          scope === "own_session" ? /limits writes in team to one session/ : /limits writes in team to one user/,
+        ),
+      ).toBeVisible();
+      expect(getNamespace).not.toHaveBeenCalled();
+      expect(screen.queryByRole("switch", { name: "Request review" })).toBeNull();
+      expect(vi.mocked(setMemory).mock.calls[0][3]).not.toHaveProperty("proposed");
+    } finally {
+      vi.mocked(getNamespace).mockReset();
+    }
+  });
+
   it("never asks for review on a personal save", async () => {
     signedIn(AVAILABLE);
     vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });

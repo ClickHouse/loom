@@ -6,7 +6,8 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { memoryKeyError } from "./memoryKeyError";
 import { useSharedWriteRule } from "./useSharedWriteRule";
-import { getMemory, setMemory, type Identity } from "../api";
+import { getMemory, setMemory, storedToken, type Identity } from "../api";
+import { memoryReadLimits } from "../lib/readScope";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { DASHBOARD_AGENT } from "../lib/format";
 import { humanizeError, isRolloutIncomplete, toastCommitted } from "../lib/errorWords";
@@ -68,9 +69,11 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   const whoami = useStore((s) => s.whoami);
   const canBePrivate = privateSwitch(whoami, identity.namespace);
   const own = isOwnPlace(identity.namespace, whoami?.subject);
-  const rule = useSharedWriteRule(identity.org, open && !own ? identity.namespace : "");
+  const { readScope } = memoryReadLimits(storedToken(), whoami);
+  const teamWrite = !own && !readScope;
+  const rule = useSharedWriteRule(identity.org, open && teamWrite ? identity.namespace : "");
   const [askForReview, setAskForReview] = useState(false);
-  const shared = !own && !isPrivate;
+  const shared = teamWrite && !isPrivate;
   const proposed = shared && (rule === "review" || askForReview);
   const inspect = useStore((s) => s.inspect);
   // Where a note saved as private is when the server did not keep it private.
@@ -272,6 +275,13 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
               {withCode(canBePrivate.line)}
             </p>
           </div>
+          {readScope && !own && !isPrivate && (
+            <p className="m-0 text-xs text-text-muted">
+              This token limits writes in {identity.namespace} to{" "}
+              {readScope === "own_session" ? "one session" : "one user"}. People with access to those records can read
+              this memory.
+            </p>
+          )}
           {shared && (
             <div>
               {rule !== "review" && rule !== "checking" && (
