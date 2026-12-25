@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from . import service_backend
 from ._startup import read_file
-from ._syntax import WrittenTwice, canonical, key_path, walk
+from ._syntax import ProfileRefused, WrittenTwice, canonical, key_path, walk
 from .conformance.spec import Conformance
 from .mapping import Mapping, digest, load
 from .mapping_budget import (
@@ -41,7 +41,7 @@ from .mapping_budget import (
     sent_values,
 )
 from .mapping_budget import Rule as BudgetRule
-from .service_backend import PROFILE_BYTES, PROFILE_OWN_KEYS, Profile, ProfileRefused, parse_profile
+from .service_backend import PROFILE_BYTES, PROFILE_OWN_KEYS, Profile, parse_profile
 
 PROG: Final = "loom-source-sync spec-check"
 _DESCRIPTION: Final = (
@@ -106,7 +106,8 @@ _FIELDS: Final = "fields"
 
 class Finding(NamedTuple):
     """One key a check refuses: its JSON path, the reason, and a code, `missing`,
-    `invalid`, `too_large`, `credential_inline` or `budget:<rule>`."""
+    `invalid`, `too_large`, `credential_inline`, `budget:<rule>` or the code of a table
+    contract rule (`readers.table_contract`)."""
 
     path: str
     message: str
@@ -309,7 +310,8 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
             readers[profile.reader](profile)
     except ProfileRefused as e:
         block = _conformance_findings(document["conformance"]) if e.where == "$.conformance" else []
-        findings += block or [Finding(e.where, str(e), "invalid")]
+        # A rule of a reader's contract is named by its code.
+        findings += block or [Finding(e.where, str(e), e.code or "invalid")]
     except WrittenTwice as e:
         findings.append(_written_twice(e))
     except ValidationError as e:

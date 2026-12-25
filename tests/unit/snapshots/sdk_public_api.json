@@ -2236,6 +2236,10 @@
               "body",
               "options"
             ],
+            "export_ontology": [
+              "body",
+              "options"
+            ],
             "findings_history": [
               "body",
               "options"

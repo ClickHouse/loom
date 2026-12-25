@@ -11,7 +11,7 @@ import contextlib
 import dataclasses
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,18 +21,22 @@ import pytest
 from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.code.app.index.pass_budget import PassBudget
+from server.core import background
 from server.core.errors import ChecksRequiredError, LegalHoldError, ValidationError
+from server.core.fresh import Fresh, FreshUnavailable
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     document_state,
     legal_holds,
+    source_push,
     source_sync,
     source_sync_connected,
     source_sync_linear_teams,
     source_sync_mirror,
     writes,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import access_list
@@ -40,11 +44,14 @@ from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
+from server.knowledge.store import source_rules as rules_store
+from server.live.app import broker, fresh
 from server.memory.domain.provenance import pipeline_actor
 from server.settings import settings
+from tests.fixtures.live.registrations import reach
 from tests.unit.clock_fake import ManualClock
 from tests.unit.linear_fake import ORG_ID, FakeTracker, at, uid
-from tests.unit.test_knowledge_source_sync import _detail, _source, _World
+from tests.unit.test_knowledge_source_sync import NS, ORG, _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
 KEY = "lin_api_unit-test-key"
@@ -2354,3 +2361,92 @@ def test_the_mirror_turn_records_a_full_listing_but_leaves_a_team_source_s_to_it
     asyncio.run(connected.turn(_mirrored({"type": item, "id": uid(9001)}), {}, run))
     assert [ns for ns, _ in listings] == ([MIRROR] if recorded else [])
     assert all(started >= before for _, started in listings)  # the turn's start
+
+
+# --- a fresh read of a copy the turn wrote -----------------------------------------------
+
+
+@pytest.fixture
+def fresh_asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """A fresh read of the world's copies under no exclusion rule, its leg's audit row
+    dropped: each sync request it makes, by source name."""
+    asked: list[str] = []
+
+    async def _no_rules(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def _emit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    @contextlib.asynccontextmanager
+    async def _lease(org: str, namespace: str, **kwargs: Any) -> AsyncIterator[None]:
+        yield
+
+    async def _request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
+        asked.append(src.name)
+
+    monkeypatch.setattr(rules_store, "read_active", _no_rules)
+    monkeypatch.setattr(broker, "_emit", _emit)
+    monkeypatch.setattr(source_ops, "sources_lease", _lease)
+    monkeypatch.setattr(source_push, "request_sync", _request_sync)
+    fresh._SYNC_ASKED.clear()
+    yield asked
+    fresh._SYNC_ASKED.clear()
+
+
+def _read_fresh(world: _World, uri: str) -> Fresh | FreshUnavailable:
+    """The copy at `uri` the world holds, read again as `knowledge.get` with `fresh` reads
+    it."""
+    item = fresh.item_of(ORG, NS, {"source_uri": uri, **world.docs[uri]})
+    assert item is not None
+
+    async def _read() -> Fresh | FreshUnavailable:
+        got = await fresh.verify(item, reach(), deadline=time.monotonic() + 5)
+        assert await background.drain_task_sets(timeout_s=5)
+        return got
+
+    return asyncio.run(_read())
+
+
+def test_a_fresh_read_of_a_copy_a_first_turn_wrote_reads_it_unchanged(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """A team's first turn stamps the copy with the issue's own change, though a comment
+    changed later, and records that comment's time: a fresh read finds the copy
+    unchanged and asks nothing; a comment posted after the copy reads changed."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    metadata = world.docs[_uri(1)]["metadata"]
+    assert (metadata["source_revision"], metadata["source_commented_at"]) == (at(10), at(11))
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision) == ("present", False, at(10))
+    assert fresh_asked == []
+    tracker.comment(1, 2, updated=20)
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision) == ("present", True, at(20))
+    assert fresh_asked == [world.sources[0].name]
+
+
+def test_a_fresh_read_of_a_copy_without_its_comment_time_compares_the_issue_alone(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """A copy written before the turn recorded its newest comment, or by a build that does
+    not record it: a comment reads nothing, and the issue's own change reads changed."""
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del world.docs[_uri(1)]["metadata"]["source_commented_at"]
+    tracker.comment(1, 2, updated=20)
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh) and (got.changed, got.revision) == (False, at(10))
+    assert fresh_asked == []
+    tracker.issues[uid(1)]["updatedAt"] = at(30)
+    got = _read_fresh(world, _uri(1))
+    assert isinstance(got, Fresh) and (got.changed, got.revision) == (True, at(30))

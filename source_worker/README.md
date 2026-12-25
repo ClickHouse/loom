@@ -1181,6 +1181,40 @@ from the upstream ends the turn and rides its last commit, so every caller of
 the budget waits as the upstream asked
 ([upstream budgets](../docs/architecture/upstream-budgets.md#remote-holders)).
 
+A turn sends its uploads in batches (`knowledge.source.worker.put_batch`) when
+the claim answer lists `put_batch`: up to `batch_entries` documents or 16 MiB a
+batch, each sent before the commit that moves the checkpoint past its documents,
+so no checkpoint passes an upload that was not answered, and the next turn
+stores none of them twice. A batch is also sent with the turn's first upload to
+a document Loom holds no copy of, and with its first past the room the claim
+names for new copies, so a namespace over its budget at the claim and a source
+at its cap, or one that reaches it in the turn, stop those fetches after one; an
+embedding refusal that starts partway through a turn can still cost up to a
+batch of fetches more. A batch is sent too when the turn's uploads, the queued
+ones included, reach `documents_per_turn`, so a mirrored list read again counts
+against none of them, as by put. A turn that sends batches stops listing and
+fetching 180 seconds before a turn of puts would, or halfway through its reading
+time in a turn too short for that, so the batch its deadline cuts lands before
+the 30 seconds kept for the last commit when it is answered at its first try;
+the absence check after a completed listing gets that time back, and a turn that
+binds a revision of the spec, which lists nothing, keeps it. A reader failure
+that ends the turn sends the batch before the last commit, except when the
+reader must be connected again or the upstream revoked its access, whose last
+commit retires every copy. What a batch held when a turn ended without sending
+it, as at a lost claim, is read again by the next turn from the
+checkpoint. A batch carries an `Idempotency-Key` made from the claim and the
+batch's number, and is given 180 seconds to answer. A batch whose answer was
+lost goes out again once under the same key, and while Loom still runs the first
+copy it is asked again at doubling waits for 180 seconds in all. A batch Loom
+refuses whole for its size or its input is halved until the document at fault
+goes alone, which is then counted as too large or failed. An entry answered
+`failed` for its own document is counted and the rest go in the next batch; one
+answered `failed` with a wait goes again after that wait, and a second wait in
+the same flush, or one that would end after the turn stops reading, ends the
+turn as a rate limit does. Against a server that answers the op 404, or a claim
+that does not list the word, the turn sends one `knowledge.source.worker.put` a
+document, none after the turn's deadline.
+
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
 stops the process.
@@ -1193,7 +1227,8 @@ stops the process.
 | `org`                | The org whose sources the worker claims.                                                   |
 | `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
 | `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
-| `documents_per_turn` | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+| `documents_per_turn` | The uploads one turn sends at most, 1 to 10000. Default 500.                               |
+| `batch_entries`      | The uploads one batch carries at most, 1 to 500. Default 500.                              |
 
 Every path is absolute. The token file is a regular file owned by root or the
 worker's user with mode `0400` or `0440`. The worker reads it before each

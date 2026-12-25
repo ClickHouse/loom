@@ -20089,7 +20089,106 @@ in ClickHouse as before.
      `tests/unit/test_chunk_hits_resolve_to_parent.py` check N's side; the mixed-version
      gate does not check this rule.
 
-830. **A namespace's graph link format** (`165_graph_writes_link_format.sql` under the
+830. **A query Loom composed from a copy that may be rolling is not logged** (no
+     migration; no wire field added or removed). N stores a query Loom composed from
+     records in `loom.search_trace_log.query` and `loom.query_nodes` only when its
+     composer read those records as no copy that may be rolling
+     ([rolling sources](source-governance.md#rolling-sources)): the restatement check of
+     a decision mined from a Drive copy and each entity follow of `memory.ask` that
+     searches by meaning write the trace row with an empty query and no query node. N-1
+     stores each such query where query capture is on, so during the rollout a search
+     N-1 serves still logs one. The rows N-1 logged, as those logged before the upgrade,
+     keep it, and no step but a namespace's erasure removes them sooner: the trace log
+     keeps them to its 180-day TTL, the query nodes with no TTL. A reader of either build
+     reads N's empty query as one not captured, as under a namespace whose capture is
+     off. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_search_trace_row.py`, `tests/unit/test_ask_scope_settles_once.py`,
+     `tests/unit/test_decision_extract.py` and
+     `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+831. **A citation of a companion's run that recorded no read is refused** (no migration;
+     no stored form or wire field differs). N answers a write whose `derived_from_run`
+     names a run of a bot that names the writer its companion writer, when neither that
+     run nor a run it continues recorded a read, 422 `VALIDATION_FAILED` with reason
+     `derivation_unknown`, in the body every other run the writer may not cite answers,
+     and stores nothing; a bulk entry is refused alone
+     ([labels](labels.md#writer-rules)). N-1 stores such a write with the label the rest
+     of its evidence gives: with none, as content from outside Loom, an empty label whose
+     audit row names the declaration `external` and the cited run. While both builds
+     serve, the same write is stored by one replica and refused by another; a client that
+     is refused sends `labels: []` for content from outside Loom, or cites a run that
+     read. The rows N-1 stored stay as they are, and a rollback leaves nothing behind.
+     `tests/unit/test_label_for_write.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+832. **A fresh read re-reads a tracker issue, and an issue's copy records its newest
+     comment change** (no migration; no wire field differs; a stored form: the copy's
+     metadata key `source_commented_at`). N's `linear` reader binds an issue's
+     `linear://<organization>/issue/<id>` address beside a project document's link, so N
+     reads an issue copy's state through its source's credential and answers it in
+     `fresh`, where N-1 binds no issue address and answers `fresh_unavailable: no_binding`
+     with nothing sent ([tracker teams](document-sources.md#tracker-teams-and-workspaces)).
+     N's turn writes an issue's copy with the newest change among its comments in
+     `source_commented_at`, and N's fresh read moves the copy's revision by a comment
+     later than it. N-1 writes no such key, so a copy N-1 wrote or wrote again carries
+     none, and N's fresh read of it compares the issue's own change alone: a comment
+     posted after that write reads unchanged until a turn writes the issue again. No copy
+     is written again for the key; each gains it at N's next write of its issue. While
+     both builds serve, the same `knowledge.get` with `fresh` answers an issue copy's
+     state from N and `no_binding` from N-1, and a search's permission recheck of a
+     connected source's issue copy reads it on N and names it in
+     `coverage.recheck_unavailable` on N-1. An issue N finds changed, gone or moved asks
+     its source's sync, which a turn of either build runs alike. N's issue state read,
+     which a turn's lookup of an absent issue copy shares, also asks for the issue's last
+     change, link and newest comment; the lookup of either build decides on the fields it
+     read before. A rollback leaves the key on the copies N wrote, which N-1 reads nowhere
+     and drops at its next write of each. `tests/unit/test_read_item_native.py`,
+     `tests/unit/test_live_fresh.py` and `tests/unit/test_linear_teams_turn.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+833. **A bot's runs for people read its working namespace** (no migration, no stored form;
+     token and wire change): N's delegation exchange writes to a new token claim,
+     `ns_working`, the bot's live role, at most writer, on each of its working namespaces
+     (one whose `working_for` names the bot and that carries a default label), and N's
+     gate admits a delegated or strict acting-for run of the bot there at that role
+     without the person's grant (`working.working_admits`). N-1 has no working rule and
+     ignores the claim, which it does not know, so it answers the run's read of a working
+     namespace the consent does not name as missing, which is narrower. A token N-1 mints
+     carries no `ns_working`, so N's rule admits nothing for it until the bot exchanges
+     again. `working_for` is set only once every live process runs
+     `label_scope.LABEL_READER_MIGRATION`, so both builds apply the working namespace's
+     default label. N's `label_preview` adds the `working_for_*` counts, which N-1 does not
+     answer and a client reads as null. The principal digest (`context.principal_of`)
+     counts the claim on N alone, so a page parked for a delegation token that carries it
+     on one build is not served to it by the other, which answers the page as expired. A
+     rollback leaves no row: the claim lives in tokens that expire within
+     `auth_delegation_token_ttl_s`. `tests/unit/test_working_namespace_rule.py`,
+     `tests/unit/test_consent_exchange.py` and `tests/unit/test_principal_of.py` check N's
+     side; the mixed-version gate does not check this rule, since it runs both builds with
+     delegation off and a delegated run needs a person's consent.
+834. **`live.query` is served for an audience that narrows the read** (no migration; no
+     wire field added or removed). N runs a call of `live.query` (`loom_query` over MCP)
+     sent for such an audience only in a namespace both the caller and the audience read,
+     and only for an operation whose spec keeps it to no role or subject: any other call
+     answers `not_found`, as an operation that does not exist does, and sends nothing to
+     its source, and a call to a source that reads a person's account answers `skipped`
+     with reason `audience`. The `next` calls N's answer names carry the audience. N-1
+     refuses the whole request 403 `audience_unsupported` before any call runs. While both
+     builds serve, the same request reads rows kept to the audience from N and is refused
+     by N-1. A search under such an audience on N runs only the live search operations
+     kept to no role or subject; N-1 still runs one kept to a role or a subject the caller
+     holds, as it did before N. A token pinned to one user is refused `live.query` on both
+     builds. A handle N stores for such a request is bound to a principal set that folds
+     in the audience: N-1 refuses a page of it sent with the audience and answers
+     `handle_not_found` to one sent without it. Nothing is stored in another form, so a
+     rollback needs no step.
+     `tests/unit/test_read_scope_audience.py`, `tests/unit/test_live_query_handler.py`,
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_live_query_reduce.py` and
+     `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+835. **A namespace's graph link format** (`165_graph_writes_link_format.sql` under the
      Postgres authority; one more key per namespace in `loom.graph_projections` and
      `413_graph_link_formats.sql` under the ClickHouse authority): before its first key link or row
      link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
@@ -20374,6 +20473,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the worker's next turn puts nothing for it, and stores both with the document's next
   revision (`put_dates_across`, rule 580; skipped where the base build lists
   `put_dates` or serves no worker turn);
+- a worker turn this build claimed lists `put_batch`; a base build that does not serve
+  the op answers a batch 404, the answer on which the worker sends the rest of its turn
+  by put, none past the turn's deadline, and stores the batch's document by put; this
+  build then stores the document's next revision in a batch (`put_batch_across`;
+  skipped where the base build lists `put_batch` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector

@@ -13,6 +13,9 @@
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
 
+A row past its expiry or its validity, which no search serves, is no peer, pinned or not,
+and a write that is past its own is always clear.
+
 A write merges into, or is a duplicate of, only a peer served in every repository the
 write would be (`fact_scope.covers_repositories`); a peer that says the same and is not
 disputes nothing either, and refuses nothing when it is pinned. A decided write is no
@@ -235,8 +238,8 @@ async def same_key_mark(
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
     (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
-    hypothesis or experiment), whose key is its identity, nor for an undecided row or a
-    distilled event, which disputes nothing. `namespace`: where the row is stored; a row
+    hypothesis or experiment), whose key is its identity, nor for a row that disputes nothing
+    (`memory_stage.disputes_nothing`). `namespace`: where the row is stored; a row
     in a derived shadow, whose rows the resolver never reads, is owed nothing. One query;
     fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
@@ -250,7 +253,7 @@ async def same_key_mark(
     if judged_alone(memory_row):
         return None  # its key is its identity: nothing to judge
     if memory_stage.disputes_nothing(memory_row):
-        return None  # an undecided row or a distilled event: nothing to judge
+        return None
     try:
         ch = get_client()
         policy = policy or await namespace_conflict_policy(org, namespace, ch=ch)
@@ -326,7 +329,7 @@ async def nearest_peer_rows(
     codes-first (a bare distance ORDER BY + LIMIT and `vector_search_settings()`),
     guarded on `embedding.size0` — `length(embedding)` decodes the full-precision
     column and turns codes-first off. Stage B reads the candidates inside `max_dist` by
-    sort key under `FINAL` and applies the row-side filters (type, status, tombstone),
+    sort key under `FINAL` and applies the row-side filters (type, status, tombstone, end),
     which is where the two tables can disagree (vectors of non-live rows, live rows
     whose vector says otherwise). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers than `limit`: the read never widens
@@ -678,6 +681,7 @@ async def check_on_commit(
     write_scope: tuple[str, ...],
     write_tags: Sequence[str] = (),
     undecided: bool = False,
+    ended: bool = False,
     label_set_id: int = 0,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
@@ -690,6 +694,9 @@ async def check_on_commit(
 
     `write_tags`, `undecided`: the new row's tags and whether it reads undecided
     (`memory_stage`): which peers may stand for it.
+    `ended`: the new row is past its end as it is written (`memory_stage.row_ended`: a fact
+    stored as over, or a save that only ends one). No search serves it, so it is clear and
+    reads no peer.
     `label_set_id`: the label set the new row is stored with (0: unlabelled). Only rows
     whose readers are the write's are peers: the namespace's own rows, and for a labelled
     write the shadow rows of its own set (`label_scope.beside_write`).
@@ -725,7 +732,7 @@ async def check_on_commit(
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
 
-    if memory_type in JUDGED_ALONE_TYPES:  # judged against no row under another key
+    if ended or memory_type in JUDGED_ALONE_TYPES:  # judged against no row under another key
         return ConflictResult(verdict="clear", peers=[])
     resolved_policy = await _policy_before_gate(resolved_policy, org, namespace)
     if resolved_policy == APPEND_ONLY_POLICY:  # no verdict against a peer
@@ -1560,13 +1567,14 @@ def trim_peers(
 def _live_peer(row: Mapping[str, Any]) -> bool:
     """Whether a stored row is live as a peer: not deleted, with a search document (a 'high'
     row is never a peer, so its value never reaches the LLM, and a redacted one holds no
-    value), active or conflicted."""
+    value), active or conflicted, and not past its end (`memory_stage.row_ended`)."""
     from server.memory.store import pg_memory
 
     return (
         row.get("tombstoned_at") is None
         and pg_memory.embedded(row)
         and str(row.get("status") or "active") in ("active", "conflicted")
+        and not memory_stage.row_ended(row)
     )
 
 

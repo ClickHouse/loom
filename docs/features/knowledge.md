@@ -1630,14 +1630,21 @@ assigned source. Every other caller gets none of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
-- `access_missing`: documents the last turn could not store because their upload had no
-  usable list.
+- `access_missing`: documents the last turn did not store for want of a usable list,
+  because the worker read none, the server refused the one uploaded, or the worker found
+  the list older than the source's lag and sent nothing of the document (`acl_stale` in
+  its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists.
+
+A document not stored keeps the copy it had, with its earlier list, so it can be in both
+`access_missing` and `access_stale`: once that list passes the bound, the copy is
+withheld too. The worker ages a list on the same bound, so a row it found older than the
+lag that has a copy is in both counts at once.
 
 The source's row in the dashboard shows the non-zero counts, linking to the
 [`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
 are withheld. `loom knowledge source list` prints them on stderr as
-`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list`.
+`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no usable list`.
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
@@ -1829,7 +1836,9 @@ comes back empty leaves it. A turn whose time ended during that check (`absence_
 its last commit) decides nothing: it keeps the count, and `sync.cut_reason` reads
 `absence_check`. Nor does a full listing that ends in a turn that resumed it, which
 compares no copies, or one from a worker that does not say its check ran: the count
-stays until a full turn that lists the source from its start checks again.
+stays until a full turn that lists the source from its start checks again. A turn
+whose reader retires nothing by absence, as a table read with `deletion_mode: column`,
+clears the count: no listing of that table reports those copies again.
 When the documents did leave the source, the subject that assigned it, or a platform
 admin, accepts the loss:
 
@@ -8248,9 +8257,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `more: --cursor <cursor>` on a page ordered by date,
   `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
   and `--explain`, and any other field of `knowledge.search` as `name=value` after the
-  query. When the answer's coverage is not complete, its gaps and its sentence go to
-  stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none matched
-  and 2 when the search could not run.
+  query. `--namespace docs,docs-internal` searches those namespaces alone: the search acts
+  in the first and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so
+  a `namespaces=` token beside the list is refused. When the answer's coverage is not
+  complete, its gaps and its sentence go to stderr, with `--json` too. It exits 0 when a
+  passage was printed, 1 when none matched and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
   [Several addresses](#several-documents-in-one-call) are read in one call, each under a
@@ -8259,9 +8270,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `path:line:text`, `-E` reads the pattern as RE2, `-i` ignores case, and `-C N` prints
   context lines as `path-line-text` with `--` between groups that do not touch. It
   follows the cursors up to `--limit` lines (10,000 by default).
-- `--in NS ...` reads more namespaces; a path is then
-  `knowledge:<namespace>/<source_uri>`, which `cat` reads back. A path may hold `:`: split
-  a line at the first `:<digits>:`.
+- `--in NS ...` reads more namespaces, as does a comma-separated `--namespace`
+  (`--namespace docs,docs-internal`), which acts in its first name. `ls`, `grep`,
+  `covering` and `search` take such a list, each name stripped and a repeat read once;
+  every other command takes one name. A path is then `knowledge:<namespace>/<source_uri>`,
+  which `cat` reads back. A path may hold `:`: split a line at the first `:<digits>:`.
 - On a terminal, a character that is not printable is shown escaped; piped output is the
   text as stored.
 - Exit codes are grep's: 0 when something was printed, 1 when nothing was (an empty

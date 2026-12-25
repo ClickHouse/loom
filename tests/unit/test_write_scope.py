@@ -389,6 +389,7 @@ def test_point_write_same_key_batch_under_a_namespace_wide_token_reads_the_named
             org="o", namespace="n", agent="a", user_id="bob", memory_key="seat", value="window"
         ),
         "m-bob",
+        expires_at=None,
     )
     ch = _SqlCH()
     _run_as(
@@ -419,7 +420,9 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
+        lambda: _revision_supersession(
+            "o", existing, "aisle", [], ch, "newest_wins", [], expires_at=None, valid_to=None
+        ),
     )
     assert _scoped_to(ch, "bob")
 

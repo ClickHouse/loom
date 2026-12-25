@@ -3802,7 +3802,16 @@ def test_a_search_hit_at_another_time_names_imported_for_a_row_that_names_no_cla
     asked = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
     row = _stored_row(stored)
     key = (row.agent, row.user_id, row.session_id, row.memory_key)
-    seat = search_at.Seat(key, "n", row.memory_key, "", "", "", 0.5)
+    seat = search_at.Seat(
+        key=key,
+        namespace="n",
+        memory_key=row.memory_key,
+        status="",
+        valid_at="",
+        temporal_anchor="",
+        created_at="",
+        rank_score=0.5,
+    )
     fused = search_at._Fused(key, "", 0.5, 0.2)
     hit = search_at._hit(asked, KeyAnswer(Decision("value", row)), row, fused, seat)
     sent = hit.model_dump(mode="json")
@@ -4061,7 +4070,16 @@ def test_an_external_hit_at_another_time_names_its_version_s_attestation(
     asked = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
     row = _stored_row("external", content_sha256=_TEXT_SHA, **attestation)
     key = (row.agent, row.user_id, row.session_id, row.memory_key)
-    seat = search_at.Seat(key, "n", row.memory_key, "", "", "", 0.5)
+    seat = search_at.Seat(
+        key=key,
+        namespace="n",
+        memory_key=row.memory_key,
+        status="",
+        valid_at="",
+        temporal_anchor="",
+        created_at="",
+        rank_score=0.5,
+    )
     fused = search_at._Fused(key, "", 0.5, 0.2)
     hit = search_at._hit(asked, KeyAnswer(Decision("value", row)), row, fused, seat)
     assert (hit.source_class, hit.verified) == ("external", attested)
