@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core.errors import ProviderUnavailableError
+from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.memory.app import after_write, embed_queue, learnings, set_after_answer
 from server.memory.app import conflicts as cf
 from server.memory.app import write as write_mod
@@ -371,7 +371,12 @@ async def test_a_row_does_not_retire_the_peer_that_retired_it(monkeypatch, late:
 
 
 @pytest.mark.asyncio
-async def test_a_failure_after_the_insert_still_judges_the_stored_row(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("step", "raised"), [("supersession", RuntimeError), ("receipt", BackendUnavailableError)]
+)
+async def test_a_failure_after_the_insert_still_judges_the_stored_row(
+    monkeypatch, step: str, raised: type[Exception]
+) -> None:
     """A step before the answer that fails after the row's insert fails the call, and the
     stored row still gets its search document and its check. The write is counted once, as
     the failed request."""
@@ -381,10 +386,13 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(monkeypatc
     monkeypatch.setattr(write_mod, "count_write", outcomes.append)
 
     async def fails(*_: Any, **__: Any) -> None:
-        raise RuntimeError("the supersession failed")
+        raise RuntimeError(f"the {step} failed")
 
-    monkeypatch.setattr(set_after_answer, "supersede_same_key", fails)
-    with pytest.raises(RuntimeError):
+    if step == "supersession":
+        monkeypatch.setattr(set_after_answer, "supersede_same_key", fails)
+    else:
+        monkeypatch.setattr("server.observability.audit.emit_strict", fails)
+    with pytest.raises(raised):
         await write_mod.handle_memory_set(_new())
     await _steps_ran()
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
@@ -565,6 +573,27 @@ async def test_a_head_flagged_before_its_document_is_still_searched_and_judged(m
     await _steps_ran()
     [(_, [document])] = [i for i in ch.inserts if i[0] == "loom.memory_embeddings"]
     assert document["status"] == "conflicted" and len(calls.check) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_head_flagged_while_its_document_is_written_is_queued_and_judged(
+    monkeypatch,
+) -> None:
+    """The insert drops a document whose status is no longer the row's, with no error: the
+    embedding worker gives the served row its document."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    queued = _queued(monkeypatch)
+
+    async def flagged_meanwhile(*_: Any, **__: Any) -> None:
+        [row] = ch.heads.values()
+        row["status"] = "conflicted"
+
+    monkeypatch.setattr(cf, "same_key_mark", flagged_meanwhile)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert _tables(ch) == ["loom.memory"]
+    assert queued == [[out.memory_id]] and len(calls.check) == 1
 
 
 @pytest.mark.asyncio

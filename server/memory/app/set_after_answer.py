@@ -26,7 +26,8 @@ row; a write never retires the row that retired its own since its check
 A step that fails or is cancelled before its document is in queues the row for the embedding
 worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
 worker's orphan scan: the row gets its vector, with no verdict, and a later write close to
-it is judged against it.
+it is judged against it. A step whose insert drops the document, since another write changed
+the row meanwhile, queues the row too, and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -117,7 +118,14 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
     finally:
         if w.inserted:  # the row is stored, whatever failed after its insert
             after_write.schedule(
-                judge_after_answer(w, ch, cfg_task, embedder, counted=failed),
+                judge_after_answer(
+                    w,
+                    ch,
+                    cfg_task,
+                    embedder,
+                    # a receipt that failed is held in `pending`, which fails the request too
+                    counted=failed or w.pending is not None,
+                ),
                 name=VERDICT_STEP,
                 # a graph walk waits for it, since it can retire or flag a peer
                 scope=(input.org, input.namespace),
@@ -175,8 +183,8 @@ async def judge_after_answer(
             owed = False
             return
         cfg = await cfg_task
-        marked = await _write_search_document(w, ch, cfg, head)
-        owed = False
+        marked, admitted = await _write_search_document(w, ch, cfg, head)
+        owed = not admitted
         created_s = calendar.timegm(w.memory_row["created_at"].utctimetuple())
         _, result = await conflict_check(w, cfg_task, inserted=(created_s, w.version))
         with traced("memory.set.late_verdict", verdict=result.verdict):
@@ -331,10 +339,13 @@ async def _stored(w: _SetWrite, memory_id: str) -> MemoryRow | None:
     )
 
 
-async def _write_search_document(w: _SetWrite, ch: Any, cfg: Any, head: dict[str, Any]) -> bool:
+async def _write_search_document(
+    w: _SetWrite, ch: Any, cfg: Any, head: dict[str, Any]
+) -> tuple[bool, bool]:
     """The row's search document, built from `head`, with the conflict resolver's mark when
     another session holds the key (`same_key_mark`); its BM25 statistics after it. Whether
-    it carries the mark."""
+    it carries the mark, and whether the insert took it: one whose row changed its status or
+    content since `head` was read is dropped (`refusals.publication`)."""
     input = w.input
     mark = await conflicts.same_key_mark(
         None,
@@ -357,6 +368,6 @@ async def _write_search_document(w: _SetWrite, ch: Any, cfg: Any, head: dict[str
         table="loom.memory_embeddings",
         embedding_dim=w.embedder.dim,
     ):
-        await memory_repo.insert_embedding_rows([document], ch=ch)
-    after_write.index_late_rows([document], ch=ch)
-    return mark is not None
+        admitted = await memory_repo.insert_embedding_rows([document], ch=ch)
+    after_write.index_late_rows(admitted, ch=ch)
+    return mark is not None, bool(admitted)
