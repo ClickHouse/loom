@@ -20,6 +20,7 @@ from server.code.app.index.denylist import (
     Denylist,
     is_generated,
     load_denylist,
+    takes_path,
     under_prefixes,
 )
 from server.code.app.index.ingest_parse import detect_lang, is_lane
@@ -40,6 +41,7 @@ class Blob:
     path: str
     oid: str
     size: int
+    available: bool = True
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,10 @@ def _tree(repo: Path, sha: str) -> Iterator[Blob]:
             meta, path = entry.split(b"\t", 1)
             _, kind, oid, size = meta.split()
             if kind == b"blob":
-                yield Blob(path.decode(), oid.decode(), int(size))
+                available = size.isdigit()
+                yield Blob(
+                    os.fsdecode(path), oid.decode(), int(size) if available else 0, available
+                )
 
 
 def _pages(repo: Path, sha: str) -> Iterator[list[Blob]]:
@@ -128,8 +133,14 @@ def classify(blob: Blob, source: bytes, rules: Denylist, cap: int) -> Plan:
 async def _page(
     cfg: RepoConfig, sha: str, rules: Denylist, blobs: list[Blob], cap: int
 ) -> list[Plan]:
+    def readable(b: Blob) -> bool:
+        # Paths that cannot travel over the UTF-8 wire have no reliable lane.
+        return b.available and not any(0xDC80 <= ord(c) <= 0xDCFF for c in b.path)
+
     eligible = [
-        b for b in blobs if under_prefixes(cfg.path_prefixes, b.path) and not rules.reason(b.path)
+        b
+        for b in blobs
+        if readable(b) and takes_path(cfg.path_prefixes, rules, b.path, declared=True)
     ]
     bound = min(cap or _PAGE, _PAGE)
     sources = await gitrepo.read_blobs(
@@ -142,7 +153,9 @@ async def _page(
     for b in blobs:
         if not under_prefixes(cfg.path_prefixes, b.path):
             results.append(Plan(b, "out_of_scope", "excluded"))
-        elif rules.reason(b.path):
+        elif not readable(b):
+            results.append(Plan(b, "unknown", "unknown"))
+        elif not takes_path(cfg.path_prefixes, rules, b.path, declared=True):
             results.append(Plan(b, "excluded", _category(b.path, b"")))
         elif b.size > bound:
             try:
@@ -213,6 +226,7 @@ def summary(plans: list[Plan], timing: dict[str, tuple[float, float]], samples: 
     return dict(
         files=len(plans),
         bytes=sum(p.blob.size for p in plans),
+        unknown_sizes=sum(not p.blob.available for p in plans),
         actions=dict(counts),
         categories=dict(categories),
         languages=lanes,
@@ -235,7 +249,11 @@ async def census(
     report: Row = dict(
         revision=sha,
         file_cap=settings.code_ingest_max_file_bytes,
-        compiler_candidates=infer_producers(p.blob.path for p in head.values() if p.lang),
+        compiler_candidates=infer_producers(
+            path
+            for path, p in head.items()
+            if p.lang and ("/" not in path or path.endswith("/go.mod"))
+        ),
         initial=summary(list(head.values()), timing, samples),
     )
     if base:

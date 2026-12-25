@@ -136,3 +136,27 @@ def test_short_or_missing_blob_is_unknown_and_disabled_cap_still_limits_reads():
 def test_observations_need_positive_finite_times(value):
     with pytest.raises(ValueError):
         census.rates([dict(language="go", bytes=42, seconds=value)])
+
+
+def test_generated_by_name_and_only_nested_go_manifests(tree, monkeypatch):
+    (tree / "src/models.generated.py").write_text("class Declared: pass\n")
+    (tree / "src/package.json").write_text("{}")
+    (tree / "src/pom.xml").write_text("<project/>")
+    (tree / "go.mod").rename(tree / "src/go.mod")
+    sha = _commit(tree)
+    monkeypatch.setattr(census.settings, "code_ingest_denylist_builtin", True)
+    report = asyncio.run(census.census(tree, config(tree), sha, "", 2, {}))
+    assert report["compiler_candidates"] == ["go", "python"]
+    assert report["initial"]["samples"]["declare"] == ["src/auto.go", "src/models.generated.py"]
+
+
+def test_tree_preserves_byte_names_and_missing_object_sizes(monkeypatch, tmp_path):
+    tree = b"100644 blob " + b"a" * 40 + b"  BAD\tmissing.py\0"
+    tree += b"100644 blob " + b"b" * 40 + b"  8\tbad-\xff.py\0"
+    monkeypatch.setattr(census, "_git", lambda *_: tree)
+    blobs = list(census._tree(tmp_path, "main"))
+    assert len(blobs) == 2 and blobs[1].path.endswith(".py")
+    entries = asyncio.run(census._page(config(tmp_path), "main", Denylist(), blobs, 100))
+    result = census.summary(entries, {}, 0)
+    assert result["actions"] == {"unknown": 2}
+    assert result["bytes"] == 8 and result["unknown_sizes"] == 1

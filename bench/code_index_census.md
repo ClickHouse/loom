@@ -25,7 +25,10 @@ alter the work for an unchanged blob. Removed paths are counted separately.
 The delta counts directly changed inputs, including changes outside the selected
 scope. It excludes dependencies that need rebinding, retries, and compiler or
 extractor configuration changes. A compiler candidate follows from an eligible
-build manifest. Only an actual compiler run can establish which units it covers.
+build manifest at the root or a nested `go.mod`. Only an actual compiler run
+can establish which units it covers. The byte totals omit missing sizes, counted
+under `unknown_sizes`. Files with missing objects or paths outside UTF-8
+have no reliable language estimate.
 
 ## Read the counts
 
