@@ -73,7 +73,7 @@ def recorded(
     return sent
 
 
-#: The fields every recall body pins beside its own (`loom.memory._recall_body`): the typed
+#: The fields every recall body pins beside its own (`loom.memory.recall_body`): the typed
 #: client's wire defaults and the stored clip with no ranking terms.
 RECALL_PINS: dict[str, Any] = {
     "scope": "private",

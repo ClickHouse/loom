@@ -191,18 +191,18 @@ an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(.
 Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
 `automatic_per_item` itself and keeps it in `to_dict`.
 
-| Adapter                           | Reads it makes on its own                                                              |
-| --------------------------------- | -------------------------------------------------------------------------------------- |
-| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`) |
-| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)              |
-| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)  |
-| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`) |
-| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                              |
-| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read   |
-| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                   |
-| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                |
-| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`memory.search`, then `knowledge.search`)           |
-| Pipecat                           | the recall processor (`memory.search`)                                                 |
+| Adapter                           | Reads it makes on its own                                                                                  |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                     |
+| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                  |
+| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)                      |
+| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                     |
+| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                  |
+| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read                       |
+| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                       |
+| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                                    |
+| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`searchMemory` in TypeScript; `memory.search`, then `knowledge.search`) |
+| Pipecat                           | the recall processor (`memory.search`)                                                                     |
 
 A retriever handed to the model as a tool, such as through LangChain's
 `create_retriever_tool` or DSPy's `as_tool()`, keeps the mark: it still reads as the
@@ -447,8 +447,10 @@ Set `LOOM_BASE_URL` and `LOOM_API_KEY` for the deployment. The token is a Haysta
 `Secret` referencing the environment by default, so `to_dict` and pipeline exports
 carry the variable name. A token supplied with `Secret.from_token` works at runtime
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
-`agent=` (default `haystack`) and `store=` (default `default`). Explicit endpoint URLs
-cannot contain credentials, query strings or fragments.
+`agent=` (default `haystack`), `store=` (default `default`) and
+[`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
+in `to_dict`). Explicit endpoint URLs cannot contain credentials, query strings or
+fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,

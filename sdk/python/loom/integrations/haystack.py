@@ -73,7 +73,7 @@ class LoomDocumentStore:
     ) -> None:
         if not org or not namespace or not agent or not store:
             raise ValueError("org, namespace, agent and store must not be empty")
-        setting = per_item.checked(automatic_per_item)
+        setting = per_item.as_setting(automatic_per_item)
         if setting is None:
             raise ValueError("automatic_per_item must be True, False or 'own'")
         if base_url is not None:

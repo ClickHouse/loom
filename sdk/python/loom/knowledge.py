@@ -183,7 +183,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
     )
 
 
-def _typed_hits_only(extra: Mapping[str, Any]) -> None:
+def typed_hits_only(extra: Mapping[str, Any]) -> None:
     """Raise ValueError, before anything is sent, when `extra` asks the server to shape
     the hits into a form `SearchHit` cannot hold: a projection (`fields`), which leaves out
     the fields it requires, or a table (a `format` other than `objects`), which sends no
@@ -379,7 +379,7 @@ def _date_range(since: datetime | str | None, until: datetime | str | None) -> d
     }
 
 
-def _search_body(
+def search_body(
     query: str,
     *,
     tags: list[str] | None = None,
@@ -442,7 +442,7 @@ def _search_body(
     return payload
 
 
-def _search_hits(sent: Mapping[str, Any], answer: Mapping[str, Any]) -> list[SearchHit]:
+def search_hits(sent: Mapping[str, Any], answer: Mapping[str, Any]) -> list[SearchHit]:
     """The hits of `answer` to the `knowledge.search` body `sent`. Raise `LoomError` when
     the server does not know `cursor`, which it answered with the first page again, or
     `match` or `contains`, which it did not filter its answer by."""
@@ -1612,10 +1612,10 @@ class KnowledgeClient:
         the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
         ValueError, before anything is sent, for `fields` or a `format` other than
         `objects` in `**extra`, as `search` does."""
-        _typed_hits_only(extra)
+        typed_hits_only(extra)
         payload = {
             **self._scope(),
-            **_search_body(
+            **search_body(
                 query,
                 tags=tags,
                 since_seconds=since_seconds,
@@ -1640,7 +1640,7 @@ class KnowledgeClient:
         }
         result = await self._agent.transport.post("/v1/knowledge.search", payload)
         return SearchPage(
-            hits=_search_hits(payload, result),
+            hits=search_hits(payload, result),
             next_cursor=result.get("next_cursor"),
             live=result.get("live"),
             coverage=result.get("coverage"),

@@ -45,7 +45,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import _recall_body, _search_result
+from loom.memory import recall_body, search_result
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -178,7 +178,7 @@ class LoomCrewMemory(Memory):
         # to the server and the categories narrow its rows here, from a pool of
         # five times the limit: at least 50, at most memory.search's bound of 500.
         wanted = set(categories) if self.tags and categories else set()
-        body = _recall_body(
+        body = recall_body(
             query,
             top_k=min(max(limit * 5, 50) if wanted else limit, 500),
             # CrewAI's read-only memory does not refresh access times on recall.
@@ -191,7 +191,7 @@ class LoomCrewMemory(Memory):
         scope_for = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope_for(bound):
             # A read the crew makes on its own, also when its memory tool runs it.
-            result = _search_result(
+            result = search_result(
                 self.agent.automatic_read("memory.search", body, user_id=self.user_id)
             )
         hits = list(result)

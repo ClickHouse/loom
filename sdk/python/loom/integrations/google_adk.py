@@ -69,8 +69,8 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import _search_body, _search_hits
-from loom.memory import _recall_body, _search_result
+from loom.knowledge import search_body, search_hits
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -180,8 +180,8 @@ class LoomMemoryService(BaseMemoryService):
             if not query.strip():
                 return SearchMemoryResponse()
             # Read the namespace this service writes to, whatever the deployment's default.
-            body = _recall_body(query, top_k=self._top_k, namespace_scope="this")
-            result = _search_result(
+            body = recall_body(query, top_k=self._top_k, namespace_scope="this")
+            result = search_result(
                 await self._agent.automatic_read("memory.search", body, user_id=user_id)
             )
             hits = [] if self._honour_abstain and result.abstain else list(result)
@@ -207,12 +207,12 @@ class LoomMemoryService(BaseMemoryService):
                 for hit in hits[: self._top_k]
             ]
             if len(memories) < self._top_k:
-                sent = _search_body(
+                sent = search_body(
                     query, top_k=min(100, self._top_k - len(memories)), namespace_scope="this"
                 )
                 found = await self._agent.automatic_read("knowledge.search", sent)
                 warn_left_out(self, found)
-                documents = _search_hits(sent, found)
+                documents = search_hits(sent, found)
                 memories.extend(
                     MemoryEntry(
                         content=types.Content(role="user", parts=[types.Part(text=hit.content)]),

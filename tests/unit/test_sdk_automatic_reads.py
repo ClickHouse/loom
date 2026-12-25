@@ -21,8 +21,8 @@ from typing import Any
 import httpx
 import pytest
 from loom import Agent, Datapack, LoomError, LoomPerItemWarning, SyncAgent, per_item
-from loom.knowledge import _search_body, _search_hits
-from loom.memory import _recall_body
+from loom.knowledge import search_body, search_hits
+from loom.memory import recall_body
 
 ROOT = Path(__file__).resolve().parents[2]
 INTEGRATIONS = ROOT / "sdk/python/loom/integrations"
@@ -363,7 +363,7 @@ def test_a_recall_body_is_what_the_typed_search_sends() -> None:
         lambda agent: agent.memory.search(
             "seat", user_id="alice", bodies="full", explain=False, **knobs
         ),
-        _recall_body("seat", **knobs),
+        recall_body("seat", **knobs),
     )
     assert automatic.pop("include_per_item") == "own"
     # The identity's unset session and run, which the server reads as unset.
@@ -380,7 +380,7 @@ def test_a_knowledge_reader_body_is_what_the_typed_search_sends() -> None:
     typed, automatic = _typed_and_automatic(
         "knowledge.search",
         lambda agent: agent.knowledge.search("refunds", **kwargs),
-        _search_body("refunds", **kwargs),
+        search_body("refunds", **kwargs),
     )
     assert {k: automatic[k] for k in typed} == typed
     assert (automatic["since"], automatic["search_mode"], automatic["tags"]) == (
@@ -394,10 +394,10 @@ def test_a_knowledge_reader_body_is_what_the_typed_search_sends() -> None:
     ("field", "value"), [("cursor", "c-2"), ("match", "all"), ("contains", "E42")]
 )
 def test_a_knowledge_reader_refuses_an_answer_that_ignored_a_filter(field: str, value: str) -> None:
-    sent = _search_body("refunds", **{field: value})
-    assert _search_hits(sent, {"results": [], "ignored_args": ["machine_authored"]}) == []
+    sent = search_body("refunds", **{field: value})
+    assert search_hits(sent, {"results": [], "ignored_args": ["machine_authored"]}) == []
     with pytest.raises(LoomError, match="this server does not"):
-        _search_hits(sent, {"results": [], "ignored_args": [field]})
+        search_hits(sent, {"results": [], "ignored_args": [field]})
 
 
 # ---------------------------------------------------------------- the warning

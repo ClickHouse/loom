@@ -78,7 +78,7 @@ import { AUDIENCE_HEADER, checkApplied } from "./not-applied.js";
 import {
   AUTOMATIC_READ,
   type AutomaticPerItem,
-  checkedAutomaticPerItem,
+  asAutomaticPerItem,
   DEFAULT_AUTOMATIC_PER_ITEM,
   READ_HEADER,
 } from "./per-item.js";
@@ -460,7 +460,7 @@ export class Transport {
     this.sessionProtection = opts.sessionProtection;
     this.requireWriteLabels = opts.requireWriteLabels === true;
     const automaticPerItem =
-      opts.automaticPerItem === undefined ? DEFAULT_AUTOMATIC_PER_ITEM : checkedAutomaticPerItem(opts.automaticPerItem);
+      opts.automaticPerItem === undefined ? DEFAULT_AUTOMATIC_PER_ITEM : asAutomaticPerItem(opts.automaticPerItem);
     if (automaticPerItem === undefined)
       throw classed(new LoomError('Transport: automaticPerItem must be true, false or "own"'), "input", false);
     this.automaticPerItem = automaticPerItem;

@@ -32,7 +32,7 @@ export const AUTOMATIC_READ = "automatic";
 export const PER_ITEM_WARNING = "LoomPerItemWarning";
 
 /** `value` as a setting of `automaticPerItem`, or `undefined` when it is not one. */
-export function checkedAutomaticPerItem(value: unknown): AutomaticPerItem | undefined {
+export function asAutomaticPerItem(value: unknown): AutomaticPerItem | undefined {
   return value === true || value === false || value === "own" ? value : undefined;
 }
 

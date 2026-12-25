@@ -856,9 +856,7 @@ def _search_payload(
     }
 
 
-def _recall_body(
-    query: str, *, top_k: int, auto_touch: bool = True, **knobs: Any
-) -> dict[str, Any]:
+def recall_body(query: str, *, top_k: int, auto_touch: bool = True, **knobs: Any) -> dict[str, Any]:
     """The `memory.search` body of a framework adapter's recall, sent through
     `Agent.automatic_read`, which fills in the identity: what `MemoryClient.search(query,
     top_k=top_k, auto_touch=auto_touch, **knobs)` sends, its wire defaults included, so
@@ -1019,7 +1017,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
     )
 
 
-def _search_result(result: dict[str, Any]) -> MemorySearchResult:
+def search_result(result: dict[str, Any]) -> MemorySearchResult:
+    """The `MemorySearchResult` of a `memory.search` answer, as `MemoryClient.search`
+    returns it and a framework adapter's recall reads it."""
     return MemorySearchResult(
         [_parse_search_hit(r) for r in result.get("results", [])],
         taken_up_results=tuple(
@@ -3254,7 +3254,7 @@ class MemoryClient:
         # loom.ops.MemorySearchInput for the names.
         payload.update(extra)
         result = await self._agent.transport.post("/v1/memory.search", payload)
-        return _search_result(result)
+        return search_result(result)
 
     async def read_traces(
         self,

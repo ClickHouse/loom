@@ -729,7 +729,7 @@ class Transport:
             raise _input_error(
                 "Transport: declare_session_protection needs a session_protection capsule"
             )
-        setting = per_item.checked(automatic_per_item)
+        setting = per_item.as_setting(automatic_per_item)
         if setting is None:
             raise _input_error("Transport: automatic_per_item must be True, False or 'own'")
         #: What a read the client makes on its own sends as `include_per_item`.

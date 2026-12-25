@@ -688,10 +688,12 @@ def test_protected_native_retriever_tool_stays_explicit(
 ) -> None:
     original = SessionProtection.create(base=tmp_path / "original")
     current = SessionProtection.create(base=tmp_path / "current")
-    posts: list[tuple[str, dict[str, Any]]] = []
+    posts: list[tuple[str, dict[str, Any], str | None]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        posts.append((request.url.path, json.loads(request.content)))
+        posts.append(
+            (request.url.path, json.loads(request.content), request.headers.get("X-Loom-Read"))
+        )
         return _native_result(request, mirrored=True)
 
     with _native_agent(mode, original, respond) as agent:
@@ -705,8 +707,10 @@ def test_protected_native_retriever_tool_stays_explicit(
             else asyncio.run(tool.ainvoke({"query": "seat"}))
         )
         assert result == (_CHUNK["content"] if kind == "knowledge" else _MEMORY["content_excerpt"])
-        assert len(posts) == 1 and posts[0][0] == f"/v1/{kind}.search"
-        assert posts[0][1]["query"] == "seat"
+        ((path, body, read),) = posts
+        assert path == f"/v1/{kind}.search" and body["query"] == "seat"
+        # A retriever handed to the model as a tool still reads as the client's setting says.
+        assert (body["include_per_item"], read) == ("own", "automatic")
         assert original.protected and current.protected
 
 

@@ -38,6 +38,7 @@
   "OPS",
   "OP_BY_NAME",
   "OlderReplicaError",
+  "PER_ITEM_WARNING",
   "PastTimeNotAnswered",
   "PreconditionFailed",
   "Publication",

@@ -45,7 +45,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import MemorySearchResult, _recall_body, _search_result
+from loom.memory import MemorySearchResult, recall_body, search_result
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -129,7 +129,7 @@ class LoomMemory(Memory):
             answer = await self._agent.call(
                 "memory.search", self._body(text, top_k), user_id=self._user_id
             )
-            return self._results(_search_result(answer), top_k)
+            return self._results(search_result(answer), top_k)
 
     async def update_context(self, model_context: ChatCompletionContext) -> UpdateContextResult:
         """Add the memories that match the latest user message as a system message,
@@ -156,7 +156,7 @@ class LoomMemory(Memory):
         answer = await self._agent.automatic_read(
             "memory.search", self._body(text, top_k), user_id=self._user_id
         )
-        return self._results(_search_result(answer), top_k)
+        return self._results(search_result(answer), top_k)
 
     def _window(self, top_k: Any = None) -> int:
         """``top_k``, or the memory's own when None, within memory.search's bounds."""
@@ -165,7 +165,7 @@ class LoomMemory(Memory):
     def _body(self, text: str, top_k: int) -> dict[str, Any]:
         """The ``memory.search`` body ``query`` and ``update_context`` send."""
         # Read the namespace this memory writes to, whatever the deployment's default.
-        return _recall_body(text, top_k=top_k, tags=self._tags, namespace_scope="this")
+        return recall_body(text, top_k=top_k, tags=self._tags, namespace_scope="this")
 
     def _results(self, result: MemorySearchResult, top_k: int) -> MemoryQueryResult:
         hits = list(result)

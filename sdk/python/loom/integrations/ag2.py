@@ -49,7 +49,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import _recall_body, _search_result
+from loom.memory import recall_body, search_result
 from loom.sync import SyncAgent
 from loom.tools import ToolSource, framework_tools
 
@@ -112,8 +112,8 @@ class LoomRecallPolicy:
             if not query:
                 return prompts, events
             # Read the namespace this policy is bound to, whatever the deployment's default.
-            body = _recall_body(query, top_k=self._top_k, tags=self._tags, namespace_scope="this")
-            result = _search_result(
+            body = recall_body(query, top_k=self._top_k, tags=self._tags, namespace_scope="this")
+            result = search_result(
                 await self._agent.automatic_read("memory.search", body, user_id=self._user_id)
             )
             hits = list(result)
