@@ -193,6 +193,9 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speaker",
     "speakers",
     "facets",
+    # what a typed record write folded onto the record it superseded: the field names, and
+    # each changed field's value in both records (`MemoryRecordWriteOutput.fold`)
+    "fold",
     # a demonstration answer's vote, whose keys are its examples' labels, and the label it
     # predicts (`MemoryDemonstrateOutput`), which the examples' writers chose as tags
     "votes",
@@ -313,14 +316,15 @@ _DECISION_TEXT: Final = frozenset(
 # shows (`ChainRow.excerpt`, under `rows`), and under `rows` too the values a group of
 # `memory.aggregate` read from its rows (`_AggregateRow.group`), the trace a clean-up row
 # names of a copied memory (`CleanUpRow.source_ref`), the text and key facts of a session
-# digest drawn from a copied memory (`_DigestRow`) and the query a search's trace row
-# logged (`_SearchTraceLogRow`); and of a copied memory, a model's correction of its claim
-# for the code a link names (`CodeLink.suggestion`, under `code` and a file read's
-# `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
-# Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
-# place's name is Loom's, and so is a document's revision number and a code chunk's
-# excerpt.
+# digest drawn from a copied memory (`_DigestRow`), the query a search's trace row
+# logged (`_SearchTraceLogRow`), a copied typed record's fields (`MemoryRecordRow.record`)
+# and a conflict's two values (`MemoryRecordConflictRow.prior_value`, `.incoming_value`);
+# and of a copied memory, a model's correction of its claim for the code a link names
+# (`CodeLink.suggestion`, under `code` and a file read's `code_moved`) and a decision's
+# text before and after a review corrected it (`ReviewEntry.before`, `.after`). The
+# entries after `answer` say what each fences. Not every `name`, `revision` or
+# `excerpt`: a source's, a coverage note's or a code place's name is Loom's, and so is a
+# document's revision number and a code chunk's excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
@@ -344,6 +348,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
             "summary_text",
             "key_facts",
             "query",
+            "record",
+            "prior_value",
+            "incoming_value",
         }
     ),
     "code": frozenset({"suggestion"}),

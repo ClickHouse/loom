@@ -138,7 +138,7 @@ async def test_a_fresh_deployment_reports_a_default_for_every_class(
     assert [c["scopes"] for c in status["classes"]] == [[]] * len(classes.VECTOR_CLASSES)
     # Neither table has a codec on any deployment.
     assert "code_chunks_prefix" in exact["code"]
-    assert {"events", "query_nodes"} <= set(exact["other"])
+    assert "query_nodes" in exact["other"]
 
     # The documents default is reported, and no search reads it: a namespace whose
     # method no row sets is scanned.

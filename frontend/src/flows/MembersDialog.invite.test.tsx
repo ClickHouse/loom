@@ -44,7 +44,9 @@ beforeEach(() => {
   vi.mocked(toast).mockClear();
   vi.mocked(invites.invite).mockReset();
   vi.mocked(invites.listInvites).mockReset().mockResolvedValue({ rows: [], truncated: false });
-  useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["ADMIN"] } });
+  useStore.setState({
+    whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
+  });
 });
 afterEach(() => cleanup());
 

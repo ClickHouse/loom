@@ -3357,18 +3357,23 @@ async def served_key_heads(
 
 
 async def label_heads_by_identity_keys(
-    keys: Sequence[IdentityKey],
+    keys: Sequence[IdentityKey], *, include_tombstoned: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces` and label
-    columns alone; a key with none is absent."""
+    columns alone, opening no sealed content; with `include_tombstoned` a deleted head
+    too, with its `tombstoned_at`. A key with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
+    tail = (
+        ", row->>'tombstoned_at' AS tombstoned_at " + _EXACT_KEYS
+        if include_tombstoned
+        else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
+    )
     rows = await pg.fetch(
         "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.version, {_LABEL_FIELDS} "
-        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        f"c.version, {_LABEL_FIELDS}{tail}",
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}
@@ -4203,9 +4208,9 @@ def _mark_sql() -> str:
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:
     """The journal's revision `(memory_id, version)`, or None when the journal does not
     hold it (`history.find_history_target` then reads ClickHouse's): the key a redaction of
-    it acts on, delivered to ClickHouse or not. A namespace restored from another, or into
-    itself under another agent, keeps the id under other keys and fresh versions, so the
-    version names one row."""
+    it acts on and its label columns, delivered to ClickHouse or not. A namespace restored
+    from another, or into itself under another agent, keeps the id under other keys and
+    fresh versions, so the version names one row."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -4217,7 +4222,10 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
         f"memory_key, version, content_sha256, {_PAYLOAD_ROW}->>'redacted_at' AS redacted_at, "
         f"{_PAYLOAD_ROW}->>'expires_at' AS expires_at, {_PAYLOAD_ROW}->'tags' AS tags, "
         f"{_PAYLOAD_ROW}->>'source_trace' AS source_trace, "
-        f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type "
+        f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type, "
+        f"{_PAYLOAD_ROW}->'input_namespaces' AS input_namespaces, "
+        f"{_PAYLOAD_ROW}->'reach_removed' AS reach_removed, "
+        f"({_PAYLOAD_ROW}->>'label_set_id')::numeric AS label_set_id "
         "FROM loom.memory_journal WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,

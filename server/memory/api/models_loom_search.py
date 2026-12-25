@@ -278,6 +278,12 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "default false leaves them out."
         ),
     )
+    # Also serve the memory rows a later write replaced, each with `status: superseded` and,
+    # in a search with no time field, the key that replaced it (`superseded_by`) and when
+    # (`superseded_at`): what was used before, or why it changed.
+    # A value its own writer rewrote under the same key leaves no such row: `memory.history`
+    # reads it. Default false.
+    include_superseded: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A page handle from an earlier answer, to read the hits it left out: the `page` of a
     # cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory
     # leg's next page, or of the knowledge section's `cut.next`, which reads the next
@@ -431,6 +437,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "knowledge.search has neither."
         ),
         "include_scoped": "A memory option: rows kept for one session, branch or person.",
+        "include_superseded": "A memory option: rows a later write replaced.",
         "kinds_first": "A memory option: rows of these kinds first.",
         "live": "Asks the connected sources; knowledge.search reads stored documents.",
         "live_deadline_ms": "Bounds the connected sources that live asks.",

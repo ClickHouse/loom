@@ -403,10 +403,7 @@ async def grants_only_bot(org: str, subject: str) -> bool:
     """Whether `subject` is a grants-only bot of `org` or one of its agents (`sa:<bot>`,
     `sa:<bot>:<agent>`), read from the bot's row (`for_subject`).
     BackendUnavailableError when the row cannot be read, which the caller refuses on."""
-    s = subject.strip().lower()
-    if not s.startswith(principals.SERVICE_ACCOUNT):
-        return False
-    bot = s.removeprefix(principals.SERVICE_ACCOUNT).partition(":")[0]
+    bot = principals.bot_of(subject.strip().lower())
     return bool(bot) and (await for_subject(org, bot)).grants_only
 
 

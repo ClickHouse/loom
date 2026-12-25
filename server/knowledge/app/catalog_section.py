@@ -593,8 +593,8 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
 def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of `r` from the card its reader is shown; None for an item or an operation
     it is not, and for every operation under an audience that narrows the request: its
-    `next` calls the live source, which refuses such an audience (`audience_unsupported`),
-    and the card lists the operations the caller's own role and subject are admitted to."""
+    `next` is the card's example call, which names no audience, so following it would read
+    for the caller alone."""
     if r.card_type == "operation":
         return None if reach.narrowed() else _operation_hit(r, card)
     name, description, full = card.name, card.description, True

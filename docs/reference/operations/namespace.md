@@ -129,6 +129,33 @@ Tombstone a namespace and stop accepting writes against it; the document sources
 | `updated_at` | `datetime` | When the soft-delete was written, or the time of the call when nothing changed. |
 | `sources_retired` | `list[str]` | The document sources this delete retired, also when `deleted` is false. |
 
+## `namespace.export_ontology`
+
+Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs you cannot read are counted, never named.
+
+`POST /v1/namespace.export_ontology` · MCP `loom_namespace_export_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the seed's fields at export for a seed term it follows or copies, and the count of its code refs left out); json has none. |
+| `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `document` | `str` | The loom-ontology/1 document. |
+| `format` | `Literal['yaml', 'json']` | The document's format, as asked. |
+| `terms` | `int` | Terms the document holds. |
+| `partial` | `ExportPartial` | What the document leaves out. |
+
 ## `namespace.findings_history`
 
 Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the…
@@ -734,6 +761,24 @@ Register an entity type or relation verb for a namespace.
 | `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the namespace's own terms. |
+
+## `namespace.remove_category`
+
+Remove a category while no memory is filed under it.
+
+`POST /v1/namespace.remove_category` · MCP `loom_namespace_remove_category` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The category's name. |
+| `if_match_sha256` | `str` | required | The SHA-256 of the category's description as read, 64 hex characters: the removal is refused (409) when the live description is another. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `removed` | `bool` | True when the call removed the category; false when no live category has the name, as on the repeat of a removal. |
+| `category_id` | `str` | The id of the category removed; empty when `removed` is false. |
 
 ## `namespace.restore`
 

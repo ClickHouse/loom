@@ -20,15 +20,15 @@ from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import label_scope
-from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core import audit_label, label_scope
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
 from server.core.nesting import nests_past
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 
 # A memory's key: (org, namespace, agent, user_id, session_id, memory_key).
 IdentityKey = tuple[str, str, str, str, str, str]
@@ -290,10 +290,7 @@ def served_now(
     deleted = row_field(row, "tombstoned_at") is not None
     if deleted or row_field(row, "status") not in statuses:
         return False
-    now = naive_utc_now()
-    # A stored time is naive UTC; a version not yet written may carry its zone.
-    ends = (to_naive_utc(row_field(row, "expires_at")), to_naive_utc(row_field(row, "valid_to")))
-    return all(end is None or end > now for end in ends)
+    return not past_end(row_field(row, "expires_at"), row_field(row, "valid_to"))
 
 
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
@@ -609,6 +606,8 @@ def build_memory_version_row(
     for k in overrides:
         if k not in MEMORY_PERSISTED_COLS:
             row[k] = overrides[k]
+    # The request's audit rows name a labelled row it rewrites only to its readers.
+    audit_label.note(row)
     return row
 
 

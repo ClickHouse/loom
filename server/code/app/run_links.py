@@ -721,7 +721,7 @@ async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, 
     the PR's body and its commits' messages. A commit that names a PR without landing it
     counts for none."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.review_brief_sources import parse_log_records
+    from server.code.app.index.review_brief_sources import LOG_RECORD_FORMAT, parse_log_records
 
     text = await gitrepo.run(
         git_dir,
@@ -729,7 +729,7 @@ async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, 
         "--first-parent",
         f"--since={since.replace(tzinfo=UTC).isoformat()}",
         "--grep=^Loom-Run:",
-        "--format=%H%x00%s%x00%b%x1e",
+        f"--format={LOG_RECORD_FORMAT}",
         tip,
         "--",
         timeout_s=MIRROR_TIMEOUT_S,

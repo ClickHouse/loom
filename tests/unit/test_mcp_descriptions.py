@@ -4,9 +4,10 @@ an unconfirmed one as a lead and name where the person confirms it: the decision
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
 fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
 `namespace.confirm_ontology` says what a confirmation records, and
-`namespace.try_ontology` what it shows. `memory.delete`, `memory.clear` and `memory.apply`
-say the value they remove stays refused, and `memory.restore` that it reverses no delete,
-with its `if_superseded_by` kept on the compact profile."""
+`namespace.try_ontology` what it shows; the `loom_op` catalog shows
+`namespace.export_ontology`'s first sentence uncut. `memory.delete`, `memory.clear` and
+`memory.apply` say the value they remove stays refused, and `memory.restore` that it
+reverses no delete, with its `if_superseded_by` kept on the compact profile."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import asyncio
 
 import pytest
 
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_op, mcp_tools
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
@@ -106,6 +108,13 @@ def test_confirm_ontology_says_it_records_the_commits_read() -> None:
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
         "commits you read (admin)."
     )
+
+
+def test_the_catalog_shows_export_ontology_s_sentence_uncut() -> None:
+    # Fails when the sentence passes the 140 characters `_purpose` keeps: the `loom_op`
+    # catalog then cuts it with "…".
+    op = OPERATIONS_BY_NAME["namespace.export_ontology"]
+    assert mcp_op._purpose(op) == TOOL_DESCRIPTIONS["namespace.export_ontology"]
 
 
 def test_no_text_says_a_delete_can_be_undone() -> None:

@@ -922,6 +922,7 @@ python scripts/codegen/docs_reference.py
 | `loom ontology verbs` | verbs facts store that the vocabulary does not hold | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--limit` |
 | `loom ontology closure` | what one transitive relation reaches from an entity, with the facts behind each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RELATION>`, `--from`, `--direction`, `--max-hops`, `--max-nodes`, `--as-of` |
 | `loom ontology try` | what agents are told for a prompt, then a file read | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<PROMPT>`, `--file`, `--repo` |
+| `loom ontology export` | the vocabulary as a loom-ontology/1 file | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--format`, `--with-meta`, `--output` |
 | `loom facts` | Read a namespace's entity graph under its registered relation names: facts, an entity's neighbours, a walk and a path (`loom facts --help`). |  |
 | `loom facts list` | print the facts that match, under the namespace's relation names | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.list` |
 | `loom facts related` | print an entity's neighbours, strongest first | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.related` |
@@ -979,6 +980,7 @@ python scripts/codegen/docs_reference.py
 | `loom questions dismiss` | close an open question with no answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason` |
 | `loom parity` | Replay a baseline system's recorded queries under read-only tokens and report coverage, recall and identifier parity (`loom parity --help`). |  |
 | `loom parity run` | replay the recording and write the report | `--recording`, `--map`, `--principal-token`, `--k`, `--classes`, `--as-of`, `--op`, `--sample`, `--seed`, `--identifier-gate`, `--show-queries`, `--server`, `--out`, `--json` |
+| `loom scip-upload` | Send a SCIP index or delta built on this host to a code namespace's compiler tier (`loom scip-upload --help`). | `--index`, `--delta`, `--namespace`, `--producer`, `--commit`, `--source-root`, `--part-bytes`, `--wait`, `--org`, `--server`, `--profile` |
 | `loom code` | Code intelligence plane operations. |  |
 | `loom code init` | Create the bare clone + seed state. | `--org`, `--namespace` |
 | `loom code backfill` | Full-tree indexing (resumable). | `--org`, `--namespace`, `--phase`, `--embed`, `--include-poisoned`, `--allow-fake-embedder`, `--no-fetch`, `--limit`, `--commit`, `--paths-file`, `--languages`, `--contract-facets`, `--concurrency`, `--workers`, `--edges-second-pass`, `--no-edges-second-pass`, `--dialect-folder-pass`, `--embedding-model-suffix`, `--context-callees`, `--callers-from` |

@@ -597,7 +597,8 @@ lists the roles as minted in `roles` and the flat roles the checks count in `wie
 that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
 says whether the gate admits the token in its own org past its claim and grants
 (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
-tenant org); the dashboard then opens a link to a namespace its list does not hold.
+tenant org); the dashboard then opens a link to a namespace its list does not hold, and
+reads an admin claim of a token that is not delegated as admin on every namespace.
 `wielded_roles` and `reads_org` describe the identity a call sent with the request's
 `X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
 `platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role
@@ -1270,6 +1271,13 @@ read that names none. A namespace-scoped token reads the namespaces its claim na
 gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace it
 cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
 namespace a claim names, so such a token reads no row filed under it.
+
+An audit row that names a row stored in a derived shadow, or one carrying a removal, holds
+that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail and
+`erasure.export` list it only to a caller whose label scope admits the label, as a read of
+the row would, and no answer carries the label. A label that cannot be read lists the row
+to nobody, and a scope that cannot be loaded fails the call
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare
@@ -3766,7 +3774,7 @@ the part of the org's worker budget that another's draws.
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put`, `knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
@@ -4009,6 +4017,13 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
+- **No undo of its own.** An applied draft answers the write that takes it back: the
+  guide's `undo`, and for a category `undo_category`, which names
+  `namespace.remove_category` and the digest of the description the draft registered.
+  The apply makes neither write. Each is the caller's own call, under its own role
+  check and guard: the removal is a writer's, removes a category only at the description
+  the caller names and only while no live link points at it, and removes no memory and
+  no link.
 - **No deployment setting.** Extraction instructions, the chunking settings, the
   extractor routes and ontology entries (`namespace.ontology`) keep their own route and
   are answered `not_applicable` without a read.

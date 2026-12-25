@@ -41,11 +41,12 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator,
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import grant_cache, label_scope, naming, pg, request_work
+from server.core import audit_label, grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
@@ -305,7 +306,7 @@ def one_call() -> Iterator[None]:
     """Label a call's entries from one read of its run evidence: inside, every
     `label_for_write` shares the request run's record, the token run's, a cited run's,
     each `derived_from` item and whether the target labels people's writes, each read
-    once. A failed read is not kept."""
+    once. A failed read or a refused citation is not kept."""
     token = _call_reads.set({})
     try:
         yield
@@ -871,9 +872,13 @@ async def split_key(
     identity: Identity, rows: Sequence[MemoryRow], *, own_actor: str = ""
 ) -> Pair[MemoryRow]:
     """`key_pair`'s split of a key's live versions `rows` (`memory_repo.live_heads_of_key`)
-    by the request's label scope of the target."""
+    by the request's label scope of the target. The version served, a writer's own too, is
+    noted for the request's audit rows that name it (`audit_label.note`)."""
     current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-    return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+    pair = rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+    if pair.served is not None:
+        audit_label.note(pair.served)
+    return pair
 
 
 async def key_pairs(
@@ -1171,13 +1176,19 @@ _CALL_FIELDS: Final = ("writer_rule", "writer_kind", "act")
 AUDITED_ENTRIES: Final = 200
 
 
-def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet]]) -> dict[str, Any]:
+def bulk_audit_fields(
+    entries: Sequence[tuple[str, LabelSet]], *, most: int | None = None
+) -> dict[str, Any]:
     """The label fields of a bulk write's one audit row over its stored `entries` (key,
     label): those of the call (the writer rule and kind, a public client's bot),
     `token_run_excluded` once when every entry leaves out the same namespaces of the token
     run, and by key the other fields (`audit_fields`) of each entry whose label is not
     computed from the writer's reads alone: one it declared, one stored unchecked, one that
-    cites a run or items, and each whose `token_run_excluded` is not every entry's."""
+    cites a run or items, and each whose `token_run_excluded` is not every entry's.
+    `most`: of the first that many such entries alone, for a row that names no entry
+    besides them (a source worker's batch). A row that names its first `AUDITED_ENTRIES`
+    entries (knowledge.bulk_add, memory.bulk_set) passes those entries and no bound, so
+    each label it keeps is a named entry's."""
     rows = [(key, audit_fields(label)) for key, label in entries]
     out: dict[str, Any] = {}
     for _, fields in rows:
@@ -1189,7 +1200,7 @@ def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet]]) -> dict[str, Any]
             fields.pop("token_run_excluded", None)
         if shared := excluded.pop():
             out["token_run_excluded"] = list(shared)
-    declared = {key: fields for key, fields in rows if fields != _FROM_READS}
+    declared = dict(islice(((k, f) for k, f in rows if f != _FROM_READS), most))
     if declared:
         out["labels"] = declared
     return out

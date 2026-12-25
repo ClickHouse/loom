@@ -132,7 +132,10 @@ namespace's default for it, outranks the noise floor shown.
 (default off). `memory.search_trace_log(since_hours=, agent=, run_id=)` returns one row
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
-default is `off`, so by default the rows carry keys and scores without the question).
+default is `off`, so by default the rows carry keys and scores without the question). A
+query Loom composed from stored records is logged only when none of them may be a
+rolling source's copy, so the search `memory.ask` runs to follow an entity always logs an
+empty `query` ([rolling sources](../architecture/source-governance.md#rolling-sources)).
 An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
 not record searches, `own_rows_only` when the caller is not an admin of the namespace
 and so sees only its own searches.

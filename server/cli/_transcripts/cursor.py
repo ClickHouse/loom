@@ -60,7 +60,7 @@ def _json(raw: object) -> Any:
         return None
     try:
         return json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
         return None
 
 
@@ -304,7 +304,7 @@ def _agent_head(conn: sqlite3.Connection) -> tuple[dict[str, Any], list[str]] | 
     try:
         text = raw.decode("ascii") if isinstance(raw, bytes) else raw
         meta = json.loads(bytes.fromhex(text)) if isinstance(text, str) else None
-    except ValueError:
+    except (ValueError, RecursionError):  # no hex JSON, or nested past the parser's depth
         return None
     root_id = meta.get("latestRootBlobId") if isinstance(meta, dict) else None
     if not isinstance(meta, dict) or not isinstance(root_id, str):
@@ -375,7 +375,7 @@ def _agent_sessions(ctx: ScanContext) -> Iterator[SessionInfo]:
             continue
         try:
             beside = json.loads((db.parent / "meta.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # nested past the parser's depth
             beside = None
         meta = beside if isinstance(beside, dict) else {}
         first = iso_from_ms(meta.get("createdAtMs")) or iso_from_ms(

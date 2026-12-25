@@ -6,11 +6,12 @@ text on, `source` `<namespace>/<live source>` with one `sql` statement or one `p
 query. A statement passes the guard (its text, read once here off the event loop, then
 the target's plan of it in the leg) before it runs; a query is read once here off the
 event loop and given the live source's matchers. An address in a namespace the caller
-cannot read answers exactly as one that names nothing (`not_found`), and the close
-matches a `not_found` call lists come only from namespaces the caller reads. A refused
-call says why in `reason` and how to fix it in `rewrite`, in fixed words that never hold
-upstream text; a refused statement's lists the operations to use instead and an excerpt
-of the tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
+cannot read, or the request's audience does not read, answers exactly as one that names
+nothing (`not_found`), and the close matches a `not_found` call lists come only from
+namespaces the caller and that audience read (`LiveReach.admits`). A refused call says
+why in `reason` and how to fix it in `rewrite`, in fixed words that never hold upstream
+text; a refused statement's lists the operations to use instead and an excerpt of the
+tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
 reads goes to the router registered for it, beside the legs.
 
 The calls share the reply budget fairly (`_plan`): a call within its share answers
@@ -43,6 +44,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, Protocol, cast
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.code.domain import units
 from server.core import read_envelope
@@ -1331,11 +1333,12 @@ def _written_cells(d: _Done, reach: int) -> dict[str, Any]:
 
 
 class _Fenced(NamedTuple):
-    """A call's first rows as the transport's fence writes them (`_fenced_cells`)."""
+    """A call's first rows as its answer writes them, and their cells as the transport's
+    fence writes them (`_fenced_cells`)."""
 
     rows: Any  # the rows as its answer writes them
     cells: Any  # the cells the fence reads for them (`_written_cells`), fenced
-    fenced: int  # how many strings the fence fenced
+    fenced_count: int  # how many strings the fence fenced
 
 
 def _fenced_cells(d: _Done, reach: int) -> _Fenced | None:
@@ -1361,7 +1364,7 @@ def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
         reach = _reach(d, chars)
         found = _fenced_cells(d, reach) if fence and d.fmt != "csv" else None
         # A call the fence cannot change is read as written.
-        cells, count = (found.cells, found.fenced) if found else (_written_cells(d, reach), 0)
+        cells, count = (found.cells, found.fenced_count) if found else (_written_cells(d, reach), 0)
         if units.note_chars(cells, count):
             return True
     return False
@@ -1379,7 +1382,7 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     for d in done:
         reach = _reach(d, chars)
         found = _fenced_cells(d, reach) if d.table.rows else None
-        if found is None or not found.fenced:
+        if found is None or not found.fenced_count:
             continue
         fenced = True
         adds = (
@@ -1434,6 +1437,8 @@ def _entry(d: _Done, reason: CutReason, *, placeholder: bool = False) -> LiveCal
             arguments: dict[str, Any] = {"handle": handle_id, "offset": served, "limit": limit}
             if d.fmt != "objects":
                 arguments["format"] = d.fmt
+            # The handle is stored under the audience's principal set: its page asks for it.
+            arguments.update(auth_reach.sent_argument())
             nxt = NextCall(op="live.query", arguments=arguments)
         cut = Cut(
             reason=reason if n < len(table.rows) else d.more_reason, remaining=remaining, next=nxt
@@ -1530,8 +1535,10 @@ def _unreadable(
 
 
 def _again(call: Mapping[str, Any]) -> dict[str, Any]:
-    """The call that makes an expired handle's result again, as a `next` names it."""
-    return NextCall(op="live.query", arguments={"calls": [dict(call)]}).model_dump()
+    """The call that makes an expired handle's result again, as a `next` names it, for
+    the audience the request named."""
+    arguments = {"calls": [dict(call)], **auth_reach.sent_argument()}
+    return NextCall(op="live.query", arguments=arguments).model_dump()
 
 
 async def _drifted(
@@ -1582,7 +1589,9 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
 
 def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
-    by the address sent when it read none; a name that repeats is told apart by `#<n>`."""
+    by the address sent when it read none; a name that repeats is told apart by `#<n>`.
+    Under an audience that narrows the read, a call skipped for it keeps its leg, which
+    keeps the answer incomplete, and the summary names no such leg."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
@@ -1600,7 +1609,10 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
             )
         )
     return read_envelope.present_coverage(
-        legs, empty=not any(c.row_count for c in calls), view="summary"
+        legs,
+        empty=not any(c.row_count for c in calls),
+        view="summary",
+        narrowed=auth_reach.narrowed(),
     )
 
 
@@ -1766,6 +1778,7 @@ def _reduce_answer(
         arguments: dict[str, Any] = {"handle": m.handle_id, "reduce": wider}
         if fmt != "objects":
             arguments["format"] = fmt
+        arguments.update(auth_reach.sent_argument())
         widen = NextCall(op="live.query", arguments=arguments)
     if not m.total_exact:
         base = base.model_copy(update={"status": "partial"})

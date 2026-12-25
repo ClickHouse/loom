@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, label_scope
+from server.core import audit_label, ch_params, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -260,21 +260,44 @@ def serves_original(row: DocumentRow | None) -> bool:
     )
 
 
+async def _current_where(org: str, namespace: str, params: dict[str, Any]) -> str:
+    """The condition of the documents `current_document_tally` counts, under the request's
+    label scope, its values bound into `params`."""
+    params["org"] = org
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    return f"org = {{org:String}} AND {names} AND superseded_at IS NULL"
+
+
 async def current_document_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Current documents of the namespace (superseded versions left out), and the
     newest ingest among them (None when there is none)."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    params: dict[str, Any] = {}
+    where = await _current_where(org, namespace, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(ingested_at)) AS latest "
-        "FROM loom.documents FINAL "
-        f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
+        f"FROM loom.documents FINAL WHERE {where}",
         params=params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
+
+
+async def current_document_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str], ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """How many current documents of the namespace `current_document_tally` counts, and how
+    many of them no actor in `not_by` wrote, in one statement."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"not_by": list(not_by)}
+    where = await _current_where(org, namespace, params)
+    row = await ch.query_one(
+        "SELECT count() AS n, countIf(actor NOT IN {not_by:Array(String)}) AS others "
+        f"FROM loom.documents FINAL WHERE {where}",
+        params=params,
+    )
+    return (int(row["n"]), int(row["others"])) if row else (0, 0)
 
 
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -2483,6 +2506,8 @@ def build_document_row(
             reason="access_list_not_in_mirror",
         )
     row["content_sha256"] = sha256_document_text(f"{row['title']}\n{row['content']}")
+    # The request's audit rows name a labelled document it writes only to its readers.
+    audit_label.note(row)
     return cast(DocumentInsertRow, {c: row[c] for c in DOCUMENT_COLUMNS})
 
 

@@ -10,26 +10,26 @@ import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_lease
+from server.core import audit_label, pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
-from server.core.naming import named
+from server.core.naming import SENTINEL, is_shadow, named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
-from server.memory.api.models_bulk import _BulkSetEntry
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
     UNLINKED_APART,
@@ -52,10 +52,14 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
-from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
+from server.memory.domain.conflicts import (
+    ConflictPeer,
+    ConflictResult,
+    conflict_date,
+    pinned_peer_text,
+)
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.labels import LabelSet, Pair
-from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
@@ -230,6 +234,37 @@ def set_peers(conflict_result: Any) -> list[Any]:
     return out
 
 
+def restore_call(
+    input: MemorySetInput | MemoryBulkSetInput,
+    memory_key: str,
+    holder: ConflictPeer | MemoryBulkSetInput,
+) -> str:
+    """The memory.restore call for the row of `memory_key` the write of `input` replaced,
+    stored under the agent, user and session of `holder`. A restore reads one exact
+    identity, so the call is complete as written: it names the namespace and the agent,
+    since a private save is stored under others than its caller sent
+    (`private_notes.as_note`), and the user and session unless both rows hold the default,
+    which is what a restore reads for one left out."""
+    held = {f: getattr(holder, f) for f in ("user_id", "session_id")}
+    other = "".join(f", {f}={v!r}" for f, v in held.items() if {v, getattr(input, f)} != {SENTINEL})
+    return (
+        f"memory.restore(namespace={input.namespace!r}, memory_key={memory_key!r}, "
+        f"agent={holder.agent!r}{other})"
+    )
+
+
+def restore_calls(
+    replaced: Iterable[ConflictPeer], input: MemorySetInput | MemoryBulkSetInput
+) -> list[str]:
+    """The `restore_call` of each peer the write of `input` `replaced`. A peer outside the
+    read scope, or in a label's shadow, which no call reaches, has none."""
+    return [
+        restore_call(input, p.memory_key, p)
+        for p in replaced
+        if not is_shadow(p.namespace) and _peer_in_read_scope(p)
+    ]
+
+
 def pinned_blocker(conflict_result: Any) -> tuple[str, str]:
     """The id and the key of the pinned memory that rejected a write, which need not be its
     closest peer: no id for one outside the read scope, no key for one that is no peer."""
@@ -358,6 +393,8 @@ class _SetWrite:
     retired_embedding: list[float] = field(default_factory=list)
     # The (loser, winner) pairs this write retired, followed once its relations are in.
     follows: list[Follow] = field(default_factory=list)
+    # The peers of other keys its `refines` verdict retired: the ones its answer names.
+    replaced: list[ConflictPeer] = field(default_factory=list)
     # The ids its follow-ups flagged `conflicted`: its own when a conflict mark, a refused
     # substitution or a refused same-key retirement landed on it.
     flagged: set[str] = field(default_factory=set)
@@ -687,11 +724,13 @@ async def _audit_set_receipt(
     source_class: str,
     verdict: str,
     actor: str,
+    memory_row: Mapping[str, Any],
 ) -> None:
     """A committed point write's receipt, never its value, and of a `high` one no hash
     (`sensitivity.receipt_hash`), under the op that wrote it (`_audited_as`): with the
     write's label fields, and the references it cited, when its wire handler computed
-    one."""
+    one, and the label of `memory_row`, the version row it stored, when that row is
+    labelled (`audit_label.subject_field`)."""
     from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
@@ -713,6 +752,7 @@ async def _audit_set_receipt(
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
                 **labels.audit_fields(input._label),
+                **audit_label.subject_field(memory_row),
             },
             **destination,
         )
@@ -770,6 +810,7 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
             source_class=w.source_class,
             verdict=verdict,
             actor=w.writer_actor or "-",
+            memory_row=w.memory_row,
         )
     except BackendUnavailableError as error:
         w.pending = w.pending or error
@@ -984,6 +1025,7 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
+            ended=memory_stage.row_ended(w.memory_row),
             label_set_id=_label_set_id(input),
             **check_kwargs,
         )
@@ -1039,11 +1081,11 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     """The peer rows a Postgres-authority verdict is reached against, fetched here and
     passed in so a commit landing during the check can be added to them
     (`pg_admission.absorb`) instead of reading them all again; returns the namespace's
-    conflict policy, resolved first (an `append_only` namespace, or a row judged alone,
-    reads no peer). The vectors are scanned with sequential consistency: every row the captured
-    watermark counts as published is visible to the check, on any replica. The scoped
-    peers' rows are then read from their heads, which no projection trails; a head that
-    moved since the capture is in the gap the commit reads."""
+    conflict policy, resolved first (an `append_only` namespace, and a row
+    `memory_stage.reads_no_peer` names, read no peer). The vectors are scanned with sequential
+    consistency: every row the captured watermark counts as published is visible to the
+    check, on any replica. The scoped peers' rows are then read from their heads, which no
+    projection trails; a head that moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -1053,8 +1095,8 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
         input.org, input.namespace, ch=get_client()
     )
     if w.peer_rows is None:
-        if judged_alone(input):
-            w.peer_rows = []  # a verdict judged alone reads no peer, and has no reach
+        if memory_stage.reads_no_peer(w.memory_row):
+            w.peer_rows = []  # its verdict reads no peer, and has no reach
         else:
             w.max_distance = await peer_distance(input.org, input.namespace, input.memory_type, cfg)
             if policy == APPEND_ONLY_POLICY:
@@ -1285,6 +1327,8 @@ def _set_dry_run_answer(
     from server.observability import degradations as _degradations
 
     input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    # A proposal replaces nothing (`apply_refines`).
+    replaced = [] if input.proposed else conflict_result.refined_peers
 
     return MemorySetOutput(
         retyped_from=retyped_from,
@@ -1298,7 +1342,11 @@ def _set_dry_run_answer(
         degraded=_degradations.current(),
         conflict_verdict=conflict_result.verdict,
         peers=peers_out,
-        next=set_next_hint(conflict_result.verdict, peers_out),
+        next=set_next_hint(
+            conflict_result.verdict,
+            peers_out,
+            restore=restore_calls(replaced, input),
+        ),
         noop=True,
         dry_run=True,
     )
@@ -1450,6 +1498,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 ch=ch,
                 follows=w.follows,
                 refused=refused,
+                replaced=w.replaced,
                 flagged=w.flagged,
             )
         conflict_result = refused_refines(conflict_result, refused)
@@ -1525,7 +1574,11 @@ async def _set_after_write(
         degraded=_degradations.current(),
         conflict_verdict=conflict_result.verdict,
         peers=peers_out,
-        next=set_next_hint(conflict_result.verdict, peers_out),
+        next=set_next_hint(
+            conflict_result.verdict,
+            peers_out,
+            restore=restore_calls(w.replaced, input),
+        ),
         chunks_written=chunks_written,
         status=_stored_status(w),
     )
@@ -1549,13 +1602,19 @@ def _attested(w: _SetWrite) -> bool:
 
 
 def _same_key_batch(
-    input: MemorySetInput, memory_id: str, *, person_attested: bool = False
+    input: MemorySetInput,
+    memory_id: str,
+    *,
+    expires_at: datetime | None,
+    person_attested: bool = False,
 ) -> list[dict[str, Any]]:
     """The one-row batch same-key supersession takes, with the serialized value (the form
     the row stores), the write's user, so the peer read stays in that user's scope, and
     what its stage is read from (an undecided row retires nothing): `person_attested`,
-    the carried attestation binds the new text. Its session and tags give its scope key:
-    a live row retires only behind a new row of its own."""
+    the carried attestation binds the new text. `expires_at`: the stored one, which with
+    its `valid_to` says whether it is past its end (such a row retires nothing either). Its
+    session and tags give its scope key: a live row retires only behind a new row of its
+    own."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
     return [
         {
@@ -1568,6 +1627,8 @@ def _same_key_batch(
             "tags": list(input.tags or ()),
             "pinned": input.pinned,
             "verification": "human" if person_attested else "",
+            "expires_at": expires_at,
+            "valid_to": input.valid_to,
         }
     ]
 
@@ -1597,7 +1658,9 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id, person_attested=_attested(w))
+        batch = _same_key_batch(
+            input, memory_id, person_attested=_attested(w), expires_at=w.expires_at
+        )
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,

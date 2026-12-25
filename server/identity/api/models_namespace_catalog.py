@@ -115,6 +115,27 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
+class NamespaceRemoveCategoryInput(BaseModel):
+    """Remove a category while no memory is filed under it. No memory and no link is
+    removed, and registering the name again brings the category back."""
+
+    org: str
+    namespace: str
+    # The category's name.
+    name: str
+    # The SHA-256 of the category's description as read, 64 hex characters: the removal is
+    # refused (409) when the live description is another.
+    if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class NamespaceRemoveCategoryOutput(BaseModel):
+    # True when the call removed the category; false when no live category has the name,
+    # as on the repeat of a removal.
+    removed: bool
+    # The id of the category removed; empty when `removed` is false.
+    category_id: str = ""
+
+
 class NamespaceListCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str

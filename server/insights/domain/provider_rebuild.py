@@ -49,8 +49,8 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("embedding_cache", "embedding", "invalidate_cache"),
     EmbeddingSurface("entity_summaries", "summary_embedding", "reembed"),
     EmbeddingSurface("entity_vectors", "entity_embedding", "reembed"),
-    # Events are immutable observations of past operations, not the live index.
-    # Rewriting their captured vectors would falsify historical evidence.
+    # Events are immutable observations of past calls, not the live index, and no writer
+    # fills their vector column: a rebuild leaves the table as it is.
     EmbeddingSurface("events", "embedding", "preserve_history"),
     # The catalogue refresh derives every line from the current cards. Clearing
     # it also covers an endpoint change that keeps the model name and width.
