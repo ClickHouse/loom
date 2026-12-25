@@ -1137,7 +1137,13 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
             input.model_copy(update={"names": list(dict.fromkeys(kept))})
         )
     elif kept:
-        out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+        try:
+            out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+        except ValidationError:
+            if input.token_budget:
+                # A shipment can explain the mismatch. Return its retry before a 422.
+                await _confirm_at(at)
+            raise
     await _confirm_at(at)
     if input.names:
         out.edit_targets = _caller_targets(out.edit_targets, input.names, at_head)

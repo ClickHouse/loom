@@ -29,13 +29,15 @@ async def pin_source(answer: CodeSymbolOutput, repo: CodeRepo, org: str, ns: str
         path=unit.path, start_line=unit.start_line, end_line=unit.end_line, status="not_indexed"
     )
     await fill_verified_ranges(repo, org, ns, [span])
+    mismatch = "The indexed file and retained definition differ. Resolve the edit again."
+    if span.status in {"partial", "out_of_range"}:
+        # The verified blob ends before the retained definition.
+        raise ValidationError(mismatch)
     if span.status != "complete" or not span.indexed_commit or len(span.windows) != 1:
         answer.edit_budget["source_unverified"] = True
         return
     if span.windows[0].text.removesuffix("\n") != unit.body.removesuffix("\n"):
-        raise ValidationError(
-            "The indexed file and retained definition differ. Resolve the edit again."
-        )
+        raise ValidationError(mismatch)
     # A stored path or revision can exceed the public read contract.
     try:
         CodeReadInput.model_validate(
@@ -128,21 +130,26 @@ def _closest_test(answer: CodeSymbolOutput, budget: int, examples: list[dict[str
     """Keep the first verified test site even if its excerpt needs a separate read."""
     unit = answer.definitions[0]
     omitted = answer.edit_budget["omitted"]
-    first = examples[0]
-    if first.get("path") and first.get("line") and "context" in first:
-        unit.examples = [{k: v for k, v in first.items() if k != "context"}]
-        omitted["example_contexts"] = 1
-        omitted["examples"] -= 1
-        if _price(answer) <= budget:
-            return
-        omitted.pop("example_contexts")
-        omitted["examples"] += 1
-    for site in examples[1:8]:
-        unit.examples = [site]
-        omitted["examples"] -= 1
-        if _price(answer) <= budget:
-            return
-        omitted["examples"] += 1
+    for site in examples[:8]:
+        if not site.get("path") or not site.get("line"):
+            continue
+        via = site.get("via") or {}
+        nested = isinstance(via, dict) and "context" in via
+        choices = [(site, 0)]
+        if nested:
+            site = dict(site, via={k: v for k, v in via.items() if k != "context"})
+            choices.append((site, 1))
+        if "context" in site:
+            choices.append(({k: v for k, v in site.items() if k != "context"}, 1 + int(nested)))
+        for candidate, excluded in choices:
+            unit.examples = [candidate]
+            if excluded:
+                omitted["example_contexts"] = excluded
+            omitted["examples"] -= 1
+            if _price(answer) <= budget:
+                return
+            omitted.pop("example_contexts", None)
+            omitted["examples"] += 1
     unit.examples = []
 
 

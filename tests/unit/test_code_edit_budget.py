@@ -145,7 +145,8 @@ def test_large_linked_lesson_counts_toward_total_omissions():
     assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 400
 
 
-def test_a_shipment_during_source_verification_requires_a_retry(monkeypatch):
+@pytest.mark.parametrize("result", ["not_indexed", "different", "partial", "same"])
+def test_a_shipment_during_source_verification_requires_a_retry(monkeypatch, result):
     from server.code.app import at_commit, shipments
     from server.core.errors import OverloadedError
 
@@ -161,9 +162,20 @@ def test_a_shipment_during_source_verification_requires_a_retry(monkeypatch):
         monkeypatch.setattr(shipments, "current", lambda org: rnd)
         return at_commit.AtCommit(sha=SHA, head=SHA, git_dir="", shipped=("o", "n"))
 
-    async def advance(*args):
+    async def advance(repo, org, ns, spans):
+        from server.code.api.models_read import CodeReadWindow
+
         nonlocal head
         head = "c" * 40
+        if result == "not_indexed":
+            return
+        spans[0].indexed_commit = head
+        spans[0].status = "partial" if result == "partial" else "complete"
+        spans[0].windows = [
+            CodeReadWindow(
+                start_line=10, end_line=10, text="<body f>" if result == "same" else "new"
+            )
+        ]
 
     monkeypatch.setattr(at_commit, "resolve", resolve)
     monkeypatch.setattr("server.code.app.read.fill_verified_ranges", advance)
@@ -273,3 +285,40 @@ def test_a_large_first_test_does_not_crowd_out_all_test_evidence(large_site):
     assert out.edit_budget["omitted"]["examples"] == 1
     assert out.edit_budget["omitted"].get("example_contexts", 0) == int(not large_site)
     assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 600
+
+
+@pytest.mark.parametrize("test_excerpt", ["checkout()", "x" * 3100, None])
+def test_caller_excerpt_gives_way_before_the_test_site(test_excerpt):
+    answer = _answer()
+    via = {"path": "src/caller.py", "line": 3, "symbol": "checkout"}
+    original = {
+        "path": "tests/checkout.py",
+        "line": 13,
+        "evidence": "indirect_call",
+        "via": dict(via, context={"text": "y" * 2200}),
+    }
+    if test_excerpt is not None:
+        original["context"] = {"text": test_excerpt}
+    answer.definitions[0].examples = [original]
+    out = pack_edit(answer, "src/cart.py:80", 600)
+    (site,) = out.definitions[0].examples
+    assert site["via"] == via and site["line"] == 13 and "context" in original["via"]
+    assert ("context" in site) == (test_excerpt == "checkout()")
+    assert out.edit_budget["omitted"]["example_contexts"] == (
+        2 if test_excerpt and len(test_excerpt) > 1000 else 1
+    )
+    assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 600
+
+
+@pytest.mark.parametrize("status", ["partial", "out_of_range"])
+@pytest.mark.asyncio
+async def test_verified_blob_shorter_than_the_definition_is_a_mismatch(monkeypatch, status):
+    from server.code.app.symbol.edit_budget import pin_source
+
+    async def short_file(repo, org, ns, spans):
+        spans[0].status = status
+        spans[0].indexed_commit = SHA
+
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", short_file)
+    with pytest.raises(ValidationError, match="retained definition differ"):
+        await pin_source(_answer(), EditRepo([]), "o", "n")
