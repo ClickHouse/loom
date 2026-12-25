@@ -4336,7 +4336,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `secret_policy` LowCardinality(String) DEFAULT '',
     `secret_allow_patterns` Array(String) DEFAULT [],
-    `exclude_authors` Array(String) DEFAULT ['answer_app']
+    `exclude_authors` Array(String) DEFAULT ['answer_app'],
+    `bot_threads_exclude` UInt8 DEFAULT 0,
+    `bot_threads_keep_channels` Array(String) DEFAULT [],
+    `bot_threads_keep_authors` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -6312,7 +6315,9 @@ CREATE TABLE IF NOT EXISTS loom.namespace_grants
     `status` LowCardinality(String) DEFAULT 'active',
     `pending_role` LowCardinality(Nullable(String)) DEFAULT NULL,
     `pending_since` Nullable(DateTime) DEFAULT NULL,
-    `field_classes` Array(String) DEFAULT []
+    `field_classes` Array(String) DEFAULT [],
+    `expires_at` Nullable(DateTime) DEFAULT NULL,
+    `reason` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org

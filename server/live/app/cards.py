@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 from clickhouse_connect.datatypes.registry import get_from_name
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.core import leases
 from server.core.background import (
@@ -840,8 +841,15 @@ async def _with_specs(org: str, rows: Sequence[SourceRow]) -> list[_Registration
 
 
 def _example(address: str, op: Operation) -> NextCall:
+    """The `live.query` call of `op` with its golden parameters, for the audience the
+    request named (`reach.sent_argument`): an agent that follows it reads for that
+    audience, as the card was read."""
     return NextCall(
-        op="live.query", arguments={"calls": [{"op": address, "params": dict(op.golden_params)}]}
+        op="live.query",
+        arguments={
+            "calls": [{"op": address, "params": dict(op.golden_params)}],
+            **auth_reach.sent_argument(),
+        },
     )
 
 

@@ -124,6 +124,23 @@ query DocumentState($id: String!) {
 }
 """
 
+# A document's state, with its project's id and first 50 teams, archived ones too as a turn
+# lists teams: the teams through which a team or workspace source reaches the document.
+_DOCUMENT_REACH = """
+query DocumentReach($id: String!) {
+  document(id: $id) {
+    id trashed archivedAt updatedAt url
+    project {
+      id
+      teams(first: 50, includeArchived: true) {
+        nodes { id visibility }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
+}
+"""
+
 _PROJECT_TEAMS = """
 query ProjectTeams($id: String!, $first: Int!, $after: String) {
   project(id: $id) {
@@ -812,14 +829,21 @@ async def document_state(
 ) -> dict[str, Any]:
     """A document's `trashed`, `archivedAt`, `project`, `updatedAt` and `url`, without
     its content; NotFound when the key cannot see it."""
+    return await _document_state(api_key, document_id, _DOCUMENT_STATE, max_bytes)
+
+
+async def document_reach(api_key: Credential, document_id: str) -> dict[str, Any]:
+    """A document's `trashed`, `archivedAt`, `updatedAt` and `url`, without its content,
+    and its project's id and first 50 teams (each team's id and visibility, and whether
+    more follow); NotFound when the key cannot see it."""
+    return await _document_state(api_key, document_id, _DOCUMENT_REACH, _PAGE_MAX_BYTES)
+
+
+async def _document_state(
+    api_key: Credential, document_id: str, query: str, max_bytes: int
+) -> dict[str, Any]:
     what = f"document {document_id}"
-    data = await graphql(
-        api_key,
-        _DOCUMENT_STATE,
-        {"id": _checked(document_id)},
-        what,
-        max_bytes=max_bytes,
-    )
+    data = await graphql(api_key, query, {"id": _checked(document_id)}, what, max_bytes=max_bytes)
     doc = data.get("document")
     if not isinstance(doc, dict):
         # Not the tracker's not-found error: no evidence the document is gone.
@@ -1112,6 +1136,7 @@ __all__ = [
     "comment_id_page",
     "comment_page",
     "document",
+    "document_reach",
     "document_state",
     "documents_page",
     "graphql",

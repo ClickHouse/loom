@@ -550,3 +550,43 @@ async def test_the_pool_holds_out_what_the_last_leg_adds_before_it_is_cut(
     await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
     assert _keys(run.ranked) == _keys(run.results) == _keys(run.synth_pool)
     assert _keys(run.ranked) == ["price", *_keys(kept)]
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["probation_on", "probation_off"])
+async def test_bridge_completion_reads_under_the_pools_probation(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, held: bool
+) -> None:
+    """`_fill_pool` runs bridge completion inside `probation.holding_out`, so its read
+    (`_bridge_complete_memories`, which asks `probation.held_out`) lets a held row satisfy
+    no prefix exactly while the pool holds such rows out. Fails when the call moves out of
+    the `with`."""
+    from server.memory.app.ask import pipeline
+    from server.memory.domain import probation
+
+    seen: list[bool] = []
+
+    class _Read(Exception):
+        pass
+
+    async def _nothing(*_: Any, **__: Any) -> Any:
+        return (False, False, False)
+
+    async def _complete(*_: Any, **__: Any) -> list[Any]:
+        seen.append(probation.held_out())
+        raise _Read
+
+    for phase in (
+        "_retrieve",
+        "_widen_by_question",
+        "_order_pool",
+        "_inject_named_evidence",
+        "_complete_options",
+        "_complete_facets",
+    ):
+        monkeypatch.setattr(pipeline, phase, _nothing)
+    monkeypatch.setattr(pool, "_bridge_complete_memories", _complete)
+    settings_override(memory_ask_exclude_unverified_external=held)
+    run = _leg_run("where is the gala", [_hit("user_success_gala_duration")])
+    with pytest.raises(_Read):
+        await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
+    assert seen == [held] and not probation.held_out()

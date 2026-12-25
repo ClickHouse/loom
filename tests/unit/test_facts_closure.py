@@ -629,6 +629,85 @@ async def test_a_hidden_name_is_left_out_and_not_walked_through(
     assert "cart" in hops[1]["visited"]
 
 
+class TypedClosureCH(ClosureCH):
+    """`ClosureCH`, whose votes type `cart`, `pricing` and `tax` services and `ledger` a
+    team."""
+
+    labels = {"cart": "service", "pricing": "service", "tax": "service", "ledger": "team"}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if "WITH voting" not in sql:
+            return await super().query_all(sql, params)
+        p = params or {}
+        return [
+            {"entity": n, "entity_type": self.labels[n], "rows": 1}
+            for n in p["entities"]
+            if n in self.labels
+        ]
+
+
+def _typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace accepts `service` and `team`, and `depends_on` is transitive."""
+    from server.identity.domain import type_tree
+    from server.identity.domain.type_tree import TypeEntry
+
+    defs = [RelationDef("depends_on", transitive=True)]
+    snapshot = namespace_ontology.OntologySnapshot(
+        entries=(),
+        relations=relations.index(defs),
+        relation_map=relation_map.build(defs),
+        types=type_tree.build([TypeEntry("service", "accepted"), TypeEntry("team", "accepted")]),
+    )
+
+    async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
+
+
+@pytest.mark.asyncio
+async def test_node_types_leave_a_closures_other_types_out_as_hidden_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a closure lists, or walks through, a node of a type not asked.
+    _typed(monkeypatch)
+    ch = TypedClosureCH(GRAPH)
+    out = await _closure(monkeypatch, ch, node_types=["service"])
+    assert [(n.entity, n.entity_type) for n in out.nodes] == [
+        ("cart", "service"),
+        ("pricing", "service"),
+        ("tax", "service"),
+    ]
+    hops = ch.hops()
+    assert hops[1]["frontier"] == ["cart"] and "ledger" in hops[1]["visited"]
+    assert not out.truncated
+
+
+@pytest.mark.asyncio
+async def test_a_hop_whose_labels_run_out_is_not_read_again_and_ends_the_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A hub whose neighbours are mostly teams: its first read (cap 3) admits one service,
+    # and the second (cap 6) finds new names the one vote the budget allows cannot label.
+    # Fails when the hop doubles again though no name can be admitted any more, when a
+    # name left unlabelled is listed, or when the walk does not say it was cut.
+    from server.memory.app import type_filter
+    from server.observability import degradations
+
+    _typed(monkeypatch)
+    monkeypatch.setattr(type_filter, "LABEL_READS_MAX", 1)
+    teams = [(f"t{i}", 19 - i) for i in range(8)]
+    ch = TypedClosureCH({"s": [("cart", 20), *teams, ("tax", 1)], "cart": [("pricing", 3)]})
+    ch.labels = {**ch.labels, **{t: "team" for t, _ in teams}}
+    with degradations.scoped():
+        out = await _closure(monkeypatch, ch, seed_entity="s", max_nodes=2, node_types=["service"])
+        degraded = degradations.current()
+    assert [(n.entity, n.entity_type) for n in out.nodes] == [("cart", "service")]
+    assert out.truncated is True
+    assert [h["cap"] for h in ch.hops()] == [3, 6]
+    assert any(d.startswith("facts.traverse: entity_types_capped") for d in degraded)
+
+
 @pytest.mark.asyncio
 async def test_a_full_hop_whose_names_make_room_nodes_or_fewer_is_read_again(
     monkeypatch: pytest.MonkeyPatch,

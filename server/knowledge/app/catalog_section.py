@@ -567,9 +567,11 @@ def _parked_card(ref: Mapping[str, Any]) -> RankedCard | None:
 
 def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of an operation's line from its live source's card, the card its
-    `source_uri` names, whose `next` calls the operation with its golden parameters; None
-    when the card does not list it, as for an operation the reader's role or subject is not
-    admitted to."""
+    `source_uri` names, whose `next` is the card's call of the operation: its golden
+    parameters, for the audience the search named. None when the card does not list it,
+    as for an operation the reader's role or subject is not admitted to, and under an
+    audience that narrows the request for one its spec keeps to a role or a subject
+    (`LiveReach.audience_admits`)."""
     ops = card.live.operations if card.live is not None else []
     op = next((o for o in ops if o.id == r.item_key), None)
     if op is None:
@@ -592,11 +594,9 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
 
 def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of `r` from the card its reader is shown; None for an item or an operation
-    it is not, and for every operation under an audience that narrows the request: its
-    `next` is the card's example call, which names no audience, so following it would read
-    for the caller alone."""
+    it is not."""
     if r.card_type == "operation":
-        return None if reach.narrowed() else _operation_hit(r, card)
+        return _operation_hit(r, card)
     name, description, full = card.name, card.description, True
     if r.item_key:
         item = next((i for i in card.items if i.key == r.item_key), None)

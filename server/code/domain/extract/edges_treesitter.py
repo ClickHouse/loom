@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from server.code.domain.extract.spans import last_span_at
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import (
     ParsedFile,
     Symbol,
@@ -1508,16 +1509,12 @@ def call_sites(pf: ParsedFile) -> list[tuple[int, str]]:
         return out
     go_aliases = _go_aliases_of(pf)
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
-                    out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
-            walk(child)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
+                out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
     return out
 
 
@@ -1538,19 +1535,15 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     go_aliases = _go_aliases_of(pf)
     import_keys = _import_keys(pf)
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (
-                    bare not in noise or _go_package_call(child, source, go_aliases)
-                    or _import_exempt(_receiver_text(child, source), bare, import_keys)
-                ):
-                    names.add(bare)
-            walk(child)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (
+                bare not in noise or _go_package_call(child, source, go_aliases)
+                or _import_exempt(_receiver_text(child, source), bare, import_keys)
+            ):
+                names.add(bare)
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
@@ -3660,7 +3653,7 @@ def extract_edges_and_misses(
         return False
 
     def walk_calls(node: Any) -> None:
-        for child in node.named_children:
+        for child in named_descendants(node):
             if _is_call(child, call_node, pf.lang):
                 line = child.start_point[0] + 1
                 # Additive by design: constructions are recorded ON TOP of
@@ -3675,7 +3668,6 @@ def extract_edges_and_misses(
                 if child.type == "type_conversion_expression" and "function" not in _table_kinds(
                     bare
                 ):
-                    walk_calls(child)
                     continue  # a conversion to a generic type, not a call
                 caller = enclosing(line) or fallback(line)
                 receiver = _receiver_text(child, source)
@@ -3703,7 +3695,6 @@ def extract_edges_and_misses(
             elif cpp and child.type in _CTOR_NODE_TYPES:
                 for line, written, argc in _ctor_sites_of_node(child, source):
                     _ctor_site(line, written, argc)
-            walk_calls(child)
 
     def _resolve_ctor(
         caller: Symbol, written: str, bare: str, argc: int, line: int, declared: int = 0,

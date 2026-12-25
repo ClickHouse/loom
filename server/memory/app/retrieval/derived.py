@@ -16,6 +16,7 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain import provenance
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.probation import read_row_is_probationary
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit, row_identity, row_label, row_namespace
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
@@ -532,7 +533,7 @@ async def fetch_current_state_observation(
             valid_at=event_date,
             source="observation",
             source_class=provenance.copied_of(stored),
-            repeats_unattested_external=stored == "external" and not bool(row.get("verified")),
+            repeats_unattested_external=read_row_is_probationary(row),
             score_components={"observation_cosine": sim, "rank_score": sim},
             identity=row_identity(row),
             row_namespace=row_namespace(row),

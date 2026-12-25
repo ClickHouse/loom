@@ -56,8 +56,8 @@ operations has an index line of its own, so `search.query` (`loom_search`) finds
 operation by what it does. An operation's hit has `type: "operation"`, its address as
 `name`, its `kind`, the first sentence of its description, the source's `state`, and
 `probe_state`, what its last golden-parameter probe found (`ok`, `failing` or `unknown`).
-Its `next` is a `live.query` call with the spec's golden parameters, which can be sent
-unchanged:
+Its `next` is a `live.query` call with the spec's golden parameters, and with the
+`audience` the search named when it named one, which can be sent unchanged:
 
 ```json
 {
@@ -311,10 +311,11 @@ the summary does not name it.
 Every `next` the answer names (a cut's next page, a reduction's wider plan, an expired
 handle's call made again) carries the audience. A handle is paged only for the audience
 its call was cut for; for another, or for none, it answers `handle_not_found`. Under an
-audience a search lists no operation hit, since an operation's hit calls it with no
-audience; its live leg still runs the search operations the audience may read. A token
-pinned to one user (`read_user_id`) is refused `live.query`, with an audience or without
-one.
+audience, a search lists the hit of each operation the audience may call, and the
+source's card lists those operations alone. The hit's `next` and the card's example
+call of each operation carry the audience, so a call made from either reads for it too.
+The search's live leg runs the search operations the audience may read. A token pinned
+to one user (`read_user_id`) is refused `live.query`, with an audience or without one.
 
 ## Estimates and ceilings
 

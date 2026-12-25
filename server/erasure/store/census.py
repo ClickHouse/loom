@@ -1310,7 +1310,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
     "agent_runs.delete": ("loom.agent_run_claims",),
     # What a grant, an invitation, a group and the collection tree say about a user
-    # as a principal: identifiers, no memory content; rewritten, not counted.
+    # as a principal: identifiers, and a grant's reason (free text its granter wrote,
+    # blanked in the rows rewritten); no memory content; rewritten, not counted.
     "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
     # A person's extra email addresses, with their state and who entered them: identifiers,
     # no memory content. The user's rows are deleted, and the user's name comes off the rows

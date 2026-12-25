@@ -5,7 +5,7 @@ seo:
 
 # Provenance of copied text
 
-Every document and memory says where its text came from (`source_class`), and a document also says who wrote it (`author_kind`). A writer may state how it knows what it wrote (`evidence_class`). Reads use these fields to rank text that bots and agents wrote below what people wrote. Prompts use them to treat text copied from outside Loom as data, never as directions. This page covers the fields, the `machine_authored` option, the authors a chat source leaves out, and how copied text reaches a model. How a memory's writer is recorded is in [history and provenance](memory/history-and-provenance.md).
+Every document and memory says where its text came from (`source_class`), and a document also says who wrote it (`author_kind`). A writer may state how it knows what it wrote (`evidence_class`). Reads use these fields to rank text that bots and agents wrote below what people wrote. Prompts use them to treat text copied from outside Loom as data, never as directions. This page covers the fields, the `machine_authored` option, the authors a chat source leaves out, the threads no person wrote in that it can leave out, and how copied text reaches a model. How a memory's writer is recorded is in [history and provenance](memory/history-and-provenance.md).
 
 ## Fields
 
@@ -55,6 +55,21 @@ loom call knowledge.source.update namespace=team name=support 'exclude_authors:=
 ```
 
 A changed list applies from the next sync pass. A copy already stored changes when its thread or day next changes. Only chat sources take the field; another kind refuses it with 422 `BAD_CONFIG`. A legal hold defers the removal of a thread the list emptied; once the hold is released the copy is removed, unless the list no longer names every author whose messages it left out, in which case the next pass writes the thread again.
+
+## Threads no person wrote in
+
+A chat source can leave out the threads in which no person wrote: a thread whose every message a bot, app, integration or webhook wrote, as each turn of a chat copy marks it (author kind `bot`). The rule is off by default. With it on, such a thread is not copied, and a person's reply has it copied when the sync next lists the thread, as for any reply: at the next sync for a thread started in the last two days, at the channel's next daily read for an older one ([Slack sync](../guides/slack-channels.md#sync)). The rule takes two exception lists: channels whose bot-only threads are kept, such as a channel where people read an alerting bot's posts, and authors whose threads are kept in any channel. Channels are named by their ids (`C…`, `G…`), authors as `exclude_authors` names them: member and bot ids, and `answer_app`. A thread is judged on the messages its copy would hold, so the messages of the authors in `exclude_authors`, and those past the source's retention, do not count as a person's; a thread a legal hold covers keeps its messages past retention, and they count. A channel-day, the messages of a day that are not in a thread, is copied as before.
+
+A namespace admin sets the rule with `knowledge.source.update` and `bot_threads`, which replaces the stored rule. Each list holds at most 100 ids. `knowledge.source.list` and `knowledge.source.inspect` show it to namespace admins as `bot_threads`, and a source's `sync.bot_threads_left_out` counts the threads its last sync pass left out, each also counted in `sync.skipped`. The sync remembers each such thread at its revision, so a listing that finds it unchanged does not read it again; past `knowledge_source_max_documents` remembered threads, those that started first are dropped and read again at their next listing, and `sync.bot_threads_forgotten` counts the threads the last pass dropped. An agent cannot send the field over MCP.
+
+```bash
+loom call knowledge.source.update namespace=team name=support 'bot_threads:={"exclude": true, "keep_channels": ["C0ALERTS1"], "keep_authors": ["B0DEPLOY1"]}'
+loom call knowledge.source.update namespace=team name=support 'bot_threads:={"exclude": false}'
+```
+
+A changed rule applies from the next sync pass, and no pass removes copies when it changes. A copy stored before is removed when the sync next reads its thread and finds it bot-only: when the thread changes, or when a reply round reads it again for edits. The removal's cause is `excluded_author`. Only chat sources take the field; another kind refuses it with 422 `BAD_CONFIG` and `reason: "bot_threads"`. A legal hold defers the removal of such a copy; once the hold is released the copy is removed, unless the rule is off or keeps the thread's channel by then, in which case the next pass decides the thread again. An archive import leaves out such a thread too, counted under `bot_thread`.
+
+Until every live server runs the release that stores the rule, a change answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, the sync copies every thread, and a released hold keeps the copies it deferred under the rule ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ## Copied text reaching a model
 
