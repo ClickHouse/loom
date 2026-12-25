@@ -1086,6 +1086,18 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
+    # Refreshes each entity catalogue an approved live source spec declares once it is
+    # due by knowledge_entity_catalog_refresh_s, checked every minute: the operation's
+    # rows become entity records of the declared identity columns only. Removals run
+    # first: a catalogue two complete reads missed, a refresh apart, is marked removed.
+    _Worker(
+        "entity_catalog",
+        "server.knowledge.workers.entity_catalog",
+        None,
+        60,
+        # no run starts that could not finish inside it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
     # deletes or keeps the mined decisions whose document left every read; a delete for a
     # provider's terms first purges the rows any writer derived from the decision. A
@@ -1753,6 +1765,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.mode_advice.run_pass",
         )
     ),
+    "entity_catalog": _picks("server.knowledge.workers.entity_catalog.run_pass"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
     # the pick read takes `refused`; each namespace is checked with org_registry.takes_work

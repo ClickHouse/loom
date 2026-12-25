@@ -4765,6 +4765,11 @@ settings:
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
 
+  # Seconds between refreshes of each entity catalogue a live source's approved spec
+  # declares, 300 to 86,400. The worker checks every minute which catalogues are due, so
+  # a change applies at the next check; a failed run also waits this long. [live]
+  # knowledge_entity_catalog_refresh_s: 3600
+
   # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
   # open suggestion is dropped and counted. [live]
   # knowledge_entity_suggestions_max: 10000

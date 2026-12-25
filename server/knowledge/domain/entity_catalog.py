@@ -1,0 +1,537 @@
+"""Entity catalogues (docs/features/knowledge.md#entity-catalogues): a named operation of
+an approved live source, declared in the source's spec to refresh the records of one
+entity kind on a schedule.
+
+A declaration names the operation, the kind and which of the operation's columns hold
+the record key, names, aliases, match keys and identity attributes. A run keeps only
+those columns of its live call's rows (`declared_columns`), and `project_rows` builds each
+record from them with the kind's one record builder (`entity_kinds.record_input`), so
+nothing else an operation answers is ever copied. A catalogue's state lives in one
+`loom.code_index_state` row (`CatalogState`): its last accepted counts per partition, its
+failures and the time of its last attempt, which `is_due` reads so a failing catalogue
+waits for its next refresh. Two failed runs in a row make it `stale` and change no count.
+
+Pure: no I/O. `project_rows` hashes match keys, so its caller loads the entity hash key
+first, as `put_records` does.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from server.core.datetimes import iso_utc_ms, parse_iso_aware
+from server.core.keyed_hash import contains_contact
+from server.core.listed_names import quoted_name
+from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration
+from server.live.domain.leg_identity import PERSON_MODES
+from server.live.domain.model import LegResult, Operation
+from server.memory.domain.entity_kinds import (
+    PUT_ROWS_MAX,
+    EntitySpec,
+    RecordInput,
+    RecordRefused,
+    address_of,
+    record_input,
+)
+
+# schemas/migrations/428_entity_catalog_gate.sql: a spec with catalogues and an entity
+# kind with a live binding are stored, and catalogues run, only once every live replica
+# runs it.
+ENTITY_CATALOG_MIGRATION: Final = 428
+# not a setting: the partitions a catalogue's state row holds, a run's own with those
+# earlier runs left; a run past it fails as too_many_partitions
+PARTITIONS_MAX: Final = 1_000
+# The state row's key: `entity_catalog:<source_name>:<operation>`.
+STATE_PREFIX: Final = "entity_catalog:"
+# A run's outcome the next refresh retries; a second one in a row makes the catalogue stale.
+STALE_AFTER: Final = 2
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueRef:
+    """A declaration of an approved spec, with the registration it belongs to."""
+
+    org: str
+    namespace: str
+    source_name: str
+    spec_digest: str
+    decl: CatalogueDeclaration
+
+    @property
+    def key(self) -> str:
+        return f"{self.source_name}:{self.decl.operation}"
+
+    @property
+    def origin(self) -> str:
+        """The origin its records are owned by (`entity_kinds.ORIGIN_RE`)."""
+        return f"catalog:{self.source_name}/{self.decl.operation}"
+
+
+@dataclass(frozen=True, slots=True)
+class Declarations:
+    refs: list[CatalogueRef]
+    # False when the read hit its cap or held a declaration this build cannot read:
+    # absence then proves nothing, so no catalogue is marked removed.
+    complete: bool
+
+
+# ---- validation of a declaration
+
+
+@dataclass(frozen=True, slots=True)
+class Problem:
+    code: str
+    operation: str
+    text: str
+
+
+def validate_declaration(
+    decl: CatalogueDeclaration,
+    kind: EntitySpec | None,
+    op: Operation | None,
+    credential_mode: str,
+    namespace: str,
+) -> list[Problem]:
+    """Every problem of `decl` in a spec whose operation of that name is `op`, which runs
+    under `credential_mode` (its own, else its registration's), in `namespace` whose kind
+    of that name is `kind`; [] for a declaration a catalogue can run."""
+    name = decl.operation
+    found: list[Problem] = []
+
+    def problem(code: str, text: str) -> None:
+        found.append(Problem(code, name, f"catalogue {name}: {text}"))
+
+    if op is None:
+        problem("catalogue_operation_unknown", f"the spec declares no operation {name}")
+    else:
+        if any(p.required for p in op.params):
+            problem(
+                "catalogue_operation_parameters",
+                "the operation has parameters with no default; a catalogue runs it with none",
+            )
+        if op.audience:
+            problem(
+                "catalogue_operation_audience",
+                "the operation has an audience; a catalogue's records are read by every "
+                "reader of the namespace",
+            )
+    if credential_mode in PERSON_MODES:
+        problem(
+            "catalogue_needs_service_identity",
+            "the operation reads with each caller's credential; a catalogue refreshes "
+            "under the registration's service identity",
+        )
+    if kind is None:
+        problem(
+            "catalogue_kind_unknown",
+            f"entity kind {decl.entity_kind} is not registered in namespace "
+            f"{quoted_name(namespace)}",
+        )
+    else:
+        stored = set(kind.identity_attributes) | set(kind.context)
+        named = set(decl.identity_attributes) | set(decl.columns.attributes)
+        for attr in sorted(named - stored):
+            problem(
+                "catalogue_attribute_not_identity",
+                f"{attr} is not an identity attribute of entity kind {decl.entity_kind}; a "
+                "catalogue stores only the kind's identity_attributes and context",
+            )
+        if diff := set(decl.identity_attributes) ^ set(decl.columns.attributes):
+            problem(
+                "catalogue_attribute_unmapped",
+                "identity attributes and columns.attributes must name the same attributes "
+                f"({', '.join(sorted(diff))})",
+            )
+        keys = {m.name for m in kind.match_keys}
+        for match in sorted(set(decl.columns.match_keys) - keys):
+            problem(
+                "catalogue_match_key_unknown",
+                f"entity kind {decl.entity_kind} declares no match key {match}",
+            )
+    if op is not None:
+        answered = {column for column, _ in op.columns}
+        for column in sorted(declared_columns(decl) - answered):
+            problem("catalogue_column_unknown", f"the operation returns no column {column}")
+    return found
+
+
+def declared_columns(decl: CatalogueDeclaration) -> set[str]:
+    """Every column a run reads of each row: the only ones it ever copies."""
+    c = decl.columns
+    out = {c.key, *c.names, *c.aliases, *c.match_keys.values(), *c.attributes.values()}
+    if decl.partition_column:
+        out.add(decl.partition_column)
+    return out
+
+
+# ---- a run's rows as records
+
+
+@dataclass(frozen=True, slots=True)
+class Projected:
+    records: list[RecordInput]
+    # Rows kept per partition.
+    partitions: dict[str, int]
+    # duplicate_key, each RecordRefused reason, contact and address_invalid: counts only,
+    # never a value.
+    counts: Counter[str] = field(default_factory=Counter)
+
+
+def _text(value: Any) -> str:
+    """A cell as a record value: a string as it is, a number or a boolean in its JSON
+    form, anything else ''."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return str(value)
+    return ""
+
+
+def _alias_addresses(kind: str, values: Sequence[str]) -> tuple[list[str], int]:
+    """The addresses of alias values, each another key of `kind`, and how many held a
+    contact, which no address holds and is dropped. RecordRefused (`alias_invalid`) for a
+    value no address of the kind can hold."""
+    out: list[str] = []
+    contacts = 0
+    for v in values:
+        if contains_contact(v):
+            contacts += 1
+            continue
+        try:
+            out.append(address_of(kind, v))
+        except ValueError:
+            raise RecordRefused("alias_invalid", "aliases") from None
+    return out, contacts
+
+
+def project_rows(
+    columns: Sequence[str],
+    rows: Sequence[Sequence[Any]],
+    decl: CatalogueDeclaration,
+    kind: EntitySpec,
+    org: str,
+) -> Projected:
+    """The records of `rows`, whose cells are in the order of `columns`, each built from
+    the declared columns alone by `entity_kinds.record_input`: the first row of a key, in
+    the form its address holds, wins, and a row the builder refuses is counted under its
+    reason and kept out."""
+    c = decl.columns
+    declared = declared_columns(decl)
+    # The position of each declared column: no other cell of a row is read.
+    at = {name: i for i, name in enumerate(columns) if name in declared}
+    counts: Counter[str] = Counter()
+    records: list[RecordInput] = []
+    partitions: Counter[str] = Counter()
+    seen: set[str] = set()
+    for row in rows:
+        cells = {col: v for col, i in at.items() if (v := _text(row[i]))}
+        try:
+            aliases, contacts = _alias_addresses(
+                decl.entity_kind, [cells[col] for col in c.aliases if col in cells]
+            )
+            rec = record_input(
+                org,
+                decl.entity_kind,
+                kind,
+                key=cells.get(c.key, ""),
+                names=[cells[col] for col in c.names if col in cells],
+                aliases=aliases,
+                match_values={n: [cells[col]] for n, col in c.match_keys.items() if col in cells},
+                attributes={a: cells[col] for a, col in c.attributes.items() if col in cells},
+                partition=cells.get(decl.partition_column or "", ""),
+            )
+        except RecordRefused as r:
+            counts[r.reason] += 1
+            continue
+        if rec.key in seen:
+            counts["duplicate_key"] += 1
+            continue
+        seen.add(rec.key)
+        counts.update(rec.dropped)
+        counts["contact"] += contacts
+        records.append(rec)
+        partitions[rec.partition] += 1
+    return Projected(records, dict(partitions), +counts)
+
+
+def accepted(projected: Projected, refused_rows: Collection[int]) -> Projected:
+    """`projected` with each partition counting only the records the write took, given
+    the positions of those it refused; a partition whose every record was refused counts
+    0."""
+    partitions = dict.fromkeys(projected.partitions, 0)
+    for i, rec in enumerate(projected.records):
+        if i not in refused_rows:
+            partitions[rec.partition] += 1
+    return Projected(projected.records, partitions, projected.counts)
+
+
+def classify(result: LegResult) -> str:
+    """'' for a run that read the whole catalogue, else the failure code stored as
+    `last_error`. A truncated run is a failure: one cut at the run's row bound of
+    `PUT_ROWS_MAX` rows, or past it, is `row_cap`; one cut short of it at a bound of the
+    operation or its source (a mapped operation's `max_rows`, which its source worker
+    applies before Loom reads a row, a cell past its size, a series bound) is
+    `operation_cap`; one cut at a byte bound `too_large`; one cut at its deadline
+    `timeout`."""
+    match result.state:
+        case "searched":
+            table = result.table
+            if table is None:
+                return "failed"
+            if table.total_exact and len(table.rows) <= PUT_ROWS_MAX:
+                return ""
+            # Cut at the run's own row bound, else short of it at the operation's.
+            return "row_cap" if len(table.rows) >= PUT_ROWS_MAX else "operation_cap"
+        case "partial":
+            return "row_cap"
+        case "cut_off" if result.reason == "bytes":
+            return "too_large"
+        case "cut_off" if result.reason == "deadline":
+            return "timeout"
+        case "cut_off":  # the source's own bound on the answer, such as its series
+            return "operation_cap"
+        case "rate_limited" | "unavailable" | "refused" | "not_found":
+            return result.state
+        case "skipped":  # the process had no room for the answer, or the run's budget ran out
+            return "unavailable"
+        case _:
+            return "failed"
+
+
+# ---- the state row
+
+# A sentence per failure code, saying what failed and what to change, for the card and
+# the CLI, which never show a bare code. The bounds it names are constants.
+ERROR_TEXT: Final[Mapping[str, str]] = {
+    "row_cap": (
+        f"The operation returned more than {PUT_ROWS_MAX:,} rows; narrow it, or split it into "
+        "operations that each return a disjoint part of the rows, each declared as its own "
+        "catalogue."
+    ),
+    "operation_cap": (
+        "The operation stopped at a bound of its own before the catalogue's end: a mapped "
+        "operation's max_rows or max_result_bytes, or its source's max_series, each of which "
+        "bounds a catalogue's run too. Raise that bound, or split the operation into "
+        "operations that each return a disjoint part of the rows, each declared as its own "
+        "catalogue."
+    ),
+    "too_large": (
+        "The operation's answer passed a size bound, the live answer's or a mapped "
+        "operation's max_result_bytes; narrow it, or split it into operations that each "
+        "return a disjoint part of the rows, each declared as its own catalogue."
+    ),
+    "too_many_partitions": (
+        f"The catalogue has more than {PARTITIONS_MAX:,} partitions, counting those earlier "
+        "runs returned, which a refresh keeps; choose a coarser partition column whose "
+        "values stay the same from run to run."
+    ),
+    "timeout": "The run did not finish in time; make the operation faster or smaller.",
+    "rate_limited": (
+        "The registration's live budget refused the run; it runs again at the next refresh, "
+        "or raise the registration's budget."
+    ),
+    "unavailable": (
+        "The upstream system or Loom's store did not answer; the catalogue runs again at the "
+        "next refresh."
+    ),
+    "refused": (
+        "The upstream system refused the operation, or its row estimate passed the "
+        "operation's estimate_max_rows; check the registration's service identity and the "
+        "operation in the spec."
+    ),
+    "not_found": (
+        "The upstream system refused the operation or does not have it; check the "
+        "registration's service identity and the operation in the spec."
+    ),
+    "busy": (
+        "Loom held the run back: another write held the catalogue or its kind's records, a "
+        "person erasure in the namespace began or its keep-out list could not be read, or not "
+        "every replica runs this version yet; it runs again at the next refresh."
+    ),
+    "limit": (
+        "A row passed a record bound (key, value or alias count); fix the operation's columns."
+    ),
+    "kind_removed": (
+        "The entity kind this catalogue writes is no longer registered; register it again, "
+        "or remove the catalogue from the spec."
+    ),
+    "failed": "The run failed; the server log names the error type.",
+}
+
+
+class PartitionState(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    # The last accepted count, shown on the card.
+    rows: int = 0
+    # The highest accepted count; a refresh never lowers it.
+    baseline: int = 0
+    accepted_at: str = ""
+
+
+class CatalogState(BaseModel):
+    """One catalogue's state row. Keys a later build writes survive this build's rewrite."""
+
+    model_config = ConfigDict(extra="allow")
+
+    spec_digest: str = ""
+    # The kind and the partition column ('' : one partition) of the declaration the
+    # partitions were counted under.
+    entity_kind: str = ""
+    partition_column: str = ""
+    # first_run | fresh | stale | removed
+    state: str = "first_run"
+    failures: int = 0
+    last_error: str = ""
+    last_attempt_at: str = ""
+    last_run_at: str = ""
+    last_accepted_at: str = ""
+    # A refresh asked for before the catalogue is due.
+    requested: bool = False
+    # Set on the first pass that finds the catalogue declared by no approved spec.
+    missing_since: str = ""
+    # Live records the last accepted run left.
+    rows: int = 0
+    partitions: dict[str, PartitionState] = Field(default_factory=dict)
+    dropped: dict[str, int] = Field(default_factory=dict)
+
+
+def is_due(state: CatalogState | None, spec_digest: str, now: datetime, refresh_s: int) -> bool:
+    """Whether a catalogue runs now: never run, asked for, declared by another approved
+    spec than the one it was last attempted under, or last attempted `refresh_s` or more
+    ago, a failed attempt included."""
+    if state is None or state.requested or state.spec_digest != spec_digest:
+        return True
+    last = parse_iso_aware(state.last_attempt_at)
+    return last is None or last + timedelta(seconds=refresh_s) <= now
+
+
+def after_failure(state: CatalogState, code: str, now: datetime, spec_digest: str) -> CatalogState:
+    """`state` after a failed run under the spec `spec_digest`: the failure counted, its
+    time and the spec kept, so the catalogue waits for its next refresh; stale from the
+    second failure in a row. No count or partition changes. A run is of a declared
+    catalogue, so one marked removed waits for its first run again."""
+    failures = state.failures + 1
+    kept = "first_run" if state.state == "removed" else state.state
+    return state.model_copy(
+        update={
+            "spec_digest": spec_digest,
+            "failures": failures,
+            "last_error": code,
+            "last_attempt_at": iso_utc_ms(now),
+            "requested": False,
+            "missing_since": "",
+            "state": "stale" if failures >= STALE_AFTER else kept,
+        }
+    )
+
+
+def _earlier_partitions(
+    state: CatalogState, decl: CatalogueDeclaration
+) -> dict[str, PartitionState]:
+    """The partitions of `state` an accepted run of `decl` keeps beside its own, since a
+    refresh retires nothing: every one, unless `decl` names another kind or partition
+    column than they were counted under, when none is one of the run's."""
+    same = (state.entity_kind, state.partition_column) == (
+        decl.entity_kind,
+        decl.partition_column or "",
+    )
+    return dict(state.partitions) if same else {}
+
+
+def partitions_after(state: CatalogState, projected: Projected, decl: CatalogueDeclaration) -> int:
+    """How many partitions the state row holds after an accepted run of `decl` that
+    returned `projected`: the run's own and those of earlier runs it keeps."""
+    return len(projected.partitions.keys() | _earlier_partitions(state, decl).keys())
+
+
+def after_success(
+    state: CatalogState,
+    projected: Projected,
+    refused: Mapping[str, int],
+    now: datetime,
+    spec_digest: str,
+    decl: CatalogueDeclaration,
+) -> CatalogState:
+    """`state` after an accepted run of `decl` whose write refused `refused` records by
+    reason: each partition the run returned takes its count, and the earlier ones it keeps
+    (`_earlier_partitions`) their entries."""
+    at = iso_utc_ms(now)
+    partitions = _earlier_partitions(state, decl)
+    for name, n in projected.partitions.items():
+        old = partitions.get(name)
+        partitions[name] = PartitionState(
+            rows=n, baseline=max(old.baseline if old else 0, n), accepted_at=at
+        )
+    dropped = Counter(projected.counts)
+    dropped.update(refused)
+    return state.model_copy(
+        update={
+            "spec_digest": spec_digest,
+            "entity_kind": decl.entity_kind,
+            "partition_column": decl.partition_column or "",
+            "state": "fresh",
+            "failures": 0,
+            "last_error": "",
+            "last_attempt_at": at,
+            "last_run_at": at,
+            "last_accepted_at": at,
+            "requested": False,
+            "missing_since": "",
+            "rows": sum(p.rows for p in partitions.values()),
+            "partitions": partitions,
+            "dropped": dict(+dropped),
+        }
+    )
+
+
+def after_found(state: CatalogState) -> CatalogState | None:
+    """`state` of a catalogue an approved spec declares, after a pass that found it: a
+    miss cleared, so two misses must be consecutive, and one marked removed waits for its
+    first run again. None when nothing changes."""
+    if not state.missing_since and state.state != "removed":
+        return None
+    kept = "first_run" if state.state == "removed" else state.state
+    return state.model_copy(update={"missing_since": "", "state": kept})
+
+
+def after_miss(state: CatalogState, now: datetime, refresh_s: int) -> CatalogState | None:
+    """`state` of a catalogue no approved spec declares, after one more pass that found
+    it missing: the first miss is noted, and a miss `refresh_s` or more after it marks it
+    removed. None when nothing changes."""
+    if state.state == "removed":
+        return None
+    since = parse_iso_aware(state.missing_since)
+    if since is None:
+        return state.model_copy(update={"missing_since": iso_utc_ms(now)})
+    if since + timedelta(seconds=refresh_s) <= now:
+        return state.model_copy(update={"state": "removed"})
+    return None
+
+
+# Lease names are hashed, so no tenant value appears in a lease row or its logs.
+_LEASE_NS: Final = uuid.UUID("6b0f4f1e-4a8e-5a2c-9d3b-2f7c1e0a9b44")
+
+
+def _lease_id(org: str, namespace: str, key: str) -> uuid.UUID:
+    return uuid.uuid5(_LEASE_NS, "\x1f".join((org, namespace, key)))
+
+
+def run_lease(ref: CatalogueRef) -> str:
+    """The lease one run holds across its live call and its commit."""
+    return f"entity-catalog-run:{_lease_id(ref.org, ref.namespace, ref.key)}"
+
+
+def state_lease(org: str, namespace: str, key: str) -> str:
+    """The lease every write of the state row of catalogue `key`
+    (`<source_name>:<operation>`) holds."""
+    return f"entity-catalog-state:{_lease_id(org, namespace, key)}"

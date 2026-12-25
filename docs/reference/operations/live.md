@@ -123,6 +123,7 @@ Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a ma
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.approve`
 
@@ -184,6 +185,7 @@ Approve a live source's pending spec by its digest.
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.check`
 
@@ -244,6 +246,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.list`
 
@@ -353,6 +356,7 @@ Replace a live source's credential.
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.set_spec`
 
@@ -378,6 +382,7 @@ Set a live source's spec, its named operations, for approval.
 | `removed` | `list[str]` |  |
 | `changes` | `list[LiveOpChange]` | What approving the digest would change, field by field. |
 | `header` | `LiveHeaderChange \| None` |  |
+| `catalogue_changes` | `list[LiveCatalogueChange]` | The entity catalogues approving the digest would add, change or remove. |
 | `hosts_added` | `list[str]` | The source's hosts that approving the digest adds to those listed for the org's live calls, sorted (none under `enforce` or while `outbound_hosts_implicit` is false, when an approval lists none): read for each answer, never stored. |
 
 <!-- prettier-ignore-end -->

@@ -9649,6 +9649,11 @@ fn live_source_set_spec() {
         "live.source.set_spec:header"
     );
     assert_eq!(
+        encoded["catalogue_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:catalogue_changes"
+    );
+    assert_eq!(
         encoded["hosts_added"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "live.source.set_spec:hosts_added"

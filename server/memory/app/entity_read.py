@@ -22,7 +22,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import batched
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from server.auth.authz import readable_among
 from server.auth.context import current_auth
@@ -30,7 +30,7 @@ from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
-from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
+from server.identity.app.namespace_ontology import entity_kind, kind_namespaces, load_entity_kinds
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key
 from server.knowledge.domain.item_links import AliasReason
@@ -40,7 +40,9 @@ from server.memory.domain.entity_kinds import (
     ENTITY_PAIRS_MIGRATION,
     EntityRecord,
     EntitySpec,
+    LiveCall,
     address_of,
+    live_call,
     parse_address,
     tie_break,
     verified_join,
@@ -166,6 +168,9 @@ class RecordView:
     retired_at: datetime | None
     origin: str
     joined: tuple[str, ...]
+    # The live call that reads the record's current state, from its kind's live binding:
+    # served for the caller's own live read to make, never run or looked up here.
+    live: LiveCall | None = None
 
 
 async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
@@ -702,8 +707,9 @@ async def resolve(
 
 async def describe(org: str, address: str, *, namespace: str | None = None) -> RecordView | None:
     """The record at `address` the caller may read: the one in `namespace` when given,
-    else the one last changed among the namespaces of its kind. None when there is none
-    or it cannot be read, which the caller answers as missing."""
+    else the one last changed among the namespaces of its kind, with its kind's live
+    binding as a call to make (`live`). None when there is none or it cannot be read,
+    which the caller answers as missing."""
     ref = parse_address(address)
     if ref is None:
         return None
@@ -713,7 +719,10 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
     if not found:
         return None
     r = max(found, key=lambda r: (r.last_seen, r.namespace))
-    joined = await _joined(org, [r])
+    joined, spec = cast(
+        tuple[dict[tuple[str, str], tuple[str, ...]], EntitySpec | None],
+        await gather_or_cancel(_joined(org, [r]), entity_kind(org, r.namespace, r.kind)),
+    )
     return RecordView(
         address=r.address,
         kind=r.kind,
@@ -726,6 +735,7 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
         retired_at=r.retired_at,
         origin=r.origin,
         joined=joined.get((r.namespace, r.key), ()),
+        live=live_call(spec.live, r.key) if spec is not None and spec.live is not None else None,
     )
 
 

@@ -39,6 +39,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import seal, unseal
+from server.identity.app import namespace_ontology
 from server.knowledge.app import address_copies, gaps, legal_holds, writes
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import LIVE_CARDS_ACTOR
@@ -92,6 +93,8 @@ class Store:
     fleet: bool = True
     erasing: bool = False
     held: set[str] = field(default_factory=set)
+    # The claims taken with `settle_writes`, in order.
+    settled: list[str] = field(default_factory=list)
     # Run once, after the next head read answers: another write moving the head.
     race: Callable[[], Any] | None = None
     # The target's answers to the checklist's statements after the login.
@@ -106,6 +109,10 @@ class Store:
     published: list[tuple[str, str]] = field(default_factory=list)
     retirement: cards.Retirement = field(default_factory=cards.Retirement)
     cards_left: cards.Retirement = field(default_factory=cards.Retirement)
+    # The namespace's entity kinds by name: none binds to an operation unless a test adds
+    # one; and how many times they were read.
+    kinds: dict[str, Any] = field(default_factory=dict)
+    kinds_reads: int = 0
 
     def newest(self, org: str, ns: str, name: str) -> dict[str, Any] | None:
         mine = [
@@ -256,7 +263,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
 
     @asynccontextmanager
     async def holding(
-        name: str, *, ttl_s: float, wait_s: float = 0.0, **_: Any
+        name: str, *, ttl_s: float, wait_s: float = 0.0, settle_writes: bool = False, **_: Any
     ) -> AsyncIterator[bool]:
         waited = 0.0
         while name in s.held and waited < wait_s:
@@ -266,6 +273,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
             yield False
             return
         s.held.add(name)
+        if settle_writes:
+            s.settled.append(name)
         try:
             yield True
         finally:
@@ -307,6 +316,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def left_under(org: str, ns: str, name: str) -> cards.Retirement:
         return s.cards_left
 
+    async def load_entity_kinds(org: str, ns: str, *, fresh: bool = False) -> dict[str, Any]:
+        s.kinds_reads += 1
+        return s.kinds
+
     def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -> None:
         s.refreshes.append((org, ns, name))
         s.catalogue_refreshes.append(catalogue)
@@ -347,6 +360,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     monkeypatch.setattr(cards, "retire_registration", retire_registration)
     monkeypatch.setattr(cards, "left_under", left_under)
     monkeypatch.setattr(cards, "publish", lambda *where: s.published.append(where))
+    monkeypatch.setattr(namespace_ontology, "load_entity_kinds", load_entity_kinds)
     yield s
 
 
@@ -1506,6 +1520,8 @@ async def test_admin_row_carries_edit_fields(store: Store, monkeypatch: pytest.M
         "pending_spec",
         "operations",
         "ad_hoc_sql",
+        # The approved spec's entity catalogues, which a reader sees too.
+        "catalogues",
     }
 
 

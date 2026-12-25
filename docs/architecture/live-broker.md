@@ -1005,6 +1005,38 @@ another format reads as no spec and no card texts. The approved spec sent again 
 rows active and withdraws another pending spec; it is the pending one itself only where
 its golden item does not stand, after a move to another target.
 
+A spec may also declare `catalogues`, the [entity
+catalogues](../features/knowledge.md#entity-catalogues) refreshed from its operations.
+`spec.with_catalogues` reads them around every engine's parser, which never sees them, so no
+engine's shape refuses or drops them; the header row stores them in canonical form, sorted
+by operation, and the digest covers them, while a spec without them keeps the canonical form
+and digest it had. A stored declaration this build cannot read, such as one with a later
+build's field, is left out of the spec read back: its operations still serve, and its
+recomputed digest is another spec's, so approving it answers `spec_incomplete`.
+`live.source.set_spec` checks each one against the spec's operations, the credential mode
+its operation runs under (its own, else the registration's: `model.op_mode`) and the
+namespace's entity kinds before anything is stored, and the diff lists the catalogues
+approving adds, changes and removes. It and `live.source.approve` also refuse a spec that
+gives an operation an entity kind binds to an `audience` (`bound_operation_audience`). Both
+checks read the namespace's entity kinds past the process's ontology cache, so a kind or a
+binding another replica registered a moment ago is seen. The approval checks before its
+golden check, which then sends nothing upstream, and again under the namespace's
+registration claim just before its write; `namespace.register_ontology` holds the same
+claim, inside its ontology lease, from the check of a binding it sets or changes through the
+kind's write. Each holds the claim with `settle_writes`, so a write the server has not
+answered keeps it until that write can no longer land, and neither lands on a check that
+read the state from before the other's write. No live source write takes the ontology lease,
+so the two claims are always taken in one order. The catalogue worker reads the approved
+declarations of the deployment in one statement (`specs.approved_catalogues`, each header's
+format and catalogues alone), reads the registration again under a run's lease and runs a
+catalogue only while the spec that declares it is still the approved one, through
+`broker.run_service` with a row bound of 50,000, the entity records write path's, and the
+declared columns as its `fields`, so no other column counts against the size bound of the
+answer the server holds: a run with more rows is cut and fails. Neither widens a bound the
+upstream side applies first: a mapped operation's source worker answers at most the
+operation's own `max_rows` rows within its `max_result_bytes`, over every column it maps,
+and a run that bound cut short fails as `operation_cap`.
+
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
 registration's limits as they are now, and runs the golden check (item 12,
