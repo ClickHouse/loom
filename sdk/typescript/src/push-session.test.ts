@@ -286,6 +286,24 @@ describe("PushSession", () => {
     expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
   });
 
+  it.each([{}, { retry_after_s: 0 }])(
+    "ends the turn with the server's code and no wait on a failed entry that asks none (%o)",
+    async (wait) => {
+      const { fake, bot } = harness();
+      fake.putBatch = () => [{ status: "failed", error_code: "MODEL_ENDPOINT_INSECURE", ...wait }];
+      const run = PushSession.run(bot, OPTS, async (push) => {
+        await push.put(doc("a"));
+        return push.finish();
+      });
+      const err = await run.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PushError);
+      expect(err).toMatchObject({ code: "MODEL_ENDPOINT_INSECURE", retryAfterS: 0, documents: 0, retryable: false });
+      expect((err as PushError).message).not.toContain(" after ");
+      const commits = fake.ops("knowledge.source.worker.commit");
+      expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
+    },
+  );
+
   it("names kept documents without sending them, and a full session retires none of them", async () => {
     const { fake, bot } = harness();
     const kept = Array.from({ length: 1000 }, (_, i) => `k${i}`);
