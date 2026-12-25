@@ -37,12 +37,20 @@ RETURNING 1
 
 
 async def insert_set(
-    org: str, shadow: str, label_set_id: int, entries: Sequence[str], *, actor: str
+    org: str,
+    shadow: str,
+    label_set_id: int,
+    entries: Sequence[str],
+    *,
+    actor: str,
+    conn: Any = None,
 ) -> bool:
-    """Store one label set of `shadow`, live. Whether it was stored or made live again: a
+    """Store one label set of `shadow`, live; on `conn`, the transaction of a row that
+    carries it, so the two commit together. Whether it was stored or made live again: a
     set held live changes nothing."""
     pg.refuse_unstorable({"namespace": shadow, "actor": actor})
-    stored = await pg.fetch(_SET, org, shadow, pg_int64(label_set_id), list(entries), actor)
+    fetch = pg.fetch if conn is None else conn.fetch
+    stored = await fetch(_SET, org, shadow, pg_int64(label_set_id), list(entries), actor)
     return bool(stored)
 
 

@@ -18553,10 +18553,31 @@ in ClickHouse as before.
      `ignored_args`. N-1's conflict resolver skips no shadow, so N flags no shadow row
      `conflicted` and leaves none owed a judgement: N-1 finds none to judge against another
      label set's rows. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
-     until `machines.fleet_at` says every live process runs the gate migration, and a
-     client built with `require_write_labels` holds those writes until then
-     ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports
-     `pending` beside an N-1 without the gate migration (`labelled_rows_across`).
+     until `machines.fleet_at` says every live process runs the gate migration and the
+     working-memory gate below, and a client built with `require_write_labels` holds those
+     writes until then ([labels](labels.md#rolling-upgrades)). The mixed-version gate
+     checks that N reports `pending` beside an N-1 without the gate migration
+     (`labelled_rows_across`).
+
+     The working-memory writes also wait for `408_working_memory_labels_gate.sql` (no
+     statement; `label_scope.LABELLED_BLOCKS_MIGRATION`): N stores a block whose label
+     names a namespace in the target's shadow only once every live process runs it (503
+     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and
+     reads a block under both names. An N-1 at the write-labels gate reads and writes a
+     block under its target alone and names the label fields of the three ops in
+     `ignored_args`, so its append over a block in the shadow would keep only its own
+     text, and it stores a block unlabelled even when the call sends no label field: N's
+     capability reads `pending` until every live process runs this marker too. N-1
+     answers `enforced`, as every live process runs the write-labels gate, and an SDK
+     keeps that answer, so a `require_write_labels` client whose first read reaches N-1
+     sends working-memory writes N-1 stores unlabelled; one that sends a label field
+     sees N-1's `ignored_args` as its not-applied error. Rolled back below the marker, a
+     build does not read a block stored in the shadow, and its next write to the block
+     drops the block's earlier text; `loom doctor --rollback-to` names those blocks
+     (`rollback_labelled_blocks`). The mixed-version gate checks N-1's
+     `ignored_args` and its block under the target, N's refusal and `pending` while N-1
+     serves, N's block in the shadow once N-1 stops, and N-1's read of the key after it
+     (`labelled_blocks_wait_for_the_fleet`).
 
 779. **Turn-map participants can hold person keys** (`395_person_identities.sql`: the
      column `person_keys` of `loom.discussion_turns`, default `[]`, and its index
@@ -19465,7 +19486,7 @@ in ClickHouse as before.
      checks N's side; the mixed-version gate does not check this rule.
 
 811. **An erasure's audit rows around its ledger rows** (migration
-     `408_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+     `409_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -19498,14 +19519,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 407: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 408: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 408 when that is later, or from when the last `loom`
+     first process applied migration 409 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -19851,6 +19872,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.set` with `labels: []` is answered `label_checked: true` by this build; a base
   build that does not label writes stores it, names `labels` in `ignored_args`, and the
   Python SDK raises `NotAppliedError` with `stored` true (`write_labels_across`);
+- `working_memory.set` with `labels` naming a namespace the target's other readers do not
+  read: a base build without the working-memory gate stores the block under the target
+  and names `labels` in `ignored_args`; while it serves, this build reports
+  `write_labels: pending` and refuses the write with a 503 `rollout_incomplete`; once it
+  stops, this build stores the block in the target's shadow and tombstones its row under
+  the target, and the base build, started again, reads the key as missing, never its own
+  earlier text (`labelled_blocks_wait_for_the_fleet`, rule 778; skipped where the base
+  build carries the gate);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
