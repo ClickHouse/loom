@@ -61,6 +61,15 @@ _CRAWL = {
 # last argument one the digest still covers, when the op has one beside its identity),
 # and two values of the field.
 _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
+    (
+        "code.search",
+        "delivered_ranges",
+        {**_SCOPE, "query": "where is price computed"},
+        (
+            [dict(path="a.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)],
+            [dict(path="b.py", start_line=3, end_line=4, commit="c" * 40, blob_sha="d" * 40)],
+        ),
+    ),
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
     ("person.alias_add", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),

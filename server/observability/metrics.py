@@ -95,6 +95,7 @@ _link_target_checks: Any = None
 _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
+_label_summary_repaired: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -213,6 +214,7 @@ _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
 _mining_held: Any = None
+_tier_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
@@ -298,6 +300,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_label_instruments(meter)
         _init_link_check_instruments(meter)
         _init_finding_instruments(meter)
         _init_document_instruments(meter)
@@ -647,6 +650,20 @@ def _init_memory_instruments(meter: Any) -> None:
     }
 
 
+def _init_label_instruments(meter: Any) -> None:
+    """The instrument of the label removal summary's recount."""
+    global _label_summary_repaired
+    # Label removal entries a verifying count found rows for after the summary had cleared
+    # or missed them. A re-opened entry was wrong only in its estimate, as the read
+    # predicate applies a cleared entry too; an added one was missing, so until each
+    # process reads it the predicate serves its rows to readers the entry hides them from.
+    _label_summary_repaired = meter.create_counter(
+        name="loom.labels.summary_repaired",
+        description="Label removal entries a recount re-opened or added to the summary",
+        unit="1",
+    )
+
+
 def _init_link_check_instruments(meter: Any) -> None:
     """The link target check worker's instruments."""
     global _link_target_checks, _links_unresolved
@@ -700,6 +717,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_stt_instruments(meter)
     _init_knowledge_window_instruments(meter)
     _init_mining_held_instruments(meter)
+    _init_tier_held_instruments(meter)
 
 
 def _init_anchor_instruments(meter: Any) -> None:
@@ -1450,6 +1468,20 @@ def _init_mining_held_instruments(meter: Any) -> None:
         name="loom.knowledge.source.mining_held",
         description="Unmined chat documents the last sync pass's extraction leg held back, "
         "by reason (notice, no_entry)",
+        unit="1",
+    )
+
+
+def _init_tier_held_instruments(meter: Any) -> None:
+    """Document sources held for their environment tier."""
+    global _tier_held
+    # A level, set by each sync pass over every source; 0 on a process that stops running
+    # the sync.
+    _tier_held = meter.create_gauge(
+        name="loom.knowledge.source.tier_held",
+        description="Active document sources whose environment tier differs from the "
+        "deployment's with no override for the pair, so they do not sync, as the last sync "
+        "pass over every source counted them",
         unit="1",
     )
 
@@ -3285,6 +3317,17 @@ def set_links_unresolved_ratio(by_relation: Mapping[str, Sequence[int]]) -> None
 
 
 @public_only
+def record_label_summary_repaired(n: int) -> None:
+    """Count `n` label removal entries a recount re-opened or added. Never raises."""
+    if _label_summary_repaired is None or n <= 0:
+        return
+    try:
+        _label_summary_repaired.add(int(n))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_instruction_plan(*, outcome: str) -> None:
     """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
     only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
@@ -4508,6 +4551,17 @@ def set_mining_held(*, notice: int, no_entry: int) -> None:
     try:
         _mining_held.set(notice, attributes={"reason": "notice"})
         _mining_held.set(no_entry, attributes={"reason": "no_entry"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_tier_held(n: int) -> None:
+    """`loom.knowledge.source.tier_held` from a sync pass over every source. Never
+    raises."""
+    if _tier_held is None:
+        return
+    try:
+        _tier_held.set(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

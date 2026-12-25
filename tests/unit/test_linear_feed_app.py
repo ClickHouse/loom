@@ -311,6 +311,25 @@ async def test_sync_publishes_private_issues_and_comments_and_saves_windows(env,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "caught_up"),
+    [
+        ({"since": stamp(0)}, True),
+        ({"since": stamp(0), "until": stamp(5), "next": stamp(9)}, False),
+    ],
+    ids=["window", "backfill"],
+)
+async def test_a_scan_has_read_up_to_now_only_with_no_until(monkeypatch, state, caught_up):
+    """A complete scan of a backfill's window has not read what changed since the turn
+    that started it, so the run that makes it retires nothing."""
+    monkeypatch.setattr(linear_feed.client, "pages", AsyncMock(return_value=Batch([], True)))
+    row = {"repository": "acme/ENG", "max_pages": 2}
+    for stream in linear_feed.STREAMS:
+        scan = await linear_feed.fetch(row, stream, state, "key", TEAM)
+        assert scan.caught_up is caught_up
+
+
+@pytest.mark.asyncio
 async def test_sync_scans_the_saved_window(env, monkeypatch):
     await configure()
     saved = {"since": stamp(1), "until": stamp(5), "next": stamp(7)}

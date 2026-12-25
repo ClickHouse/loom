@@ -407,7 +407,9 @@ raises, makes every leg read `unavailable: reach_unverified`, and no upstream is
 
 ### Whom a leg runs as
 
-A registration's credential mode says whose account its legs read.
+A leg's credential mode says whose account it reads: its operation's own, else its
+registration's (`model.effective_mode`), and only a mapped operation names its own. The
+mode decides the skips below and is the one the leg's audit row names.
 `leg_identity.identity_for(mode, reach, owner=...)` (`server/live/domain/leg_identity.py`)
 is the one rule, asked before any credential is used. It reads the request's bound reach
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
@@ -459,6 +461,14 @@ login handle once (`reach.login_handle`), so its connected-account check and the
 share one directory read. A person whose login
 handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
 it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
+
+A mapped operation reads each caller's own account on the registration's account profile
+([mapped live operations](../guides/live-mapped-operations.md)), so the rule runs a
+`connected` or `obo` leg of one with the caller as the account's owner: the person, or the
+creator of their personal agent token. The engine adapter says so
+(`EngineAdapter.reads_callers_account`); every other engine's owner is the registration's.
+The runner reads that person's active account and names them, and the bot of an `obo`
+leg, in the grant it sends the source worker.
 
 ### Per-hop grants
 
@@ -515,7 +525,10 @@ for, and a key whose sealing root the key manager has not unwrapped yet, make th
 `unavailable` with no reason: the key is intact, so nothing asks for a new one. None of
 the three sends anything. The ClickHouse and Postgres engines
 take `service` only; an engine adapter that lists `obo` among its modes gets the grant
-with no code of its own.
+with no code of its own. The mapped engine lists `obo` and holds no key
+(`EngineAdapter.signs_hop_grants`): its source worker reaches the upstream and reads as
+the person, under the grant each call sends the worker, so a mapped registration shows no
+public key and its legs send no per-hop grant.
 
 ## Private work
 
@@ -1201,19 +1214,20 @@ their number (the registrations, then their specs' operations and headers togeth
 5 s), with the operations each reader's role and subject admit (under an audience that
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
 or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
-refuses, such as a bot's working namespace the audience does not read, where the gate
-admits the bot but every leg is `not_found`), and an index line of each registration
-and operation once every replica runs migration 341. Each operation's example call names
-the audience the request named (`reach.sent_argument`), so a call made from the card reads
-for that audience too. An operation's line names it, its title, the first sentence of its
-description, its parameters and its tags, and holds no probe state, so a probe never
-embeds a line again; its search hit takes the probe state from the card, its `next` is
-the card's example call, and its `audience_label` is `item_access`, or under an audience
-that narrows the read its namespace's.
-`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
-does a source's, and `fields` without `mode` leaves out their mode. A registration's card
-is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
-source of one name each keep an address of their own.
+refuses or cannot verify, such as a bot's working namespace the audience does not read,
+where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
+read, where every leg is `unavailable: reach_unverified`), and an index line of each
+registration and operation once every replica runs migration 341. Each operation's example
+call names the audience the request named (`reach.sent_argument`), so a call made from the
+card reads for that audience too. An operation's line names it, its title, the first
+sentence of its description, its parameters and its tags, and holds no probe state, so a
+probe never embeds a line again; its search hit takes the probe state from the card, its
+`next` is the card's example call, and its `audience_label` is `item_access`, or under an
+audience that narrows the read its namespace's. `knowledge.catalog` narrows these cards by
+`sources` and `kinds` (`live_clickhouse`) as it does a source's, and `fields` without
+`mode` leaves out their mode. A registration's card is read at
+`catalog://<namespace>/registration/<source>`, so a document source and a live source of
+one name each keep an address of their own.
 
 ## Metrics
 

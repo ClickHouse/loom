@@ -796,6 +796,12 @@ _PERSON_FIELD_INSTEAD = {
         "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
         f"the user which labels and principals to map. {_NO_WORKAROUND}"
     ),
+    "tier_override_reason": (
+        "A namespace admin records a tier override, in the dashboard (the source's Tier) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> --tier <tier> "
+        "--tier-override-reason <why>`. Tell the user the tiers differ. "
+        f"{_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),

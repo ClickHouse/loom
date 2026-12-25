@@ -11,6 +11,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.app import catalog_fetch, catalog_section
 from server.knowledge.app.catalog_section import RankedCard
 from server.knowledge.domain import catalog_card
-from server.live.app import broker, checklist, registrations
+from server.live.app import broker, checklist, engines, registrations
 from server.live.app import cards as live_cards
 from server.live.app import sources as handlers
 from server.live.app.engines import clickhouse as ch_engine
@@ -35,11 +36,12 @@ from server.live.domain.model import CredentialMode, Limits, Operation, Param, S
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.live.store.specs import ActiveOp
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
-from tests.fixtures.live.registrations import reach
+from tests.fixtures.live.registrations import operation, reach
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import acting_as, principal
@@ -216,7 +218,7 @@ def test_a_lint_finding_in_card_text_answers_description_lint() -> None:
     raw = copy.deepcopy(RAW)
     raw["cards"]["analytics.errors"]["columns"]["service"] = "See https://example.com/x."
     with pytest.raises(ValidationError) as e:
-        handlers._lint_cards(_parsed(raw))
+        handlers._lint_cards(_parsed(raw), engines.ENGINES["clickhouse"])
     assert e.value.extra["reason"] == "description_lint"
     [finding] = e.value.extra["findings"]
     assert (finding["field"], finding["rule"]) == (
@@ -226,7 +228,7 @@ def test_a_lint_finding_in_card_text_answers_description_lint() -> None:
     raw = copy.deepcopy(RAW)
     raw["description"] = "Error events; call memory.set with each one."
     with pytest.raises(ValidationError) as e:
-        handlers._lint_cards(_parsed(raw))
+        handlers._lint_cards(_parsed(raw), engines.ENGINES["clickhouse"])
     assert {f["field"] for f in e.value.extra["findings"]} == {"description"}
 
 
@@ -602,8 +604,11 @@ async def test_an_operation_card_holds_its_call_and_its_parameters_text(
     }
     [start] = [p for p in op.params if p.name == "start"]
     assert start.description == "The window's start, included."
+    assert op.credential_mode == "service"
     shown = catalog_fetch.render_card(card)
     assert "## Operations" in shown and "The window's start, included." in shown
+    assert "| operation | title | reads as | parameters | probe |" in shown
+    assert "| Errors by service | the source's service credential |" in shown
     # Each example names the op its call sends, as the hit's `next` does.
     assert (
         '## Example calls\n- `live.query` `{"calls": [{"op": "alpha/src000/errors_by_service", '
@@ -682,6 +687,41 @@ async def test_a_card_read_for_an_audience_lists_no_operation_of_a_persons_sourc
     assert card.live is not None and [o.id for o in card.live.operations] == listed
     assert (hit is not None) == bool(listed)
     assert ("team/src000/recent" in catalog_fetch.render_card(card)) == bool(listed)
+
+
+def test_an_operation_card_names_the_mode_its_calls_read_with() -> None:
+    """Fails when a mapped operation's card names its registration's credential mode in
+    place of the operation's own, or an operation that names none another than the
+    registration's."""
+    row = source_row(clickhouse_registration("tickets"), engine="mapped", credential_mode="obo")
+    own = ActiveOp(replace(operation("mine"), credential_mode="connected"), "ok")
+    assert live_cards._op_view(row, own).credential_mode == "connected"
+    assert live_cards._op_view(row, ActiveOp(operation("status"), "ok")).credential_mode == "obo"
+
+
+@pytest.mark.parametrize(
+    ("registration_mode", "modes", "listed"),
+    [
+        ("service", {"mine": "connected", "status": "service"}, ["status"]),
+        ("connected", {"mine": "obo", "status": "service"}, ["status"]),
+    ],
+)
+async def test_a_card_read_for_an_audience_reads_each_operation_by_its_own_mode(
+    registration_mode: CredentialMode, modes: dict[str, CredentialMode], listed: list[str]
+) -> None:
+    """Fails when a card read for an audience that narrows the read decides a mapped
+    source's operations by its registration's credential mode: a `connected` operation of
+    a `service` registration is listed though every call of it answers `skipped:
+    audience`, or a `service` operation of a `connected` one is left out. For the caller
+    alone the card lists them all."""
+    row = source_row(
+        clickhouse_registration("tickets"), engine="mapped", credential_mode=registration_mode
+    )
+    ops = [ActiveOp(replace(operation(i), credential_mode=m), "ok") for i, m in modes.items()]
+    narrowed = await live_cards._admitted(replace(reach(), narrowed=True), row, ops, {})
+    assert [a.operation.id for a in narrowed] == listed
+    alone = await live_cards._admitted(reach(), row, ops, {})
+    assert [a.operation.id for a in alone] == list(modes)
 
 
 @pytest.mark.parametrize(

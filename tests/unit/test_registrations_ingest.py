@@ -17,6 +17,7 @@ from server.code.domain.extract.registrations import (
     FACTS_VERSION,
     MAX_SOURCE_BYTES,
     UNREAD,
+    Registration,
     registrations,
 )
 from server.code.domain.git_blob import blob_sha
@@ -58,7 +59,11 @@ class _Store(MemoryStore):
     ) -> list[dict[str, Any]]:
         self.looks.append(after)
         # every row is younger than `retry_s`, so one of a blob that could not be read counts
-        read = {r["path"]: r["symbol"] for r in self.live(TABLE, org, ns, role="file")}
+        read = {
+            r["path"]: r["symbol"]
+            for r in self.live(TABLE, org, ns, role="file")
+            if r["facts_version"] == UNREAD or r["facts_version"] >= version
+        }
         owed = [f for f in self.unread if f["path"] > after and read.get(f["path"]) != f["blob"]]
         return owed[:limit]
 
@@ -349,8 +354,11 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
     assert len(store.looks) == 3
     # rules of a higher version are a reason to look at once
     monkeypatch.setattr(registration_fill, "FACTS_VERSION", FACTS_VERSION + 1)
-    _fill(store)
-    assert len(store.looks) == 4
+    monkeypatch.setattr(ingest_reconcile, "FACTS_VERSION", FACTS_VERSION + 1)
+    assert _fill(store).registration_files == 2
+    assert store.looks[3:] == ["", "src/big.c"]
+    assert asked[-1] == [blob_sha(TWO)]
+    assert store.markers()[PATH] == (blob_sha(TWO), FACTS_VERSION + 1)
 
 
 def test_the_fill_step_ends_with_a_file_that_does_not_parse(
@@ -441,3 +449,75 @@ def test_an_edit_to_a_guard_replaces_the_registration_at_the_same_line() -> None
         [fact] = store.live(TABLE, ORG, NS, path=path, role="on")
         assert (fact["key"], fact["line"], fact["receiver"]) == ("paid", 3, expected)
         assert store.markers() == {path: (blob_sha(source), FACTS_VERSION)}
+
+
+def test_fill_replaces_an_unguarded_fact_of_the_same_blob(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = "src/pay.ts"
+    source = (
+        b"import {bus} from './bus';\nfunction bill() {}\n"
+        b"function start() { if (!enabled) return; bus.on('paid', bill); }\n"
+    )
+    store = _Store()
+    blob = blob_sha(source)
+    store.unread = [{**_file(path, blob), "lang": "typescript"}]
+    old = Registration("on", "paid", 3, "src.pay::bill", "bus", "module:src/bus#bus")
+    rows = ingest_reconcile.registration_rows(ORG, NS, path, "typescript", [old], [], blob, A, 5)
+    asyncio.run(store.insert_rows(TABLE, rows))
+
+    async def read_blobs(_git_dir: str, blobs: list[str], **_: Any) -> dict[str, bytes]:
+        assert blobs == [blob]
+        return {blob: source}
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    result = _fill(store)
+    assert not result.errors and result.registration_files == 1
+    [fact] = store.live(TABLE, ORG, NS, path=path, role="on")
+    assert fact["receiver"] == "conditional:module:src/bus#bus"
+    assert store.markers() == {path: (blob, FACTS_VERSION)}
+
+    _ingest(store, source.replace(b"if (!enabled) return; ", b""), B, path=path)
+    [fact] = store.live(TABLE, ORG, NS, path=path, role="on")
+    assert fact["receiver"] == old.receiver
+
+
+def test_event_target_refill_and_incremental_dispatch_match_a_clean_ingest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = "src/pay.ts"
+    source = (
+        b"import { bus } from './bus';\nfunction bill() {}\n"
+        b"bus.addEventListener('paid', bill);\nfunction pay() { bus.dispatchEvent(new Event('paid')); }\n"
+    )
+    store = _Store()
+    blob = blob_sha(source)
+    store.unread = [{**_file(path, blob), "lang": "typescript"}]
+    old = Registration("on", "paid", 3, "src.pay::bill", "bus", "module:src/bus#bus")
+    rows = ingest_reconcile.registration_rows(ORG, NS, path, "typescript", [old], [], blob, A, 6)
+    asyncio.run(store.insert_rows(TABLE, rows))
+
+    async def read_blobs(_git_dir: str, blobs: list[str], **_: Any) -> dict[str, bytes]:
+        assert blobs == [blob]
+        return {blob: source}
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    result = _fill(store)
+    assert not result.errors and result.registration_files == 1
+    assert {r["role"] for r in store.live(TABLE, ORG, NS)} == {"file", "listen", "dispatch"}
+
+    def live(repo: _Store) -> list[tuple[Any, ...]]:
+        return sorted(
+            (r["role"], r["key"], r["line"], r["symbol"], r["receiver"])
+            for r in repo.live(TABLE, ORG, NS)
+        )
+
+    for edit in (
+        source,
+        source.replace(b"Event('paid')", b"Event(channel)"),
+        source.replace(b"dispatchEvent(new Event('paid'))", b"emit('paid')"),
+    ):
+        if edit != source:
+            _ingest(store, edit, B, path=path)
+        clean = _Store()
+        _ingest(clean, edit, B, path=path)
+        assert live(store) == live(clean)
+        assert store.markers() == {path: (blob_sha(edit), FACTS_VERSION)}

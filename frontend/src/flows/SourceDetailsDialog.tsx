@@ -391,6 +391,11 @@ export function SourceDetailsDialog({
                     );
                     onChanged();
                   }}
+                  onTierSaved={() => {
+                    // Read again: the check and a held source's sync state follow the tier.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && (

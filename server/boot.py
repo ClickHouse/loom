@@ -423,7 +423,16 @@ def warn_body_pools(memory: float | None = None) -> bool:
 
 
 async def require_session_protection(ch: Any) -> None:
-    """Persist an on switch before startup can admit clients or start workers."""
+    """Persist an on switch, or the latch of a live mirror, before startup can admit
+    clients or start workers."""
+    from server.knowledge.app.session_admission import latch_at_boot
+
+    await latch_at_boot(ch)
+
+
+async def reassert_session_protection(ch: Any) -> None:
+    """Persist an on switch again on each beat. A live mirror is not read here: the boot
+    set its latch, and a mirror made since set it at its creation."""
     from server.knowledge.app.session_admission import reassert_local_switch
 
     await reassert_local_switch(ch)
@@ -435,7 +444,7 @@ async def refresh_instance_state(ch: Any) -> None:
     from server.insights.app import sql_surface_pg
     from server.workers import leader
 
-    await require_session_protection(ch)
+    await reassert_session_protection(ch)
     await leader.read_holder(ch)
     await sql_surface_pg.refresh(ch)
 

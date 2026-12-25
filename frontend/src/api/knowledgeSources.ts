@@ -38,6 +38,7 @@ import type {
 } from "../lib/knowledgeSources";
 import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
+import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
@@ -134,6 +135,10 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's environment tier for the source, "" for the deployment's, and the
+   *  override reason that lets one of another tier sync; sent with no other change. */
+  tier?: string;
+  tier_override_reason?: string;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -166,6 +171,8 @@ export interface KnowledgeSourceUpdateResult {
   confirmed?: string[];
   /** A card change: the card as stored, and this call's advice in `card_lint`. */
   card?: Partial<SourceCardSummary> | null;
+  /** A tier change: the source's tier check as stored. */
+  tier_check?: TierCheck | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -755,11 +762,21 @@ export function previewAssignment(
   );
 }
 
-/** Whether every live process stores and checks a mirrored source's access lists
- *  (`ops.capabilities`' `access_lists`): until then no source is assigned as mirrored. */
-export async function accessListsEnforced(signal?: AbortSignal): Promise<boolean> {
-  const out = await post<{ access_lists?: string }>("/v1/ops.capabilities", {}, signal);
-  return out.access_lists === "enforced";
+/** Whether a source may be assigned as mirrored: `off`, `pending` or `enforced`. Only at
+ *  `enforced` is a source assigned as mirrored. */
+export type AccessLists = "off" | "pending" | "enforced";
+
+/** The deployment's `AccessLists`, from `ops.capabilities`: `off` while it has mirrored
+ *  sources off (`mirrored_sources: false`), `enforced` once every live process stores and
+ *  checks a mirrored source's access lists (`access_lists`), `pending` before. */
+export async function accessListsState(signal?: AbortSignal): Promise<AccessLists> {
+  const out = await post<{ access_lists?: string; mirrored_sources?: boolean | null }>(
+    "/v1/ops.capabilities",
+    {},
+    signal,
+  );
+  if (out.mirrored_sources === false) return "off";
+  return out.access_lists === "enforced" ? "enforced" : "pending";
 }
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */

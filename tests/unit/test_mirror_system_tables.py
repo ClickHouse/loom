@@ -180,6 +180,7 @@ SITES = {
     "server/tracker/app/onboarding.py::_read_one_row_each_mapped": "a team's mapped tables",
     "server/tracker/store/github_feed.py::create_table": "the GitHub feed tables",
     "server/tracker/store/github_feed.py::item_view": "the GitHub feed tables",
+    "server/tracker/store/github_feed.py::_next_version": "the GitHub feed tables",
 }
 
 # The cell-wide scans that may leave out the orgs owing a mirror delivery: their work for

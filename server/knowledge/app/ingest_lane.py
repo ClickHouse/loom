@@ -181,6 +181,9 @@ class _Lane:
             *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
         ]
         self.home = ""  # where the copies live, once `enter` took it
+        # Whether an entry set the mirror latch, or made the mirror, for the call: the
+        # latch is checked once per call, before its first write to the mirror.
+        self.latched = False
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
         self.now = utc_now()
@@ -350,10 +353,13 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
-        turn, permissions, _home = await turns.upload_home(lane.turn, entry, lane.now)
+        turn, permissions, _home = await turns.upload_home(
+            lane.turn, entry, lane.now, latched=lane.latched
+        )
     except AccessRefused as e:
         lane.withheld.append((i, e.reason))
         raise Answered("access_missing", reason=e.reason) from None
+    lane.latched = lane.latched or permissions is not None
     if turn.home != lane.home:
         await lane.enter(turn)
     upload = turns.checked_upload(entry)
@@ -539,8 +545,8 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
     with its code. When the model gateway refuses the embedding call, each entry before
-    that one answers `over_budget`. Any other failure of the write ends the batch at its
-    first entry."""
+    that one answers `over_budget`. Any other failure of the write, a call not sent for
+    its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.i
     entries = []

@@ -22,7 +22,7 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
     countMemories: vi.fn(async () => 12),
     listCodeRepos: vi.fn(async () => []),
-    registerNamespace: vi.fn(async () => undefined),
+    registerNamespace: vi.fn(async () => ({ registered: true })),
     createToken: vi.fn(async () => ({
       token: "tok",
       name: "token-2026-01-01-abcdef",

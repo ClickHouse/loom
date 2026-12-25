@@ -160,12 +160,18 @@ class ValidationError(LoomServerError):
     sends) `rate_budget`; `discover_org_wide` sent beside another change answers
     `discovery_alone`; `reads_as` beside another change than its `dry_run` or
     `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` with
-    neither `reads_as` nor `profile` `nothing_to_preview`. `knowledge.source.update`
-    answers it with `reason` `reads_as_person` and `targets` for a `reads_as` mapping that
-    adds a person, a `user:` target the source did not map that is an account's verified
-    email or login handle or a verified alias of one: map a service identity, a shared
-    identity or a group, and read as a person through their consented delegation; nothing
-    was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
+    neither `reads_as` nor `profile` `nothing_to_preview`. `knowledge.source.add` answers
+    it with `reason` `tier_mismatch`, `tier` and `deployment_tier` for a source of another
+    environment tier than the deployment's sent with no override reason: a namespace admin
+    adds it with `tier_override_reason`, or the source takes the deployment's tier;
+    nothing was written. A tier change (`knowledge.source.update` with `tier` or
+    `tier_override_reason`) sent beside another change answers `tier_alone`, with `fields`
+    naming the others. `knowledge.source.update` answers it with `reason`
+    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
+    `user:` target the source did not map that is an account's verified email or login
+    handle or a verified alias of one: map a service identity, a shared identity or a
+    group, and read as a person through their consented delegation; nothing was written.
+    A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
     `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
     read and never stored), `relation_reserved` (a decision relation, which only decision
@@ -256,26 +262,30 @@ class ValidationError(LoomServerError):
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
     `engine_unavailable` for an engine this build does not serve; `live.source.add` with
-    `credential_required` for a call that must send the credential. Nothing was stored, and
-    a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
+    `credential_required` for a call that must send the credential, and with
+    `engine_unavailable` for a mapped source on a deployment without the Postgres storage
+    authority or without a source worker of that worker id. Nothing was stored, and a
+    rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
     `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
-    sentence) for a spec that fails its checks, `card_unknown` with `field` for card text
-    that names a table the source may not read or a column its table lacks, and
-    `description_lint` with `findings` for the source's description, a table's card text,
-    an operation's title, description, tags or parameter description that instructs
-    agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
-    control character; `live.source.approve` with `digest_mismatch` for a digest that is
-    not the source's pending spec, `spec_incomplete` for a pending spec whose stored rows
-    no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
-    and `check_failed` with `checks` for an operation whose golden parameters do not
-    return its declared columns; both with `engine_unavailable` for an engine that serves
-    no spec. Nothing was stored. `knowledge.composite.set` answers it with `reason`
-    `too_many_parts` with `limit`, `sent` and `setting` `knowledge_composite_max_parts`,
-    `invalid_part` with `part` and `field` (and `parts`, each refused part's errors, for a
-    request its op's input refuses), `undeclared_parameter` with `part`, `binding` and
-    `param`, `unknown_part` or `forward_reference` with `part`, `binding` and `names`,
-    `nested_composite` with `part`, and `too_many_composites` with `limit`; nothing was
-    stored. `knowledge.composite.approve` answers it with `reason` `description_lint` and
+    sentence) for a spec that fails its checks, `attestation_missing` and `operation` for
+    a mapped operation sending a POST that `attest_read_posts` does not attest only reads,
+    `card_unknown` with `field` for card text that names a table the source may not read
+    or a column its table lacks, and `description_lint` with `findings` for the source's
+    description, a table's card text, an operation's title, description, tags or
+    parameter description that instructs agents, names an operation or a `loom_` word,
+    links anywhere or holds a hidden or control character; `live.source.approve` with
+    `digest_mismatch` for a digest that is not the source's pending spec,
+    `spec_incomplete` for a pending spec whose stored rows no longer give its digest,
+    `spec_invalid` for one the source's limits no longer allow, and `check_failed` with
+    `checks` for an operation whose golden parameters do not return its declared columns;
+    both with `engine_unavailable` for an engine that serves no spec. Nothing was stored.
+    `knowledge.composite.set` answers it with `reason` `too_many_parts` with `limit`,
+    `sent` and `setting` `knowledge_composite_max_parts`, `invalid_part` with `part` and
+    `field` (and `parts`, each refused part's errors, for a request its op's input
+    refuses), `undeclared_parameter` with `part`, `binding` and `param`, `unknown_part` or
+    `forward_reference` with `part`, `binding` and `names`, `nested_composite` with
+    `part`, and `too_many_composites` with `limit`; nothing was stored.
+    `knowledge.composite.approve` answers it with `reason` `description_lint` and
     `findings` for a description the card lint refuses, and `too_many_composites` with
     `limit` for a superseded version that brings back a name with no pending or approved
     version while the namespace holds its limit of names; nothing changed.
@@ -870,7 +880,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     only writers confirm), `admin_required` (marking wrong a decision another person
     confirmed or edited, or one that is pinned) or `person_required` (a call with no
     person or service account behind it, or a service account's correction, mark or
-    withdraw); the message names no email. `memory.set_aside` answers it with `reason:
+    withdraw); the message names no email. `knowledge.source.add` answers it with `reason:
+    admin_required` for a `tier_override_reason` from a caller who is no admin of the
+    namespace. `memory.set_aside` answers it with `reason:
     not_permitted` when every kind row at the key the caller can read is another
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
@@ -1556,15 +1568,16 @@ class DefinitionPromotionRefusedError(LoomServerError):
 
 
 class LabelledCopyRefusedError(LoomServerError):
-    """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
-    `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`,
-    `knowledge.move`): one written from reads of other namespaces, served only to a reader
-    of all of them, or one that carries a removal. The copy would be stored in the
-    destination itself, where no read checks a label, and be served to every reader there;
-    a removal of the destination itself would stop the destination's snapshot and export.
-    A copy into the row's own namespace keeps its removals, except a promotion: the shared
-    layer has no label column. `knowledge.move`'s refusal names every such document of the
-    call (`labelled`, `labelled_count`). Nothing is written."""
+    """422 — no row that carries a label is copied out of its namespace as it is stored
+    (`memory.promote`, `memory.move_to_team`, `knowledge.move`): one written from reads of
+    other namespaces, served only to a reader of all of them, or one that carries a
+    removal. The copy would be stored in the destination itself, where no read checks a
+    label, and be served to every reader there; a removal of the destination itself would
+    stop the destination's snapshot while an upgrade is in progress. A copy into the row's
+    own namespace keeps its removals, except a promotion: the shared layer has no label
+    column.
+    `knowledge.move`'s refusal names every such document of the call (`labelled`,
+    `labelled_count`). Nothing is written."""
 
     code = "LABELLED_COPY_REFUSED"
     status_code = 422
@@ -1917,7 +1930,9 @@ class ClaimLostError(LoomServerError):
     own: the turn ran past its bound, the source's registration was rewritten (changed,
     paused or removed), the claim is not one the server issued, or the caller is not
     the source's worker subject. Nothing was written. Call
-    `knowledge.source.worker.claim` again for the next turn."""
+    `knowledge.source.worker.claim` again for the next turn. `reason: tier_mismatch`: the
+    deployment's environment tier changed since the claim and no longer matches the
+    source's, whose turns wait until a namespace admin resolves it."""
 
     code = "CLAIM_LOST"
     status_code = 409
@@ -1961,7 +1976,9 @@ class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
     nothing was changed, unless a move met it for one document, under its claims or when
     the erasures waiting on it could not be read: that document stays, and every other
-    document the call moved stays moved (`moved` names them). Retry after `retry_after_s`."""
+    document the call moved stays moved (`moved` names them). A source worker's commit
+    answers it too when a hold placed while it ran kept a copy it reports gone, and keeps
+    the copies past retention it already removed for good. Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
@@ -2140,7 +2157,9 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a
+    `webhook.register` with `source.erasure_notice`, a source's environment tier (a
+    `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
+    `tier` or `tier_override_reason`), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
@@ -2315,14 +2334,14 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), a credit retraction's mutation check, a session-protection proof
-    that was not read or a source removal whose links could not be retracted (the source
-    is not removed) asks for 5 s, a brief save whose insert was not confirmed asks for
-    30 s, or a memory deletion met a write fence left to expire, when it is the seconds
-    until that fence expires (1 to 60). A knowledge report or a correction answers it
-    when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call. A list at
-    another time answers it when each of its three readings of a page met an erasure the
-    reading before it lacked: resend once the erasures have landed. `cost.summary` answers
+    that was not read, a mirror latch that could not be set or a source removal whose links
+    could not be retracted (the source is not removed) asks for 5 s, a brief save whose
+    insert was not confirmed asks for 30 s, or a memory deletion met a write fence left to
+    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report or
+    a correction answers it when the directory that names the token's person could not be
+    read, or when its write fence stayed contended: resend the same call. A list at another
+    time answers it when each of its three readings of a page met an erasure the reading
+    before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
     the call. `decision.record` answers it when the store did not answer, or did not
     confirm a retirement, while it retired the decisions `supersedes` names, once the
@@ -2382,6 +2401,11 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    A write that makes or writes a namespace's mirror (`knowledge.source.add` of a
+    mirrored source, `knowledge.source.worker.put` and `.put_identities` of one) answers it
+    when the deployment's mirror latch could not be set first: nothing was written to the
+    mirror, so resend the call (a `.put_identities` page writes its users, which are not
+    kept in the mirror, before its groups).
     `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
     a grant that decides whether the caller may read or erase a row added from the
     identifier search that the erasure changes could not be read: nothing was stored;

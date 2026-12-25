@@ -74,6 +74,7 @@ _SUITE_ENV = {
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",
     "LOOM_CH_DATABASE": "loom",
+    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
     # Lite's defaults that the suite's server does not run with: the assistant (off on
     # CI's auth-off server) and open sign-up (off there).
     "LOOM_ASSISTANT_ENABLED": "false",

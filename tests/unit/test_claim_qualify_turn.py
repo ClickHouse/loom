@@ -17,7 +17,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerCommitInput,
 )
-from server.knowledge.app import conformance
+from server.knowledge.app import conformance, legal_holds
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import source_contract
 from server.knowledge.domain.assigned_source import (
@@ -26,13 +26,14 @@ from server.knowledge.domain.assigned_source import (
     AssignedItem,
     copy_uri,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_contract import WordResult
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.settings import settings
 from server.transport import arg_check
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.source_claims_fake import claims as claims  # the fixture
-from tests.unit.test_source_worker_mirrored import _list, _mirrored
+from tests.unit.test_source_worker_mirrored import MIRROR, _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
@@ -41,6 +42,8 @@ from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
 from tests.unit.test_sync_now_qualify import _ask
 
 CANARY = ["qualify_canary"]
+# The real retirement, which the `probe` fixture replaces with a record of its calls.
+_RETIRE_URIS = turns._retire_uris
 _PERMISSIONS = source_contract.WORDS.index("document_permissions")
 
 
@@ -505,6 +508,60 @@ def test_a_lost_turns_probe_is_retired_at_the_next_claim(
     third = ops._claim()
     assert third.status == "claimed" and conformance.TURN_KEY not in world.detail()
     assert len(probe.retired) == 2
+
+
+def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
+    world: ops._World,
+    mirror: Any,
+    library: ops._Library,
+    probe: _Probe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an access probe whose retirement unread holds kept back is forgotten (a
+    claim that drops the record anyway leaves a copy nothing names again), or when those
+    holds refuse the worker's whole claim: the source waits longest, so every later poll
+    would meet it first and no other source of the worker would start a turn. The last
+    commit stands with the copy named, the claim skips that source alone and names it
+    blocked, and the claim after the holds answer retires the copy."""
+    monkeypatch.setattr(turns, "_retire_uris", _RETIRE_URIS)
+    src = _mirrored(world)
+    mirror.live = MIRROR
+    answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    uri = copy_uri(world.rows[src.name], canary.document_id)
+    library.docs[uri] = library.docs.pop(library.seed(src.source_id, canary.document_id))
+    held_documents = legal_holds.held_documents
+
+    async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    monkeypatch.setattr(legal_holds, "held_documents", unread)
+    done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert done.qualification == "stored" and world.leases == {}
+    named = {"canary": canary.model_dump()}
+    assert world.detail()[conformance.TURN_KEY] == named and uri in library.docs
+    # Another source of the worker, whose turn ends after the probe's.
+    world.tick(1)
+    world.assign("guide")
+    other = ops._claim()
+    assert other.source.name == "guide"
+    ops._done(other.claim, name="guide")
+    world.tick(ops.INTERVAL)
+    lease = ops.domain.turn_lease_name(ops.ORG, ops.HOME, src.name)
+    assert ops._claim().source.name == "guide"  # the probe's source, first, was skipped
+    assert world.detail()[conformance.TURN_KEY] == named and uri in library.docs
+    assert lease not in world.leases and library.deletes == []
+    # A claim of that source alone starts no turn and says why.
+    alone = ops._claim(namespace=ops.HOME, name=src.name)
+    assert alone.status == "none"
+    assert [(a.name, a.status, a.reason) for a in alone.attention] == [
+        (src.name, "blocked", "holds_unreadable")
+    ]
+    assert world.detail()[conformance.TURN_KEY] == named and lease not in world.leases
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    assert ops._claim(namespace=ops.HOME, name=src.name).status == "claimed"
+    assert uri not in library.docs and library.deletes == [[uri]]
+    assert conformance.TURN_KEY not in world.detail()
 
 
 def test_a_none_answer_names_mirrored_sources_whose_permissions_wait(

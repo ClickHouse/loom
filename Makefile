@@ -144,13 +144,22 @@ test-unit:
 	$(PYTHON) -m pytest tests/unit -q -n auto
 	$(PYTHON) -m pytest bench -q
 
+# The cases marked `undeclared` need a deployment without the mirror latch, and the latch
+# case sets it, so they run first, in that order, then the rest; each run goes on after a
+# failure of the one before (tests/integration/_session_protection.py).
+LATCH_CASE = tests/integration/test_mirror_latch_at_creation.py
 test-integration:
-	$(PYTHON) -m pytest tests/integration -v
+	@status=0; \
+	$(PYTHON) -m pytest tests/integration -v -m undeclared --ignore=$(LATCH_CASE) || status=1; \
+	$(PYTHON) -m pytest $(LATCH_CASE) -v || status=1; \
+	$(PYTHON) -m pytest tests/integration -v -m "not undeclared" || status=1; \
+	exit $$status
 
 # The integration suite against Loom Lite (tests/integration/_lite_server.py): a Lite
 # process from source on a fresh directory, with its own extractor; needs chdb-core.
 # ARGS replaces the pytest arguments (default: what CI's auth-off parts run, on every
-# core).
+# core). Lite boots with mirrored sources on, which sets the mirror latch, so a case marked
+# `undeclared` skips there (tests/integration/conftest.py).
 LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_mirror_checked_search_http.py \
 	--ignore=tests/integration/test_mirror_checked_list_http.py \

@@ -307,7 +307,7 @@ def test_a_listed_page_records_its_reasons_cause_and_mechanism(
     item = retirement(reason)
     decided = source_retirements.decided_of(item, None)
     uris = ["kb://eng/a.md", "kb://eng/b.md"]
-    asyncio.run(source_retirements.retire_listed(item, uris, decided=decided))
+    assert asyncio.run(source_retirements.retire_listed(item, uris, decided=decided))
     assert bulk["order"] == ["insert candidate", "delete", "audit", "insert removed"]
     recorded, settled = inserts
     assert {(r["cause"], r["mechanism"]) for r in recorded} == {(cause, mechanism)}
@@ -324,7 +324,10 @@ def test_a_listed_page_a_hold_refuses_is_cancelled(
     bulk["refuse"] = True
     item = retirement(queue.REMOVED)
     decided = source_retirements.decided_of(item, None)
-    asyncio.run(source_retirements.retire_listed(item, ["kb://eng/a.md"], decided=decided))
+    # Not settled: the copy is kept with no deferral.
+    assert not asyncio.run(
+        source_retirements.retire_listed(item, ["kb://eng/a.md"], decided=decided)
+    )
     recorded, settled = inserts
     assert _states(recorded) == {"kb://eng/a.md": "candidate"}
     assert _states(settled) == {"kb://eng/a.md": "cancelled"}

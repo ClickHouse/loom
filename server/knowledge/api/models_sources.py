@@ -20,6 +20,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
+from server.core.environment_tier import REASON_CHARS, Tier, TierCheckView
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
@@ -387,9 +388,33 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
-# Left out of a list entry when None: the admin fields, and the unresolved-reference report
-# a list adds only with `unresolved`.
-_ENTRY_ADMIN_FIELDS = (*_ADMIN_FIELDS, "unresolved")
+# Dropped from a source read when None: the admin fields, and the tier of a source that
+# inherits it on a deployment that checks none, so such a read carries no tier key.
+_OMITTED = (*_ADMIN_FIELDS, "tier", "tier_check")
+# Left out of a list entry when None: those, and the unresolved-reference report a list
+# adds only with `unresolved`.
+_ENTRY_OMITTED = (*_OMITTED, "unresolved")
+_TIER = (
+    "The source's environment tier as stored (production, staging or development); absent "
+    "when it takes the deployment's."
+)
+_TIER_CHECK = (
+    "The source's tier against this deployment's: unchecked (the deployment sets no "
+    "tier), inherited, match, override (a namespace admin recorded an override for this "
+    "pair of tiers, its reason shown to namespace admins only) or mismatch (the source "
+    "does not sync: `sync.status` blocked with reason tier_mismatch). Absent for a source "
+    "with no tier on a deployment with none."
+)
+_TIER_CHECK_WRITTEN = (
+    "The source's tier against this deployment's after the call: unchecked, inherited, "
+    "match, override or mismatch (the source does not sync until resolved); null when the "
+    "call set no tier."
+)
+_TIER_OVERRIDE_REASON = (
+    "Namespace admins only, a person: why a source of another tier than this deployment's "
+    f"belongs here, 1-{REASON_CHARS} characters, recorded with who gave it and when; used "
+    "only when the tiers differ."
+)
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -2950,10 +2975,12 @@ class KnowledgeSourceEntry(BaseModel):
     # The source's unresolved-reference report, on a list with `unresolved` by a namespace
     # admin; left out otherwise, and for a mirrored source, whose links are not checked.
     unresolved: KnowledgeSourceUnresolved | None = None
+    tier: str | None = Field(default=None, description=_TIER)
+    tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _ENTRY_ADMIN_FIELDS)
+        return omit_none(handler(self), _ENTRY_OMITTED)
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -3014,6 +3041,9 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    # Whether a slack source of private channels may keep them for each channel's members
+    # here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise.
+    slack_private_channel_members: bool = False
     # Whether this deployment lets a linear source keep private teams for their members
     # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
     # here; False otherwise. The kind option is private_teams access members.
@@ -3146,7 +3176,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     encrypted and never returned; a connected source stores none. A crawl source
     requires current org and namespace administration, and its probe checks the
     delegation, not the items: each sync pass checks the items as each selected
-    person."""
+    person. A source of another environment tier than the deployment's (`tier`) needs a
+    namespace admin's `tier_override_reason`."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -3308,6 +3339,16 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         description=_PROFILE_IN + " Checked before the source is stored: a refused profile "
         "stores no source. With dry_run it is checked and nothing is stored.",
     )
+    tier: Tier | None = Field(
+        None,
+        description="The source's environment tier: production, staging or development. "
+        "Left out, the source takes the deployment's tier. A tier other than the "
+        "deployment's is refused (422 tier_mismatch) without an override reason from a "
+        "namespace admin.",
+    )
+    tier_override_reason: str | None = Field(
+        None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -3365,6 +3406,11 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
     transcription_unread: bool = Field(
         default=False, description=f"On a dry run, true when {_TRANSCRIPTION_UNREAD}"
+    )
+    tier_check: TierCheckView | None = Field(
+        default=None,
+        description="The source's tier against this deployment's: unchecked, inherited, "
+        "match or override.",
     )
 
 
@@ -3748,6 +3794,16 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "apply started, or resume a cancelled one; a namespace admin's, sent with no other "
         "change.",
     )
+    tier: Literal["", "production", "staging", "development"] | None = Field(
+        None,
+        description="Namespace admins only, sent with no other change: the source's "
+        "environment tier, '' to take the deployment's; null leaves it as stored. A tier "
+        "other than the deployment's with no override for the pair is stored, and the "
+        "source does not sync until its tier matches (`tier_check` mismatch).",
+    )
+    tier_override_reason: str | None = Field(
+        None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
+    )
 
 
 # Why a user target the source already maps admits nothing: Loom knows it as a person
@@ -3910,6 +3966,7 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="The re-derivation after a call that sent derivation, or after an "
         "applied profile change that started one; left out otherwise.",
     )
+    tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK_WRITTEN)
 
 
 class KnowledgeSourceParseLinksInput(ReplyResume):
@@ -4315,10 +4372,12 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "with `profile`.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
+    tier: str | None = Field(default=None, description=_TIER)
+    tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _ADMIN_FIELDS)
+        return omit_none(handler(self), _OMITTED)
 
 
 class KnowledgeSourceCheckInput(PerItemInput, AudienceInput):

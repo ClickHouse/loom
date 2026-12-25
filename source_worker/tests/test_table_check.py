@@ -116,7 +116,7 @@ def test_a_conforming_per_document_snapshot_table_passes_and_reports_its_freshne
 @pytest.mark.parametrize(
     ("found", "text"),
     [
-        (None, "acl_checked_at (acl_checked_at) is missing"),
+        (None, "acl_checked_at (acl_checked_at) is missing or not granted to the user"),
         (
             "String",
             "acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), "
@@ -151,28 +151,51 @@ def test_a_mapped_column_missing_or_of_another_type_fails_and_the_checks_go_on(
     assert lines[-1] == "table-check: 8 passed, 1 failed"
 
 
+_MAPPED = {"item_id", "title", "body", "link", "changed_at"}
+
+
 @pytest.mark.parametrize(
-    ("keep", "hidden", "line"),
+    ("keep", "hidden", "found"),
     [
         (
             ["item_id", "notes"],
             {"notes"},
-            "FAIL columns: kept column notes is missing",
+            ["FAIL columns: kept column notes is missing or not granted to the user"],
+        ),
+        (
+            ["item_id", "contact.email"],
+            {"contact"},
+            ["FAIL columns: kept column contact is missing or not granted to the user"],
         ),
         (
             ["item_id", "notes"],
             set(),
-            "PASS columns: 5 mapped columns have admitted types, and every other column the "
-            "field profile keeps exists",
+            [
+                "PASS columns: 5 mapped columns have admitted types, and every other column "
+                "the field profile keeps exists"
+            ],
         ),
         (
             None,
-            {"item_id", "title", "body", "link", "changed_at"},
-            "FAIL columns: none of the 5 mapped columns is visible: the table is missing, or "
-            "the user holds no SELECT on it",
+            _MAPPED,
+            [
+                "FAIL columns: none of the 5 mapped columns is visible: the table is missing, "
+                "or the user holds no SELECT on it"
+            ],
+        ),
+        (
+            ["notes"],
+            _MAPPED,
+            [
+                "FAIL columns: id (item_id) is missing or not granted to the user",
+                "FAIL columns: title (title) is missing or not granted to the user",
+                "FAIL columns: body (body) is missing or not granted to the user",
+                "FAIL columns: link (link) is missing or not granted to the user",
+                "FAIL columns: updated_at (changed_at) is missing or not granted to the user",
+            ],
         ),
     ],
-    ids=["kept-missing", "kept-present", "not-visible"],
+    ids=["kept-missing", "kept-nested-missing", "kept-present", "not-visible", "unmapped-only"],
 )
 def test_a_kept_column_and_a_table_the_user_cannot_see_are_checked(
     monkeypatch: pytest.MonkeyPatch,
@@ -180,19 +203,21 @@ def test_a_kept_column_and_a_table_the_user_cannot_see_are_checked(
     password: Path,
     keep: list[str] | None,
     hidden: set[str],
-    line: str,
+    found: list[str],
 ) -> None:
-    """Fails when a column a field profile keeps passes while the table lacks it, whose
-    read would then fail at every row, or fails while the table has it; or when a table
-    that shows none of the mapped columns, as `system.columns` shows a user without
-    SELECT on it, fails without saying so."""
+    """Fails when a column a field profile keeps, or the top column a nested keep path
+    reads, passes while the table lacks it, whose read would then fail at every row, or
+    fails while the table has it; when a table that shows no column, as `system.columns`
+    shows a user without SELECT on it, fails without saying so; or when a readable table
+    that shows only other columns is said to be one the user cannot see, losing the line
+    of each mapped column it lacks."""
     held = document(password, **({} if keep is None else {"fields": {"keep": keep}}))
     table = Table([Row("row-1", START_MS, extra={"notes": "A note."})])
     table.described = {k: v for k, v in described_of(held).items() if k not in hidden}
     code, lines, _ = _check(monkeypatch, capsys, table, held)
-    assert [one for one in lines if one.split(":")[0].endswith(" columns")] == [line]
-    failed = line.startswith("FAIL")
-    assert (code, lines[-1].endswith(f", {int(failed)} failed")) == (int(failed), True)
+    assert [one for one in lines if one.split(":")[0].endswith(" columns")] == found
+    failed = sum(one.startswith("FAIL") for one in found)
+    assert (code, lines[-1].endswith(f", {failed} failed")) == (int(failed > 0), True)
 
 
 @pytest.mark.parametrize(

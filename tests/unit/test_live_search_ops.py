@@ -18,7 +18,7 @@ import pytest
 from server.auth import reach as auth_reach
 from server.knowledge.app import live_search
 from server.live.app import broker, registrations, search_ops
-from server.live.domain import cards, jsonrows
+from server.live.domain import cards, jsonrows, mapped
 from server.live.domain.model import (
     EngineAnswer,
     Leg,
@@ -418,6 +418,25 @@ async def test_a_body_free_search_reads_no_excerpt(
     [row], _ = await search_ops.search("acme", ["team"], "timeout", top_k=5, bodies=False)
     assert upstream.legs[0].fields == cards.SEARCH_COLUMNS
     assert row.content == ""
+
+
+async def test_a_mapped_search_reads_its_hits_from_the_columns_its_item_roles_name(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach
+) -> None:
+    columns = (("link", "String"), ("subject", "String"), ("sender", "String"), *HIT_COLUMNS[3:])
+    roles = mapped.MappedItemRoles(id="link", title="subject", url="link")
+    sources.add("mail", replace(_op(columns=columns), body={"item": roles}))
+    link = "https://mail.example.com/m1"
+    upstream.rows = {
+        "mail": [
+            {"link": link, "subject": "Checkout timeout", "sender": "a", "content": "at 9:00"},
+            {"link": "", "subject": "No link", "sender": "b", "content": ""},
+        ]
+    }
+    [row], [leg] = await search_ops.search("acme", ["team"], "timeout", top_k=5)
+    assert upstream.legs[0].fields == ("link", "subject", "link", "content")
+    assert (row.id, row.title, row.url, row.content) == (link, "Checkout timeout", link, "at 9:00")
+    assert (leg.rows, leg.withheld) == (1, {"unplaceable": 1})
 
 
 def test_a_leg_that_did_not_search_serves_none_of_its_rows() -> None:

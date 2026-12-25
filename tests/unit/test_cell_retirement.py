@@ -444,6 +444,8 @@ async def test_server_enrolls_after_pair_verification_before_first_cell_read(mon
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", migrations)
     monkeypatch.setattr(boot, "require_keeper", AsyncMock())
     monkeypatch.setattr(boot, "require_storage_authority", paired)
+    # The latch's own boot read is not under test (test_session_protection_admission.py).
+    monkeypatch.setattr(boot, "require_session_protection", AsyncMock())
     monkeypatch.setattr(boot, "start_cell_gate", first_read)
     monkeypatch.setattr(barrier, "register_process", enrolled)
     monkeypatch.setattr(settings, "boot_migrate", migrate)

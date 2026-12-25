@@ -9,8 +9,8 @@ The checks, in the order they run:
 2. `connect`: the origin answers the session's first statement.
 3. `readonly`: the session's `readonly` setting is 2.
 4. `grants`: every grant of the user, its roles' included, is a reader's (`grants`).
-5. `columns`: each mapped column exists, of a type ADMITTED_TYPES names for it, and so
-   does each other column a field profile keeps.
+5. `columns`: each mapped column exists, of a type ADMITTED_TYPES names for it, and
+   each other column a field profile keeps exists, whatever its type.
 6. `access_columns`: a namespace profile reads from a table with no access column, or
    says it reads none (`acl_columns: ignore`).
 7. `clock`: no row a listing names has an `updated_at` ahead of the table server's
@@ -84,6 +84,9 @@ KIT_CODES: Final[Mapping[str, ReaderCode]] = {
     "clock": "protocol",
     "unique_id": "protocol",
 }
+# `system.columns` lists a column only to a user that may select it, so a column it does
+# not list may exist behind a column-level grant.
+_MISSING = "missing or not granted to the user"
 
 _ZONED = re.compile(r"DateTime\('[^']*'\)")
 _ZONED64 = re.compile(r"DateTime64\((\d+),\s*'[^']*'\)")
@@ -190,15 +193,15 @@ def judge_grants(
 
 
 def judge_columns(
-    mapped: Mapping[str, str], described: Mapping[str, str], kept: Iterable[str] = ()
+    mapped: Mapping[str, str], described: Mapping[str, str], kept: Iterable[str]
 ) -> list[Finding]:
     """One FAIL for each column of `mapped` (logical name -> column) that `described`
     (column -> type) does not hold, or holds as a type ADMITTED_TYPES does not name for
     it, and for each column of `kept`, those a field profile reads besides, that it does
-    not hold, whatever its type; one PASS when there is none. A table that shows none of
-    the mapped columns fails once, naming why that is likely: `system.columns` lists the
+    not hold, whatever its type; one PASS when there is none. A table that shows no
+    column at all fails once, naming why that is likely: `system.columns` lists the
     columns of a table only to a user that may read it."""
-    if mapped and not any(column in described for column in mapped.values()):
+    if not described:
         return [
             Finding(
                 "columns",
@@ -211,7 +214,8 @@ def judge_columns(
     for logical, column in mapped.items():
         found = described.get(column)
         if found is None:
-            failed.append(Finding("columns", "FAIL", f"{logical} ({column}) is missing"))
+            missing = f"{logical} ({column}) is {_MISSING}"
+            failed.append(Finding("columns", "FAIL", missing))
         elif not admitted(logical, found):
             allowed = ", ".join(ADMITTED_TYPES[logical])
             failed.append(
@@ -219,7 +223,7 @@ def judge_columns(
             )
     others = sorted(set(kept) - set(mapped.values()))
     failed += [
-        Finding("columns", "FAIL", f"kept column {column} is missing")
+        Finding("columns", "FAIL", f"kept column {column} is {_MISSING}")
         for column in others
         if column not in described
     ]
