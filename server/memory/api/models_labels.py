@@ -5,15 +5,26 @@ may say what it came from beyond what its run recorded: a run it derives from
 (`derived_from_run`) and the namespaces of content its run did not record (`labels`, `[]`
 for content from outside Loom). The answer says whether the server computed the write's
 label (`label_checked`) and the namespaces it names (`input_namespaces`).
+
+A write drawn from per-item reads (mirrored documents, each read through its own access
+list) asks how it is stored (`per_item_outcome`, `PerItemOutcomeField`, at the top level of
+its input), and each row it stores answers how it was (`PerItemRow`): kept in the writer's
+own scope (`withheld` with `kept_in`), stored for the target's readers that every item's
+list admits (`withheld_from_readers`, or `withheld` without `kept_in` when they could not be
+counted), or neither when every reader is admitted. The answer's `applied`
+(`PerItemApplied`) says when the outcome asked for was served otherwise.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Final
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.read_envelope import Applied
 from server.operations.base import MCP_HIDDEN
 
 # The references one write may cite, as the documents' own `derived_from` bound.
@@ -96,5 +107,128 @@ class LabelReply(BaseModel):
         description=(
             "Namespaces the stored label names; empty when the write is stored in the "
             "namespace itself."
+        ),
+    )
+
+
+# --- Writes drawn from per-item reads ------------------------------------------------------
+
+PerItemOutcome = Literal["auto", "labelled", "kept"]
+# The routes a kept or labelled answer offers, at most.
+WAYS_FORWARD_MAX: Final = 8
+
+# What an agent relays for each (outcome, reason) of a row not stored for every reader of its
+# target: it names no item and no count.
+WITHHELD_MESSAGES: Final[Mapping[tuple[str, str], str]] = MappingProxyType(
+    {
+        ("kept", "derived_from_mirror"): (
+            "Kept in your own scope: it draws on items that not every reader of the target "
+            "may open. kept_in says where, and ways_forward what you can do."
+        ),
+        ("kept", "per_item_label_too_wide"): (
+            "Kept in your own scope: it draws on more restricted items than one shared row "
+            "may carry. kept_in says where."
+        ),
+        ("withheld", "per_item_label_too_wide"): (
+            "Stored in your own scope and served to you alone: it draws on more restricted "
+            "items than one shared row may carry."
+        ),
+        ("labelled", "derived_from_mirror"): (
+            "Stored for the target's readers that every item's list admits; readers the "
+            "lists do not admit will not read it."
+        ),
+    }
+)
+
+
+class PerItemOutcomeField(BaseModel):
+    """How a write stores content drawn from per-item reads; a write of many rows applies
+    it to every one."""
+
+    per_item_outcome: PerItemOutcome = Field(
+        default="auto",
+        description=(
+            "For content drawn from restricted items: auto, labelled for the items' "
+            "readers, or kept in your own scope. Default auto."
+        ),
+    )
+
+
+class WayForward(BaseModel):
+    """One thing the writer, or an admin, can do about a row not stored for every reader."""
+
+    route: Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"] = Field(
+        description="The way forward."
+    )
+    change: str | None = Field(
+        default=None,
+        description="The setting and value the route sends, as name=value; null for a link.",
+    )
+    link: str | None = Field(
+        default=None, description="The dashboard page the route opens; null for a change."
+    )
+
+
+class KeptIn(BaseModel):
+    """Where a kept or withheld row is stored."""
+
+    namespace: str = Field(description="The namespace that holds the row.")
+    user_id: str = Field(description="The user the row is stored under.")
+
+
+class Withheld(BaseModel):
+    """Why a stored row is not served to every reader of its target."""
+
+    reason: Literal["derived_from_mirror", "per_item_label_too_wide"] = Field(
+        description=(
+            "derived_from_mirror: drawn from restricted items; per_item_label_too_wide: from "
+            "more of them than one shared row carries."
+        )
+    )
+    message: str = Field(description="What to tell the user; it names no item and no count.")
+    kept_in: KeptIn | None = Field(
+        default=None,
+        description="Where the row is kept; set on a kept or withheld row, null on a labelled one.",
+    )
+    ways_forward: list[WayForward] = Field(
+        default_factory=list,
+        max_length=WAYS_FORWARD_MAX,
+        description="What the writer, or an admin, can do about it.",
+    )
+    items: list[str] | None = Field(
+        default=None,
+        description=(
+            "The items, as derived_from names them; only for a caller every item's list admits."
+        ),
+    )
+
+
+class PerItemRow(BaseModel):
+    """How one stored row drawn from per-item reads was stored."""
+
+    withheld: Withheld | None = Field(
+        default=None,
+        description=(
+            "Set on a row not stored for every reader of its target: kept in your own scope, "
+            "served to its writer alone, or stored for the readers its items admit when they "
+            "could not be counted."
+        ),
+    )
+    withheld_from_readers: int | None = Field(
+        default=None,
+        description=(
+            "How many readers of the target the items' access lists leave out; absent when none is."
+        ),
+    )
+
+
+class PerItemApplied(BaseModel):
+    """The outcome a write asked for, when it was served otherwise."""
+
+    applied: list[Applied] | None = Field(
+        default=None,
+        description=(
+            "Set when per_item_outcome was served otherwise: kept asked by a writer with no "
+            "person is stored labelled."
         ),
     )

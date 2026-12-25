@@ -118,10 +118,14 @@ def _env(monkeypatch: pytest.MonkeyPatch, ch: _CH, *, admitted: bool) -> None:
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
         ch.events.append(("record_write", target, label.entries))
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's sets carry no item
+
     monkeypatch.setattr(wm, "get_client", lambda: ch)
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
 
 
 async def test_a_labelled_set_is_stored_in_the_shadow_and_retires_the_target_head(

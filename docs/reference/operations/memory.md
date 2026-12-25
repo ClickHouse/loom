@@ -107,6 +107,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
@@ -480,6 +481,7 @@ Insert many memory entries in one batched CH insert.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -493,6 +495,7 @@ Insert many memory entries in one batched CH insert.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | One result per entry, in order: key, version (0 when not inserted) and verdict. |
 | `skipped_pinned` | `list[str]` | Keys whose live row is pinned: skipped (result version=0) rather than overwritten, since overwriting would also unpin (entries default pinned=False). |
@@ -1501,6 +1504,7 @@ Import items another memory system distilled, through every check a write makes.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1512,6 +1516,7 @@ Import items another memory system distilled, through every check a write makes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `totals` | `_MemoryImportTotals` | How many entries ended each way. |
 | `results` | `list[_MemoryImportResult]` | One result per entry, in request order. |
 | `dry_run` | `bool` | True for a dry run: each outcome is what the import would do; no memory, link or audit row was written. |
@@ -2022,6 +2027,7 @@ WHAT: Save a standing fact and protect it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
@@ -2061,6 +2067,9 @@ WHAT: Save a standing fact and protect it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
 | `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
@@ -2778,6 +2787,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
@@ -2817,6 +2827,9 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
 | `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |

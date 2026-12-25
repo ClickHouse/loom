@@ -39,9 +39,15 @@ ORG = "acme"
 BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 DELEGATED = principal_of(Claims("p1@example.com", token_id="jti-d", act="sa:x"))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-STABLE = SimpleNamespace(name="memory.set", maturity="stable", ingest=False)
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental", ingest=False)
-INGEST = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental", ingest=True)
+# The ops read as storing no content: the per-item step has its own cases
+# (`test_per_item_write.py`).
+STABLE = SimpleNamespace(name="memory.set", maturity="stable", ingest=False, stores_content=False)
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", ingest=False, stores_content=False
+)
+INGEST = SimpleNamespace(
+    name="knowledge.source.worker.put", maturity="experimental", ingest=True, stores_content=False
+)
 MIRROR = "acl-0123456789abcdef01234567"
 
 
@@ -327,7 +333,7 @@ async def test_an_unverifiable_item_reach_is_derivation_pending(
 
     monkeypatch.setattr(write, "handle_memory_set", handle_memory_set)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **kw: _ctx())
     )
     body = MemorySetInput(
         org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=["memory:r1/k"]
@@ -342,10 +348,10 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
     world.records["run:s1"] = _reads("c", key="run:s1", incomplete=True)
-    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, present = await labels._run_reads(_ctx(), BOT, labels_run=True, items=False)
     assert present and got.incomplete and got.entries == frozenset({"c#0"})
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
-    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, present = await labels._run_reads(_ctx(), BOT, labels_run=True, items=False)
     assert got.recorded is False and not present
 
 
@@ -355,10 +361,10 @@ async def test_a_run_of_another_family_labels_nothing(
     monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.records["run:y0"] = _reads("r1", key="run:y0")
-    assert (await labels._run_reads(_ctx(), BOT, person_reads=False))[0].recorded is False
+    assert (await labels._run_reads(_ctx(), BOT, labels_run=True, items=False))[0].recorded is False
     world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
     run_reads._families.clear()
-    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, _ = await labels._run_reads(_ctx(), BOT, labels_run=True, items=False)
     assert got.entries == frozenset({"r1#0"})
 
 
@@ -577,7 +583,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, op: _ctx(op=EXPERIMENTAL)),
+        classmethod(lambda cls, org, target, op, **kw: _ctx(op=EXPERIMENTAL)),
     )
     body = KnowledgeUpsertInput(
         org=ORG,

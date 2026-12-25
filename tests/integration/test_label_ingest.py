@@ -37,7 +37,9 @@ from tests.integration.test_source_worker_turn_ch import (
 )
 
 WORKER = principal_of(Claims("sa:sync", token_id="jti-sync", is_service_account=True))
-PUT = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental", ingest=True)
+PUT = SimpleNamespace(
+    name="knowledge.source.worker.put", maturity="experimental", ingest=True, stores_content=False
+)
 
 
 async def _no_machine(name: str, **_: Any) -> None:

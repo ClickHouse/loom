@@ -1116,9 +1116,9 @@ async def _admission(
     label is held only with every namespace the label names (`filter_reach`). A namespace
     the gate answers as missing, a reach it could not verify (counted as such) and an
     erased namespace's old incarnation are held by no request. With `persons` (a set names
-    a person), each context also says whom the request reads as, its bot and its audience
-    (`_person_context`)."""
-    from server.auth import authz
+    a person), each context also says whom the request reads as, its bot, its audience
+    (`_person_context`) and its writer identity (`reader_identity.writer_identity`)."""
+    from server.auth import authz, reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
 
@@ -1144,10 +1144,11 @@ async def _admission(
     reader, bot, audience = (
         await _person_context(org, auth, bound) if persons and auth is not None else ("", "", "")
     )
+    writer = reader_identity.writer_identity(auth, bot_family=bot) if persons else ""
 
     def held(names: Iterable[str], audience: str) -> AdmitContext:
         allowed = frozenset(f"{n}#{known[n].incarnation}" for n in names)
-        return AdmitContext(allowed, reader=reader, bot=bot, audience=audience)
+        return AdmitContext(allowed, reader=reader, bot=bot, audience=audience, writer=writer)
 
     if bound is None or not bound.narrowed:
         return held(caller, audience), None

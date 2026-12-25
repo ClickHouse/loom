@@ -554,6 +554,7 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             tags=[],
             valid_at=None,
             valid_to=end,
+            dry_run=False,
         )
         w = SimpleNamespace(
             input=inp,

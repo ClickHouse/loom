@@ -1968,6 +1968,12 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     monkeypatch.setattr(kh, "get_embedder", lambda: fake.embedder)
     monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", fake.bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", fake.emit)
+
+    async def no_reads(*a: Any, **kw: Any) -> Any:
+        # A write that stores content reads its writer's item reads; none were recorded.
+        return kh.write_labels._NO_READS
+
+    monkeypatch.setattr(kh.write_labels.run_reads, "reads_of", no_reads)
     return fake
 
 

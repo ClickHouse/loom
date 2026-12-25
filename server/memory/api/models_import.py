@@ -10,7 +10,14 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.datetimes import to_naive_utc
 from server.memory.api.models_common import _Identity
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
@@ -59,7 +66,7 @@ class _MemoryImportEntry(LabelFields):
         return to_naive_utc(v)
 
 
-class MemoryImportInput(_Identity):
+class MemoryImportInput(_Identity, PerItemOutcomeField):
     """Import items another memory system distilled, through every check a write makes.
 
     The checks are dedupe, conflict, blacklist, pin and lock, and the items land in the
@@ -90,7 +97,7 @@ class MemoryImportInput(_Identity):
         return self
 
 
-class _MemoryImportResult(LabelReply):
+class _MemoryImportResult(LabelReply, PerItemRow):
     # The entry's position in the request's `entries`.
     index: int
     # The key the item is stored under, or would be.
@@ -127,7 +134,7 @@ class _MemoryImportTotals(BaseModel):
     refused: int = 0
 
 
-class MemoryImportOutput(BaseModel):
+class MemoryImportOutput(PerItemApplied):
     # How many entries ended each way.
     totals: _MemoryImportTotals
     # One result per entry, in request order.

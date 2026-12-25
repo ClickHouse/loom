@@ -178,7 +178,7 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     receipt, as the citations do."""
     input._label = await write_label(input, MEMORY_SET)
     out = await handle_memory_set(input)
-    return out.model_copy(update=labels.reply_fields(out._label or input._label))
+    return out.model_copy(update=labels.answer_fields(out._label or input._label))
 
 
 async def write_label(input: MemorySetInput, op: str) -> LabelSet:
@@ -186,11 +186,24 @@ async def write_label(input: MemorySetInput, op: str) -> LabelSet:
     set and removal entries stored first unless the write is a dry run
     (`labels.record_write`). A label that holds a person's entry makes the row that
     person's (`user_id`)."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
     await store_label(input, label)
     return label
+
+
+def _write_context(input: MemorySetInput, op: str) -> labels.WriteContext:
+    """The label context of a memory.set write of `op`: its user, the per-item outcome it
+    asks for, and whether it is a dry run."""
+    return labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        op,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+        dry_run=input.dry_run,
+    )
 
 
 async def store_label(input: MemorySetInput, label: LabelSet) -> None:
@@ -382,6 +395,9 @@ async def _set_fetch_existing(
         label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
     )
     stored = label_rules.stored_label(replaced, input._label)
+    # A write the server makes (no label) keeps the served version's items as they are.
+    ctx = _write_context(input, input._audited_as) if input._label is not None else None
+    stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
     if stored is not input._label:
         if stored is not None and not input.dry_run:
             await labels.record_write(

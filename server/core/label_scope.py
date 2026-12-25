@@ -201,6 +201,19 @@ def is_kept_entry(entry: str) -> bool:
     return is_person_entry(entry) and entry.endswith(KEPT_SUFFIX)
 
 
+# The writer identities a kept entry names in place of a person, for a write whose writer
+# has none: a bot's family (`bot:<family>`), a token alone (`tok:<jti>`), or a sign-in
+# session that reads as nobody (`ses:<sid>`).
+_WRITER_IDENTITIES: Final = ("bot:", "tok:", "ses:")
+
+
+def is_writer_entry(entry: str) -> bool:
+    """Whether a label entry is the kept entry of a writer identity
+    (`user:bot:<family>#kept`, `user:tok:<jti>#kept`, `user:ses:<sid>#kept`), read by that
+    writer identity alone (`entry_admitted`)."""
+    return is_kept_entry(entry) and person_of(entry).startswith(_WRITER_IDENTITIES)
+
+
 def person_of(entry: str) -> str:
     """The person a person entry names, lower-cased: `<p>` of `user:<P>`, its bot form
     `user:<P>/<bot>` and its kept form `user:<P>#kept`."""
@@ -529,12 +542,21 @@ class AdmitContext:
     audience); the person it reads as, lower-cased (`reader`: a person's own or personal
     token, a delegation's or a strict acting-for caller's person; '' for none); the run
     family of a request that follows the bot rules (`bot`); and the audience it reads for
-    (`audience`, lower-cased; '' for the caller alone)."""
+    (`audience`, lower-cased; '' for the caller alone); and the writer identity its writes
+    are attributed to (`writer`, `reader_identity.writer_identity`; '' for none)."""
 
     allowed: frozenset[str] = frozenset()
     reader: str = ""
     bot: str = ""
     audience: str = ""
+    writer: str = ""
+
+    @property
+    def writer_entry(self) -> str:
+        """The kept entry of the request's writer identity, when it is one a kept entry
+        names in place of a person (`is_writer_entry`); '' for none."""
+        entry = kept_entry(self.writer) if self.writer else ""
+        return entry if is_writer_entry(entry) else ""
 
     @property
     def persons(self) -> tuple[frozenset[str], str]:
@@ -563,9 +585,12 @@ def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
     with no audience or the audience `user:<P>`; its bot form `user:<P>/<bot>` by those too,
     and by that bot's request under the audience exactly `user:<P>` that reads as nobody
     else, never under no audience, where the bot's answer could reach a group. A kept
-    entry is held as the entry it extends."""
+    entry is held as the entry it extends; the kept entry of a writer identity by a request
+    of that writer identity alone, under any audience."""
     if not is_person_entry(entry):
         return entry in ctx.allowed
+    if is_writer_entry(entry):
+        return entry == ctx.writer_entry
     entry = entry.removesuffix(KEPT_SUFFIX)
     exact, prefix = ctx.persons
     return entry in exact or bool(prefix and entry.startswith(prefix))
@@ -933,15 +958,25 @@ def _shadow_term(
     return f"({col} = {{{shadow_name}:String}} AND {sets})"
 
 
+def _others_writer(exact: Iterable[str], writer: set[str]) -> set[str]:
+    """The kept forms of `exact` that are a writer identity's entry other than the
+    request's own (`writer`): `entry_admitted` holds none of them."""
+    return {k for e in exact if is_writer_entry(k := e + KEPT_SUFFIX)} - writer
+
+
 def _admitted_sql(ctx: AdmitContext, params: dict[str, Any], name: str) -> str:
     """`set_admitted` over a label set's `input_namespaces`, for `ctx`, each value bound in
     `params` under a name that starts with `name`: every entry a namespace entry `ctx`
     holds, or a person entry it holds exactly or by its bot-form prefix, or the kept form
-    of one it holds exactly."""
+    of one it holds exactly, or the kept entry of its writer identity."""
     exact, prefix = ctx.persons
+    writer = {ctx.writer_entry} - {""}
     params[name], params[f"{name}_pe"], params[f"{name}_pp"] = (
         sorted(ctx.allowed),
-        sorted({*exact, *(e + KEPT_SUFFIX for e in exact)}),
+        # A person read as a writer identity's spelling holds no writer identity's entry.
+        sorted(
+            {*exact, *(e + KEPT_SUFFIX for e in exact), *writer} - _others_writer(exact, writer)
+        ),
         prefix,
     )
     return (

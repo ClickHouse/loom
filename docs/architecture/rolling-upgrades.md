@@ -13145,7 +13145,8 @@ in ClickHouse as before.
      reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
      migration 401 (`handlers.require_per_item_rollout`); the preview is served
-     meanwhile. No write stores a label that carries items yet. A row stored in a mirror
+     meanwhile. A write stores a label that carries items only once every live process
+     runs this migration too (rule 603). A row stored in a mirror
      can exist while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica
      counts such a row as any derived row. The new answer and status fields
      (`mirrors[].derived`, `mirror_lines`) are additions an N-1 client ignores. A
@@ -13185,6 +13186,22 @@ in ClickHouse as before.
      (`rollback_isolating_bots`). `tests/unit/test_run_reads_items.py`,
      `tests/unit/test_bot_flags.py` and `tests/unit/test_doctor_rollback.py` check N's
      side; the mixed-version gate does not check this rule.
+
+603. **A write drawn from per-item reads stores its items only once every live build
+     reads and erases rows that carry them** (no migration of its own;
+     `labels.per_item_ready`). N stores such a write's items as its label's item set, in
+     its person's own scope or for the readers every item's list admits, and refuses the
+     write 503 `OVERLOADED`, reason `rollout_incomplete`, storing nothing, until
+     `machines.fleet_at` says every live process runs both migration 400 (rule 602: item
+     reads recorded and a label set's items read) and migration 401 (rule 601: a person
+     erasure that tells per-item rows apart). The two are separate migrations whose order
+     a fleet need not keep, so both are read. N-1 ignores `per_item_outcome`, a top-level
+     field of every op that takes it, the bulk ops included, and names it in
+     `ignored_args`; it answers no `withheld`, `withheld_from_readers` or `applied`, which
+     N's clients read as absent. A write N-1 serves after a mirror read is refused 422
+     `derived_from_mirror`, and N stores no row N-1 cannot read safely while it
+     serves. `tests/unit/test_per_item_ready.py` checks N's gate; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

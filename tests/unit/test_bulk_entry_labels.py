@@ -107,7 +107,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     monkeypatch.setattr(labels, "key_pairs", key_pairs)
     monkeypatch.setattr(labels, "entry_label", entry_label)
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: None))
     monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(labels, "person_user", person_user)
     monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)

@@ -21,6 +21,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import PerItemMode
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -847,6 +848,7 @@ async def _set_conflict_verdict(
             new_user_id=input.user_id,
             new_valid_at=conflict_date(input.valid_at, input.valid_to),
             write_scope=_write_scope(input),
+            per_item=_dry_run_per_item(input),
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -936,8 +938,16 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         user_id=input.user_id,
                         write_scope=_write_scope(input),
                         from_heads=True,
+                        per_item=_dry_run_per_item(input),
                     )
     return str(policy)
+
+
+def _dry_run_per_item(input: MemorySetInput) -> PerItemMode | None:
+    """The per-item mode a write's conflict check reads under: `none` for a dry run,
+    which serves and records nothing per-item and so is checked as if no row whose label
+    carries items were there; the request's own for a write."""
+    return "none" if input.dry_run else None
 
 
 def _writers_own(row: Any, input: MemorySetInput) -> bool:

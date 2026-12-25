@@ -41,7 +41,7 @@ Reason = Literal[
     # Refused for its label, as a write of the entry alone would be.
     "derivation_required",
     "derivation_unknown",
-    "derived_from_mirror",
+    "per_item_label_over_limit",
     "label_too_wide",
     "label_shadow",
     "declares_derivation_required",
@@ -56,7 +56,7 @@ LABEL_REFUSALS: Final[frozenset[str]] = frozenset(
     {
         "derivation_required",
         "derivation_unknown",
-        "derived_from_mirror",
+        "per_item_label_over_limit",
         "label_too_wide",
         "label_shadow",
         "declares_derivation_required",

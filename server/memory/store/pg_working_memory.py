@@ -74,11 +74,13 @@ class Decided(NamedTuple):
     """A write's decision over the block's rows: `row`, stored under the name its
     `namespace` holds (None: the block deleted under both names), after its label set
     when `new_set` (a set the label state may lack, stored in the row's transaction so
-    the two commit together), and `out`, what `write` returns."""
+    the two commit together, with the item set it carries and that set's size, `items`),
+    and `out`, what `write` returns."""
 
     row: dict[str, Any] | None
     out: Any = None
     new_set: bool = False
+    items: tuple[int, int] = (0, 0)
 
 
 # A write's decision from the block's committed rows under its namespace and its shadow
@@ -152,6 +154,8 @@ async def write(
                 int(row["label_set_id"]),
                 row["input_namespaces"],
                 actor=actor,
+                item_set_id=decided.items[0],
+                item_count=decided.items[1],
                 conn=conn,
             )
         await conn.execute(_PUT, *_put_args(identity, block_key, row))

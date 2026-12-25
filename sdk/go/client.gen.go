@@ -2252,6 +2252,9 @@ type KeepCall = wire.KeepCall
 // KeepCallArguments is a model used by Loom operations.
 type KeepCallArguments = wire.KeepCallArguments
 
+// KeptIn is a model used by Loom operations.
+type KeptIn = wire.KeptIn
+
 // KeptOldEdge is a model used by Loom operations.
 type KeptOldEdge = wire.KeptOldEdge
 
@@ -6185,6 +6188,9 @@ type WaitingErasure = wire.WaitingErasure
 // WaitingOnHold is a model used by Loom operations.
 type WaitingOnHold = wire.WaitingOnHold
 
+// WayForward is a model used by Loom operations.
+type WayForward = wire.WayForward
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 
@@ -6217,6 +6223,9 @@ type WebhookRemoveOutput = wire.WebhookRemoveOutput
 
 // WhyPr is a model used by Loom operations.
 type WhyPr = wire.WhyPr
+
+// Withheld is a model used by Loom operations.
+type Withheld = wire.Withheld
 
 // WithheldTarget is a model used by Loom operations.
 type WithheldTarget = wire.WithheldTarget
@@ -15123,7 +15132,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"insights.query":                         {{"audience", "audience"}},
 	"instance.bundle.get_part":               {{"audience", "audience"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
-	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
+	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"knowledge.catalog":                      {{"audience", "audience"}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.corrections.apply":            {{"audience", "audience"}},
@@ -15171,7 +15180,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.suites.get":                   {{"audience", "audience"}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}, {"audience", "audience"}},
-	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"labels", "label_checked"}, {"replaces", ""}, {"audience", "audience"}},
+	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"labels", "label_checked"}, {"replaces", ""}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"learnings.list":                         {{"audience", "audience"}},
 	"live.query":                             {{"audience", "audience"}},
 	"live.source.add":                        {{"audience", "audience"}},
@@ -15186,7 +15195,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.backlinks":                       {{"audience", "audience"}},
 	"memory.brief":                           {{"audience", "audience"}},
 	"memory.bulk_get":                        {{"audience", "audience"}},
-	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"audience", "audience"}},
+	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"memory.chain":                           {{"audience", "audience"}},
 	"memory.consolidate":                     {{"audience", "audience"}},
 	"memory.definitions.disputes":            {{"audience", "audience"}},
@@ -15200,7 +15209,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.get_by_id":                       {{"audience", "audience"}},
 	"memory.health":                          {{"audience", "audience"}},
 	"memory.history":                         {{"audience", "audience"}},
-	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}},
+	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}},
 	"memory.import_curated":                  {{"audience", "audience"}},
 	"memory.inspect":                         {{"audience", "audience"}},
 	"memory.instructions_plan":               {{"audience", "audience"}},
@@ -15209,7 +15218,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.list":                            {{"audience", "audience"}},
 	"memory.move":                            {{"audience", "audience"}},
 	"memory.outline":                         {{"audience", "audience"}},
-	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"audience", "audience"}},
+	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"memory.proposals":                       {{"audience", "audience"}},
 	"memory.provenance":                      {{"audience", "audience"}},
 	"memory.recall":                          {{"audience", "audience"}},
@@ -15221,7 +15230,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"audience", "audience"}},
 	"memory.search_trace_log":                {{"audience", "audience"}},
-	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"audience", "audience"}},
+	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"memory.set_aside":                       {{"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"memory.stack":                           {{"audience", "audience"}},
@@ -15317,9 +15326,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"tracker.release":                        {{"audience", "audience"}},
 	"tracker.similar":                        {{"audience", "audience"}},
 	"tracker.test_signal":                    {{"audience", "audience"}},
-	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
 	"working_memory.get":                     {{"audience", "audience"}},
 	"working_memory.render":                  {{"audience", "audience"}},
-	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
 }

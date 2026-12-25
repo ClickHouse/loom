@@ -139,7 +139,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
-- `dry_run=true` runs the whole check and writes nothing.
+- `dry_run=true` runs the whole check and writes nothing. It checks against no row whose label carries restricted items (a row drawn from per-item reads, [labels](../../architecture/labels.md#outcomes)), so its verdict and `peers` leave those rows out; the write itself is checked against every row its caller reads.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 

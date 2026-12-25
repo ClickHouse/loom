@@ -33,6 +33,12 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
     f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
 }
 
+# How a write that stores content stores what it drew from per-item reads: a top-level
+# field of every such op, its bulk ops included, which a server a release behind names in
+# `ignored_args`. No answer field proves it: `applied` is sent only for an outcome served
+# otherwise, and `withheld` only for a row drawn from such reads.
+_PER_ITEM_FIELDS: dict[str, str] = {"per_item_outcome": ""}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
@@ -182,6 +188,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].expected_revision": "outcomes",
         "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
+        **_PER_ITEM_FIELDS,
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
@@ -281,6 +288,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "labels": "label_checked",
         "replaces": "",
+        **_PER_ITEM_FIELDS,
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
@@ -297,12 +305,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that labels writes answers `label_checked` (true, or false with the reason);
     # one a release behind names these fields in `ignored_args` and stores the write
     # unlabelled. memory.pin takes memory.set's fields.
-    "memory.pin": _LABEL_FIELDS,
-    "memory.set": _LABEL_FIELDS,
+    "memory.pin": {**_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "memory.set": {**_LABEL_FIELDS, **_PER_ITEM_FIELDS},
     # A release behind drops the entries' label fields without naming them, stores the
     # entries unlabelled and answers no `labels_applied`.
-    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
-    "memory.import": _ENTRY_LABEL_FIELDS,
+    "memory.bulk_set": {**_ENTRY_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "memory.import": {**_ENTRY_LABEL_FIELDS, **_PER_ITEM_FIELDS},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -351,7 +359,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.list": {"for_me": ""},
     # A server that labels working-memory blocks answers `label_checked`; one a release
     # behind names these fields in `ignored_args` and stores the block unlabelled.
-    "working_memory.append": _RUN_LABEL_FIELDS,
-    "working_memory.replace": _RUN_LABEL_FIELDS,
-    "working_memory.set": _RUN_LABEL_FIELDS,
+    "working_memory.append": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "working_memory.replace": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "working_memory.set": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
 }

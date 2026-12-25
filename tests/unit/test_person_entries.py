@@ -200,7 +200,7 @@ def _bound(audience: str) -> Any:
 
 
 async def _read(w: Any, reader: str, audience: str = "", bot: str = "") -> LabelScope:
-    w.auth, w.bot = SimpleNamespace(reader=reader), bot
+    w.auth, w.bot = SimpleNamespace(reader=reader, session_id="", token_id="jti-r"), bot
     w.bound = _bound(audience) if audience else None
     return await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
 

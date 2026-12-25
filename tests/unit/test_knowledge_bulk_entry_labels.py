@@ -94,7 +94,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(writes.write_labels, "record_write", nothing)
     monkeypatch.setattr(writes.write_labels, "person_user", nothing)
     monkeypatch.setattr(
-        writes.write_labels.WriteContext, "current", classmethod(lambda cls, *a: None)
+        writes.write_labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: None)
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
     monkeypatch.setattr(writes, "handle_knowledge_bulk_add", batch)

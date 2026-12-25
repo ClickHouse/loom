@@ -480,9 +480,10 @@ async def candidates(
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. `age_cutoff`
     is naive UTC. A preview serves the members' text and a merge writes it into its
-    summary, so only the rows the request's label scope admits are read; the active
-    records that keep a decision out of a merge are read by the namespace's names, every
-    one of them."""
+    summary, so only the rows the request's label scope admits are read, and no row whose
+    label carries items: a summary's label does not carry them, so their text would reach
+    readers an item's list refuses. The active records that keep a decision out of a merge
+    are read by the namespace's names, every one of them."""
     named = sorted(set(keys))
     params: dict[str, Any] = {
         "org": identity.org,
@@ -499,7 +500,11 @@ async def candidates(
         "sent": sorted(SENTINEL_ENTITIES),
     }
     sql = await label_scope.filled(
-        _CONSOLIDATION_CANDIDATES_SQL, params, org=identity.org, targets=[identity.namespace]
+        _CONSOLIDATION_CANDIDATES_SQL,
+        params,
+        org=identity.org,
+        targets=[identity.namespace],
+        per_item="none",
     )
     rows = await ch.query_all(sql, params=params)
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,

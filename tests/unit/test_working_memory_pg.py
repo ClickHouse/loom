@@ -13,8 +13,8 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import label_scope, lease_writes, pg, pg_code_repos
-from server.core.errors import ValidationError
-from server.core.label_scope import LabelScope
+from server.core.errors import DerivationPendingError, ValidationError
+from server.core.label_scope import ItemRef, LabelScope, label_identity
 from server.core.set_ids import pg_int64, set_id
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
@@ -338,8 +338,12 @@ def _labelled(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": readable})
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's sets carry no item
+
     noted: list[int] = []
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
     monkeypatch.setattr(
         labels, "set_stored", lambda org, t, label: noted.append(label.label_set_id)
     )
@@ -389,9 +393,68 @@ async def test_an_append_stores_the_union_set_with_its_row(
     )
     union = set_id(["r1#0", "r2#0"])
     assert _shapes(store)[4:6] == ["INSERT label set", "INSERT ... ON CONFLICT DO UPDATE"]
-    assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "")]
+    assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "", 0, 0)]
     assert store.rows[SHADOW_KEY]["content"] == "secret\nmore"
     assert (out.input_namespaces, noted) == (["r1", "r2"], [union])
+
+
+def _carrying_items(monkeypatch: pytest.MonkeyPatch, store: Store, moves: bool) -> list[int]:
+    """A head in the shadow whose label set carries one item, a scope that lets it in,
+    and the item set reads, each of which moves the head when `moves`."""
+    carried = label_identity(("r1#0",), 9)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        shadows = {"n~derived": (carried,)}
+        return LabelScope(targets=targets, shadows=shadows, per_item={"n~derived": {carried}})
+
+    read: list[int] = []
+
+    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        read.append(label_set)
+        if moves:
+            store.rows[SHADOW_KEY]["version"] += 2
+        return 9, (ItemRef("acl-0123456789abcdef01234567", "doc://acme/a"),)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "items_of_set", items_of_set)
+    store.rows[SHADOW_KEY] = {
+        "content": "secret",
+        "char_limit": 100,
+        "created_at": AT,
+        "updated_at": AT,
+        "version": 5,
+        "input_namespaces": ["r1#0"],
+        "label_set_id": carried,
+        "reach_removed": [],
+        "derived_from_run": "",
+    }
+    return read
+
+
+async def test_an_append_over_a_head_that_carries_items_keeps_them(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append over a head whose label set carries items stores its row
+    without them, or reads that set inside the transaction, which holds the block's row
+    locked: the first transaction stops once it finds the head, the second writes."""
+    read = _carrying_items(monkeypatch, store, moves=False)
+    await wm.handle_working_memory_append(_input(WorkingMemoryAppendInput, addition="more"))
+    assert read == [label_identity(("r1#0",), 9)]
+    assert _shapes(store).count("BEGIN") == 2 and _shapes(store).count("COMMIT") == 1
+    row = store.rows[SHADOW_KEY]
+    assert (row["content"], row["label_set_id"]) == ("secret\nmore", read[0])
+    assert store.sets == []  # the head's own set, stored with the head
+
+
+async def test_an_append_whose_head_moved_while_it_settled_is_pending(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append stores a label settled over a head another write replaced
+    between its two transactions."""
+    _carrying_items(monkeypatch, store, moves=True)
+    with pytest.raises(DerivationPendingError):
+        await wm.handle_working_memory_append(_input(WorkingMemoryAppendInput, addition="more"))
+    assert store.rows[SHADOW_KEY]["content"] == "secret"
 
 
 async def test_an_unlabelled_set_moves_the_block_back_to_its_namespace(

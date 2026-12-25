@@ -1818,12 +1818,22 @@ async def _label_of(
 ) -> LabelSet:
     """The label of `op`'s write of `input` (`labels.label_for_write`), with the label of
     the document the caller is served at the address, under the namespace or its derived
-    shadow: a revision keeps every namespace its text came from."""
-    ctx = write_labels.WriteContext.current(input.org, input.namespace, op)
+    shadow: a revision keeps every namespace its text came from, and every item it was
+    drawn from (`labels.with_revised_items`)."""
+    ctx = write_labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        op,
+        user_id=authorship(input)["user_id"],
+        requested=input.per_item_outcome,
+    )
     served = await source_claims.served_document(input.org, input.namespace, input.source_uri)
-    return await write_labels.label_for_write(
+    label = await write_labels.label_for_write(
         ctx, write_labels.Declared.of(input, refs), replaced=_row_label(served)
     )
+    revised = await write_labels.with_revised_items(input.org, label, served, ctx=ctx)
+    assert revised is not None  # a computed label stays one
+    return revised
 
 
 async def _audit_labelled(op: str, w: _Labelled, revision: int | None) -> None:
@@ -1860,7 +1870,7 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
         await _audit_labelled(KNOWLEDGE_UPSERT, w, out.revision)
     # A write stored in a shadow answers under its target's name.
     shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [w.stored_in])
-    return shown.model_copy(update=write_labels.reply_fields(w.label))
+    return shown.model_copy(update=write_labels.answer_fields(w.label))
 
 
 async def handle_knowledge_upsert(
@@ -3864,13 +3874,20 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
     served = await source_claims.served_documents(input.org, input.namespace, uris)
-    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_BULK_ADD)
+    ctx = write_labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        KNOWLEDGE_BULK_ADD,
+        user_id=authorship(input)["user_id"],
+        requested=input.per_item_outcome,
+    )
     with write_labels.one_call():
         found = [
             await write_labels.entry_label(
                 ctx,
                 write_labels.Declared.of(e, _refs(input.namespace, e.derived_from)),
                 replaced=_row_label(served.get(e.source_uri)),
+                served=served.get(e.source_uri),
             )
             for e in input.entries
         ]
@@ -3903,7 +3920,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     for o in out.outcomes or ():
         label = labelled[o.source_uri]
         assert isinstance(label, LabelSet)  # a refused entry never reaches the batch
-        outcomes[o.source_uri] = o.model_copy(update=write_labels.reply_fields(label))
+        outcomes[o.source_uri] = o.model_copy(update=write_labels.row_fields(label))
     written = {w.source_uri: w for w in out.written}
     ended = await bounded_gather(
         write_labels.ALONE_AT_ONCE,
@@ -3927,6 +3944,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
     )
+    out.applied = write_labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     return out
 
 
@@ -4013,7 +4031,7 @@ async def _bulk_entry_alone(
         link_warnings=r.link_warnings,
         marks_cleared=r.marks_cleared,
         marks_open=r.marks_open,
-        **write_labels.reply_fields(label),
+        **write_labels.row_fields(label),
     ), []
 
 

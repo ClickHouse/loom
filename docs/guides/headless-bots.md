@@ -509,6 +509,12 @@ follow for a bot:
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
   only for a bot whose host keeps those contexts apart.
+- A bot's own write drawn from those reads has no person to keep it for: it is stored
+  for the target's readers that every item's list admits, and its answer's `withheld`
+  says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
+  `write_label_max_items` items it is stored for the bot alone, `withheld` with `kept_in`
+  ([outcomes](../architecture/labels.md#outcomes)). A delegated write is kept in its
+  person's own scope unless every reader of the target is admitted.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they

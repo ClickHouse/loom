@@ -161,12 +161,17 @@ class ValidationError(LoomServerError):
     holds 16.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
-    `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
-    `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
+    `derivation_required`, `derivation_unknown` and `label_too_wide`
+    (`DerivationRequiredError` and the classes after it); `per_item_label_over_limit` for a
+    write drawn from more per-item reads than one row carries
+    (`PerItemLabelOverLimitError`); `label_shadow`
     for `labels` or `derived_from` naming a derived shadow,
     `declares_derivation_required` for `derived_from_complete` from a writer not registered
     with `--declares-derivation`, and `person_entry_user` for a write whose label holds a
     person's entry while the request names another `user_id`. Nothing was written.
+    A copy of a row (`memory.copy_to`, a copy rule, `memory.cross_promote`) answers
+    `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
+    entries, which a copy does not carry.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -222,11 +227,46 @@ class DerivationUnknownError(ValidationError):
 
 
 class DerivedFromMirrorError(ValidationError):
-    """422 VALIDATION_FAILED, reason `derived_from_mirror`: the write's label would name an
-    access-mirrored namespace (`namespaces`), whose items each have their own readers."""
+    """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
+    whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
+    entries, which it cannot carry. A write that stores content takes such reads into its
+    per-item entries instead (`PerItemLabelOverLimitError` past the most one row carries)."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
         super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
+
+
+# The refusal of a write drawn from more per-item reads than one row carries
+# (`kept_label_max_items`). It names no item and no count, and sends the content to a person
+# the items' lists admit, never to another run, session or token, whose write would store
+# restricted content for every reader.
+PER_ITEM_OVER_KEPT_LIMIT_TEXT: Final = (
+    "This write is attributed to reads of more restricted items than one row can carry, "
+    "so nothing was stored{keyed}."
+)
+PER_ITEM_OVER_KEPT_LIMIT_KEYED: Final = ", and the key's current version is unchanged"
+PER_ITEM_OVER_KEPT_LIMIT_NEXT: Final = (
+    "Writes from this run and session are attributed to those reads while they last, and "
+    "this token's writes for labels_token_run_window_s seconds after each one. Start a new "
+    "run only for work unrelated to those items; to share what they say, ask a person "
+    "every item's list admits to write it."
+)
+
+
+class PerItemLabelOverLimitError(ValidationError):
+    """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
+    per-item reads than one row carries, and nothing was stored. `cause` says which bound
+    (`kept_limit`, `kept_label_max_items`) and `next_step` what to do; a `keyed` write (one
+    that names a key) also says the key's current version is unchanged."""
+
+    def __init__(self, *, cause: Literal["kept_limit"], keyed: bool) -> None:
+        keyed_clause = PER_ITEM_OVER_KEPT_LIMIT_KEYED if keyed else ""
+        super().__init__(
+            PER_ITEM_OVER_KEPT_LIMIT_TEXT.format(keyed=keyed_clause),
+            reason="per_item_label_over_limit",
+            cause=cause,
+            next_step=PER_ITEM_OVER_KEPT_LIMIT_NEXT,
+        )
 
 
 class LabelTooWideError(ValidationError):

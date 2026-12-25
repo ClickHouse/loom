@@ -773,13 +773,17 @@ def test_listing_budget_chars_over_four():
     # bot whose run recorded no read names where its content came from, or `[]` for
     # content from outside Loom. The coding listing, at its end-state ceiling, leaves it
     # out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_700
+    # memory.set's `per_item_outcome` field (56 tokens), on every listing here: a write
+    # drawn from restricted items asks to be kept in the writer's own scope or stored for
+    # the items' readers.
+    assert _tok({"tools": _listing("core", True)}) <= 8_760
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_232
+    # memory.set's `per_item_outcome` field (56 tokens), as on the listing above.
+    assert _tok({"tools": _listing("core", False)}) <= 5_290
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -804,7 +808,10 @@ def test_listing_budget_chars_over_four():
     # `labels` on working_memory.set and working_memory.append (51 tokens each): a note
     # written from content its run did not record names where that content came from,
     # and a bot's append that declares no derivation is refused.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_730
+    # `per_item_outcome` on memory.set, working_memory.set and working_memory.append (56
+    # tokens each): a write drawn from restricted items asks to be kept in the writer's own
+    # scope or stored for the items' readers.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_900
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

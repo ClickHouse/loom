@@ -102,7 +102,14 @@ async def write_labelled(
     row that holds a restated or merged fact, and a write alone the row it merges into.
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
     entries it writes. Every result carries `label_checked` and `input_namespaces`."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        op,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+        dry_run=dry_run,
+    )
     keys = [e.memory_key for e in input.entries]
     identity = Identity(
         org=input.org,
@@ -158,7 +165,7 @@ async def write_labelled(
             **batch,
         )
         for i, r in zip(plain, out.written, strict=True):
-            results[i] = r.model_copy(update=labels.reply_fields(_label(found[i])))
+            results[i] = r.model_copy(update=labels.row_fields(_label(found[i])))
     skipped = _call_options_skipped(input)
     done = await _write_keys({i: (body, _label(found[i])) for i, body in bodies.items()})
     for i in bodies:  # listed in request order, as the batch lists its entries
@@ -166,6 +173,7 @@ async def write_labelled(
             input.entries[i], _label(found[i]), done[i], out, skipped=skipped
         )
     out.written = [r for r in results if r is not None]
+    out.applied = labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     out.labels_applied = sum(
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
@@ -320,7 +328,7 @@ def _answer_alone(
         conflict_verdict=done.conflict_verdict,
         peers=done.peers,
         next=" ".join(n for n in (done.next, note) if n),
-        **labels.reply_fields(done._label or label),
+        **labels.row_fields(done._label or label),
     )
 
 

@@ -46,7 +46,7 @@ from server.core.errors import (
     ScopeTooLargeError,
 )
 from server.core.hashing import sha256_value
-from server.core.label_scope import LabelScope, RemovalRule
+from server.core.label_scope import ItemRef, LabelScope, RemovalRule
 from server.identity.domain import widening
 from server.memory.api.models_declassify import (
     LISTS_DAYS_MAX,
@@ -561,11 +561,13 @@ async def _rewrite(
     """Rewrite each row with the drop applied, each new label set stored first, adding each
     row rewritten to `written` once its new version is stored, before what follows it can
     fail: a row that moved since the selection is left, and a refusal stops at the row it
-    refused."""
+    refused. A row keeps the item set its label carries (`_items_of`): a declassification
+    drops namespace entries, never an item, so such a row stays in the shadow."""
     drop = frozenset(drop_entries)
     planned: list[tuple[store.Selected, label_rules.LabelSet]] = []
     for row in rows:
         entries, removed = label_rules.declassified(row.input_namespaces, row.reach_removed, drop)
+        item_set, items = await _items_of(org, row)
         planned.append(
             (
                 row,
@@ -575,6 +577,8 @@ async def _rewrite(
                     writer_rule="person",
                     writer_kind="person",
                     derived_from_run=row.run,
+                    items=items,
+                    item_set_id=item_set,
                 ),
             )
         )
@@ -583,10 +587,19 @@ async def _rewrite(
         # A set this process stored already is not written again (`record_write`).
         await labels.record_write(org, target, label, actor=actor)
     for row, label in planned:
-        moved = not label.entries and naming.is_shadow(row.namespace)
+        moved = not label.stored_apart and naming.is_shadow(row.namespace)
         await declassify_places.place(
             org, target, row, label, functools.partial(written.append, _Written(row, moved))
         )
+
+
+async def _items_of(org: str, row: store.Selected) -> tuple[int, tuple[ItemRef, ...]]:
+    """The item set a selected row's label carries and its items; (0, ()) for a row of the
+    target or a label with no item set. Label state that cannot be read refuses the confirm
+    (503) before any row is rewritten."""
+    if not row.label_set_id or not naming.is_shadow(row.namespace):
+        return 0, ()
+    return await labels.items_of_set(org, row.namespace, row.label_set_id)
 
 
 async def _lower_summary(

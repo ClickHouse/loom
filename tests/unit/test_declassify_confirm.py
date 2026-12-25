@@ -9,8 +9,9 @@ refusal; a document another write holds is left at once, and the rows after it a
 rewritten; a reviewed confirm of the writes of no run writes its audit row alone, marking
 the newest write it hashed, and answers an error when that row is not written; a review
 hashes no write whose audit row may not have landed, so one that lands after it with an
-earlier time stamp still waits; and a row whose title an answer carries is recorded read
-by its whole key and its revision."""
+earlier time stamp still waits; a row whose label carries items keeps its item set and
+stays in the shadow; and a row whose title an answer carries is recorded read by its whole
+key and its revision."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import pytest
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core.datetimes import iso_utc_ms, to_naive_utc
 from server.core.errors import ValidationError
+from server.core.label_scope import ItemRef, label_identity
 from server.knowledge.app import move, writes
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts
@@ -60,6 +62,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     each row's writer answers, in order; the audit rows and journal records written."""
     state: dict[str, Any] = {"rows": [_row(1), _row(2), _row(3)], "placed": [], "audit": []}
     state["journal"] = []
+    state["items"] = {}  # label set id -> (item set id, items)
+
+    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return state["items"].get(label_set, (0, ()))
 
     async def allowed(*a: Any, **kw: Any) -> None:
         return None
@@ -100,6 +106,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(declassify.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(declassify.governance_journal, "record", record)
     monkeypatch.setattr(declassify, "writer_actor", lambda: "ana@example.com")
+    monkeypatch.setattr(declassify.labels, "items_of_set", items_of_set)
     return state
 
 
@@ -123,6 +130,32 @@ async def test_a_confirm_counts_the_rows_it_rewrote(world: dict[str, Any]) -> No
     assert (change.body["count"], change.effect) == (2, "widening")
     assert "reason" not in change.body and "rows" not in change.body
     assert "strict" not in world
+
+
+async def test_a_row_whose_label_carries_items_keeps_them_in_the_shadow(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a declassification drops a row's item set with the namespace entry it
+    drops: the row would move to the target, served to readers an item's list refuses."""
+    item = ItemRef("acl-0123456789abcdef01234567", "doc://acme/a")
+    world["items"] = {7: (5, (item,))}
+    placed: list[LabelSet] = []
+    stored: list[LabelSet] = []
+
+    async def place(org: str, target: str, row: Any, label: LabelSet, landed: Any) -> None:
+        placed.append(label)
+        landed()
+
+    async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        stored.append(label)
+
+    monkeypatch.setattr(declassify_places, "place", place)
+    monkeypatch.setattr(declassify.labels, "record_write", record_write)
+    out = await _confirm()
+    assert (out.declassified, out.moved_to_target) == (3, 0)
+    assert {(x.entries, x.item_set_id, x.items) for x in placed} == {((), 5, (item,))}
+    assert {x.label_set_id for x in placed} == {label_identity((), 5)}
+    assert stored == placed
 
 
 async def test_a_memory_row_whose_head_moved_before_its_write_is_left(

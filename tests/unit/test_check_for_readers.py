@@ -1,0 +1,141 @@
+"""Which readers every item's list admits, as a write drawn from per-item reads asks it
+(`item_check.check_for_readers`): the evidence that does not depend on the reader is read
+once and each reader is judged in Python, so the statements do not grow with the people;
+an item no shared-credential source currently lists admits nobody, and a failed read
+answers None."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.auth import reader_identity
+from server.auth.reader_identity import ReaderIdentity
+from server.core import pg
+from server.core.label_scope import ItemRef
+from server.knowledge.app import item_check
+from server.knowledge.domain.access_list import AccessList, to_json
+
+ORG = "acme"
+MIRROR = "acl-" + "ab" * 12
+SID = "0b6c6c1e-6f2b-4d8a-9f43-2c1f5f8d7a10"
+
+
+def _uri(n: int) -> str:
+    return f"https://docs.example.com/{n}#{SID}"
+
+
+ITEMS = (ItemRef(MIRROR, _uri(1)), ItemRef(MIRROR, _uri(2)))
+
+
+class Store:
+    """The evidence a check reads, and every statement it issued."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+        self.credential = "shared"
+        self.listed_at = datetime.now(UTC)
+        self.access = {
+            _uri(1): AccessList(domains=("example.com",)),
+            _uri(2): AccessList(emails=("ada@example.com", "bo@example.com")),
+        }
+        self.fail = False
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> Store:
+    s = Store()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+
+    def note(name: str) -> None:
+        s.statements.append(name)
+        if s.fail:
+            raise RuntimeError("down")
+
+    async def owners_of(keys: Any, *, live_only: bool = False) -> dict[tuple[str, str], str]:
+        note("owners_of")
+        return {(ORG, MIRROR): "drive"}
+
+    async def active_sources(org: str, namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
+        note("active_sources")
+        return [{"namespace": "drive", "source_id": SID, "credential_mode": s.credential}]
+
+    async def listings(org: str, pairs: Any) -> list[dict[str, Any]]:
+        note("listings")
+        return [{"namespace": m, "source_id": sid, "started_at": s.listed_at} for m, sid in pairs]
+
+    async def metadata(org: str, pairs: Any) -> list[dict[str, Any]]:
+        note("metadata")
+        return [
+            {
+                "org": ORG,
+                "namespace": MIRROR,
+                "source_uri": uri,
+                "tags": [f"source-id:{SID}"],
+                "access_json": to_json(s.access[uri]),
+                "superseded_at": None,
+            }
+            for _, uri in pairs
+        ]
+
+    async def group_members(org: str, groups: Any) -> list[dict[str, Any]]:
+        note("group_members")
+        return []
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        note("resolve_readers")
+        return {
+            p: ReaderIdentity(p, frozenset({p}), frozenset({p.partition("@")[2]}))
+            for p in subjects
+            if "@" in p
+        }
+
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners_of)
+    monkeypatch.setattr(item_check.store, "active_sources", active_sources)
+    monkeypatch.setattr(item_check.store, "listings", listings)
+    monkeypatch.setattr(item_check.store, "metadata", metadata)
+    monkeypatch.setattr(item_check.store, "group_members", group_members)
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    return s
+
+
+async def test_each_reader_is_judged_by_every_items_list(store: Store) -> None:
+    people = ["ada@example.com", "bo@example.com", "cy@example.com", "dee@other.example"]
+    got = await item_check.check_for_readers(ORG, ITEMS, people)
+    assert got == {"ada@example.com", "bo@example.com"}
+
+
+async def test_the_statements_do_not_grow_with_the_people(store: Store) -> None:
+    await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"])
+    one = list(store.statements)
+    store.statements.clear()
+    many = [f"p{i}@example.com" for i in range(2_000)]
+    await item_check.check_for_readers(ORG, ITEMS, many)
+    assert store.statements == one
+
+
+async def test_stop_at_refusal_stops_at_the_first_refused_person(store: Store) -> None:
+    people = ["ada@example.com", "cy@example.com", "bo@example.com"]
+    got = await item_check.check_for_readers(ORG, ITEMS, people, stop_at_refusal=True)
+    assert got == {"ada@example.com"}
+
+
+async def test_an_item_no_shared_source_lists_now_admits_nobody(store: Store) -> None:
+    store.credential = "connected"
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+    store.credential = "shared"
+    store.listed_at = datetime.now(UTC) - timedelta(days=30)
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+
+
+async def test_a_failed_read_answers_none(store: Store) -> None:
+    store.fail = True
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) is None
+
+
+async def test_no_items_or_no_people_read_nothing(store: Store) -> None:
+    assert await item_check.check_for_readers(ORG, (), ["ada@example.com"]) == {"ada@example.com"}
+    assert await item_check.check_for_readers(ORG, ITEMS, []) == frozenset()
+    assert store.statements == []

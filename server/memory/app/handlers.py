@@ -931,7 +931,7 @@ async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     (`write.handle_memory_set_op`)."""
     input._label = await write_label(input, MEMORY_PIN)
     out = await handle_memory_pin(input)
-    return out.model_copy(update=labels.reply_fields(out._label or input._label))
+    return out.model_copy(update=labels.answer_fields(out._label or input._label))
 
 
 async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:

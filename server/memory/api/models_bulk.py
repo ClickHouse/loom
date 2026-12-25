@@ -27,7 +27,14 @@ from server.memory.api.models_common import (
     _Identity,
 )
 from server.memory.api.models_crud import MemoryGetOutput
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
@@ -150,7 +157,7 @@ class _BulkSetEntry(LabelFields):
         return v
 
 
-class MemoryBulkSetInput(_Identity, AudienceInput):
+class MemoryBulkSetInput(_Identity, AudienceInput, PerItemOutcomeField):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -536,7 +543,7 @@ REFUSED = frozenset(
 )
 
 
-class _BulkSetResult(LabelReply):
+class _BulkSetResult(LabelReply, PerItemRow):
     memory_key: str
     version: int
     # The id of the row this entry wrote; empty when nothing was inserted.
@@ -554,7 +561,7 @@ class _BulkSetResult(LabelReply):
     # key holds an accepted fact, version 0), or `rejected_before` (a fact held for its
     # writer's review whose text that writer dropped in review before, version 0), or
     # the reason a write of the entry alone would be refused for its label
-    # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
+    # (`derivation_required`, `derivation_unknown`, `per_item_label_over_limit`,
     # `label_too_wide`, `label_shadow`, `declares_derivation_required`,
     # `person_entry_user`; version 0, `next` says why), or `labelled_entries_over_limit`
     # (an entry to be written alone for its label past the first 200 of the call, and
@@ -579,7 +586,7 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     ]
 
 
-class MemoryBulkSetOutput(AudienceEcho):
+class MemoryBulkSetOutput(AudienceEcho, PerItemApplied):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
