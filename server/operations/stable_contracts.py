@@ -234,6 +234,12 @@ class ContractChange:
     kind: ChangeKind
     breaking: bool
 
+    @property
+    def named(self) -> str:
+        """The path a refusal names: the side itself for a whole side that came or went
+        (`$`), such as a route's `event:<name>`."""
+        return self.side if self.path == "$" else self.path
+
     def line(self) -> str:
         what = "breaking" if self.breaking else "additive"
         where = f"{self.side} {self.path}" if self.side else "the op"
@@ -474,10 +480,9 @@ def row_side(side: str) -> Side:
 
 
 def row_field(change: ContractChange) -> str:
-    """The field a deprecation row names for `change`: the top-level field its path lies
-    under, or the side itself for a whole side that came or went (`$`), such as a route's
-    `event:<name>`."""
-    return change.side if change.path == "$" else top_field(change.path)
+    """The field a deprecation row names for `change`: the top-level field of the path it
+    names (`ContractChange.named`)."""
+    return top_field(change.named)
 
 
 def check_bumps(
@@ -511,7 +516,7 @@ def check_bumps(
             errors.append(f"{key}: contract went from {a} to {b}; a contract rises by one")
         elif b == a:
             errors.extend(
-                f"{key}: {c.side if c.path == '$' else c.path} {c.kind} is a breaking change; "
+                f"{key}: {c.named} {c.kind} is a breaking change; "
                 f"raise contract from {a} to {a + 1} and add its row to {DEPRECATIONS_FILE}"
                 for c in found
             )

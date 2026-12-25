@@ -11,6 +11,7 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { ReadCoverage } from "./api/knowledge";
 import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
@@ -425,8 +426,8 @@ export interface MemoryListResponse {
   degraded?: string[];
   // What the page covers, on every answer: the past-time block (with `clock`) on a list
   // with `known_as_of` or `as_of`. An answer to such a list with no block, or with one
-  // without `clock`, is not an answer for the time asked.
-  coverage?: Coverage | null;
+  // without `clock`, is not an answer for the time asked (`pastCoverage`).
+  coverage?: Coverage | ReadCoverage | null;
   // Only on a list at another time: the cursor of the next page while more keys follow.
   next_cursor?: string | null;
 }
@@ -988,8 +989,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   instruction_refs?: InstructionRef[];
   /** What the answer covers, on every answer: the past-time block (with `clock`) on a read
    *  with `known_as_of` or `as_of`. An answer to such a read with no block, or with one
-   *  without `clock`, is not an answer for the time asked. */
-  coverage?: Coverage | null;
+   *  without `clock`, is not an answer for the time asked (`pastCoverage`). */
+  coverage?: Coverage | ReadCoverage | null;
   /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
    *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
    *  `pending`) and the served version's times. */

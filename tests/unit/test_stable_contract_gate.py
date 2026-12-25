@@ -7,12 +7,15 @@ closed without."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
 from scripts.gates.stable_contract_changelog import SNAPSHOT, main, newest_final, read_rows
+from server.core.paths import REPO_ROOT
 from server.operations.stable_contracts import DEPRECATIONS_FILE, flatten
 
 ROWS_FILE = """
@@ -164,6 +167,49 @@ def test_a_bump_with_a_released_row_passes(capsys: pytest.CaptureFixture[str]) -
         0,
         ["stable contract changes: x.read"],
     )
+
+
+# The gate run in its own interpreter, on the files and tag passed on stdin.
+_ISOLATED_GATE = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from scripts.gates.stable_contract_changelog import main
+
+files, tag, body = json.load(sys.stdin)
+
+
+class Git:
+    def show(self, rev, path):
+        return files.get(f"{rev}:{path}")
+
+    def newest_tag(self, rev):
+        return tag
+
+    def merge_base(self, base, head):
+        return "base"
+
+
+raise SystemExit(main(["--base", "base", "--head", "head"], body, Git()))
+"""
+
+
+def test_the_gate_runs_on_a_python_with_no_packages() -> None:
+    """Fails when the gate, or a module it imports, needs a package the standard library
+    does not hold: the workflow runs it on a bare Python with nothing installed, which
+    `-S` (no site-packages) and `-I` (no environment, no user packages) stand for here."""
+    files = _files(
+        _snap(), _snap(_OutLessNote, 2), head_rows=_rows(NOTE_ROW), tag_rows=_rows(NOTE_ROW)
+    )
+    sent = [{f"{rev}:{path}": text for (rev, path), text in files.items()}, "v1.4.0"]
+    run = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", _ISOLATED_GATE, str(REPO_ROOT)],
+        input=json.dumps([*sent, _body("Backward Incompatible Change", BUMP)]),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert (run.returncode, run.stdout, run.stderr) == (0, "stable contract changes: x.read\n", "")
 
 
 def test_a_bump_whose_row_is_not_released_fails(capsys: pytest.CaptureFixture[str]) -> None:

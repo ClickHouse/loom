@@ -584,10 +584,16 @@ def _held(
 
 def _widest_coverage(n: int) -> Coverage:
     """The widest coverage a read of `n` items answers: every item counted found and the
-    read cut, by the item cap or by the budget, whichever reads longer as dumped and on
-    the summary's own line."""
+    read cut, by the item cap or by the budget, whichever takes the most room
+    (`_coverage_chars`). A cut read is never complete, so its summary carries the absence
+    sentence whatever it found."""
     cuts = (fetch_coverage(found=n, deferred=n, capped=capped) for capped in (False, True))
-    return max(cuts, key=lambda cov: len(cov.model_dump_json()) + len(cov.summary))
+    return max(cuts, key=_coverage_chars)
+
+
+def _coverage_chars(coverage: Coverage) -> int:
+    """What `coverage` takes in a reply: its JSON, and the summary on its own line."""
+    return len(coverage.model_dump_json()) + len(coverage.summary)
 
 
 def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:

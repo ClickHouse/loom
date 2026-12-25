@@ -5,8 +5,13 @@ or the past-time block of a read at another time."""
 
 from __future__ import annotations
 
+import itertools
+
+import pytest
+
 from server.core.read_envelope import Coverage, LegCoverage
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.app import fetch_items
 from server.knowledge.app.document_reads import answer_coverage
 from server.knowledge.domain.fetch_coverage import fetch_coverage
 
@@ -20,14 +25,15 @@ def test_one_document_found_is_complete() -> None:
     assert cov.summary == "Searched documents."
 
 
-def test_a_missing_address_and_one_out_of_reach_answer_the_same_block() -> None:
-    # Both reach the answer as a document not found, whatever address was asked.
-    missing = KnowledgeGetOutput(found=False, source_uri="handbook/missing.md")
-    unreadable = KnowledgeGetOutput(found=False, source_uri="handbook/other-team.md")
-    assert answer_coverage(missing).model_dump() == answer_coverage(unreadable).model_dump()
-    assert answer_coverage(missing).model_dump() == fetch_coverage(found=0).model_dump()
-    assert answer_coverage(missing).summary.endswith(ABSENCE)
-    assert answer_coverage(missing).legs[0].hits == 0
+def test_a_document_not_found_answers_the_absence_sentence() -> None:
+    # A missing address and one out of reach answer alike through the handlers
+    # (test_document_reads_withheld.py, test_knowledge_get_items.py).
+    missing = answer_coverage(KnowledgeGetOutput(found=False, source_uri="handbook/missing.md"))
+    assert missing.model_dump() == fetch_coverage(found=0).model_dump()
+    assert [(leg.leg, leg.state, leg.hits) for leg in missing.legs] == [
+        ("knowledge", "searched", 0)
+    ]
+    assert missing.summary.endswith(ABSENCE)
 
 
 def test_deferred_items_cut_the_read() -> None:
@@ -42,6 +48,18 @@ def test_items_past_the_cap_cut_the_read_by_count() -> None:
     assert not cov.complete
     assert [(leg.state, leg.reason, leg.hits) for leg in cov.legs] == [("partial", "hits", 20)]
     assert cov.summary.startswith("Partly searched: documents (result cap reached).")
+
+
+@pytest.mark.parametrize("n", [1, 9, 10, 20])
+def test_the_room_held_for_a_read_of_several_fits_every_block_it_can_answer(n: int) -> None:
+    """Fails when a block a read of `n` items can answer, the absence sentence of one that
+    found nothing included, takes more room than the one `fetch_items._held` reserves."""
+    held = fetch_items._coverage_chars(fetch_items._widest_coverage(n))
+    for found in range(n + 1):
+        for deferred in range(n - found + 1):
+            for capped, paged in itertools.product((False, True), repeat=2):
+                cov = fetch_coverage(found=found, deferred=deferred, capped=capped, paged=paged)
+                assert fetch_items._coverage_chars(cov) <= held, (found, deferred, capped, paged)
 
 
 def test_a_paged_body_cuts_the_read() -> None:

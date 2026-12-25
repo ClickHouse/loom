@@ -698,3 +698,17 @@ def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
         "#[allow(clippy::large_enum_variant)]\n#[serde(untagged)]\npub enum Either {"
         in em.declarations["Either"]
     )
+
+
+def test_only_a_field_whose_own_type_changed_decodes_leniently(monkeypatch) -> None:
+    """Fails when a field changed only inside decodes leniently: `knowledge.get` `items`,
+    whose items no longer carry `coverage`, a key the generated struct reads past, would
+    then answer a decode failure in any item as an absent list."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    assert gen.lenient_fields(OPERATIONS_BY_NAME["knowledge.get"]) == ["coverage"]
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    source = gen.build(("knowledge.get",))
+    declaration = source.split("pub struct KnowledgeGetOutput {", 1)[1].split("\n}", 1)[0]
+    assert '"lenient")]\npub coverage: Option<Coverage>,' in declaration
+    assert declaration.count('deserialize_with = "lenient"') == 1

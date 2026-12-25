@@ -1008,7 +1008,8 @@ readable by the caller; `loom_query` says that a call holds every row only with 
 and `truncated: false`. The `LIMITS` line names the live values of `search_top_k_max`,
 `knowledge_fetch_max_items`, `knowledge_links_traverse_max_seeds` (the items a read with
 `links` may name), `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and
-`live_handle_ttl_s` as numbers, never the settings' names. The other tools of a union keep their own roster's texts.
+`live_handle_ttl_s` as numbers, never the settings' names. The other tools of a union keep
+their own roster's texts.
 
 `loom_op` there routes a count of documents matching text to `insights.query` with
 `doc_sets` and a count of items by facet value to `knowledge.query`, says issues and

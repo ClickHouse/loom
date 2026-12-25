@@ -264,9 +264,11 @@ def schema_for(model: type[BaseModel], *, request: bool = False) -> dict[str, An
 
 
 def lenient_fields(op: Any) -> list[str]:
-    """The output fields of `op` whose type changes at its current contract (a `changed`
-    row in `server/operations/deprecations.py`). They decode leniently, so an answer from
-    a server one release behind, which still sends the older shape, reads as absent."""
+    """The output fields of `op` whose own type changes at its current contract (a
+    `changed`, `retyped` row in `server/operations/deprecations.py`). They decode
+    leniently, so an answer from a server one release behind, which still sends the older
+    shape, reads as absent. A field changed only inside, such as a key its items no longer
+    carry, decodes as it is: the generated structs read past a key they do not name."""
     from server.operations.deprecations import DEPRECATIONS
 
     return [
@@ -275,6 +277,7 @@ def lenient_fields(op: Any) -> list[str]:
         if row.op == op.name
         and row.side == "output"
         and row.status == "changed"
+        and row.retyped
         and row.contract == op.contract
         and row.field
     ]

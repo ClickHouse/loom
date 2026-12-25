@@ -31,6 +31,11 @@ class Deprecation:
     contract: int
     # What to use instead, in one present-tense sentence.
     instead: str
+    # On a `changed` output field: True when its own type changes, so a value of the
+    # contract before does not read as the new type, and the Rust SDK decodes the field
+    # leniently. False for a change inside it that a decoder reads past, such as a key its
+    # items no longer carry.
+    retyped: bool = False
 
 
 DEPRECATIONS: tuple[Deprecation, ...] = (
@@ -41,6 +46,7 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "changed",
         2,
         "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
+        retyped=True,
     ),
     Deprecation(
         "knowledge.get",

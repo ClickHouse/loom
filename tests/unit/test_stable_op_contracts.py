@@ -82,6 +82,7 @@ def test_the_pinned_ops_and_their_contracts() -> None:
             "changed",
             2,
             "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
+            retyped=True,
         )
         in DEPRECATIONS
     )

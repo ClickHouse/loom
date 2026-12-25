@@ -1,7 +1,7 @@
 // A namespace's declared structure: typed-record schemas and their records, the profile
 // schema, the graph's ontology and the category registry.
 import { post } from "../api";
-import type { Coverage, Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, ReadCoverage, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
 import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
@@ -86,12 +86,13 @@ export const RECORD_LIMIT = 100;
 
 /** The records of a schema: the active ones, or with a time the records of then.
  *  `known_as_of` is a record time and `as_of` a world time; an answer for a time carries
- *  `coverage`, and one without it is not an answer for the time asked. */
+ *  the past-time `coverage`, and one without it is not an answer for the time asked
+ *  (`pastCoverage`). Every answer carries a block. */
 export async function queryRecords(
   id: Scope,
   schemaName: string,
   opts: RequestOpts & { known_as_of?: string | null; as_of?: string | null } = {},
-): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | null }> {
+): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | ReadCoverage | null }> {
   return post(
     "/v1/memory.record.query",
     {
