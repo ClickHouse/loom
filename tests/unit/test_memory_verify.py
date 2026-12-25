@@ -39,6 +39,12 @@ def _sha(value: Any) -> str:
     return sha256_value_json(json.dumps(value, default=str))
 
 
+# The review rule of the namespace `_row` writes to, read and off. An admission whose
+# `rules` do not name the namespace refuses a row the whole namespace is served, a
+# person's too.
+RULE_OFF = {("o", "ns"): ""}
+
+
 def _row(**over: Any) -> MemoryRow:
     base: dict[str, Any] = {
         "memory_id": "11111111-1111-1111-1111-111111111111",

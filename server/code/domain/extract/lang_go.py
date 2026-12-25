@@ -26,6 +26,7 @@ from typing import Any
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
 
 LANG_GO = "go"
@@ -617,27 +618,23 @@ def go_import_aliases(pf: ParsedFile) -> dict[str, str]:
     if pf.tree is None:
         return out
 
-    def visit(n: Any) -> None:
-        if n.type == "import_spec":
-            spec = _IMPORT_RE.search(node_text(n, pf.source))
-            if spec is None:
-                return
-            path = spec.group(1)
-            alias_node = n.child_by_field_name("name")
-            if alias_node is not None and alias_node.type in ("dot", "blank_identifier"):
-                return
-            alias = node_text(alias_node, pf.source) if alias_node is not None else ""
-            if not alias:
-                parts = path.rsplit("/", 2)
-                last = parts[-1]
-                alias = parts[-2] if re.fullmatch(r"v\d+", last) and len(parts) > 1 else last
-                alias = alias.replace("-", "_").replace(".", "_")
-            out[alias] = path
-            return
-        for c in n.children:
-            visit(c)
-
-    visit(pf.tree.root_node)
+    for n in named_descendants(pf.tree.root_node):
+        if n.type != "import_spec":
+            continue
+        spec = _IMPORT_RE.search(node_text(n, pf.source))
+        if spec is None:
+            continue
+        path = spec.group(1)
+        alias_node = n.child_by_field_name("name")
+        if alias_node is not None and alias_node.type in ("dot", "blank_identifier"):
+            continue
+        alias = node_text(alias_node, pf.source) if alias_node is not None else ""
+        if not alias:
+            parts = path.rsplit("/", 2)
+            last = parts[-1]
+            alias = parts[-2] if re.fullmatch(r"v\d+", last) and len(parts) > 1 else last
+            alias = alias.replace("-", "_").replace(".", "_")
+        out[alias] = path
     return out
 
 
@@ -647,13 +644,9 @@ def go_imports(pf: ParsedFile) -> list[str]:
     if pf.tree is None:
         return out
 
-    def visit(n: Any) -> None:
+    for n in named_descendants(pf.tree.root_node):
         if n.type == "import_spec":
             out.extend(_IMPORT_RE.findall(node_text(n, pf.source)))
-        for c in n.children:
-            visit(c)
-
-    visit(pf.tree.root_node)
     return out
 
 

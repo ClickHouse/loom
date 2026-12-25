@@ -203,10 +203,10 @@ async def test_lexical_leg_statement_passes_the_analyzer(ch_client) -> None:
 
 @pytest.mark.asyncio
 async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
-    """The track_path read scores one file's chunks with the
-    lexical leg's expression and a masked cosine (arrayResize pads a missing
-    vector so cosineDistance never throws). Both shapes — with and without a
-    query vector — are analyzer-checked with the real parameter types."""
+    """The track_path read scores one file's chunks as the lexical leg scores them and with
+    a masked cosine (arrayResize pads a missing vector so cosineDistance never throws). Both
+    shapes — with and without a query vector — are analyzer-checked with the real parameter
+    types."""
     from server.code.store.index import CodeRepo
 
     ch = StubCH()

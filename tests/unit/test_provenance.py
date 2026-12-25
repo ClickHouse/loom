@@ -303,6 +303,42 @@ def test_text_from_several_records_is_served_under_their_strictest_copied_class(
     assert prov.copied_of(*stored) == served
 
 
+@pytest.mark.parametrize(
+    ("own", "others", "stored"),
+    [
+        ("asserted", (), "asserted"),
+        ("asserted", ("asserted",), "asserted"),
+        ("asserted", ("derived",), "derived"),
+        ("derived", ("asserted",), "derived"),
+        ("asserted", ("external",), "external"),
+        ("derived", ("external",), "external"),
+        ("external", ("imported",), "imported"),
+        ("derived", ("",), "imported"),
+        ("asserted", ("unknown",), "imported"),
+        ("derived", ("extracted",), "derived"),
+        ("asserted", ("extracted",), "extracted"),
+        ("asserted", ("observed",), "observed"),
+        ("extracted", ("observed",), "extracted"),
+    ],
+)
+def test_text_a_write_keeps_takes_the_strictest_class_of_its_sources(
+    own: str, others: tuple[str, ...], stored: str
+) -> None:
+    """Fails when text a write of class `own` builds with text of the `others` classes is
+    stored under a class above one it came from: a copied class (`imported` over
+    `external`, and `imported` for no known class) over `derived` over `extracted` over
+    `observed` over `asserted` (`strictest_of`)."""
+    assert prov.strictest_of(own, *others) == stored
+
+
+def test_every_class_alone_is_stored_as_itself() -> None:
+    """Fails when `strictest_of` ranks no place for a source class (it would raise) or
+    names text of one class alone by another."""
+    assert {c: prov.strictest_of(c) for c in prov.SOURCE_CLASSES} == {
+        c: c for c in prov.SOURCE_CLASSES
+    }
+
+
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
 
 

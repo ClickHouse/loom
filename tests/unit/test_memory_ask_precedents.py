@@ -215,6 +215,47 @@ def test_evidence_for_reads_live_rows_by_key_and_keeps_only_the_asked_pairs() ->
     assert asyncio.run(repo.evidence_for("o", [], ch=ch)) == Evidence({})
 
 
+def test_evidence_for_leaves_out_a_row_probation_holds_when_asked() -> None:
+    """The same statement reads whether each row is one memory.ask's probation holds; with
+    `hold_unattested` such a row is absent, which the validity check reads as a changed
+    window, and without it the row is hashed as any other."""
+    ch = _StubCH(
+        rows=[
+            {"namespace": "ns", "memory_key": "m1", "content_sha256": H1, "held": 1},
+            {"namespace": "ns", "memory_key": "m2", "content_sha256": H2, "held": 0},
+        ]
+    )
+    idents = [("ns", "m1"), ("ns", "m2")]
+    held = asyncio.run(repo.evidence_for("o", idents, hold_unattested=True, ch=ch))
+    assert held.hashes == {("ns", "m2"): H2}
+    assert asyncio.run(repo.evidence_for("o", idents, ch=ch)).hashes == {
+        ("ns", "m1"): H1,
+        ("ns", "m2"): H2,
+    }
+    sql, _params = ch.queries[0]
+    assert "(source_class = 'external' AND NOT (verified_by != ''" in sql and "AS held" in sql
+    assert len(ch.queries) == 2, "one statement per read"
+
+
+@pytest.mark.parametrize("held_first", [True, False])
+def test_a_pair_one_of_whose_rows_is_held_is_absent_whatever_the_other_holds(
+    held_first: bool,
+) -> None:
+    """A window pair names a key, and two identities can hold rows at it: one `external`
+    and unattested, one `asserted`. With `hold_unattested` the pair is absent whichever row
+    the statement returns last, so a stored window that read the held row is never matched
+    by the other's hash. Fails when the pair takes the kept row's hash."""
+    rows = [
+        {"namespace": "ns", "memory_key": "m1", "content_sha256": H1, "held": 1},
+        {"namespace": "ns", "memory_key": "m1", "content_sha256": H2, "held": 0},
+        {"namespace": "ns", "memory_key": "m2", "content_sha256": H2, "held": 0},
+    ]
+    ch = _StubCH(rows=rows if held_first else [rows[1], rows[0], rows[2]])
+    idents = [("ns", "m1"), ("ns", "m2")]
+    held = asyncio.run(repo.evidence_for("o", idents, hold_unattested=True, ch=ch))
+    assert held.hashes == {("ns", "m2"): H2}
+
+
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     ch = _StubCH()
     asyncio.run(
@@ -265,6 +306,7 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     env.llm = _FakeLLM("Your favorite color is blue [m1].")
     env.hits = [_hit("m1", excerpt="favorite color: blue"), _hit("m2", excerpt="lives in Oslo")]
     env.hashes = {"m1": H1, "m2": H2}
+    env.held: set[str] = set()  # the rows the stored read names probationary
     env.stored: dict[str, dict[str, Any]] = {}
     env.inserts: list[dict[str, Any]] = []
 
@@ -278,7 +320,12 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             keys = (params or {}).get("keys", [])
             return [
-                {"namespace": "ns", "memory_key": k, "content_sha256": env.hashes[k]}
+                {
+                    "namespace": "ns",
+                    "memory_key": k,
+                    "content_sha256": env.hashes[k],
+                    "held": int(k in env.held),
+                }
                 for k in keys
                 if k in env.hashes
             ]
@@ -892,6 +939,25 @@ async def test_a_cited_row_that_changed_or_vanished_is_a_fast_miss(fast_env) -> 
     out = await _ask()
     assert fast_env.searches == 2 and out.source == "synthesized"
     assert len(fast_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_override) -> None:
+    """A precedent whose window holds a key one of whose rows probation now holds (written
+    by a build or a run that held out fewer rows) is served neither before retrieval nor
+    by the retrieving check while probation is on, so the ask answers afresh; a run with
+    probation off, whose precedents are keyed apart, serves its own. Fails when either
+    path serves an answer written from a row the pool would hold out."""
+    await _ask()
+    fast_env.held.add("m2")
+    second = await _ask()
+    assert fast_env.searches == 2, "the fast path retrieved"
+    assert second.source == "synthesized", "the retrieving check misses too"
+    settings_override(memory_ask_exclude_unverified_external=False)
+    await _ask()
+    out = await _ask()
+    assert fast_env.searches == 3 and out.source == "precedent"
+    assert out.route_reason.startswith("precedent:unmoved")
 
 
 @pytest.mark.asyncio

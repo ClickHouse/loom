@@ -38,7 +38,7 @@ class StubCH:
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
 
-    async def query_all(self, sql, params=None, *, external_data=None):
+    async def query_all(self, sql, params=None, *, settings=None, external_data=None):
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
@@ -322,18 +322,22 @@ async def test_chunk_hit_is_dated_by_its_conversation() -> None:
 def test_chunk_date_sql_switch() -> None:
     """`memory_search_chunk_date_source` picks the dating: `session` joins the
     digest and coalesces it first; `parent` is the event anchor only."""
-    from server.memory.app.retrieval.chunks import _chunk_date_sql
+    from server.memory.app.retrieval.chunks import _PARENT_KEYS, _chunk_date_sql
 
     params: dict[str, Any] = {}
-    sel, join = _chunk_date_sql(_q(), params, "session")
+    sel, join = _chunk_date_sql(_q(), params, "session", keys=_PARENT_KEYS)
     assert "ss.session_date" in sel and "loom.session_summaries" in join
     assert "pd.pd_memory_key = c.parent_memory_key" in join
     # The digest's table carries no label column: its namespace is the bound `ns`.
     assert "{ns:String}" in join
     params_p: dict[str, Any] = {}
-    sel_p, join_p = _chunk_date_sql(_q(), params_p, "parent")
+    sel_p, join_p = _chunk_date_sql(_q(), params_p, "parent", keys=_PARENT_KEYS)
     assert "ss.session_date" not in sel_p and "session_summaries" not in join_p
     assert "pd.temporal_anchor" in sel_p
+    # Both sides are keyed: the parents by the keys given, the digests by `all_sess`.
+    assert "AND session_id IN {all_sess:Array(String)}" in join
+    for clause in (join, join_p):
+        assert "AND tombstoned_at IS NULL\n              AND memory_key IN {pd_keys:" in clause
     # The parents' dates are read under the search's label condition, bound in `params`.
     for clause, bound in ((join, params), (join_p, params_p)):
         assert "{org:String}" in clause and "(namespace = {ls_t0:String})" in clause

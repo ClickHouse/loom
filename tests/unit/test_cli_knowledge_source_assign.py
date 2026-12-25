@@ -166,6 +166,28 @@ def test_the_identity_options_are_sent_only_when_given(
     assert "--identity-stream" in shlex.split(confirm.removeprefix("To confirm: "))
 
 
+def test_the_owner_fields_are_sent_only_when_given(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run without --owner-webhook or --derived sends either, which would
+    clear what the source's card holds, when one with them sends other values, or when
+    the confirming command a dry run prints leaves them out."""
+    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert not {"owner_webhook", "derived"} & set(server.requests[-1][1])
+    sent = [*ASSIGN, "--owner-webhook", "", "--derived", "true", "--access", "namespace"]
+    assert _run([*sent, "--dry-run"]) == 0
+    assert (server.requests[-1][1]["owner_webhook"], server.requests[-1][1]["derived"]) == (
+        "",
+        True,
+    )
+    confirm = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("To confirm: ")
+    ][-1]
+    words = shlex.split(confirm.removeprefix("To confirm: "))
+    assert words[words.index("--owner-webhook") + 1] == ""
+    assert words[words.index("--derived") + 1] == "true"
+
+
 def test_the_access_lines_name_each_non_zero_count() -> None:
     """Fails when a line names a zero or absent count, or a source with none."""
     sources = [
@@ -176,6 +198,6 @@ def test_the_access_lines_name_each_non_zero_count() -> None:
     ]
     assert cli._access_lines(sources) == [
         "notes: 4 copies withheld because their access list is older than its bound; "
-        "2 documents not stored because they have no list; 1 kept back by the worker",
-        "decks: 3 documents not stored because they have no list",
+        "2 documents not stored because they have no usable list; 1 kept back by the worker",
+        "decks: 3 documents not stored because they have no usable list",
     ]

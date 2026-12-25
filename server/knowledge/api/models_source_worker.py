@@ -41,8 +41,13 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TAG_CHARS,
     MAX_TAGS,
     MAX_TITLE_CHARS,
+    MIME_TYPES,
 )
-from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
+from server.knowledge.domain.source_worker_schedule import (
+    CURSOR_HOLD_PASSES,
+    FAILED_REASONS,
+    MAX_CHECKPOINT_BYTES,
+)
 from server.memory.api.models_labels import LABELS_MAX, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -184,7 +189,9 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
     the writer role. The answer names the source due longest whose reader and profile
     digest the call lists, with a `claim` that proves the turn to
     `knowledge.source.worker.commit` until the turn ends: by its last commit, by its age,
-    or by any rewrite of the source's registration."""
+    or by any rewrite of the source's registration. With `name` and `namespace` the call
+    is offered that one source and no other, as an owner's service claims the push source
+    it sends (a server that lists `push_contract` among its `server_features`)."""
 
     model_config = _PRIVATE
 
@@ -220,6 +227,23 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         "of its readers reads a source's users and groups. An identity turn is offered only "
         "to a claim that lists it and sends budget_want_rps, and before any document turn.",
     )
+    name: str = Field(
+        "",
+        max_length=64,
+        description="The one source to offer, by its name; '' for every source assigned to "
+        "the caller. Sent with `namespace`.",
+    )
+    namespace: str = Field(
+        "",
+        max_length=256,
+        description="The namespace of the source `name` names; required with `name`.",
+    )
+
+    @model_validator(mode="after")
+    def _named_in_namespace(self) -> KnowledgeSourceWorkerClaimInput:
+        if self.name and not self.namespace:
+            raise ValueError("namespace: required with name")
+        return self
 
 
 class KnowledgeSourceWorkerItem(BaseModel):
@@ -287,8 +311,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # Whether a turn that is not `full` asks the container only for what changed.
     changed_since: bool
     items: list[KnowledgeSourceWorkerItem] = Field(default_factory=list)
-    # Whether this turn lists everything: asked for, owed by age, or the registration
-    # changed.
+    # Whether this turn lists everything: asked for, or, on a source the worker lists
+    # (every reader but `push`), owed by age or the registration changed.
     full: bool
     # The cursor the worker's last commit stored for this registration; '' = none.
     checkpoint: str = ""
@@ -297,19 +321,32 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
     excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
+    # How a failing listing page of a mapping that sends its page size is asked again:
+    # the smallest size it is asked at, and how many times before the listing ends there.
+    page_size_floor: int = Field(default=1, ge=1, le=100)
+    page_retries: int = Field(default=6, ge=0, le=10)
     # `namespace`: every reader of the namespace reads the copies; `mirrored`: each copy is
     # read by the readers its upload's access list admits, and an upload without one is
     # not stored.
     access: Literal["namespace", "mirrored"] = "namespace"
     # With `mirrored`: seconds a stored list is trusted after its `checked_at`; every
-    # turn lists everything, and a document whose stored list is older than half of this
-    # is uploaded again. 0 for `namespace`.
+    # turn lists everything (a push source's only on a full request), and a document
+    # whose stored list is older than half of this is uploaded again. 0 for `namespace`.
     permission_lag_bound_s: int = 0
     # From a server that lists `contract_v2`: qualify the spec before this turn's listing.
     # None asks for no qualification.
     qualify: KnowledgeSourceWorkerQualify | None = Field(
         None, exclude_if=lambda qualify: qualify is None
     )
+    # The capability words the conformance harness proved for the turn's `profile_digest`.
+    # A reader that says `removal_needs_proof` retires a copy on its `gone` answers only
+    # under `removal_evidence`, and on what a complete listing leaves unnamed only under
+    # `complete_enumeration`.
+    proven: list[Word] = Field(default_factory=list)
+    # The turns in a row that may still keep the cursor on a page where a document failed
+    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
+    # 0 the turn moves on and the document stays counted failed.
+    cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -349,7 +386,9 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # takes `created_at` and `source_author` and stores them. `contract_declared`: a done
     # commit's `contract` is stored. `link_patterns`: a done commit's `link_pattern` and
     # `link_pattern_check` are stored. `upstream_disabled`: a commit takes that error code
-    # and `disabled_action`.
+    # and `disabled_action`. `put_batch`: `knowledge.source.worker.put_batch` is served.
+    # `push_contract`: a claim's `name` and `namespace` pick the one source offered, and a
+    # push source's turn is full only when its owner asked for a full one.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -395,7 +434,14 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     access_missing: int = Field(
         default=0,
         ge=0,
-        description="Documents not stored: a mirrored source's upload had no usable access list.",
+        description="Documents of a mirrored source not stored for want of a usable access "
+        "list: the worker read none, or the server refused the one uploaded.",
+    )
+    acl_stale: int = Field(
+        default=0,
+        ge=0,
+        description="Documents the worker sent nothing of because their access list was "
+        "read upstream longer ago than the source's permission lag.",
     )
     withheld_n1: int = Field(
         default=0,
@@ -444,6 +490,11 @@ class KnowledgeSourceWorkerObservation(BaseModel):
         "refused the document to the connection; `absent`: a listing did not return it.",
     )
 
+
+FAILED_REASONS_MAX = 16  # not a setting: the commit op's bound on its failure reasons
+# A failed document's reason as a commit names it: checked against FAILED_REASONS by the
+# commit's handler, so a map's JSON Schema keeps its plain keys.
+_FailedReasons = dict[Annotated[str, StringConstraints(max_length=32)], Annotated[int, Field(ge=0)]]
 
 REPORT_REASON_MAX = 64  # not a setting: the commit op's bound on a report's reason
 REPORT_FIXTURE_MAX = 128  # not a setting: the commit op's bound on a fixture's name
@@ -628,6 +679,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "resumed from a checkpoint, the listing clears neither a held retirement nor "
         "`profile_changed`. Read on no other commit, nor with `absence_cut`.",
     )
+    absence_retires: bool = Field(
+        True,
+        description="With `done`: false from a reader that retires no copy by absence, as a "
+        "table whose upstream marks each row it removes, so a turn that reported no copy "
+        "`absent` clears a retirement the share guard held. Read on no other commit.",
+    )
     fields_digest: str | None = Field(
         None,
         pattern=r"^([0-9a-f]{64})?$",
@@ -679,6 +736,19 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, on a turn whose claim named `qualify.revision`: the "
         "contract the revision declares, sent in place of `contract`, which such a turn "
         "does not store.",
+    )
+    held: bool = Field(
+        False,
+        description="With `done`: the turn kept its cursor on a page where a document failed "
+        "with `upstream_unavailable` or `timeout`, spending one of the claim's "
+        "`cursor_hold_left`, so the next turn lists that page again.",
+    )
+    failed_reasons: _FailedReasons = Field(
+        default_factory=dict,
+        max_length=FAILED_REASONS_MAX,
+        fail_fast=True,
+        description="Why the turn's `failed` documents failed so far, documents by reason, "
+        f"each one of {', '.join(FAILED_REASONS)}; another reason refuses the commit.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
@@ -768,29 +838,8 @@ class KnowledgeSourceWorkerStoredOutput(BaseModel):
     budget: KnowledgeSourceWorkerBudget | None = _share()
 
 
-class KnowledgeSourceWorkerPutInput(BaseModel):
-    """Upload one document of a claimed source: its text becomes the source's copy of
-    `document_id`, an imported document every reader of the namespace can search. The
-    claim must be current: 409 CLAIM_LOST otherwise, and for any caller but the source's
-    worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
-    is searchable and has this title and text: at this revision, compared with spacing,
-    line breaks and compatibility characters folded, nothing is written; at another one,
-    compared character for character and with the same tags, its document row alone,
-    naming this revision); `too_large` (the text is over 4,000,000 bytes); `over_cap` (a
-    new document, and the source is at its `max_documents`); `over_budget` (the model
-    gateway refused the embedding call for the namespace's identity). Only `stored`
-    embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
-    document another writer made is at the copy's address. The copy carries the three
-    tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
-    `source-id:<id>`) and after them the upload's `tags`. On a mirrored source (the
-    claim's `access`) the copy is stored in the namespace's mirror, read by the readers
-    `access` admits, and a document without `access`, or with one this server cannot
-    store, is not stored and answers `access_missing` with its `reason`; at the same
-    revision, text and tags, a changed list, or one older than half the turn's
-    `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
-    a namespace source `access` is refused as invalid input. A turn whose `qualify` names
-    `revision` puts the access probe alone: any other document is refused as invalid
-    input with `reason` `revision_turn`."""
+class _TurnCall(BaseModel):
+    """The fields that name a claimed turn: its source and its claim."""
 
     model_config = _PRIVATE
 
@@ -798,6 +847,15 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     namespace: str = Field(..., description="The namespace of the claimed source.")
     name: str = Field(..., max_length=64, description="The claimed source's name.")
     claim: str = Field(..., max_length=256, description="The claim the turn was answered with.")
+
+
+class KnowledgeSourceWorkerDocument(BaseModel):
+    """The fields of one uploaded document: a put's, and each entry's of a put_batch,
+    which widens `mime_type` and `payload_encoding` to a document type's bytes. Each of
+    the two names the encodings it takes."""
+
+    model_config = _PRIVATE
+
     document_id: str = Field(
         ...,
         min_length=1,
@@ -863,9 +921,7 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    payload_encoding: Literal["identity", "gzip"] = Field(
-        "identity", description="How `payload` carries the text."
-    )
+    payload_encoding: str = Field("identity", description="How `payload` carries the text.")
     access: AccessListIn | None = Field(
         None,
         description="Who may read the document, as the upstream listed it: required on a "
@@ -885,6 +941,37 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         description="A run whose recorded reads the document derives from; they join its "
         "label. Default none.",
     )
+
+
+class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
+    """Upload one document of a claimed source: its text becomes the source's copy of
+    `document_id`, an imported document every reader of the namespace can search. The
+    claim must be current: 409 CLAIM_LOST otherwise, and for any caller but the source's
+    worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
+    is searchable and has this title and text: at this revision, compared with spacing,
+    line breaks and compatibility characters folded, nothing is written; at another one,
+    compared character for character and with the same tags, its document row alone,
+    naming this revision); `too_large` (the text is over 4,000,000 bytes); `over_cap` (a
+    new document, and the source is at its `max_documents`); `over_budget` (the model
+    gateway refused the embedding call for the namespace's identity). Only `stored`
+    embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
+    document another writer made is at the copy's address. The copy carries the three
+    tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
+    `source-id:<id>`) and after them the upload's `tags`. On a mirrored source (the
+    claim's `access`) the copy is stored in the namespace's mirror, read by the readers
+    `access` admits, and a document without `access`, or with one this server cannot
+    store, is not stored and answers `access_missing` with its `reason`; at the same
+    revision, text and tags, a changed list, or one older than half the turn's
+    `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
+    a namespace source `access` is refused as invalid input. A turn whose `qualify` names
+    `revision` puts the access probe alone: any other document is refused as invalid
+    input with `reason` `revision_turn`."""
+
+    model_config = _PRIVATE
+
+    payload_encoding: Literal["identity", "gzip"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -899,6 +986,119 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # With `budget_want_rps`: the turn's renewed share.
     budget: KnowledgeSourceWorkerBudget | None = _share()
+
+
+BATCH_ENTRIES_MAX = 500  # not a setting: the put_batch op's wire contract
+# Bytes of text, inflated or extracted, the entries of one put_batch hold at most: eight
+# texts at the live bound. A gzip payload inflates far past its size, and a call holds
+# every text until its one write.
+BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire contract
+# Documents of a type the extractor converts that one put_batch carries at most: bounds
+# the extraction one call waits for.
+BINARY_ENTRIES_MAX = 4  # not a setting: the put_batch op's wire contract
+
+
+class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
+    """One document of a put_batch: a put's fields, its text as a put sends it, or the
+    bytes of a document type the extractor converts."""
+
+    text_sha256: str = Field(
+        ...,
+        pattern=r"^[0-9a-f]{64}$",
+        description="The SHA-256 of the document's text as UTF-8, or of the file's bytes for "
+        "a document type, lower-case hex.",
+    )
+    mime_type: str = Field(
+        ...,
+        max_length=127,
+        pattern=r"^(text/(plain|markdown)|application/[a-z0-9][a-z0-9.+-]{0,100})$",
+        description="What the payload is: text/plain or text/markdown, or a document type "
+        "the extractor converts (such as application/pdf), sent as base64.",
+    )
+    payload: str = Field(
+        ...,
+        max_length=MAX_PAYLOAD_CHARS,
+        description="The document's text (`identity`), base64 of one gzip member of it "
+        "(`gzip`), or base64 of the file's bytes (`base64`), at most "
+        f"{MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as invalid input.",
+    )
+    payload_encoding: Literal["identity", "gzip", "base64"] = Field(
+        "identity",
+        description="How `payload` carries the document: identity or gzip for a text type, "
+        "base64 of the file's bytes for a document type.",
+    )
+
+    @model_validator(mode="after")
+    def _encoding_fits_type(self) -> KnowledgeSourceWorkerBatchEntry:
+        if (self.mime_type in MIME_TYPES) == (self.payload_encoding == "base64"):
+            raise ValueError(
+                "payload_encoding: base64 for a document type, identity or gzip for a text type"
+            )
+        return self
+
+
+class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
+    """Upload 1-500 documents of a claimed source in one call, each decided as a put
+    decides one. The entries are taken in order, each written whole or not at all, and the
+    call stops at the first entry that fails: `results` holds one status per entry, in
+    order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
+    `over_budget`, `access_missing`), `no_extractor` (no extractor of the deployment
+    converts the document type, or the one it goes to refuses the server's credential)
+    and `extraction_failed` (with the extractor's code as `reason`) for a document type,
+    `failed` for the entry that stopped the batch, with `error_code` (the code a put of
+    it alone would be refused with; `BATCH_SPLIT` when the embedder refused a window of
+    several entries as too long, or when the texts of the entries up to it pass
+    32,000,000 bytes: send it and the rest in smaller batches; and `EXTRACTOR_UNAVAILABLE`
+    or `PROVIDER_UNAVAILABLE` with `retry_after_s`), and `not_attempted` for every entry
+    after it, which nothing wrote. A copy that holds the entry's text under another
+    revision, or a list due a refresh, is written whole and answers `stored`, where a put
+    rewrites its row alone and answers `unchanged`. A document type whose stored copy
+    holds the same bytes, revision and title answers `unchanged` and is not extracted.
+    Send each call with an Idempotency-Key (`_idempotency_key` over MCP) that names this
+    batch of this turn: a call sent again with its key answers what the first answered and
+    writes nothing. 409 CLAIM_LOST when the claim is not current before any entry is
+    answered, and for any caller but the source's worker subject."""
+
+    model_config = _PRIVATE
+
+    entries: list[KnowledgeSourceWorkerBatchEntry] = Field(
+        ...,
+        min_length=1,
+        max_length=BATCH_ENTRIES_MAX,
+        fail_fast=True,
+        description=f"1-{BATCH_ENTRIES_MAX} documents, at most {BINARY_ENTRIES_MAX} of a "
+        "document type, each document id once.",
+    )
+
+    @model_validator(mode="after")
+    def _bounds(self) -> KnowledgeSourceWorkerPutBatchInput:
+        if sum(e.mime_type not in MIME_TYPES for e in self.entries) > BINARY_ENTRIES_MAX:
+            raise ValueError(f"entries: at most {BINARY_ENTRIES_MAX} of a document type a call")
+        if len({e.document_id for e in self.entries}) != len(self.entries):
+            raise ValueError("entries: a document id is named twice")
+        return self
+
+
+class KnowledgeSourceWorkerBatchResult(BaseModel):
+    # Put's `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or
+    # `access_missing`; a document type's `no_extractor` or `extraction_failed`; `failed`
+    # for the entry that ended the batch, and `not_attempted` for each entry after it.
+    status: str
+    # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
+    source_uri: str = ""
+    # With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with
+    # `extraction_failed`: the extractor's code; with `failed`: the error's reason, when it
+    # names one.
+    reason: str = ""
+    # With `failed`: the code that stopped the batch.
+    error_code: str = ""
+    # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
+    retry_after_s: int = 0
+
+
+class KnowledgeSourceWorkerPutBatchOutput(BaseModel):
+    # One result per entry, in the order sent.
+    results: list[KnowledgeSourceWorkerBatchResult] = Field(default_factory=list)
 
 
 class KnowledgeSourceWorkerRenewInput(BaseModel):

@@ -590,7 +590,7 @@ async def resolve_dependents(
     from server.code.app.index.dependents import CommitDelta, run_for_commit
 
     delta = CommitDelta.from_stats(file_stats, touched)
-    if delta.empty and not (settings.code_ingest_dependents_enabled and delta.python_binding_files):
+    if delta.empty and not (settings.code_ingest_dependents_enabled and delta.binding_paths):
         return None
     try:
         closure, deps = await run_for_commit(
@@ -631,7 +631,7 @@ async def resolve_dependents(
     if (closure and closure.resolved) or (deps and (deps.candidates or deps.queued)):
         logger.info(
             "code_ingest: %s dependents: %d candidate paths %s, re-extracted %d "
-            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, dropped %d) in %d ms; "
+            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, scans %d) in %d ms; "
             "closure: %d/%d names unique, %d sites bound, %d left declined in %d ms",
             sha[:12],
             deps.candidates if deps else 0,
@@ -644,7 +644,7 @@ async def resolve_dependents(
             deps.misses_refreshed if deps else 0,
             deps.queued if deps else 0,
             deps.pending_total if deps else 0,
-            deps.dropped if deps else 0,
+            deps.scans if deps else 0,
             deps.ms if deps else 0,
             closure.names_unique if closure else 0,
             closure.names if closure else 0,

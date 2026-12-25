@@ -150,7 +150,7 @@ class HttpCall(_Model):
                 raise ValueError("a placeholder is exactly one named value")
         if any(isinstance(part, str) and (not part or "/" in part) for part in self.path):
             raise ValueError("a fixed path part is one non-empty segment")
-        _named(self)  # refuses a placeholder the format does not name
+        named(self)  # refuses a placeholder the format does not name
         return self
 
 
@@ -160,7 +160,10 @@ class ToolCall(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
-def _named(call: ToolCall | HttpCall) -> set[str]:
+Call = ToolCall | HttpCall
+
+
+def named(call: Call) -> set[str]:
     """The placeholders a call names."""
     if isinstance(call, ToolCall):
         return _placeholders(call.arguments)
@@ -176,6 +179,15 @@ class _Bound(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
     http: HttpCall | None = None
 
+    def call(self) -> Call:
+        """The call as a level, a follow-up and a live operation write it."""
+        if self.http is not None:
+            return self.http
+        assert self.tool is not None and self.definition_sha256 is not None  # checked by load
+        return ToolCall(
+            tool=self.tool, definition_sha256=self.definition_sha256, arguments=self.arguments
+        )
+
     def _call_placeholders(self) -> set[str]:
         """The placeholders the call names; refuses a call that is not one tool or one
         HTTP request."""
@@ -184,7 +196,7 @@ class _Bound(_Model):
         if self.http is not None:
             if self.definition_sha256 is not None or self.arguments:
                 raise ValueError("an HTTP call has no tool definition or arguments")
-            return _named(self.http)
+            return named(self.http)
         if self.definition_sha256 is None:
             raise ValueError("a tool is pinned by its definition_sha256")
         if PLACEHOLDER in self.arguments:
@@ -213,9 +225,14 @@ def _paged(
     items_path: tuple[str, ...] | str,
     next_cursor_path: PathSpec | None,
     pagination: Pagination | None,
+    *,
+    tool: bool,
 ) -> None:
-    """Refuse a listing call whose paging does not hold together."""
+    """Refuse a listing call whose paging does not hold together. A `tool` call's answer
+    has no header and names no page a request could ask, so it pages by itself."""
     style = pagination.style if pagination is not None else None
+    if tool and style in ("link_header", "next_url"):
+        raise ValueError("a listing that calls a tool pages by cursor, offset or page number")
     if ("cursor" in named) != (next_cursor_path is not None):
         raise ValueError("a paged listing has a cursor placeholder and a cursor path")
     if next_cursor_path is not None and items_path in ((), "$"):
@@ -247,10 +264,16 @@ class Level(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> Level:
-        named = _named(self.call)
-        if "parent" not in named or named - {"parent", "scope", *_PAGING}:
+        names = named(self.call)
+        if "parent" not in names or names - {"parent", "scope", *_PAGING}:
             raise ValueError("a level names its parent, and no document or time")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
+        _paged(
+            names,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=isinstance(self.call, ToolCall),
+        )
         return self
 
 
@@ -265,7 +288,7 @@ class FollowUp(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> FollowUp:
-        if _named(self.call) - {"document_id", "scope"}:
+        if named(self.call) - {"document_id", "scope"}:
             raise ValueError("a follow-up names the document and the scope only")
         return self
 
@@ -299,10 +322,63 @@ class Pacing(_Model):
     concurrency: int = Field(1, ge=1, le=8)
 
 
+_ColumnName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+ColumnType = Literal["string", "integer", "number", "boolean", "datetime", "json"]
+CredentialMode = Literal["service", "connected", "obo", "none"]
+
+
+class LiveColumn(_Model):
+    """One column of a live operation's rows: the value at `path` of one result
+    element, kept when its JSON type is the column's."""
+
+    name: _ColumnName
+    path: PathSpec
+    type: ColumnType = "string"
+
+    @model_validator(mode="after")
+    def _one_value(self) -> LiveColumn:
+        if isinstance(self.path, str) and jsonpath.Star in jsonpath.parse(self.path):
+            raise ValueError("a column reads one value")
+        return self
+
+
+class LiveItemRoles(_Model):
+    """The columns that make a row an item: its id and title, and the columns that hold
+    its link, status, update time and placement, each named once in the operation's
+    `columns`."""
+
+    id: _ColumnName
+    title: _ColumnName
+    url: _ColumnName | None = None
+    status: _ColumnName | None = None
+    updated_at: _ColumnName | None = None
+    placement: _ColumnName | None = None
+
+    def named(self) -> set[str]:
+        return {name for name in self.model_dump().values() if name is not None}
+
+
+def _required_string(parameters: dict[str, Any], name: str) -> bool:
+    """Whether the parameter schema requires `name` as a string."""
+    prop, required = parameters["properties"].get(name), parameters.get("required")
+    return (
+        isinstance(prop, dict)
+        and prop.get("type") == "string"
+        and isinstance(required, list)
+        and name in required
+    )
+
+
 class LiveOp(_Model):
     """A named read a live query runs against the upstream. Its call names its
     parameters as `{"$param": name}` alone; `parameters` is their schema (the budget's
-    subset), and `golden` the parameters of a run that must answer."""
+    subset), and `golden` the parameters of a run that must answer.
+
+    `kind` says what the call answers: rows (`query`), the one row of an exact `id`
+    (`get`), the state of a system (`status`) or items that match a `query` (`search`).
+    `credential_mode` is whose credential the call is sent with, and `columns` how
+    each result element becomes a row: none is one `value` column holding the
+    element's JSON. `max_rows` and `max_result_bytes` bound what one call answers."""
 
     name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
     description: Annotated[str, StringConstraints(min_length=1, max_length=300)]
@@ -314,17 +390,42 @@ class LiveOp(_Model):
     golden: dict[str, Any]
     cache_ttl_s: int = Field(0, ge=0, le=3600)
     deadline_s: int = Field(10, ge=1, le=30)
+    kind: Literal["query", "get", "status", "search"] = "query"
+    credential_mode: CredentialMode = "service"
+    columns: tuple[LiveColumn, ...] = Field((), max_length=64)
+    item: LiveItemRoles | None = None
+    max_rows: int = Field(100, ge=1, le=1000)
+    max_result_bytes: int = Field(1_048_576, ge=1024, le=4_000_000)
 
     @model_validator(mode="after")
     def _coherent(self) -> LiveOp:
         properties = self.parameters.get("properties")
-        if _named(self.call) or not isinstance(properties, dict):
+        if named(self.call) or not isinstance(properties, dict):
             raise ValueError("a live operation names the parameters its schema declares")
-        params = {str(marked[PARAM]) for marked in _marked(self.call.model_dump(), PARAM)}
+        # The JSON form, whose lists hold an HTTP call's path parts.
+        dumped = self.call.model_dump(mode="json")
+        params = {str(marked[PARAM]) for marked in _marked(dumped, PARAM)}
         if not params <= properties.keys():
             raise ValueError("a live operation names the parameters its schema declares")
+        if (
+            isinstance(self.call, HttpCall)
+            and self.call.method == "POST"
+            and not self.call.read_post
+        ):
+            raise ValueError("a live operation's POST is marked a read")
         if self.result == "text" and self.result_path is not None:
             raise ValueError("a text result has no paths")
+        columns = {column.name for column in self.columns}
+        if len(columns) != len(self.columns):
+            raise ValueError("a column is named once")
+        if self.item is not None and not self.item.named() <= columns:
+            raise ValueError("an item's roles name the operation's columns")
+        if self.kind == "get" and not _required_string(self.parameters, "id"):
+            raise ValueError("a get operation takes a required string id")
+        if self.kind == "search" and (
+            not _required_string(self.parameters, "query") or self.item is None
+        ):
+            raise ValueError("a search operation takes a required string query and maps items")
         try:
             Draft202012Validator.check_schema(self.parameters)
             valid = Draft202012Validator(self.parameters).is_valid(self.golden)
@@ -458,7 +559,13 @@ class Listing(_Bound):
         named = self._call_placeholders()
         if named & {"document_id", "parent"}:
             raise ValueError("a listing names no document")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
+        _paged(
+            named,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=self.tool is not None,
+        )
         if ("since" in named) != self.changed_since:
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:
@@ -526,6 +633,16 @@ class Mapping(_Model):
         else:
             _profiled(self.fetch, self.fields)
         return self
+
+    def calls(self) -> Iterator[Call]:
+        """Every call the mapping makes: the fetch and its follow-ups, the listing and
+        its levels, and the live operations."""
+        yield self.fetch.call()
+        yield from (follow_up.call for follow_up in self.fetch.follow_ups)
+        if self.listing is not None:
+            yield self.listing.call()
+            yield from (level.call for level in self.listing.levels)
+        yield from (op.call for op in self.live_ops)
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:
@@ -598,6 +715,12 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "error_states": [],
         "link_pattern": None,
         "live_ops": [],
+        "live_ops[].kind": "query",
+        "live_ops[].credential_mode": "service",
+        "live_ops[].columns": [],
+        "live_ops[].item": None,
+        "live_ops[].max_rows": 100,
+        "live_ops[].max_result_bytes": 1_048_576,
         "pacing": None,
         "conformance": None,
         "fields": None,
@@ -668,19 +791,38 @@ def definition_digest(tool: ToolDefinition) -> str:
 _NO_VALUE = object()
 
 
-def fill(template: Any, values: abc.Mapping[str, Any], marker: str = PLACEHOLDER) -> Any:
+def fill(
+    template: Any,
+    values: abc.Mapping[str, Any],
+    marker: str = PLACEHOLDER,
+    *,
+    keep_empty: bool = False,
+) -> Any:
     """The template with each placeholder, `{marker: name}`, replaced by its value. A
-    placeholder whose value is absent or empty drops its key, or its place in a list."""
+    placeholder whose value is absent or None drops its key, or its place in a list, and
+    so does one whose value is "" unless `keep_empty`."""
     if isinstance(template, dict):
         if marker in template:
             value = values.get(template[marker])
-            return _NO_VALUE if value is None or value == "" else value
-        filled = {key: fill(value, values, marker) for key, value in template.items()}
+            dropped = value is None or (value == "" and not keep_empty)
+            return _NO_VALUE if dropped else value
+        filled = {
+            key: fill(value, values, marker, keep_empty=keep_empty)
+            for key, value in template.items()
+        }
         return {key: value for key, value in filled.items() if value is not _NO_VALUE}
     if isinstance(template, list):
         return [
             value
-            for value in (fill(item, values, marker) for item in template)
+            for value in (fill(item, values, marker, keep_empty=keep_empty) for item in template)
             if value is not _NO_VALUE
         ]
     return template
+
+
+def fill_typed(template: Any, values: abc.Mapping[str, Any]) -> Any:
+    """A live operation's template with each `{"$param": name}` replaced by its typed
+    value. A parameter that is absent or None drops its key, or its place in a list;
+    any other value, 0, false and "" included, goes in as it is, so the upstream never
+    applies its own default in place of one the caller sent."""
+    return fill(template, values, PARAM, keep_empty=True)

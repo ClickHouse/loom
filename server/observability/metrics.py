@@ -148,6 +148,7 @@ _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _names_replaced_cut: Any = None
 _oriented_reads: Any = None
+_type_filter_reads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -990,8 +991,9 @@ def _init_unshare_instruments(meter: Any) -> None:
 
 def _init_ontology_instruments(meter: Any) -> None:
     """The instruments of a vocabulary register: the code-ref rows it could not write under
-    the refs lease and left to the follow, and its wait for the namespace's claim."""
-    global _ontology_refs_owed, _ontology_lease_wait
+    the refs lease and left to the follow, and its wait for the namespace's claim; and the
+    facts reads an entity type filters."""
+    global _ontology_refs_owed, _ontology_lease_wait, _type_filter_reads
     _ontology_refs_owed = meter.create_counter(
         name="loom.ontology_refs.owed",
         description="Vocabulary entries whose code-ref rows a register left owed, by result: "
@@ -1005,6 +1007,13 @@ def _init_ontology_instruments(meter: Any) -> None:
         "outcome: held (it went on) or busy (it answered 503 after the wait)",
         unit="s",
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
+    )
+    # Checked per served row against an anchor's neighbourhood, or bound as the type's
+    # entities on an unanchored facts.list.
+    _type_filter_reads = meter.create_counter(
+        name="loom.ontology.type_filter_reads",
+        description="facts reads filtered by entity type, by how the filter was applied",
+        unit="1",
     )
 
 
@@ -3783,6 +3792,19 @@ def record_oriented_read() -> None:
         return
     try:
         _oriented_reads.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_type_filter(*, kind: str) -> None:
+    """Count one facts read with an entity-type filter, by `kind`: `anchored`, checked per
+    served row, or `set`, an unanchored `facts.list` that binds the type's entities
+    (`server.memory.app.facts`)."""
+    if _type_filter_reads is None:
+        return
+    try:
+        _type_filter_reads.add(1, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

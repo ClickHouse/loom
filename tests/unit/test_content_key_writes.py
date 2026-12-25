@@ -31,7 +31,7 @@ from server.memory.domain import sealed_memory
 from server.memory.domain.sealed_memory import open_row
 from server.memory.store import pg_memory
 from tests.unit.lifespan_calls import lifespan_calls
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = os.urandom(32)
@@ -119,7 +119,7 @@ async def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_ro
     monkeypatch.setattr(pg, "transaction", transaction)
     row = store.build_memory_version_row(_row(), value="the written value")
     await pg_memory.commit_versions(
-        [row], [{}], writer="human:alice", rules={}, protection=frozenset()
+        [row], [{}], writer="human:alice", rules=RULE_OFF, protection=frozenset()
     )
     assert (
         conn.first(pg_memory._JUDGE)

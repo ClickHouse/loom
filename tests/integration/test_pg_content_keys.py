@@ -32,6 +32,7 @@ from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._eventually import eventually
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 from tests.integration._stored_memory import seal_as_boot, stored_rows
 from tests.integration.test_pg_head_readers import _READERS
 
@@ -533,7 +534,7 @@ async def _commit(conn: Any, row: dict[str, Any]) -> None:
         [row],
         [audit_row_for(row, request_id="", writer="")],
         writer="human:test",
-        rules={},
+        rules=rules_off([row]),
         protection=frozenset(),
     )
 

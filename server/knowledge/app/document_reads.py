@@ -224,6 +224,16 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     return await documents_repo.current_document_tally(org, namespace)
 
 
+async def document_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """How many current documents the namespace holds, and how many of them no actor in
+    `not_by` wrote."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.current_document_counts_by_writer(org, namespace, not_by=not_by)
+
+
 async def shared_document_count(org: str, namespace: str) -> int:
     """How many current documents of the namespace are written for no one user."""
     from server.knowledge.store import documents as documents_repo
@@ -247,12 +257,23 @@ async def document_heads(
     source nobody verified within the bound, a document of a native source withheld
     past its deletion bound, or one whose newest row the label condition leaves out
     (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
+    heads, _ = await document_heads_split(org, namespace, source_uris)
+    return heads
+
+
+async def document_heads_split(
+    org: str, namespace: str, source_uris: list[str]
+) -> tuple[dict[str, DocumentHead], set[str]]:
+    """`document_heads`, and apart from them the sources among `source_uris` whose newest
+    row, a deleted one included, the label condition leaves out: a read that names its
+    targets, as stewardship does, leaves such a target out as one it holds nothing for,
+    never as a missing one, after the document is deleted or moved too."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
     heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
-    hidden = await documents_repo.label_hidden(org, namespace, list(heads), own_write=True)
-    return {uri: head for uri, head in heads.items() if uri not in hidden}
+    hidden = await documents_repo.label_hidden(org, namespace, list(source_uris), own_write=True)
+    return {uri: head for uri, head in heads.items() if uri not in hidden}, hidden
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:

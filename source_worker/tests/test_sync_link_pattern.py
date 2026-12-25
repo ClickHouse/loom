@@ -2,8 +2,8 @@
 the spec. A server that lists `link_patterns` is sent the pattern on every done commit
 and, with a report, the harness's check of it, never among the report's `checks`; an
 older server is sent neither. A turn whose `qualify` names `revision` qualifies the
-revision it binds, puts only the access probe, lists nothing, and sends the revision's
-contract as `revision_contract`, never as `contract`."""
+revision it binds, puts only the access probe, lists nothing, keeps no time for a batch,
+and sends the revision's contract as `revision_contract`, never as `contract`."""
 
 from __future__ import annotations
 
@@ -194,3 +194,44 @@ async def test_a_revision_with_no_conformance_block_reports_that_it_claims_no_wo
     assert "revision_contract" not in last and "contract" not in last
     assert "link_pattern_check" not in last and last["link_pattern"] == ""
     _COMMIT.validate({**last, "org": "acme"})
+
+
+@pytest.mark.parametrize(
+    ("revision", "qualify_s"),
+    [(True, 150.0), (False, 75.0)],
+    ids=["revision turn", "qualification turn"],
+)
+async def test_only_a_turn_that_lists_keeps_time_for_its_last_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revision: bool, qualify_s: float
+) -> None:
+    """Fails when a revision turn of a server that serves put_batch, which lists nothing
+    and sends no batch, qualifies in less than the 150 s of reading the shortest claim
+    leaves, or when a qualification before a listing runs into the time the turn keeps
+    for its last batch."""
+    profile = _profile(tmp_path, contract=_REVISED)
+    deadlines: list[float] = []
+
+    async def qualify(subject: Any, *, deadline: float, **_: Any) -> _Proven:
+        deadlines.append(deadline)
+        return _Proven(subject.spec_digest)
+
+    monkeypatch.setattr(sync.harness, "qualify", qualify)
+    loom = Loom(digest=profile.digest)
+    loom.features = [*_LINKS, sync.PUT_BATCH]
+    loom.turn_ends_in_s = 180
+    loom.qualify = {"stage": "live", "reason": "request", "revision": revision}
+    backend = ServiceBackend([profile], readers={"pages": Pages})
+    try:
+        report = await run_turn(
+            loom,
+            backend,
+            readers=[loom.reader],
+            digests=[profile.digest],
+            limits=SyncLimits(),
+            now=lambda: 0.0,
+        )
+    finally:
+        await backend.aclose()
+    assert report.outcome == "done"
+    assert deadlines == [qualify_s]
+    assert bool(loom.sent("put_batch")) is not revision

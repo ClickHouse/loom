@@ -41,6 +41,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator,
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -50,6 +51,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
     DerivationRequiredError,
+    DerivationUnknownError,
     DerivedFromMirrorError,
     LabelTooWideError,
     LoomServerError,
@@ -58,7 +60,6 @@ from server.core.errors import (
 from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -271,24 +272,21 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
-def source_derived(source: KnowledgeSource) -> bool:
-    """Whether a source carries content built from Loom reads: the `derived` of the
-    options its worker registration stored; False when absent, and for a source with no
-    worker registration."""
-    history = source.worker_history
-    return history is not None and json_object(history.options_json).get("derived") is True
+def declares(entry: Declares) -> bool:
+    """Whether `entry` sends its own `labels` or `derived_from_run`: its source's
+    `derived` flag then changes nothing (`source_entry_declaration`)."""
+    return entry.labels is not None or bool(entry.derived_from_run)
 
 
-def source_entry_declaration(source: KnowledgeSource, entry: Declares) -> Declared:
-    """The declaration an entry `source` carries in is labelled from: its own `labels` and
+def source_entry_declaration(entry: Declares, *, derived: bool) -> Declared:
+    """The declaration an entry a source carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
-    `labels: []`, unless the source carries content built from Loom reads
-    (`source_derived`), which refuses it (422 `derivation_required`, cause
-    `derived_source`)."""
-    if entry.labels is not None or entry.derived_from_run:
+    `labels: []`, unless the source carries content built from Loom reads (`derived`, its
+    card's flag), which refuses it (422 `derivation_required`, cause `derived_source`)."""
+    if declares(entry):
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
-    if source_derived(source):
+    if derived:
         raise DerivationRequiredError(DERIVED_SOURCE_TEXT, cause="derived_source")
     return Declared.implicit_empty()
 
@@ -305,7 +303,8 @@ def one_call() -> Iterator[None]:
     """Label a call's entries from one read of its run evidence: inside, every
     `label_for_write` shares the request run's record, the token run's, a cited run's,
     each `derived_from` item and whether the target labels people's writes, each read
-    once. A failed read is not kept."""
+    once. A cited run's record is read once per call, refused or not; a failed read is not
+    kept."""
     token = _call_reads.set({})
     try:
         yield
@@ -314,14 +313,24 @@ def one_call() -> Iterator[None]:
 
 
 async def _once[T](key: tuple[str, ...], read: Callable[[], Awaitable[T]]) -> T:
-    """`read()`, once per `key` inside `one_call`; on every call outside it."""
+    """`read()`, once per `key` inside `one_call`; on every call outside it. A refused
+    citation (`DerivationUnknownError`) depends only on the key, so it is kept and raised
+    again for each later read of the key."""
     held = _call_reads.get()
     if held is None:
         return await read()
     if key not in held:
-        held[key] = await read()
-    found: T = held[key]
-    return found
+        try:
+            held[key] = await read()
+        except DerivationUnknownError as e:
+            held[key] = e
+            raise
+    found = held[key]
+    if isinstance(found, DerivationUnknownError):
+        # A new error each time, so no traceback grows across a call's entries.
+        raise DerivationUnknownError(found.message)
+    kept: T = found
+    return kept
 
 
 @dataclass(frozen=True, slots=True)
@@ -1175,13 +1184,19 @@ _CALL_FIELDS: Final = ("writer_rule", "writer_kind", "act")
 AUDITED_ENTRIES: Final = 200
 
 
-def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet]]) -> dict[str, Any]:
+def bulk_audit_fields(
+    entries: Sequence[tuple[str, LabelSet]], *, most: int | None = None
+) -> dict[str, Any]:
     """The label fields of a bulk write's one audit row over its stored `entries` (key,
     label): those of the call (the writer rule and kind, a public client's bot),
     `token_run_excluded` once when every entry leaves out the same namespaces of the token
     run, and by key the other fields (`audit_fields`) of each entry whose label is not
     computed from the writer's reads alone: one it declared, one stored unchecked, one that
-    cites a run or items, and each whose `token_run_excluded` is not every entry's."""
+    cites a run or items, and each whose `token_run_excluded` is not every entry's.
+    `most`: of the first that many such entries alone, for a row that names no entry
+    besides them (a source worker's batch). A row that names its first `AUDITED_ENTRIES`
+    entries (knowledge.bulk_add, memory.bulk_set) passes those entries and no bound, so
+    each label it keeps is a named entry's."""
     rows = [(key, audit_fields(label)) for key, label in entries]
     out: dict[str, Any] = {}
     for _, fields in rows:
@@ -1193,7 +1208,7 @@ def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet]]) -> dict[str, Any]
             fields.pop("token_run_excluded", None)
         if shared := excluded.pop():
             out["token_run_excluded"] = list(shared)
-    declared = {key: fields for key, fields in rows if fields != _FROM_READS}
+    declared = dict(islice(((k, f) for k, f in rows if f != _FROM_READS), most))
     if declared:
         out["labels"] = declared
     return out

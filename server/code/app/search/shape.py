@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import re
 
-# Symbol-shaped: one token that looks like an identifier/qualified name or a
-# file:line pointer — and nothing that reads like natural language.
+from server.code.app.symbol.resolve import parse_file
+
+# Symbol-shaped: one token that looks like an identifier, a qualified name, a file
+# path or a path:line, and nothing that reads like natural language.
 # :: (C++/index-canonical) or . (python surface form) qualification both
 # read as symbol-shaped: agents ask for python symbols the way python spells
 # them (ClickHouseCluster.wait_zookeeper_to_start), and an exact lookup
@@ -14,10 +16,20 @@ import re
 _QUALIFIED_RE = re.compile(r"^~?\w+((?:::|\.)~?\w+)+$")
 
 
-_FILE_LINE_RE = re.compile(r"^[\w./-]+\.(h|hpp|cpp|cc|cxx|inl|ipp)(:\d+)?$", re.I)
-
-
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def is_code_word(token: str) -> bool:
+    """Whether `token` is an identifier no prose word is spelled like: one with an
+    underscore, or a capital after its first letter unless it is all capitals."""
+    return bool(_IDENTIFIER_RE.match(token)) and (
+        "_" in token or (any(c.isupper() for c in token[1:]) and not token.isupper())
+    )
+
+
+def names_symbol(token: str) -> bool:
+    """Whether `token` can be a symbol's name; `app.py` reads as `module.member` too."""
+    return bool(_QUALIFIED_RE.match(token)) or is_code_word(token)
 
 
 def classify_query_shape(query: str) -> str:
@@ -29,13 +41,7 @@ def classify_query_shape(query: str) -> str:
     q = query.strip()
     if not q or " " in q:
         return "issue" if is_issue_shaped(q) else "hybrid"
-    if _QUALIFIED_RE.match(q) or _FILE_LINE_RE.match(q):
-        return "symbol"
-    if _IDENTIFIER_RE.match(q) and (
-        "_" in q or (any(c.isupper() for c in q[1:]) and not q.isupper())
-    ):
-        return "symbol"
-    return "hybrid"
+    return "symbol" if names_symbol(q) or parse_file(q) else "hybrid"
 
 
 # Issue-shaped: the vocabulary of a bug report (an error or exception was

@@ -774,6 +774,17 @@ def test_an_oriented_read_is_counted_with_no_label(monkeypatch) -> None:
     m.record_oriented_read()  # no instrument: nothing is raised
 
 
+def test_a_type_filtered_read_is_counted_by_how_it_filters(monkeypatch) -> None:
+    # Fails when the count carries the type or the namespace: a series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_type_filter_reads", counter)
+    m.record_type_filter(kind="set")
+    assert counter.calls == [(1, {"kind": "set"})]
+    assert set(counter.calls[0][1]) <= _ALLOWED_KEYS
+    monkeypatch.setattr(m, "_type_filter_reads", None)
+    m.record_type_filter(kind="anchored")  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",

@@ -48,6 +48,7 @@ from clickhouse_connect.driver.external import ExternalData
 from server.core import (
     ch_params,
     governance_journal,
+    label_scope,
     leases,
     pg,
     pg_cursors,
@@ -97,6 +98,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
+from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
@@ -2696,17 +2698,31 @@ async def source_documents(
 
 
 async def sample_source_uris(
-    org: str, namespace: str, tag: str, n: int, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tag: str,
+    n: int,
+    *,
+    labels: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """At most `n` addresses of the live documents the sync wrote under `tag`, by the hash
-    of the address: a stable sample of the source's items, whatever their age. The
-    filters of `source_documents`."""
+    of the address: a stable sample of the source's items, whatever their age, drawn
+    among the copies `labels` admits, a scope over `namespace` alone and the caller's
+    label scope of it when none is given, so a copy that scope leaves out takes none of
+    the `n` places."""
+    params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
+    if labels is None:
+        labels = await label_scope.scope(org, [namespace])
+    elif labels.targets != (namespace,):
+        raise ValueError("a sample takes a label scope over its namespace alone")
+    names = label_scope.namespaces_sql(labels, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+        f"WHERE org = {{org:String}} AND {names} AND has(tags, {{tag:String}}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
         "ORDER BY cityHash64(source_uri), source_uri LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n},
+        params=params,
     )
     return [str(r["source_uri"]) for r in rows]
 
@@ -3491,6 +3507,51 @@ async def document_at(
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
         "access": access_list.from_json(str(row.get("access_json") or "")),
+    }
+
+
+async def documents_at(
+    org: str, namespace: str, uris: Collection[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """`document_at` for each of `uris` in one statement, by address, with each
+    document's title and the digest of the bytes it was extracted from
+    (`BYTES_KEY`, '' for none): an address with no live document is left out.
+    The addresses travel as the external table `listed`, as `revisions_at` sends them,
+    and the live chunks read are those of the listed addresses alone. A decision
+    statement: its answers decide which uploads are written."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return {}
+    listed = ExternalData(
+        file_name="listed",
+        data="\n".join(json.dumps({"source_uri": u}) for u in wanted).encode(),
+        fmt="JSONEachRow",
+        structure=["source_uri String"],
+    )
+    scope = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_LISTED}"
+    has_live_chunks = has_live_chunks_sql(scope, live_chunk_sql(namespace="ns", addresses=_LISTED))
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT source_uri, actor, title, "
+            "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+            f"JSONExtractString(metadata, '{BYTES_KEY}') AS bytes_sha256, "
+            f"content_sha256, {has_live_chunks} AS searchable, access_json "
+            f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
+            "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
+            params={"org": org, "ns": namespace, "n": len(wanted)},
+            external_data=listed,
+        )
+    return {
+        str(row["source_uri"]): {
+            "actor": str(row.get("actor") or ""),
+            "title": str(row.get("title") or ""),
+            "source_revision": str(row.get("source_revision") or ""),
+            "bytes_sha256": str(row.get("bytes_sha256") or ""),
+            "content_sha256": hash_text(row.get("content_sha256")),
+            "searchable": bool(row.get("searchable")),
+            "access": access_list.from_json(str(row.get("access_json") or "")),
+        }
+        for row in rows
     }
 
 

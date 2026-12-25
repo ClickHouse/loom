@@ -31,6 +31,7 @@ the register answers it as stored.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import shlex
@@ -110,6 +111,7 @@ from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
 from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
+from server.memory.app import type_filter
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
     EntitySpec,
@@ -787,44 +789,6 @@ class LayersView:
         return next((r for r in self.rows if (r["kind"], r["name"]) == (kind, name)), None)
 
 
-def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dict[str, Any]:
-    """A stored row's fields as its digest covers them (`ontology_hash`), with `refs`, the
-    id forms of its code refs a reader can read, beside the count of the others, `hidden`.
-    The JSON columns are compared as values, so their key order says nothing."""
-    return {
-        "kind": row["kind"],
-        "name": row["name"],
-        "status": row.get("status") or "",
-        "description": row.get("description") or "",
-        "usage_notes": row.get("usage_notes") or "",
-        "cardinality": row.get("cardinality") or "",
-        "transitive": bool(row.get("transitive")),
-        "inverse": row.get("inverse") or "",
-        "direction": row.get("direction") or "",
-        "authority_class": row.get("authority_class") or "",
-        "from_types": list(row.get("from_types") or ()),
-        "to_types": list(row.get("to_types") or ()),
-        "attributes": _parsed(row.get("attributes")),
-        "aliases": list(row.get("aliases") or ()),
-        "parent_type": row.get("parent_type") or "",
-        "entity": _parsed(row.get("entity_spec")),
-        "derived": _parsed(row.get("derived_json")),
-        "code_refs": list(refs),
-        "code_refs_hidden": hidden,
-    }
-
-
-def _parsed(text: object) -> Any:
-    """A stored JSON column's value; None for none, and text this build cannot parse as
-    its text."""
-    if not text:
-        return None
-    try:
-        return json.loads(str(text))
-    except ValueError:
-        return str(text)
-
-
 def entry_sha256(row: Mapping[str, Any], declared: Sequence[str]) -> str:
     """The digest of a stored entry as a reader sees it: `declared`, the id forms of the
     refs it can read (`shown_refs`), and how many others the row stores. The list and the
@@ -832,7 +796,7 @@ def entry_sha256(row: Mapping[str, Any], declared: Sequence[str]) -> str:
     matches. Two readers with different repository reads can get different digests, which
     can only make a precondition refuse."""
     hidden = len(row.get("code_refs") or ()) - len(declared)
-    return ontology_hash.term_sha256(_hashed(row, declared, hidden))
+    return ontology_hash.term_sha256(ontology_hash.row_fields(row, declared, hidden))
 
 
 def _same(stored: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
@@ -841,8 +805,8 @@ def _same(stored: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     aliases and endpoint types in stored order, and the delivered line prints the aliases
     so: a new order is a change. The code refs are compared as a set, since the register
     appends the refs its writer cannot read after those it sent (`_final_refs`)."""
-    before = _hashed(stored, stored.get("code_refs") or ())
-    after = _hashed(row, row["code_refs"])
+    before = ontology_hash.row_fields(stored, stored.get("code_refs") or ())
+    after = ontology_hash.row_fields(row, row["code_refs"])
     return ontology_hash.form(before) == ontology_hash.form(after) and all(
         before[k] == after[k] for k in ("aliases", "from_types", "to_types")
     )
@@ -1975,7 +1939,10 @@ async def handle_namespace_list_ontology(
         input.origin != "seed" and input.kind is None and input.status in (None, "accepted")
     )
     delivery = delivery_for(rows, unfiltered=unfiltered)
-    view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
+    view, counted = await asyncio.gather(
+        ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()]),
+        _type_counts(input, snap.types.accepted),
+    )
     live = await _listed_rows(input.org, input.namespace, shown)
     if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):
         admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
@@ -2005,7 +1972,17 @@ async def handle_namespace_list_ontology(
             TermWarning(code=c, text=t)
             for c, t in ontology_layers.section_warnings(snap, input.namespace)
         ],
+        type_counts=counted,
     )
+
+
+async def _type_counts(
+    input: NamespaceListOntologyInput, accepted: Collection[str]
+) -> dict[str, int] | None:
+    """The entities of each of `accepted` when the list asks for `counts`, else None."""
+    if not input.counts:
+        return None
+    return await type_filter.type_counts(input.org, input.namespace, accepted)
 
 
 def register_audit_subject(

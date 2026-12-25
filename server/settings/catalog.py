@@ -129,6 +129,9 @@ class AssistantSettings(BaseModel):
     # Reasoning effort of an answer whose request names none ("" sends none), a default and
     # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
     assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends
+    # no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it.
+    assistant_thinking: Annotated[Literal["", "adaptive"], LIVE] = ""
     # Let the anthropic provider clear old tool results once a request's input tokens pass
     # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
     assistant_provider_compaction: Annotated[bool, LIVE] = False
@@ -1810,6 +1813,30 @@ class CodeSettings(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_twin_purge_interval(self) -> CodeSettings:
+        """A purge's cutoff is one interval back. Were the interval shorter than the time
+        from a chunk row's version to its insert, a row built before the cutoff and inserted
+        after the purge's copy would lose to the copy, or go with the delete. A chunk row is
+        stamped with its version when its writer builds it and written within the writer's
+        pass: the ingest pass's deadline (`code_ingest_max_pass_seconds`), or the pass
+        deadline of embed recovery or `code_paths_apply`, the other workers that write chunk
+        rows, under an hour. A pass cut at its deadline can leave its last insert running
+        until that insert's own deadline (`ch_timeout_write_s`, a minute), which another
+        section sets: the check requires the hour and the ingest pass's deadline and assumes
+        that margin, which the defaults' six hours over fifteen minutes leave many times
+        over. A writer with no pass deadline (a refresh, a CLI command) either writes a
+        round of files' rows when the round ends (`code_ingest_round_files`) or sooner at
+        `code_ingest_round_write_rows` rows, minutes at the defaults, or stamps a row just
+        before it writes it. The pinned deadlines: `tests/unit/test_code_twin_purge.py`."""
+        interval = self.code_twin_purge_interval_seconds
+        if 0 < interval < max(3600, self.code_ingest_max_pass_seconds):
+            raise ValueError(
+                "LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS must be 0, or at least 3600 and "
+                "LOOM_CODE_INGEST_MAX_PASS_SECONDS"
+            )
+        return self
+
     # --- open-PR fill ---
     # Open-PR rows per pass whose head_sha / base_sha / files the PR-history
     # worker fills from the mirror; rows the mirror lacks fall back to GitHub
@@ -1928,6 +1955,11 @@ class CodeSettings(BaseModel):
     # Copies per key (active rows / distinct keys) at which a code vector table
     # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
+    # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+    # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
+    code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
+    # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+    code_twin_purge_min_ratio: float = Field(default=1.5, gt=1.0)
     # --- an index another Loom instance ships ---
     # Take the index another Loom instance ships for an entry whose `indexer` is `external`
     # (code.paths_ingest). Off: the operation refuses every part.
@@ -2357,19 +2389,16 @@ class CodeSettings(BaseModel):
     # item could not be written.
     ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
-    # After a commit, re-extract edges only on untouched files whose call
-    # sites or edges reference symbols it added, removed or tombstoned (or,
-    # opt-in, that include a touched header). Capped per commit; overflow
-    # drains through reconcile. A replay closed every gap at 20% of the ingest
-    # wall.
+    # Recompute edges for files that depend on changed symbols or import changed
+    # Python, JavaScript or TypeScript modules. Reconciliation drains the overflow.
     code_ingest_dependents_enabled: bool = True
     # Dependent files re-extracted per commit; the overflow queues for reconcile.
     code_ingest_dependents_max_files: int = 200
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-    # and counted.
+    # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest.
+    # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
@@ -3981,10 +4010,12 @@ class KnowledgeSettings(BaseModel):
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
     # The smallest page a source's listing asks for after a page failed with a server error
-    # or no answer; at this size a failing page is asked again at the same size.
+    # or no answer, or, in a source worker's mapped listing, an answer too large to read; at
+    # this size a failing page is asked again at the same size.
     knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
     # Times one failing listing page is asked again, each at half the size before and never
-    # below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once.
+    # below knowledge_page_size_floor, before the listing is stuck there, a source worker's
+    # mapped listing included; 0: stuck at once.
     knowledge_page_retries: Annotated[int, LIVE] = Field(default=6, ge=0, le=10)
     # Seconds the source governance worker waits after a pass that left work it could do
     # at once (what a released legal hold let go beyond one pass's share); a pass with
@@ -10176,6 +10207,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each a read and a write of the upstream budget's row, up to 1 s of store wait at
     # most.
     "knowledge.source.worker.put": 3000,
+    # The turn's proof, one keyed read of the batch's addresses, the exclusion list,
+    # the keep-out entries and the copy count once, one screen of every text, up to four
+    # extractions, then one bulk write: one priors read, one vector lookup and one
+    # provider batch for up to 500 documents' windows, one chunks insert, one documents
+    # commit and the turn's proof again around them. Priced at the extractions and the
+    # embedding call.
+    "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
     # last page of a turn of a mirrored source has its own shape below.
@@ -10524,6 +10562,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # budget, as its 503 is.
     "namespace.confirm_ontology": 150,
     "namespace.delete": 60,
+    # The list's statement over every row of the namespace, one grant read of the
+    # repositories its code refs name, and the document rendered in process.
+    "namespace.export_ontology": 200,
     # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
     "namespace.findings_history": 300,
     "namespace.get": 30,

@@ -461,7 +461,10 @@ class MemorySearchFields(BaseModel):
     #                the caller's k is filled (the default).
     #   "ids_only" — appended with an empty body: the key says a weak match
     #                exists without putting its text in the agent's context.
-    #   "drop"     — removed; the response may carry fewer than top_k rows.
+    #   "drop"     — removed; the response may carry fewer than top_k rows. Under a floor
+    #                neither the request nor its namespace set, a replaced fact asked for
+    #                (include_superseded) stays, tagged below_floor, when the row that
+    #                replaced it clears the floor.
     # An off-topic prompt still retrieves k rows under "readmit" — the floor
     # only shapes confidence — which is why an extraction prompt gets bodies
     # back; ids_only/drop make the floor a bound, not a label.
@@ -528,9 +531,15 @@ class MemorySearchFields(BaseModel):
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
     # Internal: the class of a query Loom composed from records (`memory.ask`'s entity
-    # follow, a mined decision's restatement check), which the search's trace row stores;
-    # '' for the query the caller sent, stored as `asserted`.
+    # follow, a mined decision's restatement check, a quality search's iterative retry),
+    # which the search's trace row stores; '' for the query the caller sent, stored as
+    # `asserted`.
     _query_class: str = ""
+    # Internal: a composed query (`_query_class` set) whose text the trace row and the
+    # query node may store, its composer having read its records as no copy that may be
+    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
+    # captured.
+    _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
@@ -1000,17 +1009,18 @@ class _MemorySearchHit(
     # imported | external, and `imported` for a row that stores no class or one this
     # build does not know (`provenance.fenced_class`), so the prompt fence reads its text
     # as copied. A governed definition names its source's class when that was copied
-    # (`imported` or `external`, `imported` when unread) and '' for Loom's own text; a
-    # shared copy a search at another time serves names `imported`, since the history of
-    # shared copies keeps no class. The hit that carries the derived aggregate names the
-    # copied class of the memories whose facts it counts (`imported` when unread), else
-    # `derived`. A chunk hit, the neighbour served beside it, a session digest hit, an
-    # entity summary hit and a current-state observation hit name only the copied class of
-    # the text they repeat (imported | external), '' meaning Loom's own text. Under shared
-    # scope a set chunk made its row's hit names the chunk's class read as a row's
-    # (`provenance.fenced_class`), `imported` for Loom's own text, and a fact hit that
-    # shows a copied set chunk's passage names the stricter of its own class and the
-    # chunk's. '' on another hit of no memory row (a record, the computed date interval).
+    # (`imported` or `external`, `imported` as a fail-closed default) and '' for Loom's
+    # own text; a shared copy a search at another time serves names `imported`, since the
+    # history of shared copies keeps no class. The hit that carries the derived aggregate
+    # names the copied class of the memories whose facts it counts (`imported` when
+    # unread), else `derived`. A chunk hit, the neighbour served beside it, a session
+    # digest hit, an entity summary hit and a current-state observation hit name only the
+    # copied class of the text they repeat (imported | external), '' meaning Loom's own
+    # text. Under shared scope a set chunk made its row's hit names the chunk's class
+    # read as a row's (`provenance.fenced_class`), `imported` for Loom's own text, and a
+    # fact hit that shows a copied set chunk's passage names the stricter of its own
+    # class and the chunk's. '' on another hit of no memory row (a record, the computed
+    # date interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row

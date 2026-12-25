@@ -91,6 +91,41 @@ class CodeSqlUnits:
     facets: list[Facet] = field(default_factory=list)
 
 
+def _concat_parts(arg: Any, g: IslandGrammar, source: bytes) -> list[Any]:
+    """Flatten a long addition without recursing through each prefix."""
+    parts: list[Any] = []
+    pending: list[tuple[Any, int]] = [(arg, 0)]
+    while pending:
+        node, start = pending.pop()
+        if node is None:
+            # Two non-string operands are one hole to their parent.
+            if len(parts) == start + 2 and parts[start] is None and parts[-1] is None:
+                parts.pop()
+            continue
+        if (
+            node.type in ("parenthesized_expression", "expression_list")
+            and len(node.named_children) == 1
+        ):
+            pending.append((node.named_children[0], 0))
+            continue
+        if node.type != g.concat_node:
+            parts.extend(_string_parts(node, g, source) or [None])
+            continue
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        op = node.child_by_field_name("operator")
+        op_text = (
+            node_text(op, source)
+            if op is not None
+            else next((c.type for c in node.children if not c.is_named), "")
+        )
+        if op_text != "+" or left is None or right is None:
+            parts.append(None)
+            continue
+        pending.extend(((None, len(parts)), (right, 0), (left, 0)))
+    return parts if any(p is not None for p in parts) else []
+
+
 def _string_parts(arg: Any, g: IslandGrammar, source: bytes) -> list[Any]:
     """The string node(s) an argument carries, None marking a hole: the
     literal, the first string argument of a format method's call, the
@@ -107,20 +142,7 @@ def _string_parts(arg: Any, g: IslandGrammar, source: bytes) -> list[Any]:
                     return parts
         return []
     if arg.type == g.concat_node:
-        left = arg.child_by_field_name("left")
-        right = arg.child_by_field_name("right")
-        op = arg.child_by_field_name("operator")
-        op_text = (
-            node_text(op, source)
-            if op is not None
-            else next((c.type for c in arg.children if not c.is_named), "")
-        )
-        if op_text != "+" or left is None or right is None:
-            return []
-        lp, rp = _string_parts(left, g, source), _string_parts(right, g, source)
-        if not lp and not rp:
-            return []
-        return [*(lp or [None]), *(rp or [None])]
+        return _concat_parts(arg, g, source)
     if arg.type in ("parenthesized_expression", "expression_list") and len(arg.named_children) == 1:
         return _string_parts(arg.named_children[0], g, source)
     if g.chain_seed_node and arg.type == g.chain_seed_node:
@@ -312,13 +334,15 @@ class _Chains:
         self._extend(key, parts)
         return True
 
-    def visit(self, n: Any) -> None:
-        if self.chained(n):
-            return
-        self.plain_assign(n)
-        self.augmented(n)
-        for c in n.children:
-            self.visit(c)
+    def visit(self, root: Any) -> None:
+        pending = [root]
+        while pending:
+            n = pending.pop()
+            if self.chained(n):
+                continue
+            self.plain_assign(n)
+            self.augmented(n)
+            pending.extend(reversed(n.children))
 
 
 def assembled_islands(pf: ParsedFile, g: IslandGrammar, claimed: set[int]) -> list[Island]:
@@ -373,7 +397,9 @@ def _sink_islands(pf: ParsedFile, g: IslandGrammar, claimed: set[int]) -> list[I
     source = pf.source
     out: list[Island] = []
 
-    def visit(n: Any) -> None:
+    pending = [pf.tree.root_node] if pf.tree is not None else []
+    while pending:
+        n = pending.pop()
         if n.type == g.call_node:
             method, obj = g.callee(n, source)
             if method in g.methods:
@@ -393,11 +419,7 @@ def _sink_islands(pf: ParsedFile, g: IslandGrammar, claimed: set[int]) -> list[I
                         value, g, source, g.annotations[ann], "annotation", claimed, out
                     ):
                         break
-        for c in n.children:
-            visit(c)
-
-    if pf.tree is not None:
-        visit(pf.tree.root_node)
+        pending.extend(reversed(n.children))
     return out
 
 
@@ -418,10 +440,12 @@ def _literal_islands(pf: ParsedFile, g: IslandGrammar, claimed: set[int]) -> lis
             claimed.update(p.start_byte for p in real)
             out.append(isl)
 
-    def visit(n: Any) -> None:
+    pending = [pf.tree.root_node] if pf.tree is not None else []
+    while pending:
+        n = pending.pop()
         if n.type == g.concat_node:
             literal_island(n)  # the chain is one island with holes for the non-strings
-            return
+            continue
         if n.type == g.call_node and g.chain_methods:
             parts = chain_parts(n, g, source)
             if parts:
@@ -433,15 +457,11 @@ def _literal_islands(pf: ParsedFile, g: IslandGrammar, claimed: set[int]) -> lis
                     if isl is not None:
                         claimed.update(p.start_byte for p in real)
                         out.append(isl)
-                        return
+                        continue
         if n.type in g.string_nodes and n.start_byte not in claimed and not g.docstring_like(n):
             literal_island(n)
-            return
-        for c in n.children:
-            visit(c)
-
-    if pf.tree is not None:
-        visit(pf.tree.root_node)
+            continue
+        pending.extend(reversed(n.children))
     return out
 
 

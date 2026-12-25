@@ -92,7 +92,7 @@ the fixtures do not hold fails the word `fixture_miss`.
 
 | Word                   | Holds when, on the fixtures                                                                                                                                                                                                                | Live check                                                       |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `listing`              | a walk of `e0` reads at least two pages, the first with a checkpoint; ids are unique, the same on a second walk, and are the recorded set                                                                                                  | two pages, twice: unique ids, the same both times                |
+| `listing`              | a walk of `e0` reads at least two pages, the first with a checkpoint; ids are unique, the same on a second walk, and are the recorded set                                                                                                  | two pages, twice: unique rows, the unchanged ones in one order   |
 | `list_changes`         | from the last checkpoint of a walk of `e0`, the changed-since listing of `e1` names the edits, the one at the newest second included, and nothing unchanged                                                                                | none                                                             |
 | `revisions`            | an unchanged document keeps its revision across the epochs, and the edited one gets another                                                                                                                                                | none                                                             |
 | `removal_evidence`     | the deleted document reads `gone` in `e1`, and under each transient fault no present document does                                                                                                                                         | a lookup of a document listed now answers, and not `gone`        |
@@ -174,6 +174,13 @@ names its path as `output`; it never logs it. It proves no word. CI runs the who
 against the model upstream the worker's tests use, with a baseline of the scenarios the
 model does not serve (`source_worker/tests/fixtures/mcp_suite_baseline.yml`): a scenario
 that fails and is not listed fails the job, and so does a listed one that passes.
+
+The live `listing` check reads an upstream that may be written while it runs: during or
+between the two walks a row may enter or leave the two pages, or be listed again at a
+new revision or time, as an edit moves a row to the head of a listing newest first. So a
+walk fails `duplicate_id` only for a row it lists twice unchanged, and the word fails
+`unstable_ids` only when the rows each walk lists once, unchanged between the walks,
+come in another order.
 
 **The digest binding.** The `conformance` block sits inside the spec and pins its
 fixtures by `fixtures_sha256`: the SHA-256 over the sorted lines

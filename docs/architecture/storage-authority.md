@@ -1777,12 +1777,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
-  `stale_dropped` counts them, so a short page says why. A parked page is checked the
-  same way and reads on past its stale rows, up to four for each hit still missing; the
-  rest is the next page's. Its total stays the parked list's. `memory.for_file` and
-  `memory.stack` (its pinned and recent sections) drop a row the authority no
-  longer serves at the revision ClickHouse returned, with no refill, and count such rows
-  in their `stale_dropped`.
+  `stale_dropped` counts them, so a short page says why. A replaced row
+  (`include_superseded`) whose text its key still holds, in a row the check left, fills no
+  place on this page and stays for a later one, so the check reads one more row of the
+  remainder for each replaced row in it. A parked page is checked the same way and reads on
+  past its stale rows, up to four for each hit still missing; the rest is the next page's.
+  Its total stays the parked list's. `memory.for_file` and `memory.stack` (its pinned and
+  recent sections) drop a row the authority no longer serves at the revision ClickHouse
+  returned, with no refill, and count such rows in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
@@ -3077,8 +3079,10 @@ ClickHouse under either authority; then:
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at
    the addresses it claimed. A delivery whose row carries the document id such a record
-   names, or a version older than the moment the record entered `purged`, is not sent:
-   the worker parks it with the `last_error`
+   names, or a version older than the moment the record entered `purged`, is not sent;
+   where the record holds the version of the head its removal read, only a version at or
+   below it is such a version, and a delivery above it under another id is sent. The
+   worker parks a delivery it does not send with the `last_error`
    `not published: a purged privacy removal at its address`.
    A delivery that carries that `last_error` is parked again at every claim, whatever
    the records hold.
@@ -3147,20 +3151,30 @@ The read of the records is
 sequentially consistent, which on a self-hosted replicated ClickHouse holds only while
 every Loom process reads one replica
 ([read-your-writes](clickhouse.md#read-your-writes)).
-A head is such a document's when it
+A removal record holds the version of the head its removal read (`removed_version`, 0
+on a record that holds none). A head is such a document's when it
 carries the document id the record names, or when it was committed before the record
-entered `purged` and ClickHouse holds no row of the address at or above its version:
-the record names the id of the text it removed, and a restore can bring back the head
-of an earlier text. A document written between the removal and the purge whose row
-ClickHouse holds keeps that row through the purge, and one written since is committed
-later, so both keep their heads; one written between the two whose delivery ClickHouse
-has not taken is deleted with the head of the purged document. The command names the
-first twenty heads its commit time alone matched and counts the rest, in the dry run
-too. Under a head committed before the purge that stays, the reconcile deletes only the
-deliveries and published copies of older versions, which the purge deleted. The retention
-TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a namespace's `retention_days`)
-would delete ClickHouse's copy alone and leave the head, so it is not applied under this
-authority, and the boot refuses the setting.
+entered `purged` at a version at or below the one the record holds, whatever ClickHouse
+holds: the record names the id of the text it removed, and a restore can bring back the
+head of an earlier text. A document written at the address above that version was
+written after the removal read the head, and one written since the purge is committed
+later, so both keep their heads, and the reconcile of a ClickHouse restore holds and
+publishes each one whose delivery its publication sends (item 3 above), and handles one
+past the restore horizon as [published copies](#published-copies) says. A head whose
+commit time is its row's version (one the authority copy wrote, or one a reconcile moved
+onto ClickHouse's row) is judged by that version, so a document written since the purge
+at a version at or below the one the record holds is taken for the purged document's.
+For a record that holds no version, a head committed before the record entered `purged`
+is such a document's when ClickHouse holds no row of the address at or above its
+version: a document written between the removal and the purge whose row ClickHouse holds
+keeps its head, and one whose delivery ClickHouse has not taken is deleted with the head
+of the purged document. The command names the first twenty heads its commit time alone
+matched, each at the address of a record that holds no version, and counts the rest, in
+the dry run too. Under a head committed before the purge that stays, the reconcile
+deletes only the deliveries and published copies of older versions, which the purge
+deleted. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+namespace's `retention_days`) would delete ClickHouse's copy alone and leave the head,
+so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so
 search still finds a document that stays.
 A document whose source URI or writer's id holds text a Postgres key column cannot store

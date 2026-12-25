@@ -22,12 +22,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from itertools import batched
 from typing import NamedTuple
 
-# The `git log -z` format `parse_list` reads: the body last, so a separator in it stays in it.
-LIST_FORMAT = "%H%x1f%P%x1f%ct%x1f%an%x1f%s%x1f%b"
-# The `git log -z --numstat` format `parse_numstat` reads.
-NUMSTAT_FORMAT = "%x1e%H"
+# The `git log -z` format `parse_list` reads. A NUL ends each field and `-z` ends each
+# commit with one, and neither a name nor a message holds a NUL, so none can open a field.
+LIST_FORMAT = "%H%x00%P%x00%ct%x00%an%x00%s%x00%b"
+# The `git log -z --numstat` format `parse_numstat` reads. A NUL opens each commit, so
+# two NULs in a row stand only between two commits: a path is never empty and holds no
+# NUL, whatever else it holds.
+NUMSTAT_FORMAT = "%x00%H"
 TITLE_CHARS = 500
 # not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
 FILES_CAP = 600
@@ -97,8 +101,7 @@ def parse_list(text: str) -> list[FirstParentCommit]:
     """`git log -z --format=LIST_FORMAT` output as commits, newest first; a record whose
     fields do not parse is skipped."""
     out: list[FirstParentCommit] = []
-    for record in text.split("\x00"):
-        parts = record.split("\x1f", 5)
+    for parts in batched(text.split("\x00"), 6):
         when = unix_time(parts[2]) if len(parts) == 6 else None
         if when is None:
             continue
@@ -120,8 +123,10 @@ def parse_numstat(text: str) -> dict[str, tuple[list[str], int, int]]:
     """`git log -z --format=NUMSTAT_FORMAT --numstat` output as sha -> (files, lines
     added, lines deleted), each path as git stores it. A binary file counts no lines."""
     out: dict[str, tuple[list[str], int, int]] = {}
-    for record in text.split("\x1e")[1:]:
+    for record in text.removeprefix("\x00").split("\x00\x00"):
         sha, _, stat = record.partition("\x00")
+        if not sha:  # git listed no commit
+            continue
         files: list[str] = []
         added = deleted = 0
         for entry in stat.split("\x00"):

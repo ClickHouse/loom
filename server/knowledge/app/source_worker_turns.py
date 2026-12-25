@@ -138,6 +138,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimOutput,
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerCommitOutput,
+    KnowledgeSourceWorkerDocument,
     KnowledgeSourceWorkerItem,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
@@ -169,6 +170,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_push_turns,
     source_retirements,
     suppression,
     writes,
@@ -185,6 +187,7 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
+    PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -196,7 +199,8 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_contract import WordResult, check_link_pattern
+from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -237,8 +241,9 @@ REVOKED_RETIRE_SECONDS = 10.0  # not a setting: bounds the commit's answer
 RECORD_LEASE_WAIT_SECONDS = 1.0  # not a setting: bounds what a record adds to a put's answer
 # The end of a copy's address, which a page of `stored` names as its cursor.
 _ADDRESS_END = re.compile(r"[0-9a-f]{64}")
-# The op whose uploads are labelled (`_upload_label`).
+# The ops whose uploads are labelled (`upload_label`).
 WORKER_PUT = "knowledge.source.worker.put"
+WORKER_PUT_BATCH = "knowledge.source.worker.put_batch"
 MIRROR_COPY_LABEL_TEXT = (
     "This source's copies are read through each document's own access list and carry no "
     "label: send labels: [] or none, and write content derived from Loom reads with "
@@ -312,6 +317,12 @@ def _claim_parts(claim: str) -> tuple[TurnKind, int] | None:
 def _turn_id(version: int, holder: str) -> str:
     """A turn as the sync state names it: the row version it runs on and its holder."""
     return f"{version}.{holder}"
+
+
+def _same_registration(state: schedule.TurnState, version: int) -> bool:
+    """Whether the stored cursor is the registration's at row version `version`: a turn
+    of that version committed it. Another row version starts the listing over."""
+    return state.turn.startswith(f"{version}.")
 
 
 def _lost() -> ClaimLostError:
@@ -488,8 +499,10 @@ async def _claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no namespace bucket for it: the
-    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The claim op skips the transport's namespace authorization (`skip_namespace_authz`),
+    # so the transport draws no namespace bucket for it: the poll's is drawn here, on the
+    # caller's home or its own slot, before the first read, and `_row_of` checks the
+    # caller's write role on each source it offers from elsewhere.
     # The org's bucket, and with it the share of the agent's trust domain, only when
     # the transport's early charge did not draw them.
     admit_route(
@@ -508,6 +521,11 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
+    if input.name:
+        # A claim that names a source weighs it alone, by the name `sync_now` reads, so an
+        # owner's service claims the source it pushes and no other.
+        named = (input.namespace, domain.normalize_name(input.name))
+        offers = [offer for offer in offers if (offer.namespace, offer.name) == named]
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
@@ -662,7 +680,8 @@ def _unqualified(
 ) -> Iterator[KnowledgeSourceWorkerAttention]:
     """The mirrored sources among `offers` whose `document_permissions` a person must
     see to: unproven while the calling worker puts no access probe, or failed by the
-    leak probe. Their turns go on; each copy is read through its own access list."""
+    leak probe. Their turns go on; each copy is read through its own access list. A push
+    source is never among them: its owner sends each list, and no probe reads one."""
     waits = {"probe_failed"}
     if conformance.QUALIFY_CANARY not in features:
         waits.add("unproven")  # no turn of this worker puts a probe that proves it
@@ -672,6 +691,7 @@ def _unqualified(
         )
         for offer in offers
         if offer.access == MIRRORED_ACCESS
+        and offer.config.reader != PUSH_READER
         and not schedule.needs_person(offer.state, offer.version)
         and conformance.permissions_state(offer.detail, offer.config.profile_digest) in waits
     )
@@ -1014,8 +1034,8 @@ def _claimed(
             budget=started.budget,
             turn_kind=IDENTITIES,
         )
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
+    same = _same_registration(state, src.version)
+    caps, _ = conformance.qualified(src, found.detail, digest=started.digest)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -1036,13 +1056,20 @@ def _claimed(
                 version=src.version,
                 full_interval=source_ops.assigned_full_interval(src),
                 now=now,
+                periodic=source_push_turns.periodic(config),
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
+            page_size_floor=settings.knowledge_page_size_floor,
+            page_retries=settings.knowledge_page_retries,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=started.qualify,
+            proven=[word for word in WORDS if caps.proven(word)],
+            cursor_hold_left=schedule.cursor_hold_left(found.detail)
+            if same
+            else schedule.CURSOR_HOLD_PASSES,
         ),
         budget=started.budget,
     )
@@ -1257,9 +1284,9 @@ async def handle_knowledge_source_worker_commit(
 
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
-    """Refuse a commit whose error code, checkpoint or count of observations is out of
-    bounds, or whose report names a reason only the server's leak probe gives, before any
-    read."""
+    """Refuse a commit whose error code, failure reason, checkpoint or count of
+    observations is out of bounds, or whose report names a reason only the server's leak
+    probe gives, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     report = input.qualification
@@ -1270,6 +1297,8 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
         raise ValidationError(
             f"qualification: a reason starting '{conformance.PROBE_REASON}' is the server's"
         )
+    if not input.failed_reasons.keys() <= set(schedule.FAILED_REASONS):
+        raise ValidationError(f"failed_reasons: each one of {', '.join(schedule.FAILED_REASONS)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -1314,7 +1343,11 @@ async def _commit(
             return turn, answer
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
-            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            state,
+            version=src.version,
+            full_interval=full_interval,
+            claimed_at=turn.claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         same_turn = state.turn == turn_id
         _refuse_absence_cut(
@@ -1339,7 +1372,12 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
+        # Only a turn's last commit says it kept its cursor, so a turn counts once.
+        after = schedule.cursor_noted(
+            _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
+            kept=_same_registration(state, src.version) and input.checkpoint == state.checkpoint,
+            held=input.done and input.held,
+        )
         if input.done:
             after = schedule.ended(
                 after,
@@ -1356,6 +1394,8 @@ async def _commit(
                 absent_held=absent.held > 0,
                 disabled_action=observations.clean_text(input.disabled_action)
                 or domain.DISABLED_ACTION,
+                periodic=source_push_turns.periodic(turn.config),
+                held=input.held,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -1367,10 +1407,14 @@ async def _commit(
             turn_seq=input.seq,
             turn_done=input.done,
             counts=input.counts.model_dump(),
+            failed_reasons=input.failed_reasons,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            # A listing whose absence check did not run to its end clears no held count.
-            **_absent_state(absent, turn_id, listed_all=input.done and checked),
+            # A listing whose absence check did not run to its end clears no held count,
+            # unless its reader retires nothing by absence.
+            **_absent_state(
+                absent, turn_id, clears=input.done and (checked or not input.absence_retires)
+            ),
             **report,
         )
         after, answer.qualification = _record_qualification(
@@ -1788,19 +1832,21 @@ async def _absent_share(
     return _Absent(seen, total if held else 0, copies)
 
 
-def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[str, Any]:
-    """The state keys a commit of turn `turn_id` writes for the share guard.
-    `listed_all` says the commit ends a turn whose listing is evidence about every copy
-    (`_whole_listing`) and whose absence check ran to its end (`absence_checked`): a
-    listing that could not report a copy absent, an empty one or one resumed from a
-    checkpoint included, clears no held count."""
+def _absent_state(absent: _Absent, turn_id: str, *, clears: bool) -> dict[str, Any]:
+    """The state keys a commit of turn `turn_id` writes for the share guard. `clears`
+    says the commit ends a turn whose listing is evidence about every copy
+    (`_whole_listing`) and whose absence check ran to its end (`absence_checked`), or
+    whose reader retires no copy by absence (`absence_retires`), as a table that marks
+    each row it removes: no listing of that reader reports a held copy again. Any other
+    listing, one that could not report a copy absent, an empty one or one resumed from
+    a checkpoint included, clears no held count."""
     # The turn the count is of: a commit a build without the guard recorded leaves the
     # count of an earlier turn, which this turn does not read.
     keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}
     if absent.copies is not None:
         keys.update(absent_held=absent.held, copies=absent.copies)
-    elif listed_all and not absent.seen:
-        # A whole listing that reported no copy absent: nothing is held.
+    elif clears and not absent.seen:
+        # A turn that reported no copy absent and leaves nothing to hold.
         keys.update(absent_held=0, copies=0)
     return keys
 
@@ -1907,7 +1953,7 @@ async def _still_current(turn: Turn) -> None:
 
 
 @contextlib.asynccontextmanager
-async def _commit_guard(turn: Turn) -> AsyncIterator[None]:
+async def commit_guard(turn: Turn) -> AsyncIterator[None]:
     """A put's guard: the turn proved again immediately before the storage writes it
     wraps. A statement already sent can still land after the lease moves; the next
     turn's `stored` lists that copy and a pending retirement retires it."""
@@ -1970,12 +2016,19 @@ async def _stored(
 
 
 async def _excluded(turn: Turn, uri: str) -> bool:
-    """Whether the source's exclusion list keeps the document at `uri` out. A list that
-    cannot be read ends the turn (CLAIM_LOST, its lease given back): it is never read
-    as empty, and the source starts no turn until the list is written again."""
+    """Whether the source's exclusion list keeps the document at `uri` out
+    (`excluded_addresses`)."""
+    return uri in await excluded_addresses(turn)
+
+
+async def excluded_addresses(turn: Turn) -> frozenset[str]:
+    """The addresses in the namespace of the documents the source's exclusion list keeps
+    out. A list that cannot be read ends the turn (CLAIM_LOST, its lease given back): it
+    is never read as empty, and the source starts no turn until the list is written
+    again."""
     src = turn.src
     try:
-        return await source_exclusions.refuses(src, uri)
+        return frozenset(entry.source_uri for entry in await source_exclusions.held(src))
     except exclusions.ExclusionsUnreadable:
         await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
         raise _lost() from None
@@ -2002,17 +2055,43 @@ async def _kept_out(turn: Turn, address: str, uri: str, title: str, text: str) -
     except suppression.SuppressionUnreadable:
         await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
         raise _lost() from None
+    await _retire_kept_out(turn, [uri])
+    return True
+
+
+async def kept_out_among(turn: Turn, versions: Sequence[tuple[str, str, str, str]]) -> set[str]:
+    """`_kept_out` for several uploads of one batch, each an (address, copy address,
+    title, text): the copy addresses of those a person erasure's keep-out holds, from one
+    read of the entries (`suppression.kept_out_among`), their copies retired under the
+    turn by one retirement. A keep-out list that cannot be read ends the turn, as there."""
+    src = turn.src
+    try:
+        found = await suppression.kept_out_among(
+            src.org, src.namespace, [(address, title, text) for address, _, title, text in versions]
+        )
+    except suppression.SuppressionUnreadable:
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
+        raise _lost() from None
+    kept = [uri for (_, uri, _, _), entry in zip(versions, found, strict=True) if entry is not None]
+    if kept:
+        await _retire_kept_out(turn, kept)
+    return set(kept)
+
+
+async def _retire_kept_out(turn: Turn, uris: list[str]) -> None:
+    """Retire the source's copies at `uris`, in the turn's home, that a keep-out holds,
+    under the turn, as a reported copy is, a legal hold keeping one with a deferral."""
+    src = turn.src
     item = _retirement(turn, retirement_queue.KEPT_OUT)
-    if held := await source_retirements.copies_at(item, [uri]):
+    if held := await source_retirements.copies_at(item, uris):
         await _still_current(turn)
         decided = source_retirements.decided_of(item, src)
         await source_retirements.retire_listed(
             item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
         )
-    return True
 
 
-class _Upload(NamedTuple):
+class Upload(NamedTuple):
     """An upload's checked fields: the link and source date as its copy stores them
     ('' for none), its creation time and author as sent (`source_fields.stamped` keeps
     what of them a copy may store) and its title as stored."""
@@ -2024,7 +2103,7 @@ class _Upload(NamedTuple):
     title: str
 
 
-def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> _Upload:
+def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
     """The checked fields of an upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
         if len(getattr(input, field).encode("utf-8", "replace")) > MAX_ITEM_ID_BYTES:
@@ -2049,7 +2128,7 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> _Upload:
         # The three tags that mark a copy are the server's to set.
         raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
     title = observations.clean_title(input.title)
-    return _Upload(link, date, input.created_at, input.source_author, title)
+    return Upload(link, date, input.created_at, input.source_author, title)
 
 
 async def _keeps_chunks(
@@ -2099,7 +2178,7 @@ async def _keeps_chunks(
         )
         # The row holds the copy's title and text, and so its hash: the read admits it.
         admission = await document_gate.admit(src.org, home, [(uri, live.content_sha256)])
-        async with _commit_guard(turn):
+        async with commit_guard(turn):
             try:
                 await documents_repo.insert_one(row, admission=admission, over=live.version)
             except PublicationPending:  # committed; the worker publishes it
@@ -2121,7 +2200,7 @@ async def handle_knowledge_source_worker_put(
     return answer
 
 
-async def _screen_policy(turn: Turn) -> screening.ScreenPolicy:
+async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
     """The secret policy of the turn's source (`_turn_policies`)."""
     src = turn.src
     key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
@@ -2133,9 +2212,10 @@ async def _screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return policy
 
 
-def _refuse_revision_put(turn: Turn, document_id: str) -> None:
-    """A turn bound to a revision of the source's spec puts its access probe alone: any
-    other copy would be read through a spec no namespace admin approved."""
+def refuse_revision_put(turn: Turn, document_id: str) -> None:
+    """A turn bound to a revision of the source's spec puts its access probe alone, by
+    put or in a batch: any other copy would be read through a spec no namespace admin
+    approved."""
     if _revision_digest(turn) and document_id != _canary_id(
         _claimed_qualification(turn.detail, turn.holder)
     ):
@@ -2148,44 +2228,34 @@ def _refuse_revision_put(turn: Turn, document_id: str) -> None:
 
 
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
-    _refuse_revision_put(turn, input.document_id)
+    refuse_revision_put(turn, input.document_id)
     now = utc_now()
-    declared = write_labels.source_entry_declaration(turn.src, input)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not write_labels.declares(input) and await source_push_turns.source_derived(
+        turn.src, turn.config
+    )
+    declared = write_labels.source_entry_declaration(input, derived=derived)
     try:
-        turn, permissions, home = await _write_home(turn, input, now)
+        turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:
-        if e.reason == "namespace_source":
-            raise ValidationError(
-                "access: this source is read by every reader of its namespace; send no access list",
-                field="access",
-                reason="namespace_source",
-            ) from None
         # Logged nowhere: the counter carries it, with no source or address.
         metrics.record_access_withheld(e.reason, 1)
         return KnowledgeSourceWorkerPutOutput(status="access_missing", reason=e.reason)
-    try:
-        text = observations.inflate(
-            input.payload, input.payload_encoding, limit=MAX_LIVE_TEXT_BYTES
-        )
-    except observations.PayloadTooLarge:
+    inflated = upload_text(input)
+    if inflated is None:
         return KnowledgeSourceWorkerPutOutput(status="too_large")
-    except observations.PayloadRefused as e:
-        raise ValidationError(e.rule) from None
-    if sha256_text(text) != input.text_sha256:
-        raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
-    if permissions is not None and not access_list.fresh(
-        permissions, bound_s=turn.bound_s, now=now
-    ):
-        # A whole upload sent with a list already past the source's bound: the worker
-        # reads lists too seldom, and a copy stored with it is shown to no reader.
+    text, _size = inflated
+    if list_past_bound(turn, permissions, now):
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
-    async with _mirror_scope(turn.src, home):
+    async with mirror_scope(turn.src, home):
         return await _store_upload(turn, input, text, permissions, home, now, declared)
 
 
-async def _upload_label(org: str, home: str, declared: write_labels.Declared) -> LabelSet:
+async def upload_label(
+    org: str, home: str, declared: write_labels.Declared, *, op: str = WORKER_PUT
+) -> LabelSet:
     """The label of an upload stored at `home` (`labels.label_for_write`), from the
     source's declaration for it (`labels.source_entry_declaration`). A source's copy holds
     the upstream's text, so its label is the upload's own, never unioned with the copy it
@@ -2193,8 +2263,8 @@ async def _upload_label(org: str, home: str, declared: write_labels.Declared) ->
     derived shadow, so a label that names a namespace is refused: on a mirror, whose copies
     are read through their own access lists and drop no namespace either, 422
     `derived_from_mirror`; on a namespace source 422 `label_too_wide` with cause
-    `source_copy` and limit 0."""
-    ctx = write_labels.WriteContext.current(org, home, WORKER_PUT)
+    `source_copy` and limit 0. `op`: the op that uploads it."""
+    ctx = write_labels.WriteContext.current(org, home, op)
     label = await write_labels.label_for_write(ctx, declared)
     if naming.is_mirror_name(home):
         if write_labels.carries_label(label):
@@ -2206,43 +2276,86 @@ async def _upload_label(org: str, home: str, declared: write_labels.Declared) ->
     return label
 
 
-async def _write_home(
-    turn: Turn, input: KnowledgeSourceWorkerPutInput, now: datetime
+async def upload_home(
+    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime
 ) -> tuple[Turn, access_list.AccessList | None, str]:
     """The turn an upload is stored under, the access list it stores (None for a
-    namespace source's) and where its copy lands, before any payload is read.
-    AccessRefused for a list sent to a namespace source, and for a mirrored source's
-    upload whose list is absent, too long or read ahead of the server's clock. A mirrored
-    source's first upload with a list makes its namespace's mirror, under the turn proved
-    again."""
-    src = turn.src
-    if input.access is not None and src.access == NAMESPACE_ACCESS:
-        raise AccessRefused("namespace_source")
-    permissions = (
-        input.access.to_domain(max_entries=int(settings.knowledge_source_acl_max_entries), now=now)
-        if input.access is not None
-        else None
+    namespace source's) and where its copy lands, before any payload is read. A list
+    sent to a namespace source is invalid input. AccessRefused, whose reason the upload's
+    `access_missing` answer names, for a mirrored source's upload whose list is absent,
+    too long or read ahead of the server's clock. A mirrored source's first upload with a
+    list makes its namespace's mirror, under the turn proved again."""
+    try:
+        permissions = await _upload_permissions(turn, upload, now)
+        src = turn.src
+        if src.access == MIRRORED_ACCESS and permissions is not None and not turn.home:
+            mirror = await mirrors.ensure_mirror(
+                src.org, src.namespace, still_current=functools.partial(_still_current, turn)
+            )
+            turn = turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
+        home, _tag = domain.write_home(turn.src, permissions)
+    except AccessRefused as e:
+        if e.reason == "namespace_source":
+            raise ValidationError(
+                "access: this source is read by every reader of its namespace; send no access list",
+                field="access",
+                reason="namespace_source",
+            ) from None
+        raise
+    return turn, permissions, home
+
+
+def upload_text(upload: KnowledgeSourceWorkerDocument) -> tuple[str, int] | None:
+    """The text of a text type's upload, inflated as sent, and its size in UTF-8 bytes:
+    None past the bound a copy may have (`too_large`), invalid input for a payload that
+    cannot be read or whose text is not the one `text_sha256` names. No message echoes
+    the payload."""
+    try:
+        text, size = observations.inflate(
+            upload.payload, upload.payload_encoding, limit=MAX_LIVE_TEXT_BYTES
+        )
+    except observations.PayloadTooLarge:
+        return None
+    except observations.PayloadRefused as e:
+        raise ValidationError(e.rule) from None
+    if sha256_text(text) != upload.text_sha256:
+        raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
+    return text, size
+
+
+def list_past_bound(turn: Turn, permissions: access_list.AccessList | None, now: datetime) -> bool:
+    """Whether a whole upload's list is already past the source's bound: the worker reads
+    lists too seldom, and a copy stored with it is shown to no reader. Counted
+    `acl_stale`; the copy is still stored."""
+    return permissions is not None and not access_list.fresh(
+        permissions, bound_s=turn.bound_s, now=now
     )
-    if (
-        permissions is not None
-        and permissions.discoverability
-        and not await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION)
+
+
+async def _upload_permissions(
+    turn: Turn, upload: KnowledgeSourceWorkerDocument, now: datetime
+) -> access_list.AccessList | None:
+    """The access list an upload stores, None for none: AccessRefused for a list sent to
+    a namespace source, and for one too long or read ahead of the server's clock."""
+    if upload.access is not None and turn.src.access == NAMESPACE_ACCESS:
+        raise AccessRefused("namespace_source")
+    if upload.access is None:
+        return None
+    permissions = upload.access.to_domain(
+        max_entries=int(settings.knowledge_source_acl_max_entries), now=now
+    )
+    if permissions.discoverability and not await machines.fleet_at_cached(
+        access_list.DISCOVERABILITY_MIGRATION
     ):
         # A live older build reads a list with a key it does not know as unread, so the
         # class is left out until every process reads it, and the list is derived from
         # its entries meanwhile. The first upload after that stores it.
         permissions = dataclasses.replace(permissions, discoverability="")
-    if src.access == MIRRORED_ACCESS and permissions is not None and not turn.home:
-        mirror = await mirrors.ensure_mirror(
-            src.org, src.namespace, still_current=functools.partial(_still_current, turn)
-        )
-        turn = turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
-    home, _tag = domain.write_home(turn.src, permissions)
-    return turn, permissions, home
+    return permissions
 
 
 @contextlib.asynccontextmanager
-async def _mirror_scope(src: KnowledgeSource, home: str) -> AsyncIterator[None]:
+async def mirror_scope(src: KnowledgeSource, home: str) -> AsyncIterator[None]:
     """The private-work boundary a write into a mirror holds, as a mirrored source's sync
     turn does: the request is marked mirrored, so no diagnostic of it reaches a shared
     sink, and its spend is filed under the mirror. Nothing for a copy stored in the
@@ -2264,6 +2377,105 @@ def _entries(access: access_list.AccessList) -> access_list.AccessList:
     return dataclasses.replace(access, checked_at="")
 
 
+def upload_fields(
+    turn: Turn,
+    upload: KnowledgeSourceWorkerDocument,
+    checked: Upload,
+    uri: str,
+    wanted: card_tags.Wanted,
+    *,
+    ingested_format: str,
+) -> tuple[list[str], dict[str, Any]]:
+    """The tags and metadata the copy at `uri` of a checked upload stores: the three tags
+    that mark it the source's, the upload's own, and those of the source's card the
+    catalog wants (`wanted`, `catalog_tags.wanted_for`), which the upload's never lose;
+    where it came from, its revision and its dates."""
+    src = turn.src
+    tags = [
+        "source-kind:design_doc",
+        domain.source_tag(src.name),
+        domain.source_id_tag(src.source_id),
+        *upload.tags,
+    ]
+    metadata = {
+        "source_kind": src.kind,
+        "source_reader": turn.config.reader,
+        "source_name": src.name,
+        "source_revision": upload.revision,
+        "source_document_id": upload.document_id,
+        "source_link": checked.link,
+        "ingested_from": upload.document_id,
+        "ingested_format": ingested_format,
+    }
+    if checked.date:
+        metadata[DATE_KEY] = checked.date
+    # When the upstream created the document and who did, apart from the source date.
+    metadata.update(stamped(checked.created, checked.author))
+    return card_tags.stamp(wanted, tags, uri=uri, metadata=metadata)
+
+
+def same_content(held: dict[str, Any], seen: screening.Screened) -> bool:
+    """Whether the copy `held` (`store.document_at`) can be searched and holds the text
+    the screen left of an upload (`seen`): its hash is the one the row builder would
+    write. The one text comparison of the rule that leaves a copy as it is."""
+    digest = sha256_document_text(f"{seen.title}\n{seen.content}")
+    return bool(held["searchable"]) and held["content_sha256"] == digest
+
+
+def same_copy(
+    turn: Turn,
+    held: dict[str, Any],
+    revision: str,
+    permissions: access_list.AccessList | None,
+    now: datetime,
+) -> bool:
+    """Whether the copy `held` holds an upload's `revision` and its list, and the list it
+    holds is not past half the source's bound: a copy that also holds its text
+    (`same_content`) is left as it is."""
+    same_list = permissions is None or _entries(held["access"]) == _entries(permissions)
+    refresh = permissions is not None and not access_list.fresh(
+        held["access"], bound_s=turn.bound_s // 2, now=now
+    )
+    return held["source_revision"] == revision and same_list and not refresh
+
+
+class CopyRoom:
+    """The source's room at `home` for the uploads of one call of the turn, decided as put
+    decides one: the copies held there besides the turn's access probe, counted once on
+    first need, and each new copy the call takes. The access probe takes none of the
+    source's room, and has none of its own to wait for: the turn's last commit retires
+    it."""
+
+    def __init__(self, turn: Turn, home: str) -> None:
+        self._turn, self._home = turn, home
+        self._probe = _probe_uri(turn)
+        self._copies: int | None = None
+
+    async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
+        """Whether the upload at `uri`, whose copy there is `held` (`store.document_at`),
+        fits: a copy the source holds and the access probe always fit, and a new copy fits
+        while the copies are under the source's cap, and is then counted.
+        SOURCE_ADDRESS_TAKEN when a document the source does not own is at the address."""
+        if held is not None:
+            if held["actor"] != SYNC_WORKER_ACTOR:
+                raise SourceAddressTakenError(
+                    "a document the source does not own is at this document's address"
+                )
+            return True
+        if uri == self._probe:
+            return True
+        if self._copies is None:
+            src = self._turn.src
+            with sequential_reads():  # a replica behind the turn's own writes would say room
+                self._copies = await store.count_assigned_copies(
+                    src.org, self._home, src.source_id, besides=self._probe
+                )
+        if self._copies >= self._turn.config.max_documents:
+            return False
+        self._copies += 1
+        return True
+
+
 async def _store_upload(
     turn: Turn,
     input: KnowledgeSourceWorkerPutInput,
@@ -2278,14 +2490,14 @@ async def _store_upload(
     revision is left as it is, unless the list it holds admits other readers, or is past
     half the source's bound, so a list the worker reads again keeps the copy readable. A
     copy about to be written is labelled from the source's declaration `declared`
-    (`_upload_label`), its label's removal entries stored first, so an upload answered
+    (`upload_label`), its label's removal entries stored first, so an upload answered
     `unchanged` or `over_cap` reads no run record; one whose write is then refused
     (`over_budget`, a required suite) has read them. A stored copy alone counts its
     declaration (`labels.count_stored`; a mirror's count is private work, which the
     mirror's scope drops) and leaves one audit row with its label's fields, the implicit
     declaration's included, and its address only by its hash."""
     src = turn.src
-    upload = _checked_upload(input)
+    upload = checked_upload(input)
     uri = copy_uri(src, input.document_id)
     # No status of its own for either: a worker that does not know one fails its turn on
     # it. The exclusion list and the keep-out entries name a document by its address in
@@ -2294,29 +2506,13 @@ async def _store_upload(
     if await _excluded(turn, address) or await _kept_out(turn, address, uri, upload.title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
-    tags = [
-        "source-kind:design_doc",
-        domain.source_tag(src.name),
-        domain.source_id_tag(src.source_id),
-        *input.tags,
-    ]
-    metadata = {
-        "source_kind": src.kind,
-        "source_reader": turn.config.reader,
-        "source_name": src.name,
-        "source_revision": input.revision,
-        "source_document_id": input.document_id,
-        "source_link": upload.link,
-        "ingested_from": input.document_id,
-        "ingested_format": observations.MIME_TYPES[input.mime_type],
-    }
-    if upload.date:
-        metadata[DATE_KEY] = upload.date
-    # When the upstream created the document and who did, apart from the source date.
-    metadata.update(stamped(upload.created, upload.author))
-    # The card's tags: the worker's own put tags stay, whatever the card holds.
-    tags, metadata = card_tags.stamp(
-        await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
+    tags, metadata = upload_fields(
+        turn,
+        input,
+        upload,
+        uri,
+        await catalog_tags.wanted_for(src),
+        ingested_format=observations.MIME_TYPES[input.mime_type],
     )
     # Screened before the hash below, which is then the one the row builder writes.
     try:
@@ -2327,30 +2523,21 @@ async def _store_upload(
             content=text,
             title=upload.title,
             description="",
-            policy=await _screen_policy(turn),
+            policy=await screen_policy(turn),
         )
     except SecretRefusedError as e:
         # A code every worker build counts against the one document and goes on past.
         raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, home, uri)
-        if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
-            raise SourceAddressTakenError(
-                "a document the source does not own is at this document's address"
-            )
+        if not await CopyRoom(turn, home).takes(uri, held):
+            return KnowledgeSourceWorkerPutOutput(status="over_cap")
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, and either the revision and the list are
         # the copy's too, and nothing is written, or the title, text and tags are, and
         # the row alone is.
-        digest = sha256_document_text(f"{seen.title}\n{seen.content}")
-        if held is not None and held["searchable"] and held["content_sha256"] == digest:
-            same_list = permissions is None or _entries(held["access"]) == _entries(permissions)
-            refresh = permissions is not None and not access_list.fresh(
-                held["access"], bound_s=turn.bound_s // 2, now=now
-            )
-            if (
-                held["source_revision"] == input.revision and same_list and not refresh
-            ) or await _keeps_chunks(
+        if held is not None and same_content(held, seen):
+            if same_copy(turn, held, input.revision, permissions, now) or await _keeps_chunks(
                 turn,
                 uri,
                 (seen.title, seen.content, tags),
@@ -2359,17 +2546,7 @@ async def _store_upload(
             ):
                 await _admitted(turn, uri)
                 return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
-        # The turn's access probe takes none of the source's room, and has none of its own
-        # to wait for: the turn's last commit retires it.
-        probe = _probe_uri(turn)
-        if (
-            held is None
-            and uri != probe
-            and await store.count_assigned_copies(src.org, home, src.source_id, besides=probe)
-            >= turn.config.max_documents
-        ):
-            return KnowledgeSourceWorkerPutOutput(status="over_cap")
-    label = await _upload_label(src.org, home, declared)
+    label = await upload_label(src.org, home, declared)
     await write_labels.record_write(src.org, home, label, actor=writer_actor() or "")
     request = KnowledgeUpsertInput(
         org=src.org,
@@ -2389,7 +2566,7 @@ async def _store_upload(
                 request,
                 permissions=permissions or access_list.UNREAD,
                 author=src.worker_subject,
-                commit_guard=functools.partial(_commit_guard, turn),
+                commit_guard=functools.partial(commit_guard, turn),
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route="knowledge.source.worker.put",
                 embed_path="worker_put",
@@ -2446,6 +2623,27 @@ async def _admitted(turn: Turn, uri: str) -> None:
     await _record(turn, lambda detail, full: holds.admit(detail, uri))
 
 
+async def record_batch(
+    turn: Turn, admitted: Sequence[str], held: Sequence[HeldDocument] = ()
+) -> None:
+    """The record after a batch, as each of its puts alone would leave it, in one change:
+    the entries of the documents at `admitted` dropped, and each document a required
+    suite `held` recorded. A batch whose documents the record does not name costs no
+    statement."""
+
+    def change(detail: dict[str, Any], full: bool) -> dict[str, Any] | None:
+        after, changed = detail, False
+        for uri in admitted:
+            if (d := holds.admit(after, uri)) is not None:
+                after, changed = d, True
+        for entry in held:
+            if (d := holds.hold(after, entry, full=full)) is not None:
+                after, changed = d, True
+        return after if changed else None
+
+    await _record(turn, change)
+
+
 async def _record(
     turn: Turn, change: Callable[[dict[str, Any], bool], dict[str, Any] | None]
 ) -> None:
@@ -2475,6 +2673,7 @@ async def _record(
             version=src.version,
             full_interval=source_ops.assigned_full_interval(src),
             claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         return change(detail, full)
 

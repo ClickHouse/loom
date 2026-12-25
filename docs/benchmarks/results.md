@@ -655,7 +655,7 @@ more accurate than full history.
 **Coding agents on ClickHouse, with and without Loom.** Claude Code (`claude-sonnet-5`) answers
 each question twice in a stock session (no user or project settings): with Bash, Read, Grep and
 Glob, and with the same tools plus the Loom plugin (hooks, and the MCP `coding` toolset with
-`code.search` and `code.symbol` loaded up front). Sub-agents are off in both arms. Cost is the
+`code.search` and `code.symbol` loaded up front). The protocol excludes sub-agents in both arms. The conceptual set records exceptions below. Cost is the
 Claude Code session's model bill (Loom's server-side model calls are not in it); every tool
 call is counted per run, and a run that ends out of turns without an answer
 counts as a miss at its full cost.
@@ -687,6 +687,14 @@ verified at (history questions keep full history), so neither arm can read a fix
 | — tests that cover a change   | 0.76 → **0.81**              | $0.193 → **$0.154** (−21%)              |                       |
 | — call chains                 | 0.87 → **0.89**              | $0.266 → **$0.223** (−16%)              |                       |
 | — bug to fix, release branch  | 0.53 → **0.57**              | $0.811 → $0.811                         |                       |
+
+The 21% difference on conceptual questions describes all 360 pairs. The tool logs
+record 37 `Agent` requests in 32 sessions without Loom and none with Loom. They
+cannot establish which requests ran or how the client billed them. Those 32 pairs
+account for $6.49 of the $7.31 difference. Excluding them leaves a 3.2% difference.
+That is a sensitivity check only. Selecting pairs by tool use after the run can bias
+the estimate, since the treatment can affect tool choice. The harness reports requests
+for `Agent` and `Task` by arm and exits unsuccessfully on a request or incomplete log.
 
 Per question, the cost is compared against the same arm's run-to-run noise: two batches of the
 without arm differ by more than 10% on a third of the questions at three runs each, so a question
@@ -2655,6 +2663,51 @@ and ClickHouse CPU a call, failed statements, and the largest statement's memory
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
 token, an input file or the schedule refuses the setup, 3 for a withheld run. How to run it, with its tokens
 and limits files: [running](./running.md#documents-load-mix).
+
+#### Worker backfill
+
+The `worker-backfill` leg of `bench/documents_scale.py` measures a source worker's batch
+lane. A worker subject stores 100,000 documents (`--size fifth`: 20,000) of 600 drawn
+words each in a fresh namespace through `knowledge.source.worker.put_batch` calls of 500
+entries, the most the op takes (`--worker-batch` sends fewer), at the default
+`source.worker.write` bucket, one claimed turn after another, each turn committing 30
+seconds before its claim ends. A document's modified time falls in the last 30 days, the
+first document the newest. The server embeds with the local embedder, which calls no
+provider, and has sign-in on: the worker's token is signed with the checkout's `.env`
+key. The leg loads no corpus and runs alone.
+
+The bar is an hour (`fifth`: 720 s). The leg also misses on:
+
+- an entry answered other than `stored` or `unchanged`, which ends the leg at once;
+- a call refused after `bench/_http.py` has waited out its 429s. A put_batch answered
+  5xx is sent twice more under its idempotency key and a commit twice more; a claim is
+  sent once;
+- a put_batch p99 over the op's 60-second budget;
+- fewer live or searchable copies than documents, counted in ClickHouse under
+  `live_chunk_sql`, since a `stored` answer does not prove a live, embedded window, or
+  copies ClickHouse would not count;
+- a server without a window setting for every content class, or one that still serves
+  `knowledge_chunk_size`;
+- the hard stop at twice the bar.
+
+The row records documents an hour, overall and per source and process (one of each), the
+batch sizes, each call's time at p50, p99 and max with its 429 waits left out, the waits,
+each turn's put_batch statements and the rows they read (`system.query_log`), live windows
+a copy, the bucket's default limits and the window settings. The row is saved before
+ClickHouse is read, and a read ClickHouse refuses is named under `unread` without
+stopping the others. The local embedder runs on the server's cores, so the result names
+the host's cores and memory. No run is published; a published run commits its JSON as
+`bench/results/documents_scale_worker_backfill.json` and reports the size, documents,
+elapsed time, documents an hour, batches, batch p50 and p99, 429 waits, windows a
+document, the embedder and the build.
+
+Reproduce against a server from source with `LOOM_EMBEDDING_MODEL=local` and sign-in on,
+on the ClickHouse the `.env` names. The run deletes nothing: `namespace.delete` removes its
+namespace from a shared store.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg worker-backfill
+```
 
 ### Graph read cost
 

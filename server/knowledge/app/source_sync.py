@@ -3875,19 +3875,10 @@ async def _extracted(
 ) -> _Fetched:
     """The extractor's reading of `data`, a file of format `fmt`, as Markdown with its
     coverage and hidden passages, `original` kept as its bytes."""
-    from server.core.diagnostics import codes_only
-
-    name = f"source.{fmt}" if codes_only() else str(f.get("name") or f["id"])
-    artifact = await extractors.extract(data, name=name, media_type=media_type, declared_format=fmt)
-    rendered = convert.artifact_markdown(artifact)
-    checked = artifact.attrs.get("hidden_checked") is True
-    return _Fetched(
-        rendered.content,
-        fmt,
-        original,
-        convert.coverage_of(artifact),
-        hidden_text.HiddenMarks(rendered.spans, checked),
+    read = await extractors.read_source_file(
+        data, name=str(f.get("name") or f["id"]), fmt=fmt, media_type=media_type
     )
+    return _Fetched(read.content, fmt, original, convert.coverage_of(read.artifact), read.hidden)
 
 
 def counted(turn: TurnResult, written: bool) -> str:

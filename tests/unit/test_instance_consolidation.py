@@ -2875,40 +2875,32 @@ async def test_an_export_refuses_while_a_hold_keeps_a_deletion_of_the_namespace_
 def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None:
     """A job keeps the first 2000 characters of a refusal, so what to do and every refused
     namespace's name, each named once, come before what each holds, however long its
-    addresses. A namespace where an erasure kept no hash of the person is counted first and
-    marked in the list of names, even when it sorts last, and the other remedies count and
-    cover only the rest, so none is given that cannot clear it."""
+    addresses. Each remedy counts and covers the namespaces it clears."""
     from server.cli import instance_export as exp
-    from server.erasure.store.outside_rows import Unjudged
 
-    found, lost = Unjudged("e1", True), Unjudged("e2", False)
     owed = {f"o/n{i}": [repr("x" * 300)] * 5 for i in range(6)}
-    text = str(exp._owed_refusal(owed, {"o/a": [found], "o/z": [lost, found]}, 40))
-    mark = "holds copies no confirmation finds"
-    names = ", ".join([*sorted(["o/a", *owed]), f"o/z ({mark})"])
+    text = str(exp._owed_refusal(owed, {"o/a": ["e1"], "o/z": ["e1", "e2"]}, 40))
+    names = ", ".join(sorted(["o/a", "o/z", *owed]))
     assert f"leave these 8 namespaces on the source: {names}. Found: " in text, text
     assert text.index(names) + len(names) < 2000, text.index(names)
-    assert text.startswith(f'1 of the 40 namespaces to export, marked "{mark}" below, holds'), text
-    assert "so the export cannot carry that namespace." in text, text
-    assert text.count("o/z") == 2, text  # in the list of names, and in what it holds
-    assert "still owes documents of 6 other namespaces to export," in text, text
+    assert text.startswith(
+        "An erasure or a removal a legal hold kept back still owes documents of 6 of the 40 "
+        "namespaces to export,"
+    ), text
     assert "export each once those have run" in text, text
-    assert "has judged, in 1 other namespace to export," in text, text
-    assert "export it once an admin" in text, text
-    assert "o/z (erasures: e2 (found by no confirmation), e1)" in text, text
-    alone = str(exp._owed_refusal({}, {"o/b": [lost]}, 1))
-    assert "confirmed the person's erasure again" not in alone, alone
-    assert alone.count("on the source") == 1, alone
-    assert alone.endswith(
-        f"leave this namespace on the source: o/b ({mark}). Found: o/b (erasures: e2 (found "
-        "by no confirmation))."
-    ), alone
-    two = str(exp._owed_refusal({}, {"o/b": [lost], "o/c": [lost]}, 2))
-    assert two.startswith(f'2 of the 2 namespaces to export, each marked "{mark}" below, hold'), two
-    assert "so the export cannot carry those namespaces." in two, two
-    assert f"on the source: o/b ({mark}), o/c ({mark}). Found: " in two, two
+    assert "has judged, in 2 of the 40 namespaces to export," in text, text
+    assert "export each once an admin" in text, text
+    assert (
+        "Copies left by an erasure that named the person by upstream ids alone are listed only "
+        "by a preview that matches one of those ids in a namespace it searches, such as a "
+        "namespace that holds a source of the id's kind, or a repository namespace for a login."
+        in text
+    ), text
+    assert "counted in both" not in text, text
+    assert text.count("o/z") == 2, text  # in the list of names, and in what it holds
+    assert text.endswith("o/z (erasures: e1, e2)."), text
     # One namespace that owes documents and holds copies a confirmation can judge.
-    lone = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [found]}, 1))
+    lone = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": ["e1"]}, 1))
     assert lone.startswith(
         "An erasure or a removal a legal hold kept back still owes documents of the namespace "
         "to export,"
@@ -2920,34 +2912,19 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
         "leave this namespace on the source: o/n. Found: o/n (documents owed: 'held.md'; "
         "erasures: e1)."
     ), lone
-    # A namespace whose copies no confirmation finds is told to stay even when it also owes
-    # documents, not to wait for its hold.
-    stays = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [lost]}, 1))
-    assert stays.startswith("The namespace to export, marked"), stays
-    assert "still owes" not in stays, stays
-    assert "confirmed the person's erasure again" not in stays, stays
-    assert stays.endswith(
-        f"leave this namespace on the source: o/n ({mark}). Found: o/n (documents owed: "
-        "'held.md'; erasures: e2 (found by no confirmation))."
-    ), stays
-    # Beside it, a namespace that owes documents and holds copies a confirmation can judge:
-    # the sentence for a namespace under both remedies speaks of the counted ones alone.
-    mixed = str(
-        exp._owed_refusal(
-            {"o/x": ["'a.md'"], "o/y": ["'b.md'"]}, {"o/x": [lost], "o/y": [found]}, 2
-        )
-    )
-    assert mixed.startswith("1 of the 2 namespaces to export, marked"), mixed
-    assert "still owes documents of 1 other namespace to export," in mixed, mixed
-    assert "has judged, in 1 other namespace to export," in mixed, mixed
+    # Two namespaces that owe documents, one of them holding copies a confirmation can
+    # judge: the sentence for a namespace under both remedies speaks of that one.
+    mixed = str(exp._owed_refusal({"o/x": ["'a.md'"], "o/y": ["'b.md'"]}, {"o/y": ["e1"]}, 2))
+    assert "still owes documents of 2 of the 2 namespaces to export," in mixed, mixed
+    assert "has judged, in 1 of the 2 namespaces to export," in mixed, mixed
+    assert "export it once an admin" in mixed, mixed
     assert (
         "Where a namespace is counted in both, export it once its deletions have run and its "
         "copies are judged." in mixed
     ), mixed
     assert mixed.endswith(
-        f"leave these 2 namespaces on the source: o/x ({mark}), o/y. Found: o/x (documents "
-        "owed: 'a.md'; erasures: e2 (found by no confirmation)); o/y (documents owed: "
-        "'b.md'; erasures: e1)."
+        "leave these 2 namespaces on the source: o/x, o/y. Found: o/x (documents owed: "
+        "'a.md'); o/y (documents owed: 'b.md'; erasures: e1)."
     ), mixed
 
 
@@ -2955,15 +2932,13 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
 async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_there() -> None:
     """A copy a person erasure left outside its reach, which a later confirmation has not
     judged, refuses the export of its namespace and names the erasure: the bundle would
-    carry the copy with no record that finds it. A copy whose erasure kept no hash of the
-    person, as one that named them by upstream ids alone, refuses too, and its refusal
-    names it as found by no later confirmation. One refusal names every such namespace, with
-    the documents a held-back deletion owes there too. A judged copy, or one in another
-    namespace or org, refuses nothing."""
+    carry the copy with no record that finds it. One refusal names every such namespace,
+    with the documents a held-back deletion owes there too. A judged copy, or one in
+    another namespace or org, refuses nothing."""
     from server.cli import instance_export as exp
 
     left, judged = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
-    unfound = "00000000-0000-0000-0000-0000000000a3"
+    later = "00000000-0000-0000-0000-0000000000a3"
     tables = ("documents", "erasure_hold_waits", "document_removals", "speaker_outside_rows")
 
     def copy(org: str, ns: str, erasure: str, person: str, removed_by: str, v: int) -> str:
@@ -2987,16 +2962,11 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
     assert refused.startswith("A person erasure left copies"), refused
     assert "in the namespace to export," in refused, refused
     assert "confirmed the person's erasure again" in refused, refused
-    assert "found by no confirmation" not in refused, refused
     assert refused.endswith(f"on the source: o/n. Found: o/n (erasures: {left})."), refused
-    refused = await refusal(copy("o", "n", left, person, "", 1), copy("o", "n", unfound, "", "", 1))
-    assert refused.startswith("The namespace to export, marked"), refused
-    assert "confirmed the person's erasure again" not in refused, refused
-    named = (
-        "on the source: o/n (holds copies no confirmation finds). Found: o/n (erasures: "
-        f"{unfound} (found by no confirmation), {left})."
+    refused = await refusal(
+        copy("o", "n", later, person, "", 1), copy("o", "n", left, person, "", 1)
     )
-    assert refused.endswith(named), refused
+    assert refused.endswith(f"on the source: o/n. Found: o/n (erasures: {left}, {later})."), refused
     held = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version) "
         "VALUES ('o', 'n', 'held.md', 'x', 1)",
@@ -4348,6 +4318,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         "granted_at": datetime(2026, 2, 1),
         "granted_by": "process:cli:instance",
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": 7,
         "status": "active",
         "pending_role": "admin",
@@ -4371,6 +4343,101 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         ("cy", "admin", newer + 2),
         ("émile@y.test", "writer", 7),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_import_never_shortens_a_grant_the_target_gave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bundle grant keeps its expiry and reason. One past its expiry lands nowhere, and
+    one that would replace a lower live grant ending later, or never, is left out; one
+    that ends after the target's replaces it."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+    from tests.unit.clickhouse_local import KeptCH
+
+    ch = KeptCH(tmp_path, ddl("namespace_grants"))
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, expires_at,"
+        " version) VALUES ('t', 'team', 'ann', 'viewer', 'active', NULL, 1),"
+        " ('t', 'team', 'bea', 'viewer', 'active', '2031-06-01 00:00:00', 1)"
+    )
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def own(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(aliases, "canonical_subject", same)
+    monkeypatch.setattr(aliases, "verified_spellings", own)
+    monkeypatch.setattr(aliases, "spellings", own)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    # As the export writes a time: ISO text with no offset, in UTC.
+    grants = [
+        {"subject": "ann", "expires_at": "2031-03-01T00:00:00"},  # ann's viewer never ends
+        {"subject": "bea", "expires_at": "2031-09-01T00:00:00", "reason": "audit"},
+        {"subject": "cy", "expires_at": "2029-12-31T00:00:00"},  # ended before the run
+        {"subject": "dee", "reason": "on call"},
+    ]
+    counted: Counter[str] = Counter()
+    run: Any = SimpleNamespace(
+        ch=ch,
+        bundle=SimpleNamespace(
+            arecords=lambda section: _aiter(
+                [{"org": "s", "namespace": "n", "role": "writer", **g} for g in grants]
+            )
+        ),
+        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2030, 1, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 2, "grants_expired": 1, "grants_outlasted_on_target": 1}
+    assert [(r["subject"], r["role"], r["expires_at"], r["reason"]) for r in written] == [
+        ("bea", "writer", datetime(2031, 9, 1), "audit"),
+        ("dee", "writer", None, "on call"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"expires_at": "2200-01-01T00:00:00"},
+        {"expires_at": "0001-01-01T00:00:00+05:00"},  # before datetime's own range in UTC
+        {"reason": "a\x00b"},
+    ],
+)
+def test_an_import_refuses_a_grant_one_store_cannot_keep(
+    tmp_path: Path, sent: dict[str, Any]
+) -> None:
+    """An expiry or reason neither store keeps stops the plan, before any write (the
+    bundle reader refuses a lone surrogate itself)."""
+    from server.cli import instance_import as imp
+    from server.cli.instance_bundle import TransferRefused
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "x"))
+    with w.section("grants") as sink:
+        sink.write({"org": "acme", "namespace": "team", "subject": "ann", "role": "writer"})
+        sink.write({"org": "acme", "namespace": "team", "subject": "bo", "role": "writer", **sent})
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
+    with pytest.raises(TransferRefused, match="the grant to 'bo'"):
+        imp.build_plan(Bundle.open(tmp_path / "b"), parse_map(None), {"acme": EMPTY}, {})
 
 
 async def test_a_raising_grant_watermark_leaves_the_next_org_to_the_rerun(

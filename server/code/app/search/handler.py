@@ -169,12 +169,14 @@ async def _single_search(
         ns,
         query=input.query,
         report=input.report,
+        connectivity=input.connectivity,
         extra_terms=extra_terms,
         top_k=input.top_k,
         token_budget=remaining_token_budget(token_budget, reserve),
         path_prefix=input.path_prefix,
         exclude_unit_ids=input.exclude_unit_ids or None,
         user_recent_dirs=recent_dirs or None,
+        focus_paths=input.focus_paths or None,
         rerank_endpoint=rerank,
         embedder=embedder,
         abstain_threshold=abstain_threshold,
@@ -588,7 +590,10 @@ _POOL_CALIBRATION = (
 
 def _pool_calibration(answer: Any) -> dict[str, Any]:
     """The calibration of `answer` (a search's result or a served answer) its pool keeps."""
-    return {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+    calibration = {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+    if isinstance(answer, CodeSearchResult) and answer.connectivity_gap:
+        calibration["connectivity_gap"] = answer.connectivity_gap
+    return calibration
 
 
 def _memo_pool(
@@ -602,16 +607,15 @@ def _memo_pool(
     """The pool a memoized answer's units were served from, the head of it in its order:
     the one its cursor names, or, for an answer whose pool held no more than its page,
     which no cursor named, one of its own units, stored only when a cut needs it. None for
-    an answer served from no pool (an abstention, a symbol route's definitions) or with
-    the tier off."""
+    an answer served from no pool (an abstention, the symbol route) or with the tier off."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or out.abstain or not out.results:
         return None
-    if any(u.kind == "symbol" for u in out.results):
+    route = out.route.removesuffix("+memo")
+    if route == "symbol_exact":
         return None
     ph = _search_params_hash(input, embedding_model)
-    route = out.route.removesuffix("+memo")
     at = list(range(len(out.results)))
     if out.next_cursor:
         try:
@@ -798,6 +802,7 @@ async def _serve_search_page(
         tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
     calib = dict(payload.get("calib") or {})
+    connectivity_gap = str(calib.get("connectivity_gap") or "")
     route = f"{payload.get('route') or 'hybrid'}+page"
     next_cursor = ""
     if has_more:
@@ -858,6 +863,9 @@ async def _serve_search_page(
             # a pool an earlier build ranked carries no shipment and is not judged by it
             applied_since=payload.get("shipment", last) != last,
         ),
+        partial=bool(connectivity_gap),
+        partial_reason=connectivity_gap,
+        epistemic="partial" if connectivity_gap else "",
         retrieval_risk=calib.get("retrieval_risk") or "low",
         retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
         route_agreement=float(calib.get("route_agreement") or 0.0),
@@ -1108,6 +1116,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "token_budget",
         "vector_model",
         "deadline_ms",
+        connectivity=input.connectivity if input.connectivity != "off" else None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

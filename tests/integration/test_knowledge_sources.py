@@ -244,6 +244,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "removed": 0,
         "unconverted": 0,
         "unconverted_reasons": {},
+        "failed_reasons": {},
         "too_large": 0,
         "comments_cut": 0,
         "comments_unread": 0,

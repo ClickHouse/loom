@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, shards, tier_lags
+from server.code.app.index import erasing, history_bound, shards, tier_lags, twin_purge
 from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
@@ -44,6 +44,7 @@ from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
+from server.core.ch import own_write_reads
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -666,11 +667,13 @@ async def _steady_state(
 ) -> None:
     """The walk every pass owes an entry whose first index exists: retiring the
     paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, the extractor re-chunk, then the
-    registration facts of the files whose facts were not read
-    (`registration_fill.fill_registrations`), each in rounds that stop starting at the pass
-    budget. The `embedding` → `ready` flip runs after the cursors, in `_post_steps`."""
-    for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
+    (`_drain_pending_unscheduled`), the reconcile heal, the purge of the prefix twin rows
+    FINAL no longer serves (`twin_purge`), the extractor re-chunk, then the registration
+    facts of the files whose facts were not read (`registration_fill.fill_registrations`),
+    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
+    runs after the cursors, in `_post_steps`."""
+    steps = (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile, twin_purge.maybe_purge)
+    for step in steps:
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
@@ -722,6 +725,37 @@ _RETIRE_SCAN_KEY = "retire_scan_after"
 _RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
+def _owed_head(state: dict[str, Any], head: str) -> str:
+    """A retry must use the same revision as the commit walk, even if the
+    mirror has moved on. An unversioned record belongs to the indexed head."""
+    from server.code.app.index.dependents import owed_revision
+    from server.code.domain.index.compiler_tiers import state_value
+
+    return owed_revision(state) or state_value(state, "git_head") or head
+
+
+async def _retry_owed(
+    repo: Any,
+    cfg: Any,
+    revision: str,
+    owed: dict[str, Any],
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> None:
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    with own_write_reads(), git_text_source(cfg.git_dir, revision):
+        await resolve_owed_dependents(
+            repo,
+            cfg,
+            revision,
+            owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
+            reraise=True,
+        )
+
+
 async def _settle_retired_dependents(
     repo: Any,
     cfg: Any,
@@ -738,18 +772,8 @@ async def _settle_retired_dependents(
     raised so the repository waits. Any other failure, including the read of the
     current symbol keys, is recorded here in `result.errors`, leaves the record in
     storage for the next pass, and saves `after` as a hold does."""
-    from server.code.app.index.reconcile import resolve_owed_dependents
-
     try:
-        await resolve_owed_dependents(
-            repo,
-            cfg,
-            head,
-            owed,
-            result=result,
-            stop_after=budget.stop_after if budget is not None else None,
-            reraise=True,
-        )
+        await _retry_owed(repo, cfg, head, owed, result, budget)
     except customer.HOLDS:
         await keep(after)
         raise
@@ -829,7 +853,8 @@ async def _retire_refused(
 
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         # One read: the owed record and the scan's two marks are rows of the same state
-        state = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():
+            state = await repo.all_state(cfg.org, cfg.namespace)
         owed = owed_in(state)
         saved = after = state_value(state, _RETIRE_SCAN_KEY)
         due = _retire_scan_due(after, state_value(state, _RETIRE_DONE_KEY))
@@ -847,7 +872,7 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, head, owed, result, budget, keep, after
+                repo, cfg, _owed_head(state, head), owed, result, budget, keep, after
             ):
                 return
             owed = {}
@@ -863,7 +888,7 @@ async def _retire_refused(
             if batch:
                 if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(batch)}"):
                     return
-                await owe_dependents(repo, cfg, owed, batch)
+                await owe_dependents(repo, cfg, owed, batch, sha=head)
                 done = await _tombstone_gone(repo, cfg, head, batch)
                 _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
@@ -911,8 +936,8 @@ async def _drain_pending_unscheduled(
     try:
         from server.code.app.index.dependents import read_pending
 
-        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
-        if not queued:
+        queued, detail = await read_pending(repo, cfg.org, cfg.namespace)
+        if not queued and not detail.get("scans"):
             return
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
@@ -1029,6 +1054,16 @@ def _owed_after_backfill(
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
 
+def _reconcile_detail(state: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    last = state.get("reconcile") or {}
+    try:
+        return dict(json.loads(str(last.get("detail") or "{}")))
+    except ValueError:
+        return {}
+
+
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -1048,16 +1083,12 @@ async def _maybe_reconcile(
     if not settings.code_reconcile_enabled:
         return
     try:
-        prev = await repo.all_state(cfg.org, cfg.namespace)
-        last = prev.get("reconcile") or {}
-        detail = {}
-        try:
-            detail = json.loads(str(last.get("detail") or "{}"))
-        except ValueError:
-            detail = {}
+        with own_write_reads():
+            prev = await repo.all_state(cfg.org, cfg.namespace)
+        detail = _reconcile_detail(prev)
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.dependents import owed_in
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -1067,7 +1098,13 @@ async def _maybe_reconcile(
         from server.embedding.embedder import get_embedder
 
         prior = detail.get("unindexable") or {}
-        owed = await read_owed(repo, cfg.org, cfg.namespace)
+        owed = owed_in(prev)
+        if owed:
+            # Free space before retrying. New writes could change the target
+            # groups and make the saved checkpoint unusable.
+            await _drain_dependents(repo, cfg, head, None, result, budget)
+            await _retry_owed(repo, cfg, _owed_head(prev, head), owed, result, budget)
+            return
         found = await find_stale_paths(
             repo,
             cfg.git_dir,
@@ -1082,7 +1119,7 @@ async def _maybe_reconcile(
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
-            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget])
+            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget], sha=head)
             healed = await heal(
                 repo,
                 cfg,
@@ -1100,7 +1137,7 @@ async def _maybe_reconcile(
                     cfg=cfg,
                 )
         left = heal_budget - (healed.files if healed else 0)
-        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
+        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)], sha=head)
         backfilled, refused, kept = await _backfill_missing(
             repo, cfg, head, found, prior, budget, left=left
         )
@@ -1109,7 +1146,7 @@ async def _maybe_reconcile(
         # would have, inside the same budget.
         gone_paths = list(getattr(found, "gone", ()) or ())
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
-        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
+        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget], sha=head)
         gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
         deps = await resolve_owed_dependents(
             repo,
@@ -1161,6 +1198,11 @@ async def _maybe_reconcile(
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
+                    "dependents_scans": (
+                        deps.scans
+                        if deps is not None and deps.enqueued
+                        else (drained.scans if drained else 0)
+                    ),
                     "dependents_pending": (
                         deps.pending_total
                         if deps is not None and deps.enqueued

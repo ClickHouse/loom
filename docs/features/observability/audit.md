@@ -535,8 +535,9 @@ caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the m
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
 ([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
 A row that names a labelled row, one stored apart because a bot wrote it from a restricted
-read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export` and
-the audit tail of `namespace.snapshot` alike, and never with its label
+read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,
+the audit tail of `namespace.snapshot` and the audit chain of `memory.lineage` alike, and
+never with its label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 A page whose rows the caller is served none of still carries the next page's cursor.
 
