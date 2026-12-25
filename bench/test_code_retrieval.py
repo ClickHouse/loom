@@ -79,6 +79,9 @@ def test_prediction_file_and_summary(tmp_path, capsys):
             args.extend(["--limit", "1"])
         asyncio.run(main(args))
         summary = json.loads(capsys.readouterr().out)
+        assert json.loads(out.with_suffix(".summary.json").read_text()) == summary
+        assert summary["static"]["first_gold"]["calls_per_hit"] is None
+        assert summary["interactive"]["first_gold"]["calls_per_hit"] == 2
         assert summary["static"]["mrr"] == 0
         assert summary["interactive"]["mrr"] == 0.5
         assert summary["interactive"]["p95_ms"] == 11
@@ -146,6 +149,7 @@ def test_read_costs_tokens_without_earning_credit_for_the_given_file():
     )
     result = score(task, steps, "interactive")
     assert result["state"] == "ok" and result["rr"] == 0
+    assert result["first_gold"] is None
     assert result["estimated_tokens"] > score(task, steps, "static")["estimated_tokens"]
     steps[1]["reply"]["as_of"]["commit"] = "b" * 40
     assert not score(task, steps, "interactive")["ranked_files"]
@@ -393,3 +397,77 @@ def test_ranked_followup_cannot_earn_a_hit_in_the_control(include_assignment):
     steps[1].pop("ranking", None)
     del steps[1]["reply"]["retrieval_work"]
     assert score(task, steps, "interactive")["rr"] == 0.5
+
+
+def test_first_correct_request_is_distinct_from_file_rank():
+    from bench.code_retrieval import summary
+
+    task = query_fixture("python")
+    steps = task["recorded"]
+    steps[0]["reply"]["results"].append({"path": "extra.py"})
+    result = score(task, steps, "interactive")
+    assert result["first_gold_rank"] == 3
+    assert result["first_gold"] == {
+        "calls": 2,
+        "latency_ms": 11,
+        "estimated_tokens": result["estimated_tokens"],
+    }
+    miss = score(task, steps[:1], "interactive")
+    assert miss["first_gold"] is None
+    assert summary([miss])["first_gold"]["p95_calls"] is None
+    group = summary([result, miss])["first_gold"]
+    assert group["hits"] == group["misses"] == 1
+    assert group["p95_calls"] == 2 and group["p95_ms"] == 11
+    assert group["calls_per_hit"] == 3
+    assert (
+        group["estimated_tokens_per_hit"] == result["estimated_tokens"] + miss["estimated_tokens"]
+    )
+
+
+def test_followup_does_not_charge_a_prior_hit_but_drift_invalidates_it():
+    task = query_fixture("python")
+    steps = task["recorded"]
+    steps[0]["reply"]["results"].append({"path": "cart.py"})
+    first = score(task, steps, "static")
+    steps[1]["failed"] = True
+    failed = score(task, steps, "interactive")
+    assert failed["state"] == "failed"
+    assert (
+        failed["first_gold"]
+        == first["first_gold"]
+        == {"calls": 1, "latency_ms": 4, "estimated_tokens": first["estimated_tokens"]}
+    )
+    assert failed["estimated_tokens"] > first["estimated_tokens"]
+    steps[1]["failed"] = False
+    steps[1]["reply"]["as_of"] = {"commit": "b" * 40, "stale": False}
+    changed = score(task, steps, "interactive")
+    assert changed["first_gold"] is None and changed["first_gold_rank"] is None
+
+
+@pytest.mark.parametrize("change", ["late", "oversize", "unresolved", "failed"])
+def test_rejected_reply_cannot_supply_a_first_location(change):
+    task = query_fixture("python")
+    steps = task["recorded"]
+    if change == "late":
+        task["latency_ms"] = 9
+    elif change == "oversize":
+        task["tokens"] = score(task, steps, "static")["estimated_tokens"]
+    elif change == "unresolved":
+        steps[1]["reply"]["definitions"][0]["resolved"] = False
+    else:
+        steps[1]["failed"] = True
+    assert score(task, steps, "interactive")["first_gold"] is None
+
+
+def test_summary_collision_stops_before_a_local_request(tmp_path, monkeypatch):
+    from bench import code_retrieval
+
+    manifest = tmp_path / "tasks.jsonl"
+    manifest.write_text(json.dumps(query_fixture("python")) + "\n")
+    predictions = tmp_path / "predictions.jsonl"
+    saved = tmp_path / "predictions.summary.json"
+    saved.write_text("keep")
+    monkeypatch.setattr(code_retrieval, "run_task", lambda *_: pytest.fail("unexpected request"))
+    with pytest.raises(FileExistsError):
+        asyncio.run(main([str(manifest), str(predictions), "--local", "http://localhost"]))
+    assert saved.read_text() == "keep" and not predictions.exists()
