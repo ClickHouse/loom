@@ -244,14 +244,20 @@ def requests(t: Row) -> list[Row]:
 def _predictions(task: Row, step: Row, ms: float, tokens: int) -> tuple[str, list[str]]:
     """Only on-time replies from the expected checkout can supply a prediction."""
     op, reply = step["op"], step["reply"]
+    # Even a rejected reply can show that two requests read different checkouts.
+    stamp = reply.get("as_of") or {}
+    if stamp and (
+        not isinstance(stamp, dict)
+        or stamp.get("commit") != task["revision"]
+        or stamp.get("stale") is not False
+    ):
+        return "unverified_revision", []
     if ms > task["latency_ms"] or tokens > task["tokens"]:
         return ("late" if ms > task["latency_ms"] else "oversize"), []
     if step.get("failed") or reply.get("error") or not isinstance(reply.get(TOOLS[op]), list):
         return "failed", []
-    stamp = reply.get("as_of") or {}
-    if op in {"code.search", "code.read", "code.grep"} or stamp:
-        if stamp.get("commit") != task["revision"] or stamp.get("stale") is not False:
-            return "unverified_revision", []
+    if op in {"code.search", "code.read", "code.grep"} and not stamp:
+        return "unverified_revision", []
     state = "ok"
     if (
         reply.get("partial")

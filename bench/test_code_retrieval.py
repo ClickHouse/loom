@@ -459,6 +459,33 @@ def test_rejected_reply_cannot_supply_a_first_location(change):
     assert score(task, steps, "interactive")["first_gold"] is None
 
 
+@pytest.mark.parametrize("reason", ["failed", "late", "oversize"])
+def test_rejected_followup_still_discloses_checkout_drift(reason):
+    from bench.code_retrieval import summary
+
+    task = query_fixture("python")
+    steps = task["recorded"]
+    steps[0]["reply"]["results"].append({"path": "cart.py"})
+    if reason == "failed":
+        steps[1]["failed"] = True
+    elif reason == "late":
+        task["latency_ms"] = 9
+    else:
+        task["tokens"] = score(task, steps, "static")["estimated_tokens"]
+    assert score(task, steps, "interactive")["first_gold"]["calls"] == 1
+    steps[1]["reply"]["as_of"] = {"commit": task["revision"], "stale": False}
+    assert score(task, steps, "interactive")["state"] == reason
+    for stamp in (
+        {"commit": "b" * 40, "stale": False},
+        {"commit": task["revision"], "stale": True},
+    ):
+        steps[1]["reply"]["as_of"] = stamp
+        row = score(task, steps, "interactive")
+        assert row["state"] == "unverified_revision"
+        assert row["first_gold"] is row["first_gold_rank"] is None
+        assert summary([row])["first_gold"]["hits"] == 0
+
+
 def test_summary_collision_stops_before_a_local_request(tmp_path, monkeypatch):
     from bench import code_retrieval
 
