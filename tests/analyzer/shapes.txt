@@ -1064,7 +1064,6 @@
 29fc653b0c89	SELECT org, namespace, agent, user_id, thread_id, title, metadata, run_id, created_at, updated_at, tombstoned_at FROM loom.conversation_threads FINAL WHERE org = {org:String} AND user_id = {scope:Stri
 2a1d302c9fff	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 2a1e93e44d9c	SELECT namespace, source_uri FROM (SELECT namespace, source_uri FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND (lowerUTF8(user_id) IN {uids:Array(String)} OR
-2a2815131223	SELECT (SELECT count() FROM loom.code_chunks_prefix WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {label:String}) AS rows, (SELECT count() FROM loom.code_chunks_prefix FIN
 2a2be8168cbe	SELECT DISTINCT toString(memory_id) AS mid FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL AND user_id = {
 2a35b27f53c3	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 2a3d503e4034	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
@@ -1413,6 +1412,7 @@
 37222534b76c	SELECT count() AS n FROM loom.knowledge_source_listings WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 3728ca387845	SELECT org, namespace, suite, memory_key, content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, recorded_at, target_kind FROM loom.knowledge_suite_results WHERE org = {org:Str
 37498afab254	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
+3752b093c4ef	SELECT (SELECT count() FROM loom.code_chunks_prefix WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {label:String}) AS rows, (SELECT count() FROM loom.code_chunks_prefix FIN
 37563269bdef	SELECT count() AS n FROM loom.read_receipts_private WHERE org = {org:String} AND (namespace IN {ns:Array(String)} AND ts < {verified_at:DateTime})
 375c705c9c88	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 375c734f9d5a	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
