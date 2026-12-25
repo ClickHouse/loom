@@ -34,7 +34,7 @@ import httpx
 
 from server.core.errors import LoomServerError, classified
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration.fixtures.access import sso_account, sso_group
+from tests.integration.fixtures.access import bot_token, sso_account, sso_group
 from tests.unit._docs_tables import section as page_section
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,10 +93,8 @@ async def _sent(url: str, **request: Any) -> httpx.Response:
 async def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
     """The answer of `op` over HTTP in the world's namespace; any status but 200 fails."""
     payload = {"org": world.org, "namespace": world.namespace, **body}
-    headers = {"Authorization": f"Bearer {world.token}"}
-    r = await _sent(f"{world.base}/v1/{op}", json=payload, headers=headers)
-    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
-    return dict(r.json())
+    async with httpx.AsyncClient(base_url=world.base, timeout=120) as client:
+        return await served_call(client, world.token, op, payload)
 
 
 async def mcp_tool(
@@ -179,7 +177,6 @@ async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
     """The bot `name`, a viewer of `namespaces` registered for `group`, and a token as the
     bot exchange mints one: its namespace roles and no other."""
     from server.auth import machines
-    from server.auth.jwt import mint_token
     from server.identity.app import account_admin
 
     bot = account_admin.bot_from(
@@ -190,22 +187,16 @@ async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
         audience_groups=[group],
     )
     await account_admin.create_bot(bot, by="migration-guide", replace=False)
-    return mint_token(
-        subject=f"sa:{name}",
-        org=org,
-        namespaces=namespaces,
-        roles=[],
-        ns_roles=dict.fromkeys(namespaces, "viewer"),
-        ttl_seconds=600,
-        is_service_account=True,
-    )
+    return bot_token(org, name, namespaces)
 
 
 async def served_call(
     client: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]
 ) -> dict[str, Any]:
-    """The answer of `op` on the server `client` reaches; any status but 200 fails."""
-    r = await client.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"})
+    """The answer of `op` on the server `client` reaches, past any rate limit; any status
+    but 200 fails."""
+    headers = {"Authorization": f"Bearer {token}"}
+    r = await past_rate_limit(lambda: client.post(f"/v1/{op}", json=body, headers=headers))
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
     return dict(r.json())
 

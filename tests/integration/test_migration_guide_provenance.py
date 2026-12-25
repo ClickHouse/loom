@@ -4,15 +4,16 @@
 A support thread whose one author is a person P is read under a bot's run. The bot stores
 an answer quoting P with the thread as its citation, and another quoting P from another
 client with only the run that read it. P's person erasure lists the first as quoting P,
-reached through the thread it cites, and erases it with every version; the second is in no
-list and no count, and stays. The receipt carries the fixed words for a namespace admin's
-view and the line on how derived records are judged. Another org's admin of a namespace
-of the same name previewing P finds nothing of this org.
+reached through the thread it cites, ends it and redacts every version of it; the second
+is in no list and no count, and stays. The receipt carries the fixed words for a namespace
+admin's view and the line on how derived records are judged. Another org's admin of a
+namespace of the same name previewing P finds nothing of this org.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -155,19 +156,22 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
         status = await _finished(server, admin, org, started["erasure_id"])
         assert (status["status"], status["residue_count"]) == ("completed", 0), status
 
-        # The cited answer is gone with every version; the run-only one stays as written.
+        # The cited answer is gone: the erasure ends it with a tombstone and redacts every
+        # version up to it, which its history lists with no text. The run-only one stays
+        # as written.
         key = {"org": org, "namespace": ns, "agent": AGENT}
         gone = await served_call(server, admin, "memory.get", {**key, "memory_key": WITH_CITATIONS})
         assert gone["found"] is False
-        history = await served_call(
-            server, admin, "memory.history", {**key, "memory_key": WITH_CITATIONS}
-        )
-        assert history["rows"] == []
         await eventually(
             _versions_erased(ch_client, org, WITH_CITATIONS),
             max_wait=60,
             description="every version of the cited answer erased",
         )
+        history = await served_call(
+            server, admin, "memory.history", {**key, "memory_key": WITH_CITATIONS}
+        )
+        assert history["rows"] and all(r["redacted_at"] for r in history["rows"]), history
+        assert QUOTE not in json.dumps(history)
         kept = await served_call(server, admin, "memory.get", {**key, "memory_key": RUN_ONLY})
         assert (kept["found"], kept["value"]) == (True, RUN_ONLY_ANSWER)
         assert status["scope_sentence"] == SCOPE_SENTENCES["namespace_admin"]

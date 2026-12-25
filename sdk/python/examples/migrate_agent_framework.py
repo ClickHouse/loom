@@ -71,6 +71,11 @@ class Delivery:
     log: Callable[[str], None]  # the run's log
 
 
+def _title(hit: Mapping[str, Any]) -> str:
+    # An untitled document is named by its address.
+    return str(hit.get("title") or hit["source_uri"])
+
+
 async def answer_in_conversation(
     agent: Agent, question: str, conv: Conversation, delivery: Delivery, *, top_k: int = 5
 ) -> str:
@@ -88,20 +93,20 @@ async def answer_in_conversation(
         conversation_public=conv.public,
     )
     audience = chosen or conv.asker
+    shared = audience != conv.asker
+    send = delivery.post if shared else delivery.tell_asker
+    if send is None:  # headless: refuse before a read nobody could receive
+        raise ValueError("no asker channel in a headless run")
     with agent.with_audience(audience):  # each reply must echo it
         reply = await agent.client.search.query(
             {"query": question, "top_k": top_k, "namespace_scope": "all_mine"}
         )
     # The hits alone: never a count, a namespace or the coverage summary.
     hits = (reply.get("knowledge") or {}).get("results", [])
-    text = "\n".join(f"{hit['title']} ({hit['source_uri']})" for hit in hits) or NOTHING_FOUND
-    if audience != conv.asker:
-        await delivery.post(text)
+    text = "\n".join(f"{_title(hit)} ({hit['source_uri']})" for hit in hits) or NOTHING_FOUND
+    await send(text)
+    if shared:
         await _tell_withheld(agent, reply, delivery)
-    elif delivery.tell_asker is not None:
-        await delivery.tell_asker(text)
-    else:
-        raise ValueError("no asker channel in a headless run")
     return audience
 
 
@@ -171,8 +176,7 @@ def _require_checked(reply: Mapping[str, Any]) -> None:
 
 
 def _ledger_line(found: Mapping[str, Any]) -> str:
-    titles = [hit.get("title") or hit["source_uri"] for hit in found.get("results", [])]
-    return "Read: " + ("; ".join(titles) or "nothing")
+    return "Read: " + ("; ".join(map(_title, found.get("results", []))) or "nothing")
 
 
 async def publish_unlabelled(
