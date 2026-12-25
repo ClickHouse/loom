@@ -1113,16 +1113,27 @@ def test_an_org_the_directory_holds_with_no_namespace_is_known_with_no_router(
     """A deleted org's erasure took its namespaces, and its tokens serve again after a
     switch to the Postgres authority. Fails when the org directory of a deployment with no
     router holds the org and its subject's revocation is refused, or when that directory is
-    asked on a cell, which keeps none."""
+    asked on a cell or under the Postgres authority, which read none."""
     from server.auth import subject_revocation
+    from server.core import pg, pg_registry
 
     store.directory_orgs.add("goneco")
     assert cli.main(["revoke-token", "--subject", "ida", "--org", "goneco"]) == 0
     assert list(store.revoked()) == [revocation.in_org_key("goneco", "ida")]
 
-    monkeypatch.setattr(settings, "cell", "cell-a")
-    refusal = asyncio.run(subject_revocation.unknown_org_refusal("goneco", "ida"))
-    assert "knows no org 'goneco'" in refusal
+    def refusal() -> str:
+        return asyncio.run(subject_revocation.unknown_org_refusal("goneco", "ida"))
+
+    with monkeypatch.context() as m:
+        m.setattr(settings, "cell", "cell-a")
+        assert "knows no org 'goneco'" in refusal()
+
+    async def no_rows(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_registry, "matches", no_rows)
+    assert "knows no org 'goneco'" in refusal()
 
 
 def test_an_org_that_cannot_be_looked_up_revokes_nothing(

@@ -1409,7 +1409,7 @@ def test_a_move_s_plan_marks_an_ambiguous_sli_roll_up_as_a_refusal(
     monkeypatch.setattr(dm.move_ch, "connect", lambda ep: _Views(_TWO))
     monkeypatch.setattr(dm.move_ch, "inventory", lambda client, db: {})
     monkeypatch.setattr(dm, "_source_size", lambda client, db, names: (0, 0))
-    args = type("Args", (), {"apply": False, "allow_live": False, "forget_deleted_orgs": False})()
+    args = type("Args", (), {"apply": False, "allow_live": False})()
     dm._print_plan(source, target, dm.steps_for(source, target), args)
     out = capsys.readouterr().out
     assert (
@@ -1430,7 +1430,7 @@ def test_a_pre_copy_plan_lists_only_what_the_pre_copy_runs(
         raise OSError("down")
 
     monkeypatch.setattr(dm.move_ch, "connect", unread)
-    live = type("Args", (), {"apply": False, "allow_live": True, "forget_deleted_orgs": False})()
+    live = type("Args", (), {"apply": False, "allow_live": True})()
     for source, target in [
         (_side(dm.CLICKHOUSE, "a"), _side(dm.POSTGRES, "b", "postgres://t")),
         (_side(dm.POSTGRES, "a", "postgres://s"), _side(dm.POSTGRES, "b", "postgres://t")),
@@ -2441,15 +2441,28 @@ def test_an_abandon_takes_no_target_or_other_mode(
     assert "--abandon goes without --to-clickhouse" in capsys.readouterr().err
 
 
-def test_a_release_takes_no_forget_deleted_orgs(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "flag",
+    [
+        {"to_clickhouse": "https://h"},
+        {"to_postgres": "postgresql://loom@b/loom"},
+        {"allow_live": True},
+        {"forget_deleted_orgs": True},
+        {"apply": True},
+    ],
+    ids=["to-clickhouse", "to-postgres", "allow-live", "forget-deleted-orgs", "apply"],
+)
+def test_a_release_takes_no_target_plan_or_switch(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: dict[str, Any]
 ) -> None:
-    """A release writes one row in the directory and runs no switch, so the flag that
-    answers the switch is refused before it releases."""
+    """A release writes its records at once, with no target, plan or switch: a flag for one
+    would be ignored, so it is refused, as Lite refuses it, before it releases."""
     monkeypatch.setattr(dm, "_release_source", lambda: pytest.fail("released"))
-    args = argparse.Namespace(abandon=False, release_source=True, forget_deleted_orgs=True)
+    unset = dict.fromkeys(("to_clickhouse", "to_postgres"))
+    off = dict.fromkeys(("allow_live", "forget_deleted_orgs", "apply"), False)
+    args = argparse.Namespace(abandon=False, release_source=True, **{**unset, **off, **flag})
     assert dm._cmd_move(args) == 1
-    assert "--release-source goes without --forget-deleted-orgs" in capsys.readouterr().err
+    assert "--release-source goes without --to-clickhouse" in capsys.readouterr().err
 
 
 def test_an_abandoned_move_is_not_resumed_by_a_run_naming_its_target_again(

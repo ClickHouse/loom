@@ -305,8 +305,9 @@ hold in every org: an `sa:` subject's, since a bot's name is unique in the deplo
 one written before revocations named their org, which the upgrade never narrows, since the
 directory cannot list every org a subject holds tokens in; an operator narrows one by its
 jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
-`-` or in an org the deployment does not know (no configuration names it and no namespace of
-it is registered) is refused, since it would refuse no token
+`-` or in an org the deployment does not know (no configuration names it, no namespace of it
+is registered, and with no router under the ClickHouse authority its own org directory holds
+no row of it, in any state) is refused, since it would refuse no token
 (`subject_revocation.unknown_org_refusal`).
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while

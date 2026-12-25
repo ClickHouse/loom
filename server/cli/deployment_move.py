@@ -609,9 +609,20 @@ def _cmd_move(args: argparse.Namespace) -> int:
                 )
             return _abandon(args.apply)
         if args.release_source:
-            if args.forget_deleted_orgs:
-                # A release writes one row in the directory: no switch runs.
-                raise MoveRefused("--release-source goes without --forget-deleted-orgs")
+            if (
+                args.to_clickhouse
+                or args.to_postgres
+                or args.allow_live
+                or args.forget_deleted_orgs
+                or args.apply
+            ):
+                # A release writes its `deployment_moves` records at once: it has no target,
+                # no plan and no switch.
+                raise MoveRefused(
+                    "--release-source goes without --to-clickhouse, --to-postgres, "
+                    "--allow-live, --forget-deleted-orgs and --apply: it lets this "
+                    "deployment's stores serve again at once"
+                )
             return _release_source()
         return _move(args)
     except MoveRefused as e:
