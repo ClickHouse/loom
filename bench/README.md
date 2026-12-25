@@ -580,10 +580,10 @@ Latency, throughput and storage at scale.
   loaded bytes, the part budget, the graph's minimum scope and its filter settings; and
   at class size the keyword and literal searches, the searches after a restart of one
   and of every ClickHouse replica (through an operator's `--restart-command`), and an
-  hour's back-fill into a new graph namespace. Prints the plan; `--apply-settings` stores it through the settings ops, with the value
-  in force as `expected`. A random or unlisted corpus is no evidence, and with
-  `--admission` it stops the run. Spends: probe queries are embedded with the corpus's
-  model, so `--spend-cap-usd` is required
+  hour's back-fill into a new graph namespace. Prints the plan; `--apply-settings`
+  stores it through the settings ops, with the value in force as `expected`. A random
+  or unlisted corpus is no evidence, and with `--admission` it stops the run. Spends:
+  probe queries are embedded with the corpus's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#class-run)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in

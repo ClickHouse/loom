@@ -65,6 +65,8 @@ from typing import Any
 
 import httpx
 
+from bench._gate import Verdict
+
 WORDS = (
     "alpha amber anchor apple arch atlas audit autumn badge basil beacon berry birch "
     "bridge bronze cabin canal candle canyon carbon cedar chalk cherry cipher citrus "
@@ -1102,7 +1104,7 @@ def bounded_samples(q: float, z: float = 1.96) -> int:
     return n
 
 
-def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[str, str]:
+def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[Verdict, str]:
     """The verdict of the `q` quantile of `samples` (milliseconds) against `bar`: pass
     when the interval's high end is within it, fail when its low end is past it,
     unresolved when the bar is inside it (so too few samples to bound the high end never

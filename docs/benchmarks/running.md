@@ -1065,23 +1065,30 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
     --spend-cap-usd <cap> --admission
 ```
 
-Point it at a ClickHouse the run may load, and at a server from source with auth on,
-background workers off and the corpus's embedding model. `--tokens` is the load mix's
-tokens file ([documents load mix](#documents-load-mix)); its `admin` token is a platform
-admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; the
-legs `thresholds`, `metadata-filter`, `scoped`, `stored-bytes`, `lexical`, `literal`,
-`cold` and `backfill` run beside the load mix, so the corpus that `--shape` names
-(`full` by default) is loaded first. A scope's
-namespace stays for the next run, so a second run of the same class loads nothing. The
-report is written as each row is judged, to `bench/out/documents_scale/class-<class>.json`
-unless `--out` names another file.
+Point it at a ClickHouse the run may load, and at a server from source with auth on and
+the corpus's embedding model. A graph is built, and warmed again after a restart, only by
+a pass of the `knowledge_vector_index` worker, so a process on the same store runs the
+background workers: the server itself (`LOOM_BACKGROUND_WORKERS=on`), or a workers process
+beside a server that runs none. The `cold` and `backfill` legs are withheld while no
+process runs that worker. `--tokens` is the load mix's tokens file
+([documents load mix](#documents-load-mix)); its `admin` token is a platform admin's,
+which the settings ops need. `--leg` runs one leg, and may be repeated; the legs
+`thresholds`, `metadata-filter`, `scoped`, `stored-bytes`, `lexical`, `literal`, `cold`
+and `backfill` run beside the load mix, so the corpus that `--shape` names (`full` by
+default) is loaded first. A scope's namespace stays for the next run, so a second run of
+the same class loads nothing. The report is written as each row is judged, to
+`bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
 
 The `cold` leg restarts ClickHouse replicas through an operator's hook
 ([contract](./results.md#class-run)): `--restart-command` with `{replica}` in it, and
-`--replicas` naming the bench deployment's replicas, comma-separated.
+`--replicas` naming the bench deployment's replicas, comma-separated; a command without
+`{replica}`, or either flag without the other, refuses the setup (exit 2).
 `--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
 `--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
-`--steady-docs-per-hour` after its hour of back-fill:
+`--steady-docs-per-hour` after its hour of back-fill, then erases its namespace. The legs
+read `system.query_log` and `system.part_log` on every replica of the server's
+`LOOM_CH_CLUSTER`, which the bench's ClickHouse must know for a deployment of more than
+one replica:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \

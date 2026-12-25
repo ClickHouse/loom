@@ -370,7 +370,7 @@ def test_the_comparison_with_the_scan_is_withheld_at_class_10m() -> None:
     run = _run(cls="10m")
     rows: dict[str, Any] = {}
     dsc.ivf_vs_scan(run, rows.__setitem__)
-    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only")}
+    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only", applies=False)}
     assert dsc.ivf_vs_scan_withheld("100m") == ""
 
 
@@ -618,7 +618,7 @@ def test_a_documents_scope_goes_in_through_the_documents_loader(
 
 
 def _hits(*scored: tuple[str, float]) -> tuple[tuple[dsc.Key, float], ...]:
-    return tuple((("ns", uri, 0, None), score) for uri, score in scored)
+    return tuple(((uri, 0), score) for uri, score in scored)
 
 
 def _page(lexical: str = "pruned", state: str = "searched", *hits: tuple[str, float]) -> dsc.Page:
@@ -640,6 +640,29 @@ def test_a_swapped_key_outside_a_tie_differs() -> None:
     pruned = _hits(("a", 3.0), ("b", 2.0), ("c", 1.0))
     exhaustive = _hits(("b", 3.0), ("a", 2.0), ("c", 1.0))
     assert not dsc.same_top(pruned, exhaustive)
+
+
+def test_scores_that_differ_in_their_last_bits_tie_across_a_rounding_boundary() -> None:
+    # The two scores round to different six-figure values, 1.23456 and 1.23457.
+    pruned = _hits(("a", 3.0), ("b", 1.23456499999), ("c", 1.23456500001))
+    exhaustive = _hits(("a", 3.0), ("c", 1.23456500001), ("b", 1.23456499999))
+    assert dsc.same_top(pruned, exhaustive)
+    assert not dsc.same_top(pruned, _hits(("a", 3.0), ("b", 1.2), ("c", 1.1)))
+
+
+def test_a_requests_cpu_sums_its_statements_whatever_follows_its_id() -> None:
+    rows = [
+        ("knowledge.search class-ab-0", 2.0),
+        ("knowledge.search class-ab-0 scan_slot", 30.0),
+        ("knowledge.search class-ab-0 9f8e7d6c scan_slot", 8.0),
+        ("knowledge.search class-ab-1 9f8e7d6c", 5.0),
+        ("knowledge.search class-ab-2", 7.0),  # a call that failed
+    ]
+    got = dsc.cpu_by_request(rows, {"class-ab-0", "class-ab-1", None})
+    assert got == {"class-ab-0": 40.0, "class-ab-1": 5.0}
+    sent = _sent([None])
+    sent.tag = "class-ab"
+    assert sent.comment("knowledge.search") == "knowledge.search class-ab-"
 
 
 def test_a_capped_query_is_excluded_and_listed() -> None:
@@ -753,6 +776,16 @@ def test_a_part_whose_plan_skips_nothing_fails_naming_the_part() -> None:
     assert "202612_1_1_0" not in got["reason"]
 
 
+def test_the_literal_plans_ask_for_the_tokens_the_index_holds_of_a_planted_literal() -> None:
+    planted = ds.literals(0)[0]
+    tokens = dsc.literal_tokens()
+    assert tokens
+    # The content text index splits on anything but ASCII letters and digits.
+    held = set(re.findall(r"[a-z0-9]+", f"see {planted} here".lower()))
+    assert set(tokens) <= held
+    assert all(len(t) > 1 for t in tokens)
+
+
 def test_the_literal_leg_with_the_package_off_is_withheld() -> None:
     run = _run()
     run.settings = {dsc.TEXT_MERGES_SETTING: {"value": False, "source": "default"}}
@@ -784,6 +817,13 @@ def test_a_literal_reply_that_scanned_fails() -> None:
     assert got["reason"] == "1 of 200 replies did not read the text index"
 
 
+def test_literal_searches_that_all_failed_fail_rather_than_withhold() -> None:
+    got = dsc.Sent([None] * 3, [0.0] * 3, [None] * 3, [None] * 3, {"422": 3}, "", 0.0, 1.0)
+    assert dsc.literal_requests_row(_MIX, got) == dsc.row(
+        "fail", "searches failed: {'422': 3}", searches=3, p95_ms=0.0, paths={}, failed={"422": 3}
+    )
+
+
 # --- the cold leg -------------------------------------------------------------------------
 
 
@@ -802,7 +842,7 @@ def test_the_hook_restarts_one_replica_then_every_replica_at_once(
     phases = dsc.cold_phases(replicas)
     assert phases == [("one-replica", ("r1",)), ("every-replica", replicas)]
     calls: list[list[str]] = []
-    together = threading.Barrier(1)
+    together: threading.Barrier
 
     def fake(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
@@ -826,39 +866,98 @@ def test_a_hook_that_exits_non_zero_is_a_failure(monkeypatch: pytest.MonkeyPatch
     assert dsc.restart("restart {replica}", ["r9"], 60) == ["r9: exit 3: no such replica"]
 
 
-def _status(*replicas: tuple[bool, str | None]) -> dict[str, Any]:
-    return {"replicas": [{"replica": "1", "warm": w, "warmed_at": at} for w, at in replicas]}
+def test_a_hook_without_its_replica_or_without_the_other_flag_refuses_the_setup(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    together = "--restart-command and --replicas go together"
+    assert dsc.hook_refusal("", ()) == ""
+    assert dsc.hook_refusal("restart {replica}", ("r1", "r2")) == ""
+    assert dsc.hook_refusal("restart {replica}", ()) == together
+    assert dsc.hook_refusal("", ("r1",)) == together
+    assert "{replica}" in dsc.hook_refusal("restart-all", ("r1", "r2"))
+    argv = ["--capacity-class", "10m", "--corpus", "random", "--dim", "8"]
+    argv += ["--spend-cap-usd", "1", "--tokens", "tokens.json", "--replicas", "r1,r2"]
+    assert dsc.main([*argv, "--restart-command", "restart-all"]) == 2
+    assert "must hold {replica}" in capsys.readouterr().err
 
 
-def test_the_warm_up_time_runs_to_the_first_sample_warm_after_the_restart() -> None:
+def test_the_graph_legs_withhold_while_no_process_runs_the_index_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert dsc.index_worker_withholds({dsc.INDEX_WORKER: {"state": "healthy"}}) == ""
+    missing = dsc.index_worker_withholds({})
+    assert missing == "not built: the worker knowledge_vector_index is not registered"
+    for state in ("waiting", "stalled", "disabled"):
+        why = dsc.index_worker_withholds({dsc.INDEX_WORKER: {"state": state}})
+        assert f"(state {state}): run the server's background workers" in why
+    monkeypatch.setattr(dsc, "worker_states", lambda _run: {})
+    rows: dict[str, Any] = {}
+    dsc.backfill(_run(), rows.__setitem__)
+    assert rows == {
+        "copy": dsc.copy_backfill_row(),
+        **{name: dsc.row("withheld", missing) for name in dsc.BACKFILL_ROWS},
+    }
+    cold: dict[str, Any] = {}
+    run = _run()
+    run.restart_command, run.replicas = "restart {replica}", ("r1",)
+    dsc.cold(run, cold.__setitem__)
+    assert set(cold) == {"warm", "one-replica", "every-replica"}
+    assert {r["reason"] for r in cold.values()} == {missing}
+
+
+def _status(*replicas: tuple[bool, str | None, float | None]) -> dict[str, Any]:
+    return {
+        "replicas": [
+            {"replica": f"r{i}", "warm": warm, "warmed_at": at, "warmup_seconds": took}
+            for i, (warm, at, took) in enumerate(replicas, start=1)
+        ]
+    }
+
+
+def test_the_warm_up_time_runs_to_the_first_sample_warm_again_after_the_restart() -> None:
     since = calendar.timegm((2026, 12, 1, 12, 0, 0))
-    before, after = "2026-12-01T11:00:00Z", "2026-12-01T12:01:30Z"
+    # Each replica's own clock: r1's runs minutes behind the bench's, so its fresh
+    # warm-up reads earlier than the restart did on the bench.
+    old, new = "2026-12-01T11:00:00Z", "2026-12-01T11:59:30Z"
+    before = _status((True, old, None), (True, old, None))
     samples = [
-        (since + 5, _status((True, before), (True, before))),  # the restart not seen yet
-        (since + 10, _status((False, before), (True, before))),
-        (since + 95, _status((True, after), (True, before))),
+        (since + 5, before),  # the server has not seen the restart yet
+        (since + 10, _status((False, old, None), (True, old, None))),
+        (since + 15, _status((False, old, None), (True, old, None))),
+        (since + 95, _status((True, new, 88.0), (True, old, None))),
     ]
-    assert dsc.warm_times(samples, since, restarted=1) == (since + 10, 95)
-    assert dsc.warm_times(samples, since, restarted=2) == (since + 95, None)
+    assert dsc.warmed_up(samples, before, since, restarted=1) == (95, {"r1": 88.0})
+    assert dsc.warmed_up(samples, before, since, restarted=2) == (None, {})
+    assert dsc.cold_window(samples) == (since + 10, since + 15)
+    assert dsc.cold_window(samples[:1]) is None
 
 
-def test_a_cold_graph_read_without_the_cold_skip_fails() -> None:
+def test_only_searches_sent_while_the_server_read_the_graph_cold_must_skip_it() -> None:
     methods = {"g": "hnsw", "s": dsc.SCAN}
-    reads = [
-        dsc.VectorRead("hnsw", "cold", "cold"),
-        dsc.VectorRead("hnsw", "", ""),
-        dsc.VectorRead(dsc.SCAN, "", ""),
-    ]
-    got = dsc.cold_phase_row(
-        _MIX, _sent(reads, sent_at=10.0), ["g", "g", "s"], methods, {"g": 20.0}, {"g": 30.0}
+    got = _sent(
+        [
+            dsc.VectorRead("hnsw", "", ""),  # sent before the server saw the restart
+            dsc.VectorRead("hnsw", "cold", "cold"),
+            dsc.VectorRead("hnsw", "", ""),
+            dsc.VectorRead("hnsw", "", ""),  # sent after the last cold sample
+            dsc.VectorRead(dsc.SCAN, "", ""),
+        ]
     )
-    assert got["verdict"] == "fail"
-    assert got["reason"] == "a search of g while cold read hnsw (skipped: none)"
-    assert got["cold_tier_share"] == 0.5
+    got.sent_at = [5.0, 10.0, 15.0, 22.0, 15.0]
+    got.request_ids = ["c-0", "c-1", "c-2", "c-3", "c-4"]
+    cpu = {"c-1": 400.0, "c-2": 200.0, "c-4": 50.0}
+    scopes = ["g", "g", "g", "g", "s"]
+    judged = dsc.cold_phase_row(_MIX, got, scopes, methods, {"g": (10.0, 20.0)}, {"g": 30.0}, cpu)
+    assert judged["verdict"] == "fail"
+    assert judged["reason"] == "a search of g while cold read hnsw (skipped: none)"
+    assert judged["cold_reads"] == 2
+    assert judged["cold_tier_share"] == 0.5
+    assert judged["cold_path_cpu_ms_p95"] == 400.0
+    assert judged["cpu_ms_p95"] == {"hnsw": 400.0, dsc.SCAN: 50.0}
 
 
 def test_graphs_that_never_warm_fail_the_phase() -> None:
-    got = dsc.cold_phase_row(_MIX, _sent([]), [], {"g": "hnsw"}, {"g": 20.0}, {"g": None})
+    got = dsc.cold_phase_row(_MIX, _sent([]), [], {"g": "hnsw"}, {"g": (1.0, 2.0)}, {"g": None}, {})
     assert got["verdict"] == "fail"
     assert got["reason"] == "graphs still cold: g"
 
@@ -917,26 +1016,72 @@ def test_two_staging_replaces_fail_built_once() -> None:
     assert "graph rows before the build" in dsc.build_row(1, 5, 600.0)["reason"]
 
 
+def test_only_whole_windows_of_the_search_stream_are_judged() -> None:
+    span = 3 * dsc.GRAPH_WINDOW_S + 10
+    assert dsc.whole_windows([(0, 3), (2, 5), (3, 1)], span) == {0: 3, 1: 0, 2: 5}
+    assert dsc.whole_windows([], dsc.GRAPH_WINDOW_S - 1) == {}
+
+
 def test_a_build_without_the_copy_back_fill_is_withheld_with_the_reason() -> None:
-    assert dsc.copy_backfill_row(_Ch(count=0)) == dsc.row("withheld", dsc.NO_COPY_BACKFILL)
+    got = dsc.copy_backfill_row()
+    assert got == dsc.row("withheld", dsc.NO_COPY_BACKFILL, applies=False)
+
+
+def test_the_back_fill_leg_sets_its_namespace_back_to_the_scan_and_erases_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"status": "completed"})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(run, "http", lambda: httpx.Client(base_url="http://b", transport=transport))
+    dsc.erase_namespace(run, "class-backfill-1")
+    scope = {"org": ds.ORG, "namespace": "class-backfill-1"}
+    assert sent[0] == ("/v1/knowledge.vector_search_set", {**scope, "method": dsc.SCAN})
+    path, body = sent[1]
+    assert path == "/v1/erasure.request"
+    assert (body["org"], body["scope_type"], body["external"]) == (
+        ds.ORG,
+        "namespace_list",
+        False,
+    )
+    assert json.loads(body["scope_value"]) == ["class-backfill-1"]
 
 
 # --- the admission roll-up ----------------------------------------------------------------
 
 
 def _legs(verdict: str) -> dict[str, dict[str, Any]]:
+    """Every leg passing, beside the rows the legs put that do not count: the comparison
+    with the scan at class 10m and the copy back-fill row."""
     legs = {leg: {"documents": dsc.row("pass", "measured")} for leg in dsc.LEGS}
-    legs["ivf-vs-scan"] = {"comparison": dsc.row("withheld", dsc.NOT_AT_CLASS)}
+    comparison: dict[str, Any] = {}
+    dsc.ivf_vs_scan(_run(cls="10m"), comparison.__setitem__)
+    legs["ivf-vs-scan"] = comparison
+    legs["backfill"]["copy"] = dsc.copy_backfill_row()
     legs["cold"]["one-replica"] = dsc.row(verdict, "measured")  # type: ignore[arg-type]
     return legs
 
 
-def test_the_class_is_admitted_only_when_every_row_that_applies_passes() -> None:
+def test_the_class_is_admitted_only_when_every_row_that_counts_passes() -> None:
     passed = dsc.roll_up(_legs("pass"), admitted=True)
     assert passed["admits_class"] is True
     assert passed["rows"]["ivf-vs-scan.comparison"] == "withheld"
+    assert passed["not_counted"] == ["backfill.copy", "ivf-vs-scan.comparison"]
     for verdict in ("fail", "unresolved", "withheld"):
         assert dsc.roll_up(_legs(verdict), admitted=True)["admits_class"] is False
+
+
+def test_a_row_the_run_could_not_measure_keeps_the_class_out() -> None:
+    legs = _legs("pass")
+    cold: dict[str, Any] = {}
+    dsc.cold(_run(), cold.__setitem__)
+    legs["cold"] = cold
+    assert dsc.roll_up(legs, admitted=True)["admits_class"] is False
 
 
 def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -> None:
