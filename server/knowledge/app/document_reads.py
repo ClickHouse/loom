@@ -243,6 +243,14 @@ async def shared_document_count(org: str, namespace: str) -> int:
     return await documents_repo.shared_document_count(org, namespace)
 
 
+async def own_document_counts(org: str, namespace: str) -> tuple[int, int]:
+    """How many current documents the namespace itself holds that the request reads, and
+    how many of them carry no removal entry, which every reader of it reads."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.own_document_counts(org, namespace)
+
+
 async def has_shared_document(org: str, namespace: str) -> bool:
     """Whether the namespace holds a current document written for no one user."""
     from server.knowledge.store import documents as documents_repo

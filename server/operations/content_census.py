@@ -536,6 +536,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_grants:GrantsCreateOutput.field_classes": "config",
     "server.identity.api.models_grants:GrantsInviteOutput.link_path": "address",
     "server.identity.api.models_grants:GrantsListOutput.defined_field_classes": "config",
+    "server.identity.api.models_grants:WithheldTarget.by_rule": "count",
     "server.identity.api.models_grants:_GrantEntry.also": "id",
     "server.identity.api.models_grants:_GrantEntry.field_classes": "config",
     "server.identity.api.models_grants:_GrantEntry.granted_by": "id",
