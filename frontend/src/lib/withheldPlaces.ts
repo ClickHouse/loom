@@ -1,7 +1,7 @@
 /** The places whose rows a change withholds, as Remove's confirm for everyone or the public
  *  and a public grant's dry run name them: each place by its collection title, read on
  *  demand, and its rows in words. */
-import { fmtInt } from "./format";
+import { fmtCount } from "./format";
 
 /** Names each of `namespaces` by its collection title, with its name beside a title that
  *  looks like another place's or another known collection's, loaded on demand as the boot
@@ -20,7 +20,6 @@ export async function placeTitles(org: string, namespaces: readonly string[]): P
  *  place's entries is not counted yet, or none at all before any count. The noun is "row" for
  *  one row either way, and the sentence after it is singular too. */
 export function rowsWords(p: { rows: number; counted: boolean }): string {
-  const noun = p.rows === 1 ? "row" : "rows";
-  if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
-  return p.rows ? `At least ${fmtInt(p.rows)} ${noun}` : "Some rows";
+  if (p.counted) return `About ${fmtCount(p.rows, "row")}`;
+  return p.rows ? `At least ${fmtCount(p.rows, "row")}` : "Some rows";
 }

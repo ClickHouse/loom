@@ -20,6 +20,7 @@ import {
 import { PUBLIC_COLLECTION_REASON } from "../lib/role";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
+import { countWords } from "./namespaceSettings/fields";
 
 /** Why a place's rows stay withheld from a public grant, by the removal rule they were
  *  written under: everyone in the org read the namespace they came from, by a grant to
@@ -39,13 +40,13 @@ const byRuleWords = (byRule: Readonly<Record<string, number>> = {}): string[] =>
   );
 
 /** What a public grant's dry run counts, one line each, with its places by title and each
- *  place's withheld rows by rule. A count this dashboard has no words for is shown by name. */
+ *  place's withheld rows by rule. Any other count is worded as every dry run words it. */
 export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => string): string[] {
   const named = new Set(["items_readable", "rows_readable", "shadow_rows_withheld"]);
   const names = p.feeding_sources.map((f) => f.name);
   return [
-    `${fmtInt(p.items_readable)} ${p.items_readable === 1 ? "item becomes" : "items become"} readable outside the org.`,
-    `${fmtInt(p.rows_readable)} ${p.rows_readable === 1 ? "row becomes" : "rows become"} readable outside the org.`,
+    `${fmtCount(p.items_readable, "item becomes", "items become")} readable outside the org.`,
+    `${fmtCount(p.rows_readable, "row becomes", "rows become")} readable outside the org.`,
     names.length
       ? `Sources that write into it: ${andList(p.feeding_sources_truncated ? [...names, "more"] : names)}.`
       : "No source writes into it.",
@@ -60,7 +61,7 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
         ]
       : []),
     ...Object.entries(p).flatMap(([key, n]) =>
-      typeof n === "number" && !named.has(key) ? [`${key.replaceAll("_", " ")}: ${fmtInt(n)}`] : [],
+      typeof n === "number" && !named.has(key) ? [`${countWords(key)}: ${fmtInt(n)}`] : [],
     ),
   ];
 }
@@ -79,23 +80,21 @@ const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were 
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
  *  control disabled with who may use it. `cut`: the members list holds only the first grants
  *  read, so a grant to the public may be among the rest; the control is disabled, saying so.
- *  `onRefused`: a dry run or a confirm was refused, and the members are read again. A
- *  restricted collection is refused by the server, in its words, and a server a release
- *  behind as not applied. */
+ *  `reread`: the grant was made, or a dry run or a confirm was refused, which can rest on a
+ *  grant made meanwhile, so the members are read again. A restricted collection is refused by
+ *  the server, in its words, and a server a release behind as not applied. */
 export function PublicGrant({
   org,
   namespace,
   allowed,
   cut,
-  onGranted,
-  onRefused,
+  reread,
 }: {
   org: string;
   namespace: string;
   allowed: boolean;
   cut: boolean;
-  onGranted: () => void;
-  onRefused: () => void;
+  reread: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,7 +106,7 @@ export function PublicGrant({
    *  the public stored by another admin then takes this control's place, never granted twice. */
   const send = (opts: { dryRun?: boolean; previewSha256?: string }) =>
     createGrant(id, PUBLIC_SUBJECT, "viewer", opts).catch((e: unknown) => {
-      onRefused();
+      reread();
       throw unknownToServer(e, "dry_run", "preview_sha256")
         ? new NotAppliedError("grants.create", ["subject"], PUBLIC_NOT_APPLIED)
         : e;
@@ -144,7 +143,7 @@ export function PublicGrant({
       "ok",
     );
     setAsked(null);
-    onGranted();
+    reread();
   };
 
   return (

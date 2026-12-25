@@ -1394,14 +1394,19 @@ trunk's. A branch that keeps its own readers has grants of its own, and is liste
 `left_unchanged` when the trunk's change does not reach it. A grant is not a read grant:
 it never lets a caller read a repository the caller cannot read on their own grants.
 
+From the command line, a list field takes one token per entry:
+
 ```bash
-loom call code.repo.set_access org=acme namespace=code-app 'audience_grants:=["group:eng"]'
-# adding public: a dry run, then the confirm with its hash
+loom call code.repo.set_access org=acme namespace=code-app audience_grants=group:eng
+# adding public to a trunk that holds group:eng: the dry run, then the confirm with its hash
 loom call code.repo.set_access org=acme namespace=code-app \
-  'audience_grants:=["group:eng","public"]' dry_run:=true
+  audience_grants=group:eng audience_grants=public dry_run=true
 loom call code.repo.set_access org=acme namespace=code-app \
-  'audience_grants:=["group:eng","public"]' preview_sha256=<hash>
+  audience_grants=group:eng audience_grants=public preview_sha256=<hash>
 ```
+
+`audience_grants='["group:eng"]'` sends one entry that holds that JSON text, which the
+server refuses.
 
 A call that sends `audience_grants` sends the whole list, at most 16 entries of at most
 140 characters each, and nothing of `classification`, `join_policy` or
@@ -1468,8 +1473,6 @@ counts. The log names the entry and why (`audience_grants_spelling` for a value 
 not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 `audience_grants_too_many` for more than 16 entries, or `public` on a restricted entry).
 
-### Audience grants on the card
-
 An opened repository's card lists its trunk's **Audience grants** to every reader of its
 trunk: each group, and **Public: readable outside the org**, each marked **Set here** or
 **Configuration**. A list an operator entry sets is shown and never changed there. The
@@ -1500,20 +1503,7 @@ that keeps its own readers has a list of its own, which the card does not show: 
   group, its maintainers remove entries, and nobody makes it readable outside the org.
 
 A server a release behind refuses the call and stores nothing, and the card says the change
-was not applied. From the command line, the call sends the whole new list, one token per
-entry:
-
-```bash
-loom call code.repo.set_access org=acme namespace=code-app audience_grants=group:eng
-# adding public to a trunk that holds group:eng: the dry run, then the confirm with its hash
-loom call code.repo.set_access org=acme namespace=code-app \
-  audience_grants=group:eng audience_grants=public dry_run=true
-loom call code.repo.set_access org=acme namespace=code-app \
-  audience_grants=group:eng audience_grants=public preview_sha256=<hash>
-```
-
-`audience_grants='["group:eng"]'` sends one entry that holds that JSON text, which the
-server refuses.
+was not applied.
 
 ## Repository groups
 

@@ -1,8 +1,8 @@
 /** Grant readable outside the org… in a collection's Share dialog: offered to a collection
  *  admin who is also an org admin and to a platform admin, disabled with who may use it for
  *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A refused
- *  confirm reads the members again. A grant to the public reads "readable outside the org"
- *  wherever it is listed, and its removal asks what it hides first. */
+ *  dry run or confirm reads the members again. A grant to the public reads "readable outside
+ *  the org" wherever it is listed, and its removal asks what it hides first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -65,7 +65,7 @@ const COUNTS = {
 };
 
 /** The dialog as the page opens it: the collection's admin by the caller's admin grant there. */
-const dialog = () => (
+const dialog = (onChanged?: () => void) => (
   <MembersDialog
     open
     onOpenChange={() => {}}
@@ -73,6 +73,7 @@ const dialog = () => (
     namespace={PLACE}
     label="Handbook"
     manage={!!useStore.getState().myNamespaces?.some((m) => m.role === "admin")}
+    onChanged={onChanged}
   />
 );
 
@@ -205,6 +206,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
   it("reads the members again after a refused confirm, and a grant to the public made meanwhile takes the control's place", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
+    const onChanged = vi.fn();
     let stored = [grant("ada", "admin"), grant("carol")];
     vi.mocked(api.listGrants).mockImplementation(async () => ({ rows: stored }) as never);
     vi.mocked(api.createGrant)
@@ -214,7 +216,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
         stored = [...stored, grant("public")];
         throw refused("preview_changed");
       });
-    render(dialog());
+    render(dialog(onChanged));
     await user.click(await screen.findByRole("button", { name: ACTION }));
     const step = await screen.findByRole("region", { name: TITLE });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
@@ -222,9 +224,11 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
     expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
     expect(api.createGrant).toHaveBeenCalledTimes(2);
+    // The page's sharing header is read again as the dialog closes.
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the server's words for a restricted collection, and opens no confirm", async () => {
+  it("shows the server's words for a restricted collection, opens no confirm and reads the members again", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
     vi.mocked(api.createGrant).mockRejectedValue(
@@ -236,10 +240,13 @@ describe("Grant readable outside the org… in the Share dialog", () => {
       }),
     );
     render(dialog());
-    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const control = await screen.findByRole("button", { name: ACTION });
+    expect(api.listGrants).toHaveBeenCalledTimes(1);
+    await user.click(control);
     const said = await screen.findByText(/a restricted collection is not granted to public/);
     expect(said.closest('[role="alert"]')).not.toBeNull();
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+    await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(2));
   });
 
   it("reports a dry run a server a release behind refused as not applied, and opens no confirm", async () => {
