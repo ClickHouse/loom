@@ -220,7 +220,7 @@ _ONE_PARAMETER_TEXT = (
     " conversation_logging_enabled, capture_generation_io, coverage_sweep,"
     " consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,"
     " budget_alert_inbox, reminder_inbox, conflict_threshold, retention_days, warm_days,"
-    " toString(visibility) AS visibility, curator_mode, review_policy, memory_protection,"
+    " toString(visibility) AS visibility, curator_mode, review_policy, writer_proposals, memory_protection,"
     " clean_up_auto, user_corrections, link_suggestions,"
     " toString(classification) AS classification, created_at, updated_at"
     " FROM loom.namespaces FINAL"
@@ -374,6 +374,7 @@ async def test_a_caller_the_gate_admits_lists_it_whole(handler_client: _Recordin
         "visibility": "private",
         "curator_mode": "off",
         "review_policy": "off",
+        "writer_proposals": "off",
         "memory_protection": "people",
         "clean_up_auto": "misleading",
         "user_corrections": None,

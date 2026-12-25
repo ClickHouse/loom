@@ -80,6 +80,8 @@ _BY_NAME: dict[str, Any] = {
     "schema_name": "ticket",
     "name": "ticket",
     "owner_email": "owner@example.test",
+    # This case creates a namespace. There is no existing owner to compare.
+    "expected_owner_email": None,
     "subject": "corpus@example.test",
     "role": "writer",
     "decision": "approve",

@@ -19907,6 +19907,17 @@ in ClickHouse as before.
      `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
      side; the mixed-version gate does not check this rule.
 
+824. **A lesson on a symbol names `imported` for a memory that names no class** (no
+     migration; no wire field added or removed). On the lessons of a definition
+     (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
+     N names `imported` for a memory that stores no class or a class N does not know
+     (`provenance.fenced_class`), as both builds do on the lessons of a file
+     (`lessons[]`); N-1 names no class on such a lesson. So over MCP N fences its
+     `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
+     another form, so a rollback needs no step.
+     `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

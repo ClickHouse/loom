@@ -150,6 +150,7 @@ _MAIN = {
                code_change_policy,
                curator_mode,
                review_policy,
+               writer_proposals,
                memory_protection,
                clean_up_auto,
                user_corrections,

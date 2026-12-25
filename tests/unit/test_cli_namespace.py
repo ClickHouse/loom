@@ -107,6 +107,7 @@ STORED: dict[str, Any] = {
     "retention_days": 0,
     "review_policy": "off",
     "memory_protection": "off",
+    "writer_proposals": "off",
     "clean_up_auto": "",
     "curator_mode": "findings",
     "reminder_inbox": "",
@@ -893,6 +894,7 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
         _shown("retention_days", "0"),
         _shown("review_policy", "off"),
         _shown("memory_protection", "off"),
+        _shown("writer_proposals", "off"),
         _shown("clean_up_auto", '""'),
         _shown("curator_mode", "findings"),
         _shown("reminder_inbox", '""'),
@@ -1235,6 +1237,37 @@ def test_set_json_prints_the_body_then_the_answer(
     assert (code, err) == (0, "")
     assert json.loads(out) == server.answers[-1]
     assert server.calls[-1] == (REGISTER, body)
+
+
+def test_writer_proposals_checks_the_owner_and_only_sends_tags_when_changed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    server.registered["writer_proposals"] = "required"
+    for extra, tags in (([], {}), (["tags=ops"], {"tags": ["ops"]})):
+        args = ["set", "support", "writer_proposals=required", *extra, "--apply"]
+        assert _run(capsys, *args)[0] == 0
+        assert server.calls[-1] == (
+            REGISTER,
+            {
+                **SUPPORT,
+                "owner_email": "alice@example.com",
+                "expected_owner_email": "alice@example.com",
+                "writer_proposals": "required",
+                **tags,
+            },
+        )
+
+
+def test_set_refuses_a_writer_rule_the_server_does_not_serve(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.without[GET] = ("writer_proposals",)
+    code, _, err = _run(capsys, "set", "support", "writer_proposals=required", "--apply")
+    assert code == 2 and "proposal rule" in err
+    assert server.ops() == [GET]
 
 
 def test_set_sends_protected_prefixes_only_from_a_persons_terminal(

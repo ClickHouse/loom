@@ -66,7 +66,7 @@ it stays whatever list is sent, and goes when the call changes the owner, so a c
 right. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
-`proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
+`proposal_policy`, `coverage_sweep`, `curator_mode`, `writer_proposals` and `review_policy` too.
 
 `classification: "restricted"` turns a registered namespace restricted, for good: a read
 or write then needs a token that names it and a live direct grant of the caller's own
@@ -83,6 +83,14 @@ repository's or tracker's namespace is restricted by its own writer. The answer'
 `classification` is the one stored. A restricted namespace can take a Slack source that
 reads private channels
 ([private channels](../guides/slack-channels.md#private-channels)).
+
+Set `writer_proposals` to `required` to have an admin check new shared memories from
+writers and agents before teammates can recall them. It defaults to `off`. A signed-in
+admin acting directly can still publish or request review. In **Settings → Proposals**,
+choose **Require proposals from writers**, then **Required** and **Save**. Only a
+namespace admin using their own sign-in can change this rule, and every server must
+support it to turn it on. The change leaves a `namespace.writer_proposals` audit entry.
+See [the review rule](memory/writing.md#the-review-rule) for the API responses.
 
 `review_policy` is `off` (the default) or `independent`, under which new shared memory from a service account or a
 pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). The rule also says who accepts a proposal

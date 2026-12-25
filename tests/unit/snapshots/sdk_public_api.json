@@ -4889,6 +4889,7 @@
         ],
         "register": [
           "owner_email",
+          "expected_owner_email",
           "description",
           "tags",
           "active",
@@ -4906,6 +4907,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "writer_proposals",
           "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
