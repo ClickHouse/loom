@@ -167,16 +167,16 @@ writes nothing.
 ### Evidence pins
 
 A case's pins are stored inside the case, in `cases`, each with the item's revision and
-digest at the publish; a case without pins stores no `pins` key, so its text is the one
-a build without pins stores. Pin resolution (`server/knowledge/app/suite_pins.py`) first
-keeps every pin that names, with its revision, a pin the same case holds in the revision
-the publish edits (`expected_revision`): that pin is stored as it is, digest included,
-with no read, so a file made from `get` publishes again unchanged and a drifted pin stays
-drifted. Every other pin is resolved to its item's current revision and digest: one read
-a kind and batch of 200 items, one after another. The head read and these reads are
-sequentially consistent, so an item written just before the publish is pinned at that
-write. A pin of no item answers `pin_not_found`, and one that asks for a revision that
-is not the current one `pin_not_current`.
+digest at the publish; a case without pins stores no `pins` key, so its text is the one a
+build without pins stores. Pin resolution (`server/knowledge/app/suite_pins.py`) first keeps
+every pin that names, with its revision, a pin the same case holds in the revision the
+publish edits (`expected_revision`): that pin is stored as it is, digest included, with no
+read, so a file made from `get` publishes again unchanged and a drifted pin stays drifted.
+Every other pin is resolved to its item's current revision and digest: one read for the file
+pins and one a kind and batch of 200 items for the other kinds, one after another. The head
+read and these reads are sequentially consistent, so an item written just before the publish
+is pinned at that write. A pin of no item answers `pin_not_found`, and one that asks for a
+revision that is not the current one `pin_not_current`.
 
 The reads are the stores' own, in the suite's namespace only, and only of the
 namespace's own items: `document_heads` for a document, keeping only a head with no
@@ -492,18 +492,18 @@ with results recorded the row lists `outdated`, and under a required suite the b
 `checks_required`, whatever the acceptance answers. Serving one state for both needs the
 listing to read each row's whole value.
 
-The checks are read after `only` and `limit`, for the page alone, in three statements:
-what each suite's current revision covers (no case kind, id or text), then, only when a
-listed key is covered, the pins of the covering revisions (see [The state](#the-state))
-and one aggregate over the sets of the covered keys, grouped by key, suite, content hash
-and revision, that selects each group's deciding outcomes and no case id, baseline or
-`config`. When a covering revision holds a pin, the items it pins are read too, one
-statement a kind and batch of 200 items. The keys are bound a slice at a time, so a page
-of long keys takes one statement a slice. A slice that holds more than 20,000 groups is
-not cut, since a cut read could drop the group that decides: it is read again in two
-halves, and the read fails only when one key alone holds more. `count_only` reads
-neither table. The reads are plain: a set recorded on another replica shows on the next
-listing.
+The checks are read after `only` and `limit`, for the page alone, in three statements: what
+each suite's current revision covers (no case kind, id or text), then, only when a listed
+key is covered, the pins of the covering revisions (see [The state](#the-state)) and one
+aggregate over the sets of the covered keys, grouped by key, suite, content hash and
+revision, that selects each group's deciding outcomes and no case id, baseline or `config`.
+When a covering revision holds a pin, the items it pins are read too, the file pins in one
+statement and the other kinds one statement a kind and batch of 200 items. The keys are
+bound a slice at a time, so a page of long keys takes one statement a slice. A slice that
+holds more than 20,000 groups is not cut, since a cut read could drop the group that
+decides: it is read again in two halves, and the read fails only when one key alone holds
+more. `count_only` reads neither table. The reads are plain: a set recorded on another
+replica shows on the next listing.
 
 The listing never fails on the checks. When any of these reads fails it answers with
 `checks` null on every row and `checks_unread` in `degraded`: an unread state is never

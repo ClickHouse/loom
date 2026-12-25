@@ -1,6 +1,6 @@
 """`file_rows_for_paths` reads every path's file row in one statement, so each granule is
 read once however many of the paths fall in it. The list is bound by `ch_params.one_of`, and
-a list one parameter carries keeps the statement it had."""
+a list one parameter carries is one `path IN {paths:Array(String)}` term."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.code.store.index import CodeRepo
+from server.core import ch_params
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
@@ -67,17 +68,16 @@ def _file(path: str, *, ns: str = "n", gone: bool = False) -> str:
 @pytest.mark.asyncio
 async def test_every_live_path_of_a_long_list_answers() -> None:
     wanted = _paths(2000)
-    # Live paths in each of the three parameters the list is bound in, the middle one beside
-    # a tombstoned path.
-    live, gone = wanted[0], wanted[1000]
+    first, middle, last = ch_params.one_of("path", wanted, "paths")[1].values()
+    # A live path in each parameter the list is bound in, the middle one beside a tombstoned
+    # path, and another namespace's row of a path it names.
+    live = [first[0], middle[1], last[-1]]
     ch = LocalCH(
         ddl("code_files"),
-        _file(live),
-        _file(wanted[1001]),
-        _file(wanted[-1]),
-        _file(gone, gone=True),
-        _file(wanted[1], ns="other"),
+        *(_file(path) for path in live),
+        _file(middle[0], gone=True),
+        _file(first[1], ns="other"),
     )
     rows = await CodeRepo(ch).file_rows_for_paths("o", "n", wanted)  # type: ignore[arg-type]
-    assert set(rows) == {live, wanted[1001], wanted[-1]}
-    assert rows[live]["loc"] == 7 and rows[live]["chunk_count"] == 2
+    assert set(rows) == set(live)
+    assert rows[live[0]]["loc"] == 7 and rows[live[0]]["chunk_count"] == 2
