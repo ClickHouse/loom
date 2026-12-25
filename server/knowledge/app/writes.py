@@ -4642,6 +4642,7 @@ async def _bulk_priors(
 ) -> dict[str, DocumentRow]:
     """Each entry's newest row, superseded included, by source_uri: a source worker's
     batch's own read (`source.priors`), else one read under the entries' guards."""
+    # not served: a write's prior rows; the write serves no text
     if source is not None:
         return {u: source.priors[u] for u in uris if u in source.priors}
     with _guarded_reads(input.entries):

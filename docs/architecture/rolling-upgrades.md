@@ -20107,7 +20107,22 @@ in ClickHouse as before.
      `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
      gate does not check this rule.
 
-833. **A fresh read re-reads a tracker issue, and an issue's copy records its newest
+831. **A citation of a companion's run that recorded no read is refused** (no migration;
+     no stored form or wire field differs). N answers a write whose `derived_from_run`
+     names a run of a bot that names the writer its companion writer, when neither that
+     run nor a run it continues recorded a read, 422 `VALIDATION_FAILED` with reason
+     `derivation_unknown`, in the body every other run the writer may not cite answers,
+     and stores nothing; a bulk entry is refused alone
+     ([labels](labels.md#writer-rules)). N-1 stores such a write with the label the rest
+     of its evidence gives: with none, as content from outside Loom, an empty label whose
+     audit row names the declaration `external` and the cited run. While both builds
+     serve, the same write is stored by one replica and refused by another; a client that
+     is refused sends `labels: []` for content from outside Loom, or cites a run that
+     read. The rows N-1 stored stay as they are, and a rollback leaves nothing behind.
+     `tests/unit/test_label_for_write.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+832. **A fresh read re-reads a tracker issue, and an issue's copy records its newest
      comment change** (no migration; no wire field differs; a stored form: the copy's
      metadata key `source_commented_at`). N's `linear` reader binds an issue's
      `linear://<organization>/issue/<id>` address beside a project document's link, so N
