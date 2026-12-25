@@ -40,7 +40,7 @@ import logging
 import time
 from typing import Any
 
-from server.code.app.index import grants, retire
+from server.code.app.index import grants
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockUnavailable,
@@ -48,8 +48,9 @@ from server.code.app.index.entry_lock import (
     pass_lease_name,
 )
 from server.code.domain.index import content_stores, repos
-from server.code.store.index import CodeRepo, content_store
+from server.code.store.index import CodeRepo
 from server.code.store.index.base import _fenced
+from server.code.store.index.content_store import store_tables
 from server.core import ch as ch_core
 from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
@@ -161,26 +162,6 @@ def _letting_go_entries() -> list[Any]:
     ]
 
 
-async def store_tables(ch: Any) -> list[str]:
-    """Every table Loom names that holds, or held, chunk rows of a store: the code tables keyed
-    by namespace that retiring a repository purges (`retire.code_tables_keyed_by_namespace`:
-    the `code_` tables and the chunk tables the vector mapping names) which have a chunk id and
-    a model, a prefix twin's among them. No table is taken by its columns alone: one whose name
-    is no `code_` one and that the mapping does not name is not Loom's, nor is one whose engine
-    keeps no newest row (a plain copy an operator made), since every chunk table is read `FINAL`."""
-    keyed = await retire.code_tables_keyed_by_namespace(ch)
-    rows = await ch.query_all(
-        "SELECT table FROM system.columns WHERE database = currentDatabase()"
-        " AND table IN {tables:Array(String)} AND name IN ('chunk_id', 'embedding_model')"
-        " AND table IN (SELECT name FROM system.tables WHERE database = currentDatabase()"
-        " AND engine LIKE '%ReplacingMergeTree')"
-        " GROUP BY table HAVING count() = 2",
-        {"tables": [t.removeprefix("loom.") for t in keyed]},
-    )
-    found = {f"loom.{r['table']}" for r in rows if r["table"] != "code_chunk_members"}
-    return sorted(found | set(content_store.chunk_tables()))
-
-
 async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
     """Delete the rows of `store` that no branch of it names, in every chunk
     table; the rows freed. EntryLockHeld while a pin or another freeing holds the store:
@@ -253,6 +234,14 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     # when this is stopped between the deletes.
     for name in names:
         await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
+    # Then their member rows, before any row the store is found by: they no longer count, and a
+    # freeing cut short after the last chunk row would leave them for good.
+    if names:
+        await ch.execute(
+            "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
+            " AND namespace IN {held:Array(String)}",
+            {"org": org, "held": names},
+        )
     # The lexical leg's rows go before the chunk rows they are made from: a freeing cut short
     # leaves the chunk rows, by which the store is listed and freed again (`held_stores`).
     # `code_term_freq` holds no row per chunk: a term goes once no chunk a branch names holds
@@ -268,12 +257,6 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
         if n := int(row["n"]) if row else 0:
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
             freed += n
-    if names:
-        await ch.execute(
-            "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
-            " AND namespace IN {held:Array(String)}",
-            {"org": org, "held": names},
-        )
     return freed
 
 
@@ -285,11 +268,12 @@ async def held_stores(ch: Any, org: str | None = None) -> list[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
     # A model mapped to its own table holds its rows there alone.
     for table in [*await store_tables(ch), *LEXICAL_TABLES]:
-        rows = await ch.query_all(
-            f"SELECT DISTINCT org, namespace FROM {table}"
-            f" WHERE {store_name_sql()}" + ("" if org is None else " AND org = {org:String}"),
-            {} if org is None else {"org": org},
-        )
+        with sequential_reads():  # a store missed here waits a day
+            rows = await ch.query_all(
+                f"SELECT DISTINCT org, namespace FROM {table}"
+                f" WHERE {store_name_sql()}" + ("" if org is None else " AND org = {org:String}"),
+                {} if org is None else {"org": org},
+            )
         found |= {(str(r["org"]), str(r["namespace"])) for r in rows}
     return sorted(found)
 

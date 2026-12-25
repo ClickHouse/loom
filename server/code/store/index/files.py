@@ -100,7 +100,7 @@ class FilesMixin(CodeRepoBase):
             org,
             ns,
             f"""
-            SELECT {cols} FROM loom.code_chunks FINAL
+            SELECT {cols} FROM {_chunk_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND path = {{path:String}}
               AND embedding_model = {{model:String}}
@@ -189,13 +189,13 @@ class FilesMixin(CodeRepoBase):
         return await self.chunk_query_all(
             org,
             ns,
-            """
+            f"""
             SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit,
                    version
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path = {path:String}
-              AND embedding_model = {model:String}
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND path = {{path:String}}
+              AND embedding_model = {{model:String}}
               AND tombstoned_at IS NULL
             """,
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
@@ -212,13 +212,13 @@ class FilesMixin(CodeRepoBase):
             rows = await self.chunk_query_all(
                 org,
                 ns,
-                """
+                f"""
                 SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
                        indexed_commit, version, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)}
-                  AND embedding_model = {model:String}
+                FROM {_chunk_table(embedding_model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND embedding_model = {{model:String}}
                   AND tombstoned_at IS NULL
                 """,
                 {"org": org, "ns": ns, "paths": batch, "model": embedding_model},
@@ -436,10 +436,10 @@ class FilesMixin(CodeRepoBase):
                 await self.chunk_query_all(
                     org,
                     ns,
-                    """
-                SELECT * FROM loom.code_chunks FINAL
+                    f"""
+                SELECT * FROM {_chunk_table(embedding_model)} FINAL
                 WHERE (org, namespace, embedding_model, path, chunk_id)
-                      IN {keys:Array(Tuple(String, String, String, String, String))}
+                      IN {{keys:Array(Tuple(String, String, String, String, String))}}
                   AND tombstoned_at IS NULL
                 """,
                     {"keys": [(org, ns, embedding_model, path, cid) for cid in batch]},

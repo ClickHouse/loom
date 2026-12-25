@@ -521,6 +521,57 @@ async def test_a_pin_keeps_a_retirement_under_a_model_with_no_live_row_left(
         await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
 
 
+async def test_a_pinned_branch_reconciles_and_deletes_in_the_table_its_model_is_mapped_to(
+    pin_env: Any,
+) -> None:
+    """The served model has a table of its own: after the pin the file's chunks are found there,
+    so an unchanged file keeps them, a changed one retires what it lost, and a deleted one is in
+    no search."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration.store_writes import ingest_file, tombstone_file
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    table = f"loom.code_chunks_live_{TAG}"
+    await chunk_clone(repo._ch, table, coded=False)
+    mp.setattr(settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}}))
+    code_tables.reset()
+
+    async def ingest(source: bytes) -> tuple[int, int]:
+        stats = await ingest_file(
+            repo,
+            ORG,
+            ns,
+            path="a.py",
+            source=source,
+            commit_sha="1" * 40,
+            embedding_model=MODEL,
+            max_chunk_chars=600,
+        )
+        return stats.chunks_new, stats.chunks_tombstoned
+
+    try:
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+        await store_pin.pin(cfg)
+        mp.setitem(repos._content_stores, (ORG, ns), "")
+        assert len(await repo.vector_search_chunks(ORG, ns, MODEL, [1.0] * 3072, pool=5)) == 1
+
+        gone = await tombstone_file(repo, ORG, ns, path="a.py", embedding_model=MODEL)
+        assert gone.chunks_tombstoned == 1
+        assert await repo.vector_search_chunks(ORG, ns, MODEL, [1.0] * 3072, pool=5) == []
+
+        assert await ingest(b"def only():\n    return 1\n") == (1, 0)
+        assert await ingest(b"def only():\n    return 1\n") == (0, 0), "the chunk is found"
+        assert await ingest(b"def only():\n    return 2\n") == (1, 1), "and the old one retired"
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
 async def test_a_pin_leaves_a_finished_retirement_behind(pin_env: Any) -> None:
     """A chunk retired before the head, of a file that has other chunks, is no evidence: the
     pinned branch reads as finished under a model that has no row of the file yet, as an index

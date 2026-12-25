@@ -18,6 +18,7 @@ purpose of its own) and never returned over the wire.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -39,6 +40,7 @@ from server.code.domain.index.repos import (
     registry_repos,
     registry_unread,
     replace_registry_orgs,
+    repo_for_namespace,
     set_operator_routes,
     set_registry_repos,
     under_access,
@@ -382,7 +384,8 @@ async def refresh_db_repos(
     """Re-read loom.code_repos when the snapshot is older than
     ``code_repos_refresh_seconds`` (or ``force``) into the domain's registry
     snapshot. Never raises: a directory that cannot be read keeps the last snapshot. With
-    ``strict``, for a caller that routes writes by the snapshot, it raises."""
+    ``strict``, for a caller that routes writes by the snapshot, it raises, and it reads with
+    sequential consistency (`read_registry`)."""
     if not settings.code_self_service_enabled:
         await settle_operator_routes(ch)  # no registry: the operator entries' routes alone
         return []
@@ -472,7 +475,9 @@ async def read_registry(
     """Read loom.code_repos into the snapshot now; under the Postgres authority every org's
     rows with `whole`, not only those changed since the last read (a token that did not
     open then may open now). False when that read failed and the last snapshot was kept,
-    noted (with ``strict`` it raises instead); True with self-service off, where the routes of
+    noted (with ``strict`` it raises instead, and under ClickHouse the read is sequential: a
+    change made under an earlier claim may have gone through another replica);
+    True with self-service off, where the routes of
     the operator entries are decided all the same: an entry that shared its repository's store
     keeps reading it."""
     global _LOADED_AT
@@ -484,9 +489,12 @@ async def read_registry(
             await _read_changes(whole=whole)
         else:
             from server.code.store.index import CodeRepo
+            from server.core.ch import sequential_reads
 
             async with _one_read():
-                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+                with sequential_reads() if strict else contextlib.nullcontext():
+                    rows = await CodeRepo(ch).registry_rows()
+                set_registry_repos(*_snapshot(rows))
         _LOADED_AT = time.monotonic()
         # After the rows: a stored access row that restricts an entry decides its route.
         await settle_operator_routes(ch)
@@ -739,6 +747,24 @@ async def registered_namespaces(org: str, *, self_service_off_too: bool = False)
 
     with sequential_reads(), decision_reads():
         return await CodeRepo().registered_repository_namespaces(org)
+
+
+REPLACED = "{} was removed and added again with another repository or branch; retry"
+
+
+def names_another(cfg: Any, row: Mapping[str, Any]) -> bool:
+    """Whether `row`, the active row of `cfg`'s namespace, names another repository, remote or
+    branch than `cfg`: the namespace was removed and added again since `cfg` was read, and what
+    was asked of the one is not done to the other."""
+    named = {k: str(row.get(k) or "") for k in ("repo", "git_remote", "git_branch")}
+    return any(v and v != getattr(cfg, k) for k, v in named.items())
+
+
+def replaced(cfg: RepoConfig) -> bool:
+    """Whether the snapshot lists another repository, remote or branch under the namespace of
+    `cfg`, an entry read earlier (no I/O)."""
+    now = repo_for_namespace(cfg.org, cfg.namespace)
+    return now is not None and names_another(cfg, vars(now))
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

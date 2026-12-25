@@ -70,6 +70,9 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:holds_own_rows": (
         "asks whether a configuration entry holds rows of its own, which decides its route"
     ),
+    "server/code/store/index/content_store.py:store_tables": (
+        "lists the tables that hold chunk rows, from the live schema"
+    ),
     "server/code/store/index/content_store.py:holds_member_rows": (
         "asks whether a configuration entry holds member rows, which decides its route"
     ),

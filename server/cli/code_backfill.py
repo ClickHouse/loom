@@ -541,7 +541,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A branch that shares its repository's store holds it as its claim, for the whole run,
     # its `--workers` processes included: they are handed the lease and the route it read
     # (`backfill_claim`).
-    claim = await stack.enter_async_context(branch_claim(org, ns))
+    claim = await stack.enter_async_context(branch_claim(org, ns, cfg))
     args.backfill_claim = None if claim is None else (claim.lease.handle(), claim.values)
     if claim is None and not await _held_refresh_lease(stack, org, ns):
         return 1

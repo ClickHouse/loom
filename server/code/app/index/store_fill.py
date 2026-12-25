@@ -99,8 +99,8 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
         return
     org, ns = cfg.org, cfg.namespace
     twins = [label for label in mapping() if is_prefix_twin(label)]
-    tables = content_store.own_tables()
     try:
+        tables = await content_store.own_tables(repo._ch)
         # The marker would pass a row a lagging replica does not have yet, and no later pass
         # would copy it.
         with sequential_reads():
@@ -138,8 +138,8 @@ class _Conditions:
 
 async def _conditions(cfg: Any, repo: Any) -> _Conditions:
     """With the index claimed: the marker, and whether the index is active, with rows of its
-    own, not pinned, restricted or being erased and its repository still has a shared branch
-    (the registry, read again now)."""
+    own, not pinned, restricted or being erased, the same repository's and branch's, and its
+    repository still has a shared branch (the registry, read again now)."""
     org, ns = cfg.org, cfg.namespace
     live = await reg.live_row(cfg, repo._ch) or {}
     await reg.refresh_db_repos(force=True, strict=True)
@@ -150,13 +150,14 @@ async def _conditions(cfg: Any, repo: Any) -> _Conditions:
             live.get("content_store")
             or live.get("pinned")
             or live.get("classification") == "restricted"
+            or reg.names_another(cfg, live)
             or await erasing.being_erased(org, ns)
         ),
     )
 
 
 def _refusal(found: _Conditions) -> str:
-    return "" if found.claimable else "pinned, restricted, shared, alone or being erased"
+    return "" if found.claimable else "pinned, restricted, shared, alone, replaced or being erased"
 
 
 async def _copy(

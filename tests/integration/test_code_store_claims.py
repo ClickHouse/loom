@@ -326,8 +326,8 @@ async def _vector_twin_loses_the_stores_lease(s: Any) -> None:
     ]
 
 
-async def _vector_twin(s: Any) -> int:
-    """`loom code vector-twin` for `shared`, whose store holds one vector and no twin of it."""
+async def _vector_twin(s: Any, ns: str = "shared") -> int:
+    """`loom code vector-twin` for `ns`, `shared` by default, whose store holds one vector and no twin of it."""
     import argparse
     import json
 
@@ -346,9 +346,7 @@ async def _vector_twin(s: Any) -> int:
     code_tables.reset()
     try:
         return await code_maintenance._vector_twin(
-            argparse.Namespace(
-                org=s.org, namespace="shared", embedding_model=label, all_namespaces=False
-            )
+            argparse.Namespace(org=s.org, namespace=ns, embedding_model=label, all_namespaces=False)
         )
     finally:
         code_tables.reset()
@@ -504,6 +502,36 @@ def _strictly_read_as_removed(s: Any) -> None:
     s.mp.setattr(reg, "refresh_db_repos", read)
 
 
+async def _an_entry_replaced_meanwhile_is_refused(s: Any) -> None:
+    """The namespace was removed and added again as another repository, whose store the strict
+    read names: neither a command nor the pass writes the first one's files there."""
+    other = repo_config(
+        org=s.org, namespace="shared", repo="second/app", content_store=s.store, git_branch="x"
+    )
+
+    async def read(**_: Any) -> list[Any]:
+        s.entries[1] = other
+        return []
+
+    async def refused(**kwargs: Any) -> None:
+        s.entries[1] = s.shared
+        with pytest.raises(ValidationError, match="added again") as busy:
+            async with grants.branch_claim(s.org, "shared", **kwargs):
+                raise AssertionError("another entry was granted")
+        assert busy.value.to_detail()["code"] == "BUSY"
+
+    s.mp.setattr(reg, "refresh_db_repos", read)
+    await refused()  # the re-embed, the describe, the embed phase, vector-twin
+    await refused(chosen=s.shared)  # the index phase and the heal, by the entry they read
+    result = CodeIngestResult()
+    s.entries[1] = s.shared
+    assert await ingest_pass._Claims(result, takes=True).take(s.shared) is False
+    assert await ingest_pass._Claims(result, takes=False).take(s.shared) is False
+    assert await ingest_pass._Claims(result, takes=False).take(other) is True
+    assert result.errors == []
+    await _nothing_of(s, "shared")
+
+
 async def _nothing_of(s: Any, ns: str) -> None:
     assert await _count(s, "code_chunks", ns) == 0
     assert await _count(s, "code_chunk_members", ns) == 0
@@ -623,6 +651,14 @@ async def _an_undecided_operator_entry_is_refused(s: Any) -> None:
     with pytest.raises(content_store.NotGranted):  # no rows of its own on a guess
         await _written_by_claim(s, "operator")
     assert await _count(s, "code_chunks", "operator") == 0
+    from server.code.store.index import prefix_twin
+
+    fill = AsyncMock()
+    s.mp.setattr(content_store, "holds_own_rows", AsyncMock(side_effect=TimeoutError("no answer")))
+    s.mp.setattr(prefix_twin, "fill_twin", fill)
+    with pytest.raises(ValidationError, match="not decided yet") as refused:
+        await _vector_twin(s, "operator")  # its write goes by no claim's route
+    assert refused.value.to_detail()["code"] == "BUSY" and fill.await_count == 0
     s.mp.setattr(repos, "_operator_routes", {(s.org, "operator"): ""})  # decided: its own rows
     await _written_by_claim(s, "operator")
     assert await _count(s, "code_chunks", "operator") == 1
@@ -636,6 +672,7 @@ ROUTED: dict[str, Driver] = {
         _the_pass_follows_the_route_the_claim_read
     ),
     "a writer of an entry removed meanwhile": _a_writer_of_a_removed_entry_gets_no_grant,
+    "an entry replaced meanwhile": _an_entry_replaced_meanwhile_is_refused,
     "a backfill and a re-embed, after the removal": _a_command_after_the_removal_is_refused,
     "a writer of a branch pinned before": _a_writer_of_a_pinned_branch_goes_on_without_a_claim,
     "the worker pass, of an entry removed meanwhile": _the_pass_skips_a_removed_entry,

@@ -2290,14 +2290,16 @@ async def _shares_store(ch: Any, cfg: Any, current: dict[str, Any] | None) -> bo
     (`repo_registry.settle_operator_routes`): member rows and no rows of its own, also while
     its route is undecided in this process."""
     from server.code.store.index import content_store
+    from server.core.ch import sequential_reads
 
     if cfg.source == "registry":
         return bool((current or {}).get("content_store"))
     if cfg.content_store:
         return True
-    return await content_store.holds_member_rows(
-        ch, cfg.org, cfg.namespace
-    ) and not await content_store.holds_own_rows(ch, cfg.org, cfg.namespace)
+    with sequential_reads():  # rows a command wrote a moment ago on another replica count
+        return await content_store.holds_member_rows(
+            ch, cfg.org, cfg.namespace
+        ) and not await content_store.holds_own_rows(ch, cfg.org, cfg.namespace)
 
 
 @pg_registry.landing()

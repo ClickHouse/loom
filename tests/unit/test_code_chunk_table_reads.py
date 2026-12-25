@@ -50,6 +50,11 @@ async def _reads(model: str) -> list[str]:
     await repo.rows_after_head("o", "n", "h" * 40, "", model)
     await repo.has_retired_file_chunks("o", "n", ("a.py",), model)
     await repo.live_chunks_for_paths("o", "n", ["a.py"], model)
+    # what a deletion and a file's reconcile write from
+    await repo.live_chunks_for_path("o", "n", "a.py", model)
+    await repo.live_chunk_index_for_path("o", "n", "a.py", model)
+    await repo.live_chunk_index_for_paths("o", "n", ["a.py"], model)
+    await repo.chunks_full_by_ids("o", "n", "a.py", model, ["c1"])
     await repo.paths_written_since("o", "n", 1, model, "treesitter")
     return [q for q in ch.sql if "code_chunks" in q]
 
@@ -57,7 +62,7 @@ async def _reads(model: str) -> list[str]:
 @pytest.mark.asyncio
 async def test_every_read_of_a_mapped_models_chunks_names_its_table(mapped) -> None:
     reads = await _reads(MAPPED)
-    assert len(reads) == 6
+    assert len(reads) == 10
     assert all(f"FROM {TABLE}" in q for q in reads)
     # A pin's retirements carry no model and are in the default table: three reads take them too.
     default = [q for q in reads if "FROM loom.code_chunks " in q]
@@ -67,7 +72,7 @@ async def test_every_read_of_a_mapped_models_chunks_names_its_table(mapped) -> N
 @pytest.mark.asyncio
 async def test_every_read_of_an_unmapped_models_chunks_names_the_default_table(mapped) -> None:
     reads = await _reads(PLAIN)
-    assert len(reads) == 6
+    assert len(reads) == 10
     assert all("FROM loom.code_chunks" in q and TABLE not in q for q in reads)
 
 

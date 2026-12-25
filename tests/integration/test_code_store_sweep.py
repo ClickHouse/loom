@@ -684,6 +684,29 @@ async def test_a_freeing_cut_short_at_any_delete_is_finished_by_the_next(
     assert int(left["n"]) == 0
 
 
+@pytest.mark.parametrize("cut", [0, 1, 2, 3])
+async def test_a_freeing_after_a_pin_cut_short_at_any_delete_leaves_no_member_row(
+    repo: Any, cut: int
+) -> None:
+    """The last branch of the store was pinned an hour ago. Wherever its freeing stops, the next
+    ones find the store until its member rows are gone too."""
+    row = {**_row(A, 0, "a.py", 1, "zero"), "lexemes": "zero lonelyword"}
+    await write_chunk_rows(repo, ORG, A, new=[row])
+    REG[:] = [_reg(A, "")]
+    await store_sweep.free_store(ORG, STORE)  # read as pinned the first time: nothing goes
+    store_sweep._own_since[(ORG, A)] -= 7200
+
+    with pytest.raises(RuntimeError):
+        await store_sweep.free_org(ORG, ch=_Cut(repo._ch, cut))
+    await store_sweep.free_org(ORG)
+
+    assert await _store_ids(repo) == set() and await _terms(repo) == set()
+    left = await repo._ch.query_one(
+        "SELECT count() AS n FROM loom.code_chunk_members WHERE org = {o:String}", {"o": ORG}
+    )
+    assert int(left["n"]) == 0
+
+
 async def test_an_access_row_lets_go_of_nothing(repo: Any) -> None:
     """A maintainer's access row restricting an operator entry decides nothing of the entry's
     route: the member rows of the entry, which shares, keep what they name."""

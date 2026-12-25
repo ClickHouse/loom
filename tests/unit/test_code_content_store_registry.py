@@ -139,3 +139,76 @@ async def test_an_older_read_never_replaces_what_a_strict_read_put_in_the_snapsh
 
     assert repos.content_store_of("o", "n") == "", "the pinned row stays"
     repo_registry.reset_for_tests()
+
+
+@pytest.mark.parametrize("change", ["removed", "pinned"])
+async def test_a_strict_registry_read_is_sequential(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A replica that lags answers with the shared row of before the change unless the read asks
+    for sequential consistency: the claim of a writer and the pass's second read both do."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import grants, ingest_pass
+    from server.code.domain.index import repos
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads_active
+    from server.core.errors import ValidationError
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repo_registry.pg, "enabled", lambda: False)
+    before = _row(content_store="crs-0123", row_kind="page")
+    after = _row(content_store="", row_kind="page", active=change == "pinned", pinned=True)
+
+    async def registry_rows(self: CodeRepo) -> list[dict[str, object]]:
+        return [after if sequential_reads_active() else before]
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    repo_registry.reset_for_tests()
+    try:
+        await repo_registry.read_registry()
+        assert repos.content_store_of("o", "n") == "crs-0123", "the replica lags"
+        (cfg,) = repos.registry_repos()
+        if change == "pinned":
+            assert await grants.route_read("o", "n") == ""
+        else:
+            with pytest.raises(ValidationError, match="was removed"):
+                await grants.route_read("o", "n")
+        await repo_registry.read_registry()
+        assert await ingest_pass._registry_read_again([cfg], SimpleNamespace(errors=[]))
+        assert repos.content_store_of("o", "n") == ""
+        assert repos.still_listed("o", "n") is (change == "pinned")
+    finally:
+        repo_registry.reset_for_tests()
+
+
+@pytest.mark.parametrize("column", ["repo", "git_remote", "git_branch"])
+async def test_a_pin_and_a_copy_of_an_entry_that_was_replaced_are_refused(
+    monkeypatch: pytest.MonkeyPatch, column: str
+) -> None:
+    """A pin and the copy into the store find another repository, remote or branch under the
+    namespace once they hold their claim: neither is done to it, and the same entry's is."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import store_fill, store_pin
+    from server.code.domain.index import repos
+    from server.core.errors import ValidationError
+
+    row = _row(git_remote="https://github.com/acme/r.git", git_branch="main", row_kind="page")
+    cfg = repo_registry.row_to_config(row)
+    held = dict(row)
+    monkeypatch.setattr(repo_registry, "live_row", AsyncMock(return_value=held))
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock(return_value=[]))
+    monkeypatch.setattr(repos, "shares_store", lambda _org, _repo: True)
+    monkeypatch.setattr(store_fill.erasing, "being_erased", AsyncMock(return_value=False))
+    repo = SimpleNamespace(_ch=None, get_state=AsyncMock(return_value="0"))
+
+    assert await store_pin._live_store(cfg, None) == ""
+    assert (await store_fill._conditions(cfg, repo)).claimable
+    held[column] = "other"
+    with pytest.raises(ValidationError, match="added again") as refused:
+        await store_pin._live_store(cfg, None)
+    assert refused.value.to_detail()["code"] == "BUSY"
+    assert not (await store_fill._conditions(cfg, repo)).claimable

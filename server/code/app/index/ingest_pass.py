@@ -301,11 +301,16 @@ class _Claims:
         neither shares nor is held in a store: upstream's entries take no lease here."""
         from server.code.app import ingest
         from server.code.app.index import grants
+        from server.code.app.index.repo_registry import replaced
         from server.code.domain.index.repos import content_store_of, still_listed
 
-        if (cfg.content_store or _in_store(cfg)) and not still_listed(cfg.org, cfg.namespace):
-            logger.info("code_ingest: %s was removed; skipped", cfg.label)
-            return False  # removed since the pass chose it: it has no route, not its own rows
+        if (cfg.content_store or _in_store(cfg)) and (
+            not still_listed(cfg.org, cfg.namespace) or replaced(cfg)
+        ):
+            # Removed since the pass chose it: it has no route, not its own rows. Added again as
+            # another repository or branch: the next pass serves that one.
+            logger.info("code_ingest: %s was removed or replaced; skipped", cfg.label)
+            return False
         if not await grants.route_decided(cfg.org, cfg.namespace):
             logger.info("code_ingest: %s: its route is not decided; it waits", cfg.label)
             return False
@@ -324,7 +329,7 @@ class _Claims:
                     cfg.org,
                     cfg.namespace,
                     ingest.refresh_lease_name(cfg.org, cfg.namespace),
-                    lambda: grants.route_read(cfg.org, cfg.namespace),
+                    lambda: grants.route_read(cfg.org, cfg.namespace, cfg),
                     fence=False,  # each unit is fenced by the entry's leases (`fencing`)
                     route=lambda store: store,
                 )
@@ -337,8 +342,8 @@ class _Claims:
             )
             return False
         except Exception as e:  # noqa: BLE001 - the branch waits, as for a lease that cannot be taken
-            if isinstance(e, ValidationError) and e.extra.get("code") == "NOT_A_REPO":
-                logger.info("code_ingest: %s was removed; skipped", cfg.label)
+            if isinstance(e, ValidationError) and e.extra.get("code") in ("NOT_A_REPO", "BUSY"):
+                logger.info("code_ingest: %s", caller_text(e))
                 return False
             _unread(cfg, self._result, e)
             return False

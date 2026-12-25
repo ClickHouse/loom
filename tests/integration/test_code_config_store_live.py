@@ -362,6 +362,49 @@ async def test_an_entry_with_rows_of_its_own_keeps_them_and_is_copied_in_when_a_
     assert members == own_rows, "and the store holds them too"
 
 
+async def test_an_entry_whose_only_rows_are_of_an_unmapped_model_keeps_its_route(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry's only chunks are in the table an older model was mapped to. Restarted with the
+    mapping removed it still has rows of its own, so what it writes then is read after a restart
+    with the mapping back: it never moves to the store and back."""
+    from server.core.vectors import code_tables
+    from server.embedding.embedder import get_embedder
+    from server.settings import settings
+    from tests.integration.test_code_content_store_live import _row, chunk_clone
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    table = f"loom.code_chunks_older_{e.tag}"
+    await chunk_clone(repo._ch, table, coded=False)
+
+    async def restart(mapped: bool) -> Any:
+        tables = {"older": {"table": table, "dim": 0}} if mapped else {}
+        monkeypatch.setattr(settings, "code_vector_tables", json.dumps(tables))
+        code_tables.reset()
+        return (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+
+    try:
+        ns = (await restart(True)).namespace
+        old = {**_row(ns, 0, "old.py", 1, "old"), "org": e.org, "embedding_model": "older"}
+        await repo.insert_rows("code_chunks", [old])
+        assert (await restart(True)).content_store == ""
+
+        main = await restart(False)
+        assert main.content_store == "", "the retained table counts"
+        await _backfill(e, main)
+        model = get_embedder().model_name
+        read = await repo.live_chunks_for_paths(e.org, ns, ["src/a.py"], model)
+        assert len(read["src/a.py"]) == 1
+
+        assert (await restart(True)).content_store == ""
+        assert await repo.live_chunks_for_paths(e.org, ns, ["src/a.py"], model) == read
+    finally:
+        monkeypatch.setattr(settings, "code_vector_tables", "")
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
 async def test_a_restricted_entry_keeps_its_rows_and_never_reaches_the_store(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

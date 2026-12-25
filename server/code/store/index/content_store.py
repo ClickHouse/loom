@@ -212,10 +212,33 @@ def chunk_tables() -> list[str]:
     return tables
 
 
+async def store_tables(ch: Any, *, with_text: bool = False) -> list[str]:
+    """Every table Loom names that holds, or held, chunk rows: the `code_` tables of Loom's
+    database that have an org, a namespace, a chunk id and a model, a prefix twin's among them,
+    and the tables the vector mapping names. A mapping that was removed leaves its table here.
+    No table is taken by its columns alone: one whose name is no `code_` one and that the
+    mapping does not name is not Loom's, nor is one whose engine keeps no newest row (a plain
+    copy an operator made), since every chunk table is read `FINAL`. `with_text`: only those
+    that hold a chunk's text, which a prefix twin's own table does not."""
+    columns = ["org", "namespace", "chunk_id", "embedding_model", *(["content"] * with_text)]
+    rows = await ch.query_all(
+        "SELECT table FROM system.columns WHERE database = currentDatabase()"
+        " AND table LIKE 'code\\_%' AND table != 'code_chunk_members'"
+        " AND name IN {columns:Array(String)}"
+        " AND table IN (SELECT name FROM system.tables WHERE database = currentDatabase()"
+        " AND engine LIKE '%ReplacingMergeTree')"
+        " GROUP BY table HAVING count() = length({columns:Array(String)})",
+        {"columns": columns},
+    )
+    return sorted({f"loom.{r['table']}" for r in rows} | set(chunk_tables()))
+
+
 async def holds_own_rows(ch: Any, org: str, ns: str) -> bool:
-    """Whether `ns` holds a chunk row of its own, live or not, in any chunk table: an index
-    with rows of its own, which is read from them, and not a branch that is shared or new."""
-    for table in chunk_tables():
+    """Whether `ns` holds a chunk row of its own, live or not, in any table that holds or held
+    chunk rows (`store_tables`): an index with rows of its own, which is read from them, and
+    not a branch that is shared or new. A model's rows count while its mapping is removed, so
+    the answer is the same when the mapping is back."""
+    for table in await store_tables(ch):
         row = await ch.query_one(
             f"SELECT 1 AS found FROM {table} WHERE org = {{org:String}}"
             " AND namespace = {ns:String} LIMIT 1",
@@ -245,17 +268,17 @@ def twin_labels() -> list[str]:
     return [label for label in mapping() if parse_prefix_label(label) is not None]
 
 
-def own_tables() -> list[str]:
-    """The chunk tables that hold rows of a label that is no prefix twin: a table of twins
-    alone has nothing to copy, one it shares with another model has that model's rows."""
+async def own_tables(ch: Any) -> list[str]:
+    """The chunk tables (`store_tables`) that hold rows of a label that is no prefix twin: a
+    table of twins alone has nothing to copy, one it shares with another model has that
+    model's rows. The table of a model whose mapping was removed is one: the marker of a copy
+    passes its rows too, and they are read again when the mapping is back."""
     from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
 
     twins = set(twin_labels())
-    tables = [DEFAULT_TABLE]
-    for label, (table, _dim) in mapping().items():
-        if label not in twins and table not in tables:
-            tables.append(table)
-    return tables
+    named = {table for label, (table, _dim) in mapping().items() if label not in twins}
+    twins_alone = {table for table, _dim in mapping().values()} - named - {DEFAULT_TABLE}
+    return [table for table in await store_tables(ch, with_text=True) if table not in twins_alone]
 
 
 async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:

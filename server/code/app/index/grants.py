@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.code.app.index import entry_lock
+from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import content_store
 from server.core import leases
 from server.core.listed_names import quoted_name
@@ -220,16 +221,26 @@ def _not_a_repo(namespace: str) -> Exception:
     return ValidationError(f"{quoted_name(namespace)} was removed", code="NOT_A_REPO")
 
 
-async def route_read(org: str, namespace: str) -> str:
+def _busy(message: str) -> Exception:
+    from server.core.errors import ValidationError
+
+    return ValidationError(message, code="BUSY")
+
+
+async def route_read(org: str, namespace: str, chosen: RepoConfig | None = None) -> str:
     """The store `namespace` reads and writes its chunk rows by, read strictly, now; "" for
     rows of its own (a pinned branch). `NOT_A_REPO` for an entry removed meanwhile, which has no
-    route: its rows are erased, and a write would bring some back."""
-    from server.code.app.index.repo_registry import refresh_db_repos
+    route: its rows are erased, and a write would bring some back. `BUSY` when the namespace is
+    now another repository's, remote's or branch's than `chosen`, the entry the caller selected
+    before the claim: its files are not written into the other's index."""
+    from server.code.app.index.repo_registry import REPLACED, refresh_db_repos, replaced
     from server.code.domain.index.repos import content_store_of, still_listed
 
     await refresh_db_repos(force=True, strict=True)
     if not still_listed(org, namespace):
         raise _not_a_repo(namespace)
+    if chosen is not None and replaced(chosen):
+        raise _busy(REPLACED.format(quoted_name(namespace)))
     return content_store_of(org, namespace)
 
 
@@ -257,22 +268,30 @@ async def grant_route(org: str, namespace: str) -> str | None:
 
 
 @contextlib.asynccontextmanager
-async def branch_claim(org: str, namespace: str) -> AsyncIterator[Grant[str] | None]:
+async def branch_claim(
+    org: str, namespace: str, chosen: RepoConfig | None = None
+) -> AsyncIterator[Grant[str] | None]:
     """The claim a writer of a branch's chunk rows holds for its run: for a branch that shares
     its repository's store (by the snapshot, a hint), the refresh lease (`refresh_claim`) with
     the route read under it; for a branch with rows of its own, none (None), as upstream's
     writers have none. A pass, `loom code backfill`, the re-embed and the other
     command-line writers of the inventory take it. `NOT_A_REPO` for a removed entry: it names no
-    store either, and has no rows of its own to write."""
-    from server.code.domain.index.repos import content_store_of, removed
+    store either, and has no rows of its own to write. `BUSY` while the route of a configuration
+    entry is not decided, and when the namespace was given to another repository or branch than
+    the entry the command selected: `chosen`, or the one listed when the claim is asked for."""
+    from server.code.domain.index.repos import content_store_of, removed, repo_for_namespace
 
     if removed(org, namespace):
         raise _not_a_repo(namespace)
-    await route_decided(org, namespace)  # still undecided: its writes are refused
+    if not await route_decided(org, namespace):
+        raise _busy(
+            f"where {quoted_name(namespace)} keeps its chunk rows is not decided yet; retry shortly"
+        )
     if not content_store_of(org, namespace):
         yield None
         return
+    selected = chosen or repo_for_namespace(org, namespace)
     async with refresh_claim(
-        org, namespace, lambda: route_read(org, namespace), route=lambda store: store
+        org, namespace, lambda: route_read(org, namespace, selected), route=lambda store: store
     ) as grant:
         yield grant

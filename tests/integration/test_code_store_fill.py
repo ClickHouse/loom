@@ -917,6 +917,44 @@ async def test_a_second_model_sharing_a_table_with_a_prefix_twin_is_copied(
         await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
 
 
+async def test_a_model_whose_mapping_was_removed_is_copied_with_the_others(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy's marker is above every row it read, and the rows in the table of a model that
+    is mapped no more are among them: with the mapping back the store has that model too."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration.test_code_content_store_live import chunk_clone
+
+    repo, org, store, own, _entries = env
+    table = f"loom.code_chunks_older_{org.replace('-', '_')}"
+    await chunk_clone(repo._ch, table, coded=False)
+
+    def mapped(tables: dict[str, Any]) -> None:
+        monkeypatch.setattr(settings, "code_vector_tables", json.dumps(tables))
+        code_tables.reset()
+
+    try:
+        mapped({"older": {"table": table, "dim": 0}})
+        await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha", model="older")])
+        mapped({})
+        await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+        assert await _store_rows(repo, org, store) == {"alpha": 3072}
+
+        mapped({"older": {"table": table, "dim": 0}})
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+        rows = await repo._ch.query_all(
+            f"SELECT content FROM {table} FINAL WHERE namespace = {{s:String}}", {"s": store}
+        )
+        assert [r["content"] for r in rows] == ["alpha"]
+    finally:
+        mapped({})
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
 async def test_an_index_restricted_and_widened_again_is_held_in_the_store_again(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -153,7 +153,7 @@ async def _reconcile(args: argparse.Namespace) -> int:
             # finds once it holds the entry, not at one the holder it waited for moved past.
             # A branch that shares its repository's store holds it as its claim, with the route
             # read under it (`branch_claim`).
-            held = await stack.enter_async_context(branch_claim(cfg.org, cfg.namespace))
+            held = await stack.enter_async_context(branch_claim(cfg.org, cfg.namespace, cfg))
             if held is None and not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
                 return 1
             return await _heal_stale(repo, cfg, args, embedder)

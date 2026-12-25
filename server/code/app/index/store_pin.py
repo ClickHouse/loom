@@ -42,8 +42,9 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     ch = ch or ch_core.get_client()
     repo = CodeRepo(ch)
     org, ns = cfg.org, cfg.namespace
-    if not await repo.get_state(org, ns, "git_head"):
-        raise NotBuilt(ns)
+    with sequential_reads():  # a first index that has just ended elsewhere is one
+        if not await repo.get_state(org, ns, "git_head"):
+            raise NotBuilt(ns)
     twins = [label for label in mapping() if is_prefix_twin(label)]
     copied = 0
     # The entry's refresh lease, waited for as `code.refresh` waits: a pass that wrote through
@@ -112,6 +113,8 @@ async def _live_row(cfg: Any, ch: Any) -> dict[str, Any]:
         raise ValidationError(
             f"{quoted_name(cfg.namespace)} has no active registry row", code="NOT_A_REPO"
         )
+    if reg.names_another(cfg, row):
+        raise ValidationError(reg.REPLACED.format(quoted_name(cfg.namespace)), code="BUSY")
     return row
 
 
