@@ -165,7 +165,7 @@ class AttemptBudget(TestCase):
             self.assertIsNone(row[key])
 
     def test_budget_stop_counts_only_the_tools_that_ran(self):
-        # The pinned CLI stops before it runs the tools its last response asked for.
+        # The pinned CLI stopped before it ran the tool its last response asked for.
         def call(identifier):
             return {
                 "tool_call_id": identifier,
@@ -185,13 +185,41 @@ class AttemptBudget(TestCase):
                 {"step_id": 2, "source": "agent", "tool_calls": [call("asked")]},
             ],
         }
+        # The main CLI stream holds the same two requests and the one reply.
+        requests = {
+            "type": "assistant",
+            "message": {
+                "id": "response",
+                "content": [
+                    {"type": "tool_use", "id": key, "name": "mcp__loom__loom_code_search"}
+                    for key in ("ran", "asked")
+                ],
+            },
+        }
+        reply = {
+            "type": "user",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "ran",
+                        "content": json.dumps({"matches": [{"text": "line"}]}),
+                    }
+                ]
+            },
+        }
+        events = "\n".join(json.dumps(event) for event in (requests, reply))
         finished = json.dumps({"type": "result", "subtype": "success", "usage": {}})
-        for stream, expected in ((BUDGET_STOP.read_text(), 1), (finished, 2)):
+        # Without a stop, the unanswered call counts and leaves the content totals unknown.
+        for result, calls, match_chars in ((BUDGET_STOP.read_text(), 1, 4), (finished, 2, None)):
             with tempfile.TemporaryDirectory() as directory:
                 trial = Path(directory)
                 (trial / "agent").mkdir()
                 (trial / "agent/trajectory.json").write_text(json.dumps(trajectory))
-                (trial / "agent/claude-code.txt").write_text(stream)
+                (trial / "agent/claude-code.txt").write_text(events + "\n" + result)
                 row = measurements({}, trial)
-            self.assertEqual(row["tool_total_requests"], expected)
-            self.assertEqual(row["loom_tool_calls"], expected)
+            self.assertEqual(row["tool_total_requests"], calls)
+            self.assertEqual(row["loom_tool_calls"], calls)
+            self.assertEqual(row["tool_calls_main"], calls)
+            self.assertEqual(row["loom_calls_main"], calls)
+            self.assertEqual(row["loom_match_chars_main"], match_chars)

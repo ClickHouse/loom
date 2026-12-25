@@ -169,6 +169,10 @@ def summarize(trial):
                 )
             elif block.get("type") == "tool_result":
                 replies.setdefault(block["tool_use_id"], (event_index, block))
+    if (final or {}).get("subtype") == "error_max_budget_usd":
+        # Claude Code can stop before it runs a tool its last response asked for, so
+        # after a budget stop a call with no recorded result is not counted.
+        calls = {key: call for key, call in calls.items() if key in replies}
     summary.update(dict.fromkeys(COUNTERS, 0))
     summary["model_turns_main"] = len(responses)
     groups, seen, fresh_events, source_events = Counter(), set(), [], []

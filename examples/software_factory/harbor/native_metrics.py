@@ -232,8 +232,8 @@ def measurements(raw: dict, trial: Path) -> dict:
                     raise ValueError("Native trajectory has conflicting tool call identifiers")
                 calls[key] = call
         if budget_stopped:
-            # A budget stop ends the session before the tools its last response asked
-            # for run, so a call without a recorded result never reached its tool.
+            # Claude Code can stop before it runs a tool its last response asked for, so
+            # after a budget stop a call with no recorded result is not counted.
             calls = {key: call for key, call in calls.items() if key in answered}
     counts = (
         Counter(call["function_name"] for call in calls.values()) if calls is not None else None
