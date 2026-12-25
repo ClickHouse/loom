@@ -289,7 +289,9 @@ model or retrieving history or memory.
   `status: deadline`.
 - For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
   `same_endpoint` indicates a single definition. On `drift`, check `stop`.
-  The index can lack a published head or change during the read.
+  The index can lack a published head or change during the read. Loom checks
+  the generation, head and repair queues before the walk and again after
+  checking the files it read.
   `repair_pending` means callers can still change at the same commit.
   `repair_state_unread` means Loom could not check for pending repairs.
   Retry against a settled index.

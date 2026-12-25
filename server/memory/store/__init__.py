@@ -36,6 +36,7 @@ from server.memory.store.bm25_stats import index_late_rows, late_rows
 from server.memory.store.dedup import (
     canonical_refs,
     canonical_rows_by_ids,
+    chained_duplicates,
     clear_duplicate_tag,
     find_duplicate_clusters,
     find_duplicate_pairs,
@@ -298,6 +299,7 @@ __all__ = [
     "build_session_summary_row",
     "bulk_tombstone_scope",
     "canonical_rows_by_ids",
+    "chained_duplicates",
     "check_memory_rows",
     "clear_duplicate_tag",
     "consolidated_dependents_of",

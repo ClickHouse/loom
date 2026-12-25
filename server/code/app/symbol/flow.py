@@ -609,7 +609,8 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
-            return await _stable_read(read, input)
+            with sequential_reads():
+                return await _stable_read(read, input)
         before = shipment.watch(ns)
         if before.unread or before.unfinished:
             return dict(status="drift", stop="shipment_unfinished")
@@ -624,15 +625,24 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
 
 async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
-    generation = await repo.state_generation(org, ns)
-    head, gap = await repair_state(repo, org, ns, with_head=True)
+    generation, (head, gap) = await asyncio.gather(
+        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+    )
     if gap:
         return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
     flow = await read.find(input)
     files = await repo.file_rows_for_paths(org, ns, sorted(read.files))
-    if files != read.files or await repo.state_generation(org, ns) != generation:
+    if files != read.files:
+        return dict(status="drift", stop="index_changed")
+    # Two replicas can hold different head or queue values at the same version sum.
+    settled, (latest, gap) = await asyncio.gather(
+        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+    )
+    if gap:
+        return dict(status="drift", stop=gap)
+    if settled != generation or latest != head:
         return dict(status="drift", stop="index_changed")
     return dict(flow, head=head, epistemic="lower_bound")
 

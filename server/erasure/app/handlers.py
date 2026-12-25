@@ -61,6 +61,7 @@ from server.erasure.api.erasure import (
     ErasureStatusOutput,
     HeldDerived,
     MemoriesWrittenLeft,
+    OwnerNotice,
     SourceWithoutReader,
     SpeakerReceiptId,
     SpeakerReceiptMirror,
@@ -85,6 +86,7 @@ from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import SagaScope, saga_view
 from server.erasure.domain import export_pages
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
+from server.erasure.domain.owner_notices import NoticeRecord, cut_of, notices_of
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import (
     COPIES_REACHED,
@@ -1272,12 +1274,20 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
     if pg.enabled() and out.status == "completed":
         out.keys_retired = await _keys_retired(str(row["org"]), out.erasure_id)
+    notices, cut = _detail_notices(detail)
     counts = _detail_counts(detail) if scope_type == "speaker" else {}
     if scope_type == "speaker":
         _set_speaker_counts(out, counts)
         _set_speaker_receipt(out, speaker, detail, auth)
         _set_outside_fields(out, auth, speaker, detail, view)
         out.user_erasure_sentence = USER_ERASURE_SENTENCE
+        # A source past the scope is named, or counted, only to a reader who sees its
+        # namespace.
+        named, shown = set(out.reached_namespaces or ()), _shown_by(auth, view)
+        notices = [n for n in notices if n.namespace in named or shown(n.namespace)]
+        cut = {ns: n for ns, n in cut.items() if ns in named or shown(ns)}
+    out.owner_notices = [_notice_view(n) for n in notices]
+    out.owner_notices_cut = sum(cut.values())
     if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1431,6 +1441,24 @@ def _detail_counts(detail: Mapping[str, Any]) -> dict[str, int]:
     """The counts a speaker saga's `detail` holds; {} for none."""
     counts = detail.get("counts")
     return {str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
+
+
+def _notice_view(n: NoticeRecord) -> OwnerNotice:
+    """A recorded notice as the receipt lists it: no ids, no event."""
+    return OwnerNotice(
+        source=n.source,
+        namespace=n.namespace,
+        channel=n.channel,
+        state=n.state,
+        reason=n.reason,
+        documents=n.documents,
+    )
+
+
+def _detail_notices(detail: Mapping[str, Any]) -> tuple[list[NoticeRecord], dict[str, int]]:
+    """The owner notices a saga's `detail` holds, and the sources past their bound by
+    namespace; none of either for none."""
+    return notices_of(detail) or [], cut_of(detail)
 
 
 def _detail_reached(detail: Mapping[str, Any]) -> list[str]:

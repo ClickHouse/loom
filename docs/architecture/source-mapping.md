@@ -1053,10 +1053,11 @@ commit together, the listing by change keeps only its time, so the next call lis
 of its rows again and skips none. A checkpoint the reader did not write, one of an
 earlier worker release included, starts a walk, in which the rows whose copies have
 their revision upload nothing. A listed row without a time or an id raises
-`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order, as
-a time column finer than a millisecond causes, raises `protocol`: the cursor holds
-milliseconds, so no later page would name that row. A full page that does not move its
-leg's cursor raises `protocol` too.
+`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order
+raises `protocol`: the cursor holds milliseconds, so no later page would name that row.
+The `columns` check refuses a time column finer than a millisecond, which would cause
+it, before the first read. A full page that does not move its leg's cursor raises
+`protocol` too.
 
 A `snapshot` profile's call that starts a walk reads the item's row count, as the
 listing bounds its rows, from 1970 on, with the walk's first page, as a scalar subquery
