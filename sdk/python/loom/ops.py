@@ -12775,6 +12775,7 @@ class CodeEditContextInput(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     name: NotRequired[str]
+    flow_to: NotRequired[str]
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
@@ -12798,6 +12799,7 @@ class CodeEditContextBody(TypedDict, total=False):
     user_id: NotRequired[str]
     consumer: NotRequired[str]
     name: NotRequired[str]
+    flow_to: NotRequired[str]
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
@@ -12835,6 +12837,7 @@ class CodeSymbolOutput(TypedDict, total=False):
     neighbour_tokens: NotRequired[int]
     presence: NotRequired[list[dict[str, Any]]]
     summary: NotRequired[dict[str, list[str]]]
+    flow: NotRequired[dict[str, Any]]
     edit_budget: NotRequired[dict[str, Any]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
     at_commit: NotRequired[dict[str, Any]]
@@ -13143,6 +13146,7 @@ class CodeGrepInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    focus_paths: NotRequired[list[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -13186,6 +13190,7 @@ class CodeGrepBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    focus_paths: NotRequired[list[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -14702,6 +14707,8 @@ class SourceCardSummary(TypedDict, total=False):
     tags_pending: NotRequired[Optional[bool]]
     examples: NotRequired[list["CardExample"]]
     lifecycle: NotRequired[Optional["CardLifecycle"]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[bool]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -15253,6 +15260,7 @@ class CodeSearchInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    focus_paths: NotRequired[list[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -15283,6 +15291,7 @@ class CodeSearchInput(TypedDict, total=False):
     path_globs: NotRequired[list[str]]
     exclude_globs: NotRequired[list[str]]
     langs: NotRequired[list[str]]
+    connectivity: NotRequired[Literal["off", "support", "pagerank", "weighted"]]
     legs: NotRequired[Optional[Literal["hybrid", "lexical", "vector"]]]
     track_path: NotRequired[str]
     vector_model: NotRequired[str]
@@ -15299,6 +15308,7 @@ class CodeSearchBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
+    focus_paths: NotRequired[list[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -15329,6 +15339,7 @@ class CodeSearchBody(TypedDict, total=False):
     path_globs: NotRequired[list[str]]
     exclude_globs: NotRequired[list[str]]
     langs: NotRequired[list[str]]
+    connectivity: NotRequired[Literal["off", "support", "pagerank", "weighted"]]
     legs: NotRequired[Optional[Literal["hybrid", "lexical", "vector"]]]
     track_path: NotRequired[str]
     vector_model: NotRequired[str]
@@ -21114,6 +21125,8 @@ class GrantsCreateInput(TypedDict, total=False):
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
     field_classes: NotRequired[Optional[list[str]]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsCreateBody(TypedDict, total=False):
@@ -21124,6 +21137,8 @@ class GrantsCreateBody(TypedDict, total=False):
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
     field_classes: NotRequired[Optional[list[str]]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsCreateOutput(TypedDict, total=False):
@@ -21133,6 +21148,7 @@ class GrantsCreateOutput(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     field_classes: NotRequired[list[str]]
+    expires_at: NotRequired[Optional[str]]
 
 
 class GrantsInviteInput(TypedDict, total=False):
@@ -21142,6 +21158,8 @@ class GrantsInviteInput(TypedDict, total=False):
     namespace: Required[str]
     to: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsInviteBody(TypedDict, total=False):
@@ -21151,6 +21169,8 @@ class GrantsInviteBody(TypedDict, total=False):
     namespace: NotRequired[str]
     to: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsInviteOutput(TypedDict, total=False):
@@ -21203,6 +21223,8 @@ class GrantEntry(TypedDict, total=False):
     pending_since: NotRequired[Optional[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     granted_by: Required[str]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
     also: NotRequired[list[str]]
     field_classes: NotRequired[list[str]]
 
@@ -29874,6 +29896,8 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     budget_want_rps: NotRequired[Optional[float]]
     features: NotRequired[list[str]]
     kinds: NotRequired[list[Literal["documents", "identities"]]]
+    name: NotRequired[str]
+    namespace: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -29885,6 +29909,8 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     budget_want_rps: NotRequired[Optional[float]]
     features: NotRequired[list[str]]
     kinds: NotRequired[list[Literal["documents", "identities"]]]
+    name: NotRequired[str]
+    namespace: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -29916,6 +29942,8 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     checkpoint: NotRequired[str]
     remaining_documents: NotRequired[int]
     excluded: NotRequired[list[str]]
+    page_size_floor: NotRequired[int]
+    page_retries: NotRequired[int]
     access: NotRequired[Literal["namespace", "mirrored"]]
     permission_lag_bound_s: NotRequired[int]
     qualify: NotRequired[Optional["KnowledgeSourceWorkerQualify"]]
@@ -30496,6 +30524,8 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     discover_org_wide: NotRequired[Optional[bool]]
     identity_stream: NotRequired[Optional[bool]]
     identity_kind: NotRequired[Optional[str]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -30530,6 +30560,8 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     discover_org_wide: NotRequired[Optional[bool]]
     identity_stream: NotRequired[Optional[bool]]
     identity_kind: NotRequired[Optional[str]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -30569,6 +30601,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     discover_org_wide: NotRequired[Optional[bool]]
     identity_stream: NotRequired[Optional[bool]]
     identity_kind: NotRequired[Optional[str]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -30597,6 +30631,8 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     discover_org_wide: NotRequired[Optional[bool]]
     identity_stream: NotRequired[Optional[bool]]
     identity_kind: NotRequired[Optional[str]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -41450,6 +41486,8 @@ class SnapshotGrantRow(TypedDict, total=False):
     role: Required[str]
     granted_by: Required[str]
     field_classes: NotRequired[list[str]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class SnapshotAuditRow(TypedDict, total=False):
@@ -48801,6 +48839,7 @@ class WebhookInfo(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.erasure_notice",
             ]
         ]
     ]
@@ -48824,6 +48863,7 @@ class WebhookRegisterInput(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.erasure_notice",
             ]
         ]
     ]
@@ -48845,6 +48885,7 @@ class WebhookRegisterBody(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.erasure_notice",
             ]
         ]
     ]

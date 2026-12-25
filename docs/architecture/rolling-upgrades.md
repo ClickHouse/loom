@@ -19254,21 +19254,18 @@ in ClickHouse as before.
      (no migration). On the records rule 797 lists, N names only `imported` or
      `external`, `imported` for a row that names no class, and `""` for text written in
      Loom, which an MCP lean reply leaves out; N-1 names the stored class there, such as
-     `asserted`. N also names `imported` where N-1 names `unknown` for the guidance of a
-     stack entry whose row or document names none (`use_guidance.source_class`): N fences
-     the scope of a definition's dispute that such an entry carries, and `context.pack`
-     fences the stack section that prints it. A record nested in another that names `""`
-     is read by the class of the one that holds it, so N fences a derived item of a
-     copied memory's `memory.evidence` whose source was written in Loom, and a row
-     written in Loom that a copied proposal's keep replaces, which N-1 serves as they
-     are. On `memory.history` N names `expired:anonymize` alone as the `redaction_reason`
-     of a version an anonymized one redacts, where N-1 repeats the anonymized version's
-     reason with its expiry reason. N's `decision.record` writes each edge with the
-     evidence `decision.record` and no explanation, where N-1 writes the decision's
-     scenario and outcome there; both builds read either edge the same way, and an edge
-     N-1 stored keeps its text until the decision is recorded again. A rollback needs no
-     step. `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py`
-     check N's side; the mixed-version gate does not check this rule.
+     `asserted`. A record nested in another that names `""` is read by the class of the
+     one that holds it, so N fences a derived item of a copied memory's `memory.evidence`
+     whose source was written in Loom, and a row written in Loom that a copied proposal's
+     keep replaces, which N-1 serves as they are. On `memory.history` N names
+     `expired:anonymize` alone as the `redaction_reason` of a version an anonymized one
+     redacts, where N-1 repeats the anonymized version's reason with its expiry reason.
+     N's `decision.record` writes each edge with the evidence `decision.record` and no
+     explanation, where N-1 writes the decision's scenario and outcome there; both builds
+     read either edge the same way, and an edge N-1 stored keeps its text until the
+     decision is recorded again. A rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 803. **`session.brief_save` fills no summary for a run under an id the server
      reserves** (no migration; no stored form, wire field or statement changes): N
@@ -20290,6 +20287,90 @@ in ClickHouse as before.
      another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
      `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
      N's side; the mixed-version gate does not check this rule.
+
+840. **A grant carries an expiry and a reason** (`416_grant_expiry.sql` and Postgres
+     migration `165_grant_expiry.sql` add `expires_at` and `reason` to
+     `loom.namespace_grants`; wire change: `grants.create` and `grants.invite` take both and
+     answer the grant's `expires_at`, and `grants.list` answers both). N ends a grant at its
+     expiry in every read that decides liveness (`UNENDED_GRANT` in
+     `server/core/grant_sql.py`), and every writer of a grant row names both columns. N-1
+     reads no expiry, so a grant would admit on N-1 past it, and N-1's rewrites of a row (a
+     member's request, an approval, a revoke) leave both columns out, which would make a
+     grant that ends last. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process serves on migration 416. A grant written with no expiry admits on N
+     as on N-1. A rollback is the full stop's restore. No gate holds the rollout.
+     `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+841. **The fence reads a record of class `unknown` by the record that holds it** (no
+     migration; no wire field added or removed). A use guidance names `unknown`
+     (`use_guidance.source_class`) for a row that stores no class or a class its build
+     does not know, whose record names `imported` (rules 817 and 824), and for a hit
+     whose row a search does not read, such as a governed definition of Loom's own text,
+     whose record names none. Over MCP N reads a record of class `unknown` by the class
+     of the record that holds it, as it reads one that names none, so on a hit of such a
+     row (`memory.search`, `memory.for_file`, the `results` of `memory.ask`), and on a
+     lesson of a code answer (`lessons[]`), N fences the scope a definition's dispute
+     carries under that guidance (`definition_dispute.applies_to`, with the note that
+     gives its reason), where N-1 serves it as written; another claim of the dispute
+     names its own class and is read by it on both builds. A record of class `unknown` at
+     the top of an answer, or under a record written in Loom, is served as written by
+     both. On a `memory.stack` entry whose row or document names no class, N's guidance
+     names `unknown` where N-1's names `imported`, and both fence the same text.
+     `context.pack` lists each item's guidance in a record of its own (`use_guidance[]`),
+     under no record that names the item's class, so on a line the pack reads as copied N
+     names `imported` there where the guidance names `unknown`, in every section; N-1
+     names it for a stack entry alone and `unknown` in the other sections, where it
+     serves the scope of a definition's dispute as written. A guidance of class `unknown`
+     on any other line, such as a governed definition of Loom's own text, is listed as it
+     is by both. N's `context.pack` fences its `procedures` section in `rendered` for a
+     procedure whose row names no class, sets `section_meta.procedures.copied` and counts
+     the markers in the section's budget (`fence_room`), where N-1 prints the section
+     with no fence, and it fences the same way its startup `memories`, `other_namespaces`
+     and `private_notes` sections for a listed row, a pin or a private note that stores
+     none, or a class the build does not know. N reads a `source_class` that is not a
+     string, which JSON its writer shaped can hold, as naming no class, where N-1 reads
+     it as a class written in Loom or answers the MCP call that serves it with an error.
+     Each process fences its own answers, so while both builds serve, the same call reads
+     that scope or section fenced from N and as written from N-1. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_memory_stack.py` and `tests/unit/test_context_pack_copied.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+842. **A source card's owner webhook and `derived` flag, and push sources**
+     (`418_knowledge_source_card_owner.sql`, which adds `owner_webhook` and `derived` to
+     `loom.knowledge_source_cards`; `OWNER_WEBHOOK_MIGRATION` in
+     `server/knowledge/domain/assigned_source.py`; the reader `push` and the fields
+     `owner_webhook` and `derived` of `knowledge.source.worker_assign` and its preview;
+     the `knowledge.source.worker.claim` fields `name` and `namespace`, and `push_contract`
+     in its `server_features`; the webhook event `source.erasure_notice`). The columns
+     default to `''` and false, and N-1 carries them through its own card writes
+     (`rmt_carry`), so an N-1 edit of a card's description keeps the owner fields N
+     stored. N assigns a source with reader `push`, writes an owner field other than its
+     default and registers a webhook for `source.erasure_notice` only once
+     `machines.fleet_at` says every live process runs migration 418: until then the
+     assignment, its preview and `webhook.register` answer 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and write nothing
+     (`machines.require_fleet`). N-1 makes a push source's turn full by the age of the
+     source's last full listing, where N makes it full only on the owner's full request
+     (`source_push_turns.periodic`), so an incremental session's last commit that N-1
+     answered would be recorded as the source's whole listing; and N-1's `webhook.list`
+     cannot read the new event type back. N-1 names `owner_webhook` and `derived` in an
+     assignment's `ignored_args` and stores nothing of them. It names a claim's `name`
+     and `namespace` in `ignored_args` and offers any source assigned to the caller, and
+     its claim answers list no `push_contract`: a `PushSession` ends a turn it claimed
+     there partial, raises `NotAppliedError` and pushes nothing. N-1's
+     `knowledge.source.sync_now` with `full` leaves a waiting plain request in place,
+     where N replaces it with a full one; a full session whose claimed turn is not full
+     ends it with an empty complete listing, which retires nothing, and raises
+     `PushError`, so the owner runs it again. N-1's put and put_batch read no card flag,
+     so after a rollback an entry of a `derived` source that declares nothing is stored
+     with the implicit `labels: []`, as content from outside Loom, until N serves again.
+     A rollback leaves the columns, which N-1 carries and never reads; before it, remove
+     each webhook registered for `source.erasure_notice` with `webhook.remove`, since
+     N-1's `webhook.list` cannot list it. `tests/unit/test_push_registration.py` checks
+     the gates and `tests/unit/test_card_columns.py` that every card write carries the
+     columns; the mixed-version gate does not check this rule.
 
 ## What checks them
 

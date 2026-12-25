@@ -14356,6 +14356,11 @@ fn grants_create() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "grants.create:field_classes"
     );
+    assert_eq!(
+        encoded["expires_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:expires_at"
+    );
 }
 #[test]
 fn grants_list() {
@@ -17977,6 +17982,11 @@ fn code_symbol() {
         "code.symbol:summary"
     );
     assert_eq!(
+        encoded["flow"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.symbol:flow"
+    );
+    assert_eq!(
         encoded["edit_budget"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.symbol:edit_budget"
@@ -18155,6 +18165,11 @@ fn code_edit_context() {
         encoded["summary"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:summary"
+    );
+    assert_eq!(
+        encoded["flow"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.edit_context:flow"
     );
     assert_eq!(
         encoded["edit_budget"],

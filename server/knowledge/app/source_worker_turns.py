@@ -170,6 +170,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_push_turns,
     source_retirements,
     suppression,
     writes,
@@ -186,6 +187,7 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
+    PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -491,8 +493,10 @@ async def _claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no namespace bucket for it: the
-    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The claim op skips the transport's namespace authorization (`skip_namespace_authz`),
+    # so the transport draws no namespace bucket for it: the poll's is drawn here, on the
+    # caller's home or its own slot, before the first read, and `_row_of` checks the
+    # caller's write role on each source it offers from elsewhere.
     # The org's bucket, and with it the share of the agent's trust domain, only when
     # the transport's early charge did not draw them.
     admit_route(
@@ -511,6 +515,11 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
+    if input.name:
+        # A claim that names a source weighs it alone, by the name `sync_now` reads, so an
+        # owner's service claims the source it pushes and no other.
+        named = (input.namespace, domain.normalize_name(input.name))
+        offers = [offer for offer in offers if (offer.namespace, offer.name) == named]
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
@@ -665,7 +674,8 @@ def _unqualified(
 ) -> Iterator[KnowledgeSourceWorkerAttention]:
     """The mirrored sources among `offers` whose `document_permissions` a person must
     see to: unproven while the calling worker puts no access probe, or failed by the
-    leak probe. Their turns go on; each copy is read through its own access list."""
+    leak probe. Their turns go on; each copy is read through its own access list. A push
+    source is never among them: its owner sends each list, and no probe reads one."""
     waits = {"probe_failed"}
     if conformance.QUALIFY_CANARY not in features:
         waits.add("unproven")  # no turn of this worker puts a probe that proves it
@@ -675,6 +685,7 @@ def _unqualified(
         )
         for offer in offers
         if offer.access == MIRRORED_ACCESS
+        and offer.config.reader != PUSH_READER
         and not schedule.needs_person(offer.state, offer.version)
         and conformance.permissions_state(offer.detail, offer.config.profile_digest) in waits
     )
@@ -1039,10 +1050,13 @@ def _claimed(
                 version=src.version,
                 full_interval=source_ops.assigned_full_interval(src),
                 now=now,
+                periodic=source_push_turns.periodic(config),
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
+            page_size_floor=settings.knowledge_page_size_floor,
+            page_retries=settings.knowledge_page_retries,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=started.qualify,
@@ -1320,7 +1334,11 @@ async def _commit(
             return turn, answer
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
-            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            state,
+            version=src.version,
+            full_interval=full_interval,
+            claimed_at=turn.claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         same_turn = state.turn == turn_id
         _refuse_absence_cut(
@@ -1362,6 +1380,7 @@ async def _commit(
                 absent_held=absent.held > 0,
                 disabled_action=observations.clean_text(input.disabled_action)
                 or domain.DISABLED_ACTION,
+                periodic=source_push_turns.periodic(turn.config),
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -2196,7 +2215,11 @@ def refuse_revision_put(turn: Turn, document_id: str) -> None:
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     refuse_revision_put(turn, input.document_id)
     now = utc_now()
-    declared = write_labels.source_entry_declaration(turn.src, input)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not write_labels.declares(input) and await source_push_turns.source_derived(
+        turn.src, turn.config
+    )
+    declared = write_labels.source_entry_declaration(input, derived=derived)
     try:
         turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:
@@ -2635,6 +2658,7 @@ async def _record(
             version=src.version,
             full_interval=source_ops.assigned_full_interval(src),
             claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         return change(detail, full)
 

@@ -64,6 +64,7 @@ async def search(
     # before diversification (pushing NOT IN into the legs saves nothing)
     exclude_unit_ids: list[str] | None = None,
     user_recent_dirs: list[str] | None = None,
+    focus_paths: list[str] | None = None,
     rerank_endpoint: str = "",
     embedder: Any = None,
     abstain_threshold: float = 0.30,
@@ -78,6 +79,7 @@ async def search(
     scope: SearchScope | None = None,
     pattern_max_files: int | None = None,
     kind_prior: str | None = None,
+    connectivity: str = "off",
     legs: str | None = None,
     track_path: str = "",
     pr_leg_before: Any = None,
@@ -194,6 +196,8 @@ async def search(
             min_fan_in=min_fan_in,
             sort_by=sort_by,
             kind_prior=kind_prior,
+            connectivity=connectivity,
+            path_prefix=path_prefix,
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
@@ -210,6 +214,7 @@ async def search(
             sort_by=sort_by,
             min_fan_in=min_fan_in,
             exclude_unit_ids=exclude_unit_ids,
+            focus_paths=focus_paths,
         )
         section_tokens = await _serve_page(
             repo,

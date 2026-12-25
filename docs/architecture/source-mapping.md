@@ -431,6 +431,32 @@ or milliseconds as a JSON number. The checkpoint keeps it in ISO 8601. A listing
 filtered by time is never `complete`. A call with `full` true lists without the filter
 and restarts a filtered listing that was pending.
 
+### Page size
+
+A listing or a level whose call names `page_size` asks a failing page again smaller, as
+the claim's `page_size_floor` and `page_retries` say (the `knowledge_page_size_floor`
+and `knowledge_page_retries` settings). A page that answers `timeout`,
+`upstream_unavailable` or `too_large` is asked again after a pause of 1 second, doubling
+up to 16, at half the size before and never below the floor, and the level's later pages
+of the turn are asked at the size that answered. A page still failing after the retries,
+or whose next try would start at or past the step's deadline, ends the listing with its
+last error. Any other code ends it at once, a refusal of the turn's share
+(`rate_limited`) included, and so does a retry the pace would start only past the step's
+deadline: it is not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call
+after a page's first waits for the turn's share, and the page counts once against
+`max_pages_per_turn`. A claim without the two fields asks no failing page again.
+
+A position holds at any size: an offset or a cursor is sent as it was, with the smaller
+size. A page number names a page of the size asked, so a page number listing reads a
+page asked smaller whole, in parts: each part is the page at the smaller size that holds
+the next item, less the items before it and past the page's end. The parts count as the
+one page and share its retries and pauses, and the checkpoint after it names the next
+page at the declared size, so each page read moves the listing on. A `Link` header or a
+`next_url` names its own size: the first page is asked again smaller, and a later one
+again at its link. The step is the worker's copy of the server's own
+(`server/clients/page_step.py`), and `tests/unit/test_page_step_copies.py` holds the two
+to the same sizes and pauses.
+
 ## Fetch
 
 In a JSON result the id is read at `id_path` and must equal the requested id. In a
@@ -621,7 +647,8 @@ the mapping is refused. The profile takes no other key.
 **Deadlines.** Every call ends by its own deadline, never past the step's: in a service
 worker `call_timeout_seconds` (30 by default) after it starts, and beside a host
 `HostLimits.call_timeout_s` (30 seconds by default). Beside a host the tool listing runs
-inside the turn's first call, under that call's deadline. A service's protocol session
+inside the turn's first call, under that call's deadline, or ahead of a listing page
+that sends its page size, under a deadline of its own. A service's protocol session
 gives each of its requests that deadline instead, the requests that open it and list its
 tools included, and none of them past the step's. Over HTTP the deadline covers the
 connection, the answer's headers and every piece of its body. A call cut by it raises
@@ -653,7 +680,8 @@ rate-limit headers alone to the server.
 
 **Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
 make more than one call: the pages of the levels above the documents', a restart after
-an expired cursor, and the follow-ups of a fetch.
+an expired cursor, a listing page asked again smaller or read in parts
+([page size](#page-size)), and the follow-ups of a fetch.
 
 - **The share.** The turn's share of the upstream budget allows the step's first call.
   The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
@@ -693,11 +721,12 @@ an expired cursor, and the follow-ups of a fetch.
   share, a slow answer, the calls of another turn of the profile) does not count, as a
   turn it does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
-  turn's first call. A service's protocol session sends requests of its own beside the
-  calls, so it spaces each of its requests by the pacing in the reader's place. The
-  requests that open the session and list its tools keep that rate too: each waits for
-  its start before its deadline starts, and one whose wait would reach the step's
-  deadline is not sent.
+  turn's first call, unless that call is a listing page that sends its page size: the
+  listing then runs before the page's slot, under a call's timeout. A service's protocol
+  session sends requests of its own beside the calls, so it spaces each of its requests
+  by the pacing in the reader's place. The requests that open the session and list its
+  tools keep that rate too: each waits for its start before its deadline starts, and one
+  whose wait would reach the step's deadline is not sent.
 - **Where the pace is kept.** The pace holds per profile in a service, and per
   connection and mapping beside a host, not per reader. A service's reader class, and
   beside a host each connection under each mapping, holds one spacing for every reader

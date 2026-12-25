@@ -185,7 +185,9 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
     the writer role. The answer names the source due longest whose reader and profile
     digest the call lists, with a `claim` that proves the turn to
     `knowledge.source.worker.commit` until the turn ends: by its last commit, by its age,
-    or by any rewrite of the source's registration."""
+    or by any rewrite of the source's registration. With `name` and `namespace` the call
+    is offered that one source and no other, as an owner's service claims the push source
+    it sends (a server that lists `push_contract` among its `server_features`)."""
 
     model_config = _PRIVATE
 
@@ -221,6 +223,23 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         "of its readers reads a source's users and groups. An identity turn is offered only "
         "to a claim that lists it and sends budget_want_rps, and before any document turn.",
     )
+    name: str = Field(
+        "",
+        max_length=64,
+        description="The one source to offer, by its name; '' for every source assigned to "
+        "the caller. Sent with `namespace`.",
+    )
+    namespace: str = Field(
+        "",
+        max_length=256,
+        description="The namespace of the source `name` names; required with `name`.",
+    )
+
+    @model_validator(mode="after")
+    def _named_in_namespace(self) -> KnowledgeSourceWorkerClaimInput:
+        if self.name and not self.namespace:
+            raise ValueError("namespace: required with name")
+        return self
 
 
 class KnowledgeSourceWorkerItem(BaseModel):
@@ -288,8 +307,8 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # Whether a turn that is not `full` asks the container only for what changed.
     changed_since: bool
     items: list[KnowledgeSourceWorkerItem] = Field(default_factory=list)
-    # Whether this turn lists everything: asked for, owed by age, or the registration
-    # changed.
+    # Whether this turn lists everything: asked for, or, on a source the worker lists
+    # (every reader but `push`), owed by age or the registration changed.
     full: bool
     # The cursor the worker's last commit stored for this registration; '' = none.
     checkpoint: str = ""
@@ -298,13 +317,17 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
     excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
+    # How a failing listing page of a mapping that sends its page size is asked again:
+    # the smallest size it is asked at, and how many times before the listing ends there.
+    page_size_floor: int = Field(default=1, ge=1, le=100)
+    page_retries: int = Field(default=6, ge=0, le=10)
     # `namespace`: every reader of the namespace reads the copies; `mirrored`: each copy is
     # read by the readers its upload's access list admits, and an upload without one is
     # not stored.
     access: Literal["namespace", "mirrored"] = "namespace"
     # With `mirrored`: seconds a stored list is trusted after its `checked_at`; every
-    # turn lists everything, and a document whose stored list is older than half of this
-    # is uploaded again. 0 for `namespace`.
+    # turn lists everything (a push source's only on a full request), and a document
+    # whose stored list is older than half of this is uploaded again. 0 for `namespace`.
     permission_lag_bound_s: int = 0
     # From a server that lists `contract_v2`: qualify the spec before this turn's listing.
     # None asks for no qualification.
@@ -351,6 +374,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # commit's `contract` is stored. `link_patterns`: a done commit's `link_pattern` and
     # `link_pattern_check` are stored. `upstream_disabled`: a commit takes that error code
     # and `disabled_action`. `put_batch`: `knowledge.source.worker.put_batch` is served.
+    # `push_contract`: a claim's `name` and `namespace` pick the one source offered, and a
+    # push source's turn is full only when its owner asked for a full one.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()

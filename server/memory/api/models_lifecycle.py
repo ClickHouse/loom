@@ -656,9 +656,9 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
     event: EventFlag | None = None
     # `imported` or `external` when the entry's text was copied from outside Loom: the
     # memory's for a pinned, recent or procedure entry, the document's for a knowledge one,
-    # `imported` for a row that names no class (`provenance.fenced_class`), as its
-    # `use_guidance.source_class` then reads too. "" for Loom's own text and for the
-    # profile, which is rendered from many memories.
+    # `imported` for a row that names no class (`provenance.fenced_class`), whose
+    # `use_guidance.source_class` names `unknown` and is read by this class. "" for Loom's
+    # own text and for the profile, which is rendered from many memories.
     source_class: str = ""
 
     @model_serializer(mode="wrap")
