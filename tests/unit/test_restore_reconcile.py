@@ -3693,7 +3693,7 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
     from server.memory.app import labels
 
     order: list[str] = []
-    erased: list[tuple[str, Any]] = []
+    erased: list[tuple[str, Any, str]] = []
     _steps(monkeypatch, order)
     steps = tuple(
         (n, label_reach.erase_label_reached if n == label_reach.STEP else step)
