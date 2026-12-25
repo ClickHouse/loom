@@ -20168,8 +20168,28 @@ in ClickHouse as before.
      `tests/unit/test_consent_exchange.py` and `tests/unit/test_principal_of.py` check N's
      side; the mixed-version gate does not check this rule, since it runs both builds with
      delegation off and a delegated run needs a person's consent.
+834. **`live.query` is served for an audience that narrows the read** (no migration; no
+     wire field added or removed). N runs a call of `live.query` (`loom_query` over MCP)
+     sent for such an audience only in a namespace both the caller and the audience read,
+     and only for an operation whose spec keeps it to no role or subject: any other call
+     answers `not_found`, as an operation that does not exist does, and sends nothing to
+     its source, and a call to a source that reads a person's account answers `skipped`
+     with reason `audience`. The `next` calls N's answer names carry the audience. N-1
+     refuses the whole request 403 `audience_unsupported` before any call runs. While both
+     builds serve, the same request reads rows kept to the audience from N and is refused
+     by N-1. A search under such an audience on N runs only the live search operations
+     kept to no role or subject; N-1 still runs one kept to a role or a subject the caller
+     holds, as it did before N. A token pinned to one user is refused `live.query` on both
+     builds. A handle N stores for such a request is bound to a principal set that folds
+     in the audience: N-1 refuses a page of it sent with the audience and answers
+     `handle_not_found` to one sent without it. Nothing is stored in another form, so a
+     rollback needs no step.
+     `tests/unit/test_read_scope_audience.py`, `tests/unit/test_live_query_handler.py`,
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_live_query_reduce.py` and
+     `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
 
-834. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
+835. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote names no host (a path or a `file://` URL)
      and whose name starts with an IPv6 address in brackets that holds a `.`, one
@@ -20459,6 +20479,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the worker's next turn puts nothing for it, and stores both with the document's next
   revision (`put_dates_across`, rule 580; skipped where the base build lists
   `put_dates` or serves no worker turn);
+- a worker turn this build claimed lists `put_batch`; a base build that does not serve
+  the op answers a batch 404, the answer on which the worker sends the rest of its turn
+  by put, none past the turn's deadline, and stores the batch's document by put; this
+  build then stores the document's next revision in a batch (`put_batch_across`;
+  skipped where the base build lists `put_batch` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector
