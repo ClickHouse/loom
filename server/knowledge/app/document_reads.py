@@ -574,7 +574,7 @@ async def run_checked_list(
         if living:
             served = _servable(ordinary, merged, input.limit)
             # The page's namespaces, and those of the ordinary page a lost mirror falls
-            # back to: one admin check and one held set each.
+            # back to: at most one admin check and one held set each.
             places = [r["namespace"] for r in (*merged, *ordinary[: input.limit])]
             renderer = replace(
                 renderer,
