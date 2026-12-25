@@ -1816,7 +1816,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How hits of archived sources and namespaces rank: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them in coverage. |
 | `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Passages bots or agents wrote: `demote` (the default) ranks them after the rest, `include` ranks them as any other, `exclude` leaves them out. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
-| `citation_prior` | `float` | `0.0` | Raise each served hit by the distinct people and agents who cited and checked its document lately, 0 to 1: 0 (the default) reads no citation and keeps the order exactly. |
+| `citation_prior` | `float` | `0.0` | Raise each served hit by the distinct people and agents who cited its document within the read receipts' retention, 0 to 1: 0 (the default) reads no citation and keeps the order exactly. |
 | `expand` | `ExpandRequest \| None` | `None` | What to add to each hit once the hits are ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
 | `facets` | `dict[str, str \| int \| float \| bool \| list[str \| int \| float \| bool] \| FacetRange] \| None` | `None` | Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. |
 | `facet_counts` | `list[str] \| None` | `None` | Facet fields to count over every readable item that passes the filters, not only the returned page. |
@@ -1838,7 +1838,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `results` | `list[_SearchHit]` | Hits best first (empty when nothing matched): when `reranked_by` is set, the reranked head in the reranker's order, then the rest by `score`; else by `score` (then similarity). |
+| `results` | `list[_SearchHit]` | Hits best first: the reranked head in the reranker's order when `reranked_by` is set, the rest by `score` (then similarity); with `citation_prior`, then reordered by their documents' citers within their slots and literal runs. |
 | `reranked_by` | `str` | The reranker that ordered `results`; empty when no reranker ran, it failed, it ran past its time limit, or it kept the fused order. |
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |

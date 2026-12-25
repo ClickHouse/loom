@@ -1,9 +1,9 @@
 """The citation prior against a live server: `citation_prior` on `knowledge.search` and on
 `search.query`'s knowledge section reorders the served document hits by how many distinct
-callers cited each document in a found citation check. Without the field, at 0, and over
-documents nobody cited, the answer's hits are the same; a credit in another namespace or
-another org moves nothing; `loom call` serves the order HTTP serves; and no answer
-carries a credit.
+callers cited each document. Without the field, at 0, and over documents nobody cited,
+the answer's hits are the same; one citer counts once however often it checks and
+whichever users it names; a credit in another namespace or another org moves nothing;
+`loom call` serves the order HTTP serves; and no answer carries a credit.
 
 Skips without LOOM_BASE_URL; reads credit rows through the suite's ClickHouse
 (LOOM_CH_HOST).
@@ -79,11 +79,13 @@ class Kb:
             is_service_account=False,
         )
 
-    def cite(self, token: str, uri: str, quote: str, *, namespace: str = "") -> None:
-        ref = {"namespace": namespace or self.ns, "key": uri, "version": 1}
-        out = self.ok(
-            "knowledge.citations.check", {"citations": [{"ref": ref, "quote": quote}]}, token=token
-        )
+    def cite(self, token: str, uri: str, quote: str, *, namespace: str = "", **fields: Any) -> None:
+        """A check of `quote` in `uri` that finds it, sent under the namespace it cites, so
+        a token of that namespace alone may send it; `fields` adds to the request."""
+        namespace = namespace or self.ns
+        ref = {"namespace": namespace, "key": uri, "version": 1}
+        body = {"namespace": namespace, "citations": [{"ref": ref, "quote": quote}], **fields}
+        out = self.ok("knowledge.citations.check", body, token=token)
         assert [c["verdict"] for c in out["citations"]] == ["found"]
 
 
@@ -105,6 +107,17 @@ def _citers(ch_client: Any, org: str, namespace: str, uri: str) -> int:
         parameters={"org": org, "ns": namespace, "uri": uri},
     ).result_rows
     return int(rows[0][0])
+
+
+def _checks(ch_client: Any, org: str, namespace: str, uri: str) -> tuple[int, int, int]:
+    """The credits of `uri` as (rows, distinct users named, rows whose user the
+    credential vouched for)."""
+    rows = ch_client.query(
+        "SELECT count(), uniqExact(user_id), countIf(user_bound = 1) FROM loom.citation_credits"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND item_key = {uri:String}",
+        parameters={"org": org, "ns": namespace, "uri": uri},
+    ).result_rows
+    return int(rows[0][0]), int(rows[0][1]), int(rows[0][2])
 
 
 def _search(kb: Kb, op: str, query: str, token: str = "", **fields: Any) -> list[dict[str, Any]]:
@@ -154,6 +167,30 @@ def test_the_document_more_callers_cited_ranks_first(kb: Kb, ch_client: Any, op:
     assert _order(hits) == [second, plain[0]]
     assert hits[0]["matched_by"][-1] == "citation_prior"
     assert "citation_prior" not in hits[1]["matched_by"]
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_one_citer_counts_once_however_often_and_for_whomever_it_checks(
+    kb: Kb, ch_client: Any, op: str
+) -> None:
+    """One service token checks the first hit three times, each naming a user it does not
+    vouch for, and two people check the second once each. As one citer the token raises
+    the first hit by half of what the two raise the second, so the second ranks first;
+    counted as three, it would keep the first hit first."""
+    nonce = f"zqprior{uuid.uuid4().hex[:10]}"
+    docs = dict(kb.add(nonce, n) for n in range(2))
+    first, second = _order(_search(kb, op, nonce))
+    bot = kb.mint(org=kb.org, namespaces=[kb.ns], roles=["writer"], subject=f"bot-{nonce}")
+    for name in ("ada", "bo", "cy"):
+        kb.cite(bot, first, docs[first], user_id=f"{name}-{nonce}@example.com")
+    for name in ("di", "ed"):
+        kb.cite(kb.person(f"{name}-{nonce}@example.com", [kb.ns]), second, docs[second])
+    assert wait_until(lambda: _checks(ch_client, kb.org, kb.ns, first) == (3, 3, 0) or None)
+    assert wait_until(lambda: _citers(ch_client, kb.org, kb.ns, second) == 2 or None)
+
+    hits = _search(kb, op, nonce, citation_prior=1)
+    assert _order(hits) == [second, first]
+    assert [h["matched_by"][-1] for h in hits] == ["citation_prior", "citation_prior"]
 
 
 @pytest.mark.parametrize("op", OPS)
