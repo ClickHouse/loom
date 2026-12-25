@@ -9,7 +9,7 @@ that lead to one; `ops_grants.py` declares each op and the role it needs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -18,6 +18,9 @@ from server.identity.domain.grants import kept_expiry, kept_reason
 from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
+
+if TYPE_CHECKING:
+    from server.core.label_scope import Withheld
 
 GrantStatusStr = Literal["active", "pending"]
 FieldClassName = Annotated[str, Field(pattern=CLASS_PATTERN, max_length=64)]
@@ -202,6 +205,28 @@ class GrantsRevokeInput(BaseModel):
     # An address no verified account holds that never held a row here takes the rows of
     # the unverified accounts naming it.
     subject: str
+    # List the places the revoke would hide rows in, with their estimated rows, and change
+    # nothing; default false.
+    dry_run: bool = False
+
+
+class WithheldTarget(BaseModel):
+    # A place holding rows written from a namespace whose removal the change lapses (a
+    # revoke, or a change of `public` in a repository's audience grants).
+    namespace: str = Field(max_length=256)
+    # The rows there that only readers of such a namespace would still be served, as the
+    # removal summary estimates them as of each entry's last count: head rows, each with
+    # its chunks, embeddings and fields, over the place and its derived shadow, which can
+    # count shadow rows the caller cannot read.
+    rows: int = Field(ge=0)
+    # False while one of the place's entries has not been counted yet: `rows` is then a
+    # lower bound.
+    counted: bool = True
+
+    @classmethod
+    def of(cls, place: Withheld) -> WithheldTarget:
+        """The wire form of a place a lapse preview lists (`namespace_labels.lapse_preview`)."""
+        return cls(namespace=place.target, rows=place.rows, counted=place.counted)
 
 
 class GrantsRevokeOutput(BaseModel):
@@ -209,6 +234,13 @@ class GrantsRevokeOutput(BaseModel):
     revoked: bool
     # When the revoke was written (UTC); None when nothing was revoked.
     revoked_at: datetime | None = None
+    # True for a dry run's answer: nothing was revoked.
+    dry_run: bool = False
+    # A dry run of a revoke of `everyone` or `public`: each place the caller reads whose
+    # rows would be withheld, with their estimated count; empty for another subject.
+    withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `withheld` was cut at its first 200 places.
+    withheld_truncated: bool = False
 
 
 class GrantsApproveInput(BaseModel):

@@ -291,8 +291,9 @@ class WorkerSupervisor:
                     # The snapshot holds absolute deadlines: left in place, every source
                     # would read behind within one bound.
                     metrics_gauges.clear_source_freshness()
-                    # Its held documents would count beside the new holder's.
+                    # Its held documents and sources would count beside the new holder's.
                     metrics.clear_mining_held()
+                    metrics.set_tier_held(0)
                 elif spec.name == JOURNAL_DRAINER:
                     # Its readings would stand for the new holder's, and its first pass once
                     # the workers start here again would skip the take-over.

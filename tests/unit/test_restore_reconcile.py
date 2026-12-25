@@ -4622,15 +4622,18 @@ def _filters_seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 async def _saga_steps_run(monkeypatch: pytest.MonkeyPatch, scope_type: str, scope: Any) -> None:
     """Every step of the erasure's own run over `scope`, under the storage authority
-    set, with no backend, no census and no ledger."""
+    set, with no backend, no census, no ledger and no owner notice."""
     from server.core import namespace_write_marks
-    from server.erasure.app import backends, saga
+    from server.erasure.app import backends, owner_notices, saga
     from server.erasure.store import ledger, pg_ledger
 
     async def none(*_a: Any, **_k: Any) -> int:
         return 0
 
     monkeypatch.setattr(saga, "_step_verify_residue", none)
+    # The owner steps sit outside the step tables, which no replay runs.
+    monkeypatch.setattr(owner_notices, "capture_namespace", none)
+    monkeypatch.setattr(owner_notices, "notify_namespace", none)
     monkeypatch.setattr(backends, "all_backends", lambda: [])
     monkeypatch.setattr(ledger, "insert_request_checkpoint", none)
     monkeypatch.setattr(pg_ledger, "reopen", none)

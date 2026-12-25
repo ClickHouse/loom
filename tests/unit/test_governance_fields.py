@@ -21,6 +21,7 @@ from server.code.app import repo_admin
 from server.code.domain import inheritance
 from server.core import governance_fields as gf
 from server.core import pg_grants
+from server.core.environment_tier import TIERS
 from server.core.governance_fields import classify
 from server.identity.api.models import VisibilityStr
 from server.identity.app import namespace_classification
@@ -798,6 +799,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
+        ("loom.knowledge_sources", "tier"): ("", *TIERS),
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
         ("loom.code_repos", "inherits_trunk_access"): (
@@ -1196,3 +1198,19 @@ def test_record_key_is_the_table_key() -> None:
         "namespace": "team",
         "subject": "user:ada@example.com",
     }
+
+
+def test_a_tier_change_records_both_and_an_override_widens_without_its_reason() -> None:
+    """Fails when a source's tier or its override, which decide whether a source of another
+    environment syncs, changes with no record, or when the override's reason reaches one."""
+    plain = {**_source({}), "tier": "", "tier_override": ""}
+    staged = {**plain, "tier": "staging"}
+    tiered = classify("loom.knowledge_sources", plain, staged)
+    assert tiered.restrictive == tiered.widening == {"tier": {"old": "", "new": "staging"}}
+    overridden = {**staged, "tier_override": '{"reason": "a reason"}'}
+    widened = classify("loom.knowledge_sources", staged, overridden)
+    assert widened.widening == {"tier_override": {"set": True}} and not widened.restrictive
+    narrowed = classify("loom.knowledge_sources", overridden, staged)
+    assert narrowed.restrictive == {"tier_override": {"set": False}}
+    assert "a reason" not in json.dumps([widened.widening, narrowed.restrictive])
+    assert not classify("loom.knowledge_sources", None, plain).widening

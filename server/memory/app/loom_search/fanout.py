@@ -664,7 +664,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
-    asked._private_notes = asked._names_replaced = True
+    asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
     return asked

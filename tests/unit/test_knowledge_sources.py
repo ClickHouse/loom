@@ -4539,6 +4539,7 @@ class _Governed:
             "bot_threads_exclude": 0,
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
+            "backfill_days": None,
             "version": 3,
             **over,
         }
@@ -5082,6 +5083,29 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     ]
 
 
+def test_dropping_governance_cancels_an_assigned_source_s_pending_change(
+    governed: _Governed,
+) -> None:
+    """Fails when a removed source assigned to a worker subject, which takes retention
+    while its copies live in the namespace, keeps its controls or its pending change: the
+    change would wait where no view shows it, its candidates open."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="scout-notes",
+        kind="mcp",
+        source_id=str(uuid.UUID(int=7)),
+        credential_mode="worker",
+        worker_subject="sa:fleet:scout",
+    )
+    governed.controls_row(src, 30)
+    governed.pending(src, "pc_1")
+    assert asyncio.run(app._drop_governance(ORG, NS, [src])) == {src.name: ["pc_1"]}
+    assert governed.changes["pc_1"]["state"] == "cancelled"
+    assert governed.controls[src.name]["retention_days"] == 0
+    assert governed.states[src.name][1]["unsettled"] == ["pc_1"]
+
+
 def test_the_erasure_step_deletes_the_controls_once_every_turn_has_ended(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5208,6 +5232,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "bot_threads_exclude": 0,
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
+        "backfill_days": None,
         "version": 1,
     }
 

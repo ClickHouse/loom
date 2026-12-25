@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
+
+from pydantic import BaseModel
 
 from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
@@ -527,6 +529,12 @@ class KnowledgeSource:
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
     mirror: str = ""
+    # The source's environment tier ('' inherits the deployment's) and a namespace admin's
+    # override for another tier than the deployment's (`environment_tier.override_json`,
+    # '' none). A writer that encodes a held registration's row again carries both through
+    # `same_registration`.
+    tier: str = ""
+    tier_override: str = ""
 
 
 def normalize_name(name: str) -> str:
@@ -1418,12 +1426,59 @@ def wire_kind(src: KnowledgeSource) -> str:
 # The migration that adds `worker_subject`: an assigned source is written only once
 # every live process runs it.
 ASSIGNED_SOURCE_MIGRATION = 124
+# The migration that adds a source's `tier` and `tier_override`: a source takes a tier
+# only once every live process runs it, since an older build's rewrite of the row drops
+# both and would let a held source sync.
+TIER_MIGRATION: Final = 424
+# The fields that name the source an update addresses, not a change of it.
+SOURCE_KEY_FIELDS: Final = frozenset({"org", "namespace", "name"})
+
+
+def changed_fields(input: BaseModel) -> set[str]:
+    """The fields an update sends beside the source's key. A sent field counts unless its
+    value is the field's default, so `paused: false` counts (its default is None) while
+    `add_items: []` does not."""
+    fields = type(input).model_fields
+    return {
+        f
+        for f in input.model_fields_set - SOURCE_KEY_FIELDS
+        if getattr(input, f) != fields[f].get_default(call_default_factory=True)
+    }
+
+
+def changed_alone(input: BaseModel, own: Collection[str], *, reason: str) -> None:
+    """A 422 with `reason` when `input` changes a field outside `own` (`changed_fields`):
+    `own` is set in a call of its own."""
+    if others := sorted(changed_fields(input) - set(own)):
+        mine = " and ".join(sorted(set(own) & input.model_fields_set))
+        raise ValidationError(
+            f"Not saved: change {mine} alone; send {', '.join(others)} in a separate update.",
+            reason=reason,
+            fields=others,
+        )
+
+
+def same_registration(row: KnowledgeSource, held: KnowledgeSource) -> KnowledgeSource:
+    """`row`, a registration encoded again from what a change sends, as the next version of
+    `held`: the held id, creation, tier and tier override carry on, since no encoder is sent
+    them. An owner erasure whose cutoff covered the registration still covers it, and a
+    source held for its tier stays held. Every writer that encodes a held source's row
+    again writes it through this."""
+    return replace(
+        row,
+        source_id=held.source_id,
+        created_at=held.created_at,
+        created_by=held.created_by,
+        tier=held.tier,
+        tier_override=held.tier_override,
+    )
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
     """The inactive row a retired source leaves. It holds no credential and no `reads_as`
     mapping, whose principals name people, and a crawl's selected addresses, approval and
-    registrant go with it: retirement needs none."""
+    registrant go with it: retirement needs none. Its tier stays, and its tier override,
+    an admin's reason, goes."""
     row = replace(
         src,
         active=False,
@@ -1432,6 +1487,7 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         pending_delete=pending_delete,
         reads_as={},
         reads_as_unread=False,
+        tier_override="",
     )
     history = src.worker_history
     if history is not None and READS_AS in json_object(history.options_json):
@@ -1493,6 +1549,14 @@ def governed(src: KnowledgeSource) -> bool:
     mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
     Its copies live at `home(src)`."""
     return served(src) or mirror_synced(src)
+
+
+def retention_governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes retention: one this build serves, or one assigned to a worker
+    subject whose copies live in the namespace itself, which also takes the first-run
+    backfill window. A mirrored source takes neither: the governance pass reads the
+    source's namespace."""
+    return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
 def mines(src: KnowledgeSource) -> bool:
@@ -2604,12 +2668,14 @@ __all__ = [
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_KEY_FIELDS",
     "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TIER_MIGRATION",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
@@ -2623,6 +2689,8 @@ __all__ = [
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",
+    "changed_alone",
+    "changed_fields",
     "channel_ids",
     "check_filters",
     "check_item_counts",
@@ -2695,6 +2763,7 @@ __all__ = [
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",
+    "same_registration",
     "served",
     "shown",
     "single_item",

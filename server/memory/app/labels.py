@@ -48,7 +48,9 @@ from server.auth import aliases, machines, namespace_labels, own_namespace, reac
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import audit_label, grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.error_summary import error_summary
 from server.core.errors import (
+    BackendUnavailableError,
     DerivationPendingError,
     DerivationRequiredError,
     DerivationUnknownError,
@@ -173,6 +175,11 @@ PERSON_ENTRY_USER_TEXT: Final = (
 DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
+)
+REACH_PLAN_UNREAD_TEXT: Final = (
+    "A grant or label set that decides whether you may erase the rows another namespace "
+    "holds labelled with a namespace this erasure names could not be read; no erasure was "
+    "started. Send the same request again."
 )
 # The entries of one bulk call written alone for their label, at most; each past them is
 # refused on its own. It is the most sets the Python SDK coalesces into one
@@ -631,8 +638,7 @@ async def _evidence(
     if any(r.truncated for r in (own, tok, cit)):
         raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
     rows, (read, unread) = items.result(), reached.result()
-    carried = {str(e) for row in rows for e in row["input_namespaces"]}
-    carried |= {label_scope.removal_holder(str(e)) for row in rows for e in row["reach_removed"]}
+    carried = {e for row in rows for e in evidence_of(row)}
     targets = sorted({naming.target_of(str(row["namespace"])) for row in rows})
     known = await run_reads.label_state(ctx.org, [*read, *targets], also=unread)
     # A declared namespace the writer does not read adds its own entry alone.
@@ -766,6 +772,14 @@ async def _item_rows(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> list[Map
     return [row for rows in read for row in rows]
 
 
+def evidence_of(row: Any) -> tuple[str, ...]:
+    """What a stored row (a mapping or an object with the label columns) passes on to a
+    write built from it, beside its namespace's own entries: every entry of its label and
+    the holder (`<namespace>#<incarnation>`) of every removal it carries, lapsed or not."""
+    entries, removed = rules.row_label(row)
+    return tuple(sorted({*entries, *map(label_scope.removal_holder, removed)}))
+
+
 async def _items(
     org: str, kind: str, namespace: str, keys: list[str]
 ) -> Sequence[Mapping[str, Any]]:
@@ -809,43 +823,129 @@ async def _reaches(org: str, namespace: str) -> bool:
 async def target_facts(
     ctx: WriteContext, names: Collection[str], *, person_reads: bool = False
 ) -> TargetFacts:
-    """What holds now for the write's target over the namespaces its evidence names: its
-    default label, from the org's cached settings; those of `names` granted to everyone in
-    the org, with the removal rule each takes; the access mirrors among them; a person
-    writer's own personal collection; and whether the target labels people's writes
-    (`person_reads`, as the caller read it). The public reaches no target, and no name is
-    granted to the public (`namespace_labels.everyone_granted`)."""
+    """What holds now for the write's target over the namespaces its evidence names: what
+    the grants and label settings hold (`namespace_labels.target_grants`), a person
+    writer's own personal collection, and whether the target labels people's writes
+    (`person_reads`, as the caller read it)."""
+    return await _target_facts(
+        ctx.org, ctx.target, names, _person_writer(ctx), person_reads=person_reads
+    )
+
+
+def _person_writer(ctx: WriteContext) -> str:
+    """The person the write's credential acts as when its writer follows the person rules
+    (`own_namespace.person_behind`); '' for any other writer."""
+    p = ctx.principal
+    return own_namespace.person_behind(ctx.auth) if p is not None and p.rule == "person" else ""
+
+
+async def _target_facts(
+    org: str, target: str, names: Collection[str], person: str, *, person_reads: bool
+) -> TargetFacts:
+    """`target_facts` for a write into `target` by `person` ('' for a writer who is no
+    person)."""
     if not names:
-        return TargetFacts(ctx.target, label_person_writes=person_reads)
-    everyone, org_readable = await namespace_labels.everyone_granted(ctx.org, names)
-    granted: dict[str, RemovalRule] = {n: "everyone" for n in everyone}
-    granted.update(dict.fromkeys(org_readable, "org_readable"))
+        return TargetFacts(target, label_person_writes=person_reads)
+    g = await namespace_labels.target_grants(org, target, names)
+    everyone: dict[str, RemovalRule] = {n: "everyone" for n in g.granted_everyone}
+    everyone.update(dict.fromkeys(g.org_readable, "org_readable"))
     return TargetFacts(
-        namespace=ctx.target,
-        default_label=await namespace_labels.default_label(ctx.org, ctx.target),
-        granted_everyone=granted,
+        namespace=target,
+        default_label=g.default_label,
+        public_reachable=g.public_reachable,
+        granted_public=g.granted_public,
+        granted_everyone=everyone,
         mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
-        personal_collection=await _personal_collection(ctx, names),
+        personal_collection=await _personal_collection(org, person, names),
         label_person_writes=person_reads,
     )
 
 
-async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str:
-    """The person writer's own personal collection among `names`; '' for any other."""
+async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext | str) -> LabelSet:
+    """The label of a copy of the stored row `src` into `target`, under the removal rules
+    that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
+    copy's label or in its removals.
+
+    A copy is labelled as its writer's write into `target` citing `src` alone. A copy a
+    caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's, its
+    `WriteContext`, under its writer rules. A copy rule's copy is its owner's, the person on
+    whose standing the rule runs (their subject): it is labelled as that person's
+    `memory.copy_to` would be. A writer with no principal behind it, a context with none
+    bound or an empty subject, labels the copy as a bot's, which names the source. Either
+    way the target's facts are read as the writer's `memory.set` reads them. A person's own
+    reach stands in for what it reads where the target does not label people's writes, so
+    the source namespace itself stays out of a person's copy there; every other copy passes
+    it on as a read of it does (`run_reads.served_entries`). What a reader of the row needs
+    beside it always travels: the source's default label and everything `src` carries
+    (`evidence_of`). Raises 422 `label_too_wide` or `derived_from_mirror` for a label that
+    cannot be stored, 503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. The writer rule and
+    kind go on the call's ledger row, as `label_for_write` puts them. With auth off the one
+    user reads every namespace, so no copy is labelled, as no write is."""
+    if not settings.auth_actually_required():
+        return LabelSet((), (), "person", "person")
+    p: Principal | None = None
+    person = ""
+    if isinstance(writer, WriteContext):
+        p, person = writer.principal, _person_writer(writer)
+    elif writer:
+        p = Principal(
+            subject=writer,
+            act="",
+            impersonated_by="",
+            rule="person",
+            kind="person",
+            family="",
+            token_id="",
+            delegator="",
+        )
+        person = writer
+    by_person = p is not None and p.rule == "person"
+    source = naming.target_of(str(src.namespace))
+    try:
+        person_reads = by_person and await namespace_labels.label_person_writes(org, target)
+        shares = by_person and not person_reads
+        known = await run_reads.label_state(org, [source])
+        served = run_reads.served_entries(known, [source], bot=run_reads.working_bot(p))
+        passed = {entry_text(e) for e in served if not (shares and e.namespace == source)}
+        items = tuple(sorted({*evidence_of(src), *passed}))
+        names = {entry_namespace(e) for e in items if not is_person_entry(e)}
+        facts = await _target_facts(org, target, names, person, person_reads=person_reads)
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    limit = int(settings.write_label_max_namespaces)
+    out = rules.compute(
+        Evidence(derived_from=items, derived_from_given=True),
+        facts,
+        "bot" if p is None else p.rule,
+        "workload" if p is None else p.kind,
+        max_namespaces=limit,
+        family="" if p is None else p.family,
+    )
+    if isinstance(out, Refusal):
+        raise _refused(out, limit)
+    if (out.entries and not await namespace_labels.label_writes_ready()) or (
+        out.reach_removed and not await namespace_labels.removals_ready()
+    ):
+        raise machines.rollout_refusal()
+    request_work.note_writer(out.writer_rule, out.writer_kind)
+    return out
+
+
+async def _personal_collection(org: str, person: str, names: Collection[str]) -> str:
+    """`person`'s own personal collection among `names`; '' for none, and for no person."""
     from server.auth import sharing
     from server.auth.personal_namespace import namespace_owner
     from server.core.ch import get_client
 
-    if ctx.principal is None or ctx.principal.rule != "person":
-        return ""
-    person = own_namespace.person_behind(ctx.auth).lower()
+    person = person.lower()
     if not person:
         return ""
     for n in sorted(names):
         if not sharing.is_personal(n):
             continue
         try:
-            owner = await namespace_owner(get_client(), ctx.org, n)
+            owner = await namespace_owner(get_client(), org, n)
         except Exception as e:  # an unread owner refuses the write (503), never decides a removal
             raise LabelStateUnavailable("A personal collection's owner could not be read.") from e
         if owner and owner.lower() == person:
@@ -932,6 +1032,27 @@ async def record_pair(
     )
     current = await label_scope.scope(org, [naming.target_of(namespace)])
     return rules.pair_of(rows, current)
+
+
+# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
+# under the other name (`supersede_other_name`).
+SUPERSEDED_TRACE: Final = "superseded:label"
+
+
+async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
+    """Tombstone `rows`, a key's live versions under the other name than the row a keyed
+    write or a copy by `op` stored, with their vectors and chunks
+    (`handlers.tombstone_unannounced`, `SUPERSEDED_TRACE`): the key lives on in that row,
+    so nothing else derived from it goes. A failure is logged and left: the row stands,
+    and reads resolve the two names by the served version."""
+    if not rows:
+        return
+    from server.memory.app.handlers import tombstone_unannounced
+
+    try:
+        await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
+    except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
+        log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
 
 
 # The label sets and removal entries this process stored or found live, so a later write
@@ -1275,8 +1396,14 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     saga step runs with no token: every row (`"org"`) with auth off or for an org-wide
     admin; else, for each reached namespace whose target the caller administers, the label
     set ids of its rows the caller's label scope admits (0 for a target's unlabelled rows,
-    a shadow's readable sets), at most `label_removals_max` of them. A row the plan leaves
-    out stays, counted as outside the erasure's scope."""
+    a shadow's readable sets, of which the label scope loads at most
+    `namespace_labels.SETS_READ_MAX`, 50,000), at most `label_removals_max` of them. A row
+    the plan leaves out stays, counted as outside the erasure's scope. A retryable 503
+    `grants_unread` when a target's admin check could not be read, or when the label scope
+    of a target's shadow is not whole (`shadows_unread`: its sets, or the grant of a
+    namespace one names, could not be read; `label_reached_rows` reaches a target only with
+    its shadow): the saga keeps the plan for every run and replay, so it never leaves out a
+    target or a set because a read failed."""
     from server.auth import authz
     from server.auth.context import current_auth
 
@@ -1286,9 +1413,20 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     plan: dict[str, list[int]] = {}
     room = settings.label_removals_max
     for target in sorted({naming.target_of(n) for n in reached}):
-        if room <= 0 or not await authz.row_in_scope(org, target, Role.ADMIN, hides_answer=False):
+        if room <= 0:
+            break
+        administers = await authz.row_reach(org, target, Role.ADMIN)
+        if administers is None:
+            raise BackendUnavailableError(
+                REACH_PLAN_UNREAD_TEXT, reason="grants_unread", retryable=True
+            )
+        if not administers:
             continue
         scope = await label_scope.scope(org, [target])
+        if scope.shadows_unread:
+            raise BackendUnavailableError(
+                REACH_PLAN_UNREAD_TEXT, reason="grants_unread", retryable=True
+            )
         for n in (target, naming.shadow_of(target)):
             if (r := reached.get(n)) is None:
                 continue

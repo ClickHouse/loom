@@ -197,6 +197,7 @@ from server.knowledge.app import (
     source_freshness,
     source_gate,
     source_profile,
+    source_tiers,
     suite_checks,
     suppression,
     sync_health,
@@ -231,6 +232,7 @@ from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
+    TIER_MISMATCH,
     Change,
     merge_blocked,
     new_pass_id,
@@ -719,8 +721,8 @@ class TurnResult:
             self.fail("dependency_hold", f"{self.dependency_hold['dependency']} unavailable")
 
     def block(self, b: source_gate.Blocked) -> None:
-        """Governed state could not be read; nothing was listed or fetched. Called only
-        by `_sync_turn`."""
+        """A gate stopped the turn: governed state could not be read, or the source is
+        held for its tier. Nothing was listed or fetched. Called only by `_kind_turn`."""
         self.blocked = list(b.found)
         self.block_checked = b.checked
         self.fail("blocked", b.reason)
@@ -799,6 +801,9 @@ class PassResult:
     # (`no_entry`; `slack.mining_hold`). Counted once a pass, whatever their quiet time.
     mining_held_notice: int = 0
     mining_held_no_entry: int = 0
+    # Active sources whose tier differs from the deployment's with no override for the
+    # pair, counted by a pass over every source; None from any other pass.
+    tier_held: int | None = None
     # Sources whose turn ended with a status other than ok or failed outright, plus one
     # for each document's failed extraction try.
     failed: int = 0
@@ -942,6 +947,8 @@ async def run_sync(
     if (hold := dependency_holds.held_shared()) is not None:
         return _held(result, hold)  # read in memory: a held pass reads no source or state
     found = await store.all_active_sources()
+    if not org and not only:
+        result.tier_held = sum(source_tiers.held(s) for s in found)
     # A source of an org that is not active on this cell waits; a shut cell gate takes
     # none. Retirements above delete, and ran either way.
     refused = await org_registry.work_refused()
@@ -1610,8 +1617,9 @@ async def _sync_turn(
             result.refused_orgs.add(src.org)
             return turn
         # Every other cause alike: a mirror's turn leaves no more than its one code.
-        result.turns.handled(src, kind="" if turn.status == "ok" else "SYNC_FAILED")
-        if turn.status != "ok":
+        failed = turn.status != "ok" and not _tier_held(turn)
+        result.turns.handled(src, kind="SYNC_FAILED" if failed else "")
+        if failed:
             _mirror_failure(src, result)
         return turn
     if (turn.full or turn.listed_whole) and turn.complete and turn.status == "ok":
@@ -1638,6 +1646,8 @@ async def _kind_turn(
     gate: source_gate.Gate | None = None
     links = LinkTally()
     try:
+        # First: a held source's turn calls no upstream, a connected refresh included.
+        source_tiers.hold(src)
         if src.credential_mode == "connected":
             from server.knowledge.app.source_sync_connected import ensure_current
 
@@ -1836,6 +1846,9 @@ async def _end_turn(
     of every copy is dropped then, since only the turn reads it and a pass keeps the
     turn's result through the next turn."""
     await _close_gate(gate, turn)
+    # Every turn checked the tier, so a resolved mismatch clears at the next one.
+    if TIER_MISMATCH not in turn.block_checked:
+        turn.block_checked = (*turn.block_checked, TIER_MISMATCH)
     await _write_state(src, state, turn, wait_s=wait_s)
     turn.copies = None
 
@@ -1880,13 +1893,24 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
 
 
 def _turn_failed(src: KnowledgeSource, turn: TurnResult) -> bool:
-    """Whether a finished turn counts as failed: any status but ok, save a recording its
-    meeting provider removed."""
-    return turn.status != "ok" and not (
-        turn.status == "provider_removed"
-        and src.kind == "recording"
-        and src.config.get("provider") == "meet"
+    """Whether a finished turn counts as failed: any status but ok, save a turn its tier
+    held and a recording its meeting provider removed."""
+    return (
+        turn.status != "ok"
+        and not _tier_held(turn)
+        and not (
+            turn.status == "provider_removed"
+            and src.kind == "recording"
+            and src.config.get("provider") == "meet"
+        )
     )
+
+
+def _tier_held(turn: TurnResult) -> bool:
+    """The turn stopped on its source's tier alone (`source_tiers.hold`): the source waits
+    for a person, as a paused one does, and counts in `PassResult.tier_held`, never among
+    the pass's failures."""
+    return turn.blocked == [TIER_MISMATCH]
 
 
 def _mirrored(src: KnowledgeSource) -> bool:

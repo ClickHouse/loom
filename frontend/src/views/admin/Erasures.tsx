@@ -16,6 +16,7 @@ import {
   type ErasureScope,
   type ErasureStatus,
   type MemoriesWrittenLeft,
+  type OwnerNotice,
   type SourceWithoutReader,
   type WaitingOnHold,
 } from "../../api";
@@ -811,6 +812,7 @@ function ErasureDetails({
             </MetaRow>
           )}
           <WrittenLeft status={status} />
+          <OwnerNotices status={status} />
         </MetaList>
       )}
       {status?.found && <DegradedNotes notes={status.degraded ?? []} className="mt-4" />}
@@ -889,6 +891,58 @@ function WrittenLeft({ status }: { status: ErasureStatus }) {
   if (status.scope_type !== "user_id" || left === undefined || left?.length === 0) return null;
   const text = writtenLeftText(status.scope_value ?? "", left, status.memories_written_left_truncated);
   return <MetaRow label="Not erased">{text ?? `${UNCOUNTED}. Open the details again in a moment.`}</MetaRow>;
+}
+
+const NOTICE_CHANNEL: Record<OwnerNotice["channel"], string> = {
+  webhook: "owner webhook",
+  mail: "email",
+  none: "no channel",
+};
+const NOTICE_STATE: Record<OwnerNotice["state"], string> = {
+  pending: "not sent yet",
+  enqueued: "sending",
+  delivered: "delivered",
+  failed: "failed",
+};
+const NOTICE_REASON: Record<string, string> = {
+  no_channel: "no owner webhook or verified email",
+  webhook_missing: "webhook removed",
+  webhook_dead: "delivery given up",
+  webhook_unknown: "no delivery outcome",
+  mail_off: "this server sends no mail",
+  mail_refused: "the mail server refused it",
+};
+
+/** One notice as a line: the source, its copies reached, the channel and how far it got. */
+function ownerNoticeText(n: OwnerNotice): string {
+  const copies =
+    n.documents === null ? "" : ` · ${n.documents.toLocaleString()} ${n.documents === 1 ? "copy" : "copies"}`;
+  const why = n.reason ? ` (${NOTICE_REASON[n.reason] ?? n.reason})` : "";
+  return `${n.namespace}/${n.source}${copies} · ${NOTICE_CHANNEL[n.channel]} · ${NOTICE_STATE[n.state]}${why} · raw records kept by the owner`;
+}
+
+/** The owners of the table and push sources whose copies the erasure reached: how each was
+ *  told and how far the notice got, and how many sources past the notices one erasure
+ *  sends were not told. The owner keeps the raw records the source copied. Nothing when
+ *  there are none, or from a server a release behind. */
+function OwnerNotices({ status }: { status: ErasureStatus }) {
+  const notices = status.owner_notices ?? [];
+  const cut = status.owner_notices_cut ?? 0;
+  if (notices.length === 0 && cut === 0) return null;
+  return (
+    <MetaRow label="Source owners told">
+      {notices.map((n) => (
+        <div key={`${n.namespace}/${n.source}`} className="text-xs">
+          {ownerNoticeText(n)}
+        </div>
+      ))}
+      {cut > 0 && (
+        <div className="text-xs">
+          {`${cut.toLocaleString()} more ${cut === 1 ? "source" : "sources"} past the notices one erasure sends: owners not told`}
+        </div>
+      )}
+    </MetaRow>
+  );
 }
 
 /** The speaker page a user erasure opens: its email filled in when the user id is one. */

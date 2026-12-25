@@ -29,7 +29,7 @@ from server.core.label_scope import (
 from server.identity.app import account_admin
 from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 BETWEEN = LABEL_READER_MIGRATION + 1  # a target that reads labels and does not write them
 BELOW = LABEL_READER_MIGRATION - 1
@@ -412,6 +412,8 @@ def test_a_writer_in_the_ledger_and_the_audit_rows_is_one_writer() -> None:
         "knowledge.bulk_add",
         "knowledge.source.worker.put",
         "knowledge.source.worker.put_batch",
+        "memory.copy_to",
+        "memory.cross_promote",
     ],
 )
 def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) -> None:
@@ -420,6 +422,36 @@ def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) 
     drops, would pass the check. A bulk entry written alone for its label is audited as
     its call's op."""
     assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_bot_that_only_copies_fails_by_name() -> None:
+    """Run on clickhouse-local over audit rows: fails when the audit rows of a copy, which
+    carry its label's writer rule as a `memory.set` row does, are left out of the read, so
+    a bot that only copies would pass the check. A person's copy and a bot's read are not
+    writers under the bot rule."""
+    audit = [
+        ("memory.copy_to", "bot:copier", "bot"),
+        ("memory.cross_promote", "bot:promoter", "bot"),
+        ("memory.copy_to", "human:alice", "person"),
+        ("memory.get", "bot:reader", "bot"),
+    ]
+    seed = "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) "
+    seed += "VALUES " + ", ".join(
+        f"('{op}', 'acme', 'notes', '{actor}', '{json.dumps({'writer_rule': rule})}', '')"
+        for op, actor, rule in audit
+    )
+    fake = FakeCH()
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return (
+            run([ddl("audit_log"), seed], sql, params) if "audit_log" in sql else fake(sql, params)
+        )
+
+    out = doctor_rollback.rollback_checks(BETWEEN, query=query, bots=lambda: fake.bots)
+    grade, detail = {name: (g, d) for name, g, d in out}["rollback_bot_writers"]
+    assert grade == FAIL and detail.startswith("2 bot writer(s)")
+    assert "bot:copier" in detail and "bot:promoter" in detail
 
 
 def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:

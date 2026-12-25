@@ -992,15 +992,17 @@ C and C++:
 
 JavaScript, TypeScript and Python:
 
-| `role`      | The file states                                                                                             | `key`                                                            |
-| ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`, `addEventListener`; Python also `@r.on("k")` | the event `k`, a string without a computed part                  |
-| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                                  | `signal:sig`                                                     |
-| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                              | `m()`                                                            |
-| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                                    | `k`, or `signal:sig`                                             |
-| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                                       | `Class.F`, or `[]name` for a list of a module                    |
-| `list_add`  | the same with a parameter of the enclosing method                                                           | `m()`, the method; `container` is the list and `symbol` is empty |
-| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`                 | `Class.F`, or `[]name`                                           |
+| `role`      | The file states                                                                                | `key`                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`; Python also `@r.on("k")`        | the event `k`, a string without a computed part                  |
+| `listen`    | JavaScript and TypeScript `r.addEventListener("k", f)`                                         | the literal event name or an empty key                           |
+| `dispatch`  | JavaScript and TypeScript `r.dispatchEvent(new Event("k"))` or `new CustomEvent("k", options)` | the literal event name or an empty key                           |
+| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                     | `signal:sig`                                                     |
+| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                 | `m()`                                                            |
+| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                       | `k`, or `signal:sig`                                             |
+| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                          | `Class.F`, or `[]name` for a list of a module                    |
+| `list_add`  | the same with a parameter of the enclosing method                                              | `m()`, the method; `container` is the list and `symbol` is empty |
+| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`    | `Class.F`, or `[]name`                                           |
 
 In every language a `file` row, whose key is empty, says that the file was read.
 
@@ -1109,7 +1111,7 @@ carry them, and this deployment has no mirror to read them from.
 #### Registrations in an answer
 
 `code.symbol`, for the first definition it serves, and `code.callers`, for the first five
-functions of its name, list the `table`, `on` and `list_add` rows that name the function as
+functions of its name, list the `table`, `on`, `listen` and `list_add` rows that name the function as
 `registrations`, each with a sentence and its place. `code.impact` with the verdict
 `no_static_callers` and `code.verify` for an `unused` claim without a caller edge list them
 for the first five functions too, and `code.edit_context` for a name that resolved to one
@@ -1141,14 +1143,23 @@ tier's qualified name or `symbol_id` reads that tier's row alone and leaves them
 calls that can reach the function through it, and, for an event, back from the call that
 sends it for `code.callees`:
 
-| The function's row    | The calls                                                                                        | `reason`     |
-| --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
-| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
-| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
-| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
-| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event` |
-| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
-| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+| The function's row    | The calls                                                                                        | `reason`            |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------------- |
+| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field`        |
+| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field`        |
+| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`         |
+| `listen` at an event  | `dispatch` at the event on the same named module object                                          | `same_event_target` |
+| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event`        |
+| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`         |
+| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`         |
+
+JavaScript and TypeScript EventTarget listeners appear as `on` in answers. Their
+stored `listen` role keeps them separate from `emit`. The `same_event_target`
+rule is available for labeling only. It requires matching module objects, even
+when the two receivers have the same type. A computed event name, an event
+variable or a shadowed constructor leaves an empty key. The site keeps its line
+and bypasses the key lookup. A closure without a function symbol retains a site
+with an empty symbol. It contributes no link to the enclosing function.
 
 An event matches by its literal key and the receiver's full module path and name.
 An import alias keeps that identity. Two buses of the same type named `orders` and
@@ -1157,6 +1168,24 @@ a candidate only when both rows have just that type. A literal event such as
 `paid()` keeps its parentheses. An `on` key that exactly matches an observer method
 such as `subscribe()` can also denote a callback passed to that method. The reader
 leaves these ambiguous keys out of event matches in both directions.
+
+A handler registered inside an `if` branch, a conditional expression, a switch or
+match case, or a loop body or increment keeps the qualifier `conditionally`.
+The same applies to exception handlers, a Python `try` statement's `else` branch,
+the right side of a short-circuit expression or assignment and an optional member
+access such as `bus?.on("paid", bill)`.
+
+An earlier statement in the same block can skip a registration. For example,
+`if (!enabled) return;` can skip the next call to `bus.on`. The check follows
+explicit returns and raises or throws up to the function boundary. A JavaScript
+`catch` or bare Python `except` stops an exception from the `try` body. A typed
+handler might let it through. An exit from the body still runs `finally`.
+
+These checks also apply to additions to callback lists. The `receiver` field
+prefixes the emitter or list tokens with `conditional:`. The handler contributes
+no candidate in either direction. A matching emitter reports the first conditional
+registration's path and line and a count of any others. An unguarded registration
+on that bus still counts.
 
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such

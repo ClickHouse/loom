@@ -1140,6 +1140,16 @@ written by a build that keeps no census. The receipt's fields:
 
   A mirror's receipt names no store (`[]`), as it shows no count.
 
+- `owner_notices`: for a `namespace`, `namespace_list` or `speaker` erasure, one entry for
+  each table or push source whose copies it reached, since the source's owner keeps the raw
+  records in a system of its own (`raw_copy: "owner_managed"`): the source and its
+  namespace, its `documents` reached, the `channel` that told the owner (`webhook`, `mail`
+  or `none`), its `state` (`pending`, `enqueued`, `delivered` or `failed`) and a failure's
+  `reason` ([owner-managed copies](../../architecture/source-governance.md#owner-managed-copies)).
+  A webhook notice reads `enqueued` until a recovery pass settles it by its delivery, and
+  `pending` while not every Loom server sends it yet.
+- `owner_notices_cut`: the sources past the 1000 notices one erasure sends, whose owners
+  were not told; 0 for none.
 - The subject is the status's `org`, `scope_type` and `scope_value`; the times are its
   `completed_at`, `verified_at` and `storage_clear_at`.
 

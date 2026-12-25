@@ -101,6 +101,7 @@ from server.knowledge.app import (
     contract_view,
     copy_freshness,
     mirrors,
+    source_controls,
     source_push_turns,
 )
 from server.knowledge.app import sources as source_ops
@@ -334,10 +335,8 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     same = (was, was_items, _options(held)) == (now, now_items, _options(row))
     if held.access == row.access and same:
         return None
-    # The same registration: its id and creation carry on, so its copies stay its own.
-    return dataclasses.replace(
-        row, source_id=held.source_id, created_at=held.created_at, created_by=held.created_by
-    )
+    # The same registration: its id carries on, so its copies stay its own.
+    return domain.same_registration(row, held)
 
 
 def _options(row: KnowledgeSource) -> tuple[bool, bool, str, GroupEvidence]:
@@ -488,6 +487,10 @@ async def _planned(request: _Request) -> _Plan:
     # with one of their retries. The gate above answers first, before the held row is read.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
+        # A resent mirrored assignment is taken, so its worker keeps its turns.
+        if assigned is None or assigned.access != MIRRORED_ACCESS:
+            if refused := source_ops.mirror_refusal("access: mirrored"):
+                raise refused
         if request.config.changed_since:
             raise BadConfigError(
                 "changed_since: a mirrored source lists every document on each pass, to "
@@ -762,9 +765,12 @@ async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
     row so it names that home, and ask for a full turn, which starts once the entry is
     cleared and sends every document to the new home. Written first, so a row write
     that fails leaves copies retired and sent again to the home they had, never copies a
-    narrowing left in the namespace with no entry that withholds them."""
+    narrowing left in the namespace with no entry that withholds them. A narrowing also
+    cancels the pending retention change of a source that takes retention no more."""
     await source_ops._queue_retirement(held, reason=ACCESS_CHANGED)
     await source_ops.request_full_turn(row)
+    if domain.retention_governed(held) and not domain.retention_governed(row):
+        await source_controls.cancel_pending_retention(held)
 
 
 async def handle_knowledge_source_worker_assign_preview(

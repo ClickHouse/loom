@@ -499,6 +499,8 @@ def test_help_names_the_arguments_the_listing_leaves_out() -> None:
     # A hidden field the table does not name stays out of the row.
     assert "known_as_of" in ask and "stated_dates_only" not in ask
     assert "revision" in row("knowledge.get")["optional"]
+    # Listed on most toolsets, not on `context`: the row names it on each.
+    assert "include_superseded" in row("search.query")["optional"]
     # The two other rows built the same way: a key beside `op` and `arguments`, and a
     # name no op answers to.
     _, early = mcp_op.route(_call("memory.list", {}, stray=True), toolset=None, auth=None)

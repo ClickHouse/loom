@@ -38,6 +38,7 @@ from server.core.errors import (
     LoomServerError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -4552,12 +4553,12 @@ async def _bulk_write(
     a `refused` outcome with its error's code while those after it get none; the
     embedding call's length answer is raised as EmbedderInputTooLarge, and the model
     gateway's refusal of it, a wait apart, writes nothing and answers each entry to write
-    `refused` with MODEL_CALL_REFUSED; each row stores its access list and its
-    extraction's marks; the inserts run inside
-    `source.commit_guard()`; and the entries of a commit whose rows are in answer
-    `published`. A failure of the whole call (the turn's guard, a store, the provider, the
-    org's documents limit) raises with nothing written. Without a `source`, each of those
-    checks refuses the whole call."""
+    `refused` with MODEL_CALL_REFUSED, and a call not sent for its endpoint is raised
+    (ModelEndpointInsecure); each row stores its access list and its extraction's marks;
+    the inserts run inside `source.commit_guard()`; and the entries of a commit whose rows
+    are in answer `published`. A failure of the whole call (the turn's guard, a store, the
+    provider, the org's documents limit) raises with nothing written. Without a `source`,
+    each of those checks refuses the whole call."""
     _refuse_access_lists(input.entries)
     stamp = authorship(input)
     if source is not None:
@@ -4610,10 +4611,10 @@ async def _bulk_write(
     try:
         embedded = await _embed_entries(b, writing, windows)
     except ModelCallRefused as no:  # re-raised but for a source worker's batch
-        if source is None or isinstance(no, ModelCallDeferred):
-            raise
-        # Each entry to write answers the refusal, as its put would, and the entry the
-        # checks cut keeps its own.
+        if source is None or isinstance(no, ModelCallDeferred | ModelEndpointInsecure):
+            raise  # a wait, and a call not sent for its endpoint, end the batch with their code
+        # Each entry to write answers the gateway's refusal, as its put would, and the
+        # entry the checks cut keeps its own.
         refused = _KnowledgeEntryRefusal(code=ModelCallRefused.code)
         for e in writing:
             revision = write_outcome.live_of(priors.get(e.source_uri)).revision

@@ -86,7 +86,22 @@ class Spans:
         self.rereads = 0
         self._files: dict[str, str] = {}
         self._blobs: dict[str, str] = {}
-        self._shown: dict[str, list[tuple[int, int]]] = {}
+        self._shown: dict[str, list[tuple[int, int, int]]] = {}
+        self._local: dict[str, list[tuple[int, int]]] = {}
+        self.turn = 1
+        self.same_turn_rereads = 0
+        self.local_repeats = 0
+        self.prior_turn_rereads = 0
+
+    def next_turn(self) -> None:
+        """Keep verified aliases and visible ranges. Each receipt owns its event list."""
+        self.turn += 1
+        self.events = []
+        self.rereads = 0
+        self.unknown = 0
+        self.same_turn_rereads = 0
+        self.local_repeats = 0
+        self.prior_turn_rereads = 0
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
@@ -99,6 +114,7 @@ class Spans:
 
     def reset(self) -> None:
         self._shown.clear()
+        self._local.clear()
         self.events.append({"kind": "reset"})
 
     def _source(self, path: str, local: bool) -> tuple[str, list[str]]:
@@ -146,9 +162,20 @@ class Spans:
             }
         )
         if local:
-            self.rereads += any(start <= hi and lo <= end for lo, hi in self._shown.get(file, []))
+            # Native reads can repeat without a single code tool participating.
+            previous = self._local.setdefault(file, [])
+            self.local_repeats += any(start <= hi and lo <= end for lo, hi in previous)
+            previous.append((start, end))
+            overlaps = {
+                turn == self.turn
+                for lo, hi, turn in self._shown.get(file, [])
+                if start <= hi and lo <= end
+            }
+            self.rereads += bool(overlaps)
+            self.same_turn_rereads += True in overlaps
+            self.prior_turn_rereads += False in overlaps
         else:
-            self._shown.setdefault(file, []).append((start, end))
+            self._shown.setdefault(file, []).append((start, end, self.turn))
 
     def _check_scope(self, source: Row) -> None:
         if source.get("namespaces") or any(

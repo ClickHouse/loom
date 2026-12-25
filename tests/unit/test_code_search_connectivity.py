@@ -16,7 +16,10 @@ from server.code.app.search import handler
 from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.connectivity import connections, support
 from server.code.domain.deadline import Budget
+from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
+from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_UNFINISHED_KEY
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
 from tests.unit.code_search_world import PickModel
@@ -55,6 +58,10 @@ def _site(u: str, v: str, tier: str = "treesitter") -> dict[str, Any]:
     }
 
 
+def _state_read(head=_HEAD, **entries):
+    return {"ns": {"git_head": {"value": head, "version": 1}, **entries}}, 99
+
+
 class _Repo:
     def __init__(self) -> None:
         self.stats_calls: list[list[str]] = []
@@ -66,9 +73,9 @@ class _Repo:
         self.pause = False
         self.cancelled = False
 
-    async def get_state(self, org, ns, key):
-        assert (org, ns, key) == ("org", "ns", "git_head")
-        return _HEAD
+    async def state_with_clock(self, org, namespaces):
+        assert (org, namespaces) == ("org", ["ns"])
+        return _state_read()
 
     async def edges_for_symbols(self, org, ns, ids, **kw):
         assert (org, ns) == ("org", "ns")
@@ -184,6 +191,145 @@ async def test_shared_sink_and_duplicate_sites_cannot_outvote_a_directed_bridge(
     assert repo.stats_calls == [[*(f"caller{i}" for i in range(8)), "check", "logger"]]
     assert st.work["connectivity_compiler"] == 0
     assert st.work["connectivity_nodes"] == 12
+
+
+@pytest.mark.asyncio
+async def test_three_calls_beat_an_immediate_shared_sink_but_do_not_change_plain_pagerank() -> None:
+    repo = _Repo()
+    repo.sites = [
+        _site("handler", "check"),
+        _site("check", "commit"),
+        _site("commit", "writer"),
+        _site("handler", "logger", "scip"),
+        _site("writer", "logger", "scip"),
+    ]
+    for _ in range(2):
+        units = await _run(repo, _state())
+        assert [u.symbol for u in units[:4]] == ["handler", "writer", "check", "commit"]
+        assert (await _run(repo, _state(), method="pagerank"))[2].symbol == "logger"
+        repo.sites.reverse()
+
+
+def test_shortest_route_can_pass_through_a_third_seed() -> None:
+    edges = dict.fromkeys([("a", "b"), ("b", "c"), ("a", "x"), ("x", "y"), ("y", "c")], "scip")
+    assert connections(["a", "b", "c"], edges, limit=32).bridges == set()
+
+
+def test_only_shortest_simple_directed_connectors_get_priority() -> None:
+    pairs = [
+        ("a", "x"),
+        ("a", "y"),
+        ("x", "z"),
+        ("y", "z"),
+        ("z", "b"),
+        ("x", "c"),
+        ("c", "x"),
+        ("c", "a"),
+        ("y", "w"),
+        ("w", "z"),
+        ("a", "sink"),
+        ("b", "sink"),
+        ("source", "a"),
+        ("source", "b"),
+    ]
+    edges = dict.fromkeys(pairs, "treesitter")
+    graph = connections(["a", "b"], edges, limit=32)
+    assert graph.bridges == {"x", "y", "z"}
+    values = support(graph)
+    assert min(values[x] for x in graph.bridges) > max(values["sink"], values["source"])
+    edges["a", "b"] = "scip"
+    assert not connections(["a", "b"], edges, limit=32).bridges
+    del edges["a", "b"], edges["z", "b"]
+    assert not connections(["a", "b"], edges, limit=32).bridges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room,peak", [(132, 2), (131, 1)])
+async def test_edge_reads_overlap_only_if_both_fit_the_remaining_budget(
+    monkeypatch, room, peak
+) -> None:
+    repo = _Repo()
+    fetch = repo.edges_for_symbols
+    active = maximum = 0
+    limits = []
+
+    async def count(*args, **kwargs):
+        nonlocal active, maximum
+        limits.append(kwargs["limit"])
+        active += 1
+        maximum = max(active, maximum)
+        try:
+            await asyncio.sleep(0)
+            return await fetch(*args, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(repo, "edges_for_symbols", count)
+    rows = await graph._edges(repo, "org", "ns", ["handler", "writer"], room)
+    assert [r["from_symbol_id"] for r in rows] == ["check", "handler"]
+    assert maximum == peak and active == 0
+    assert limits == ([67, 67] if peak == 2 else [132, 131])
+
+
+@pytest.mark.asyncio
+async def test_failed_edge_read_cancels_its_peer_before_returning(monkeypatch) -> None:
+    repo, st = _Repo(), _state()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def fail(*args, direction, **kwargs):
+        if direction == "callees":
+            await started.wait()
+            raise OSError()
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(repo, "edges_for_symbols", fail)
+    units = await _run(repo, st)
+    assert stopped.is_set() and [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: unavailable"
+
+
+@pytest.mark.asyncio
+async def test_named_functions_start_the_walk_even_when_partial_matches_rank_first(monkeypatch):
+    repo = _Repo()
+    repo.sites = [_site("handler", "join"), _site("join", "writer")]
+    monkeypatch.setitem(
+        globals(), "_ORDER", ["handlerFactory", "writerFactory", "handler", "writer"]
+    )
+    units = await _run(repo, _state())
+    assert repo.calls[0] == ["handler", "writer"]
+    assert [u.symbol for u in units[:3]] == ["handler", "writer", "join"]
+
+
+@pytest.mark.parametrize(
+    ("query", "exact", "partial"),
+    [
+        ("handler", "handlerFactory", "handlerOnly"),
+        ("factory", "readerFactory", "writerFactory"),
+    ],
+)
+def test_whole_name_keeps_an_independent_term_that_shares_a_subtoken(query, exact, partial):
+    units = [unit_from_chunk(_row(name)) for name in (partial, exact)]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    for terms in (f"{query} {exact}", f"{exact} {query}"):
+        seeds, _ = graph._roots(terms, units, ids, lambda _: True)
+        assert list(seeds) == [exact, partial]
+
+
+def test_partial_seeds_fill_only_missing_allowed_concepts():
+    names = ["handlerFactory", "writerFactory", "handler", "writer"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    seeds, _ = graph._roots(_QUERY, units, ids, lambda path: path != "src/handler.py")
+    assert list(seeds) == ["writer", "handlerFactory"]
+    seeds, _ = graph._roots("handlerFactory", units, ids, lambda _: True)
+    assert list(seeds) == ["handlerFactory"]
+    seeds, _ = graph._roots(_QUERY, units[:2], ids, lambda _: True)
+    assert list(seeds) == names[:2]
 
 
 @pytest.mark.asyncio
@@ -398,13 +544,58 @@ async def test_a_moving_head_drops_the_walk_before_rereading_edges(
     repo, st = _Repo(), _state()
     monkeypatch.setattr(settings, "code_map_render_attempts", 2)
     monkeypatch.setattr(
-        repo, "get_state", AsyncMock(side_effect=[_HEAD, "c" * 40, "c" * 40, "c" * 40])
+        repo, "state_with_clock", AsyncMock(side_effect=[_state_read(), _state_read("c" * 40)])
     )
     units = await _run(repo, st)
     assert [u.symbol for u in units] == _ORDER
     assert st.result.partial_reason == "connectivity: index changed"
     assert len(repo.calls) == 4
     assert "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key", [NAME_TABLE_KEY, *REPAIR_KEYS, *WATERMARK_KEYS, "git_head", "clone_head"]
+)
+async def test_publication_can_move_without_a_new_commit(monkeypatch, key) -> None:
+    repo, st = _Repo(), _state()
+    value = "0" if key in REPAIR_KEYS else _HEAD
+    reads = [_state_read(**{key: {"value": value, "version": v}}) for v in (1, 2)]
+    read = AsyncMock(side_effect=reads)
+    monkeypatch.setattr(repo, "state_with_clock", read)
+    units = await _run(repo, st)
+    assert read.await_count == 2 and len(repo.calls) == 4
+    if key == "clone_head":
+        assert units[2].symbol == "check" and not st.result.partial
+    else:
+        assert [u.symbol for u in units] == _ORDER
+        assert st.result.partial_reason == "connectivity: index changed"
+        assert not st.reranked and "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", REPAIR_KEYS)
+@pytest.mark.parametrize("before", [True, False])
+async def test_repairs_withhold_connections(monkeypatch, key, before) -> None:
+    repo, st = _Repo(), _state()
+    pending = _state_read(**{key: {"value": "1", "version": 2}})
+    reads = [pending] if before else [_state_read(), pending]
+    monkeypatch.setattr(repo, "state_with_clock", AsyncMock(side_effect=reads))
+    assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: repair pending"
+    assert len(repo.calls) == (0 if before else 4)
+
+
+@pytest.mark.asyncio
+async def test_shipment_starts_during_a_walk(monkeypatch) -> None:
+    repo, st = _Repo(), _state()
+    monkeypatch.setattr(graph.shipments, "external", lambda *_: True)
+    during = _state_read(**{SHIPMENT_UNFINISHED_KEY: {"value": "sending"}})
+    monkeypatch.setattr(repo, "state_with_clock", AsyncMock(side_effect=[_state_read(), during]))
+    async with graph.shipments.fan_out_round(repo, "org", ["ns"]):
+        assert [u.symbol for u in await _run(repo, st)] == _ORDER
+    assert st.result.partial_reason == "connectivity: index changed"
+    assert len(repo.calls) == 4
 
 
 @pytest.mark.asyncio
