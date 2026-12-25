@@ -37,8 +37,12 @@ text path its text is the record's rendering, and the listing gives it only its 
 id, revision and modified time, never a title, link, author or creation time that did
 not pass the profile.
 
-A version 2 mapping proves no removal: `removed` answers no `gone` for one, and the
-turn retires nothing its full listing leaves unnamed (`absence_retires` false).
+A mapping declares how a removal reads: the mapped not-found answer to a fetch, and under
+version 2 a tombstone, on a listed item, whose id the page reports `gone`, or on a fetched
+record. `removed` answers `gone` on them alone. A version 2 mapping's removals and complete
+listings are evidence only once the conformance harness proved them for its digest
+(`removal_needs_proof`): the turn decides that from its claim. A failure of a follow-up
+call of a fetch is marked as such (`ReaderError.follow_up`).
 """
 
 from __future__ import annotations
@@ -575,9 +579,11 @@ class MappedReader:
         # A version 2 mapping reads its dates in their declared format, and when its
         # listing maps a link a moved link is a new revision of the document.
         self._v2 = mapping.version == 2
-        # A document a whole listing no longer names is gone from the scope, except
-        # under a version 2 mapping, which proves no removal.
-        self.absence_retires = not self._v2
+        # A document a whole listing no longer names is gone from the scope. Under a
+        # version 2 mapping that, as each removal the reader reads, is evidence only once
+        # the conformance harness proved it (`sync_types.RemovalNeedsProof`).
+        self.absence_retires = True
+        self.removal_needs_proof = self._v2
         self._moves = self._v2 and listing is not None and listing.link_path is not None
         self._binder = binder
         self._items = list(items)
@@ -602,6 +608,9 @@ class MappedReader:
         # Each listed item as the upstream wrote it, kept only for a follow-up that reads it.
         self._keeps_items = _from_listing(mapping)
         self._raw: dict[str, Any] = {}
+        # The ids this reader's listing or fetch read with their tombstone: `removed`
+        # answers them `gone`.
+        self._tombstoned: set[str] = set()
         # The last document this reader read. A not-found answer is a removal only
         # while the scope still answers: the listing names an item again, or this
         # document reads again. Otherwise it may be a lost connection.
@@ -962,10 +971,14 @@ class MappedReader:
         while True:
             try:
                 async for listed, position in self._walk(values, cursor, deadline):
-                    items = []
+                    items, gone = [], []
                     for raw in listed:
                         if _tombstoned(raw, listing.tombstone):
-                            continue  # removed upstream: no document, and no evidence here
+                            # Removed upstream: no document, and its id, when it reads, is
+                            # reported gone.
+                            with contextlib.suppress(ReaderError):
+                                gone.append(_identity(at(raw, documents.id_path)))
+                            continue
                         item = self._item(raw, listing, documents.id_path)
                         items.append(item)
                         if self._keeps_items:
@@ -976,9 +989,10 @@ class MappedReader:
                             if newest is None or when > utc(newest):
                                 newest = item.modified_at
                     self._listed.update((item.id, item) for item in items)
+                    self._tombstoned.update(gone)
                     if position is not None:
                         checkpoint = _encode(since, position, newest, _stamp(began))
-                        yield Page(items, [], checkpoint, False, more=True)
+                        yield Page(items, gone, checkpoint, False, more=True)
                         self._stepped = True
                         continue
                     # A listing filtered by time names only what changed, and one that
@@ -991,7 +1005,7 @@ class MappedReader:
                         except OverflowError:
                             # A newest time with no margin before it is no modified time.
                             raise ReaderError("protocol") from None
-                    yield Page(items, [], _encode(since, None, None, None), complete)
+                    yield Page(items, gone, _encode(since, None, None, None), complete)
                 return
             except _Expired:
                 # The listing starts over, once.
@@ -1043,10 +1057,14 @@ class MappedReader:
         results: dict[str, Any] = {}
         for follow_up in follow_ups:
             values: dict[str, Any] = {"document_id": document_id, "scope": self._scope}
-            call = _sourced(follow_up.call, sources, values)
-            reply = await self._call(call, values, deadline)
-            refuse(self._mapping, reply)
-            results[follow_up.name] = _value(reply, follow_up.result)
+            try:
+                call = _sourced(follow_up.call, sources, values)
+                reply = await self._call(call, values, deadline)
+                refuse(self._mapping, reply)
+                results[follow_up.name] = _value(reply, follow_up.result)
+            except ReaderError as e:
+                e.follow_up = True
+                raise
         return {**value, "follow_ups": results}
 
     async def _document(
@@ -1068,6 +1086,8 @@ class MappedReader:
                 raise ReaderError("too_large")
         value = _value(reply, fetch.result)
         if _tombstoned(value, fetch.tombstone):
+            # No document; `removed` is the call that reports the id gone.
+            self._tombstoned.add(document_id)
             raise ReaderError("not_found")
         value = await self._followed(document_id, value, deadline)
         title = link = revision = modified = created = author = ""
@@ -1166,8 +1186,9 @@ class MappedReader:
                 if isinstance(listed, list) and listed:
                     _identity(at(listed[0], listing.id_path))
                     return True
-            except ReaderError:
-                pass
+            except ReaderError as e:
+                if e.code == "rate_limited":
+                    raise
         if self._read is None or self._read == document_id:
             return False
         # A check reads no document for the turn: what its profile did is not counted.
@@ -1179,13 +1200,21 @@ class MappedReader:
     async def removed(
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]:
-        """Whether the upstream still has the document. `gone` needs the mapped
-        not-found answer of a version 1 mapping and a scope that answered this reader
-        before it and answers again after it; a denial, a timeout and every other
-        failure are `unknown`, and no failure is raised. Its first call awaits
+        """Whether the upstream still has the document. `gone` needs a removal the
+        mapping declares: the tombstone of the item this reader's listing named, the
+        tombstone of the fetched record, or the mapped not-found answer with a scope
+        that answered this reader before it and answers again after it. A denial, a
+        timeout and every other failure are `unknown`; the upstream's rate limit raises
+        `rate_limited`, which ends the turn as at any step. Its first call awaits
         `before_call` too: the turn allows no step for the check, so a check that
-        calls nothing spends none (`sync_types.CallsPerStep`)."""
-        if self._v2 or self._mapping.removed.mode != "fetch_not_found":
+        calls nothing, as for a tombstone this reader read, spends none
+        (`sync_types.CallsPerStep`)."""
+        if document_id in self._tombstoned:
+            return "gone"
+        if (
+            self._mapping.removed.mode != "fetch_not_found"
+            and self._mapping.fetch.tombstone is None
+        ):
             return "unknown"
         self._stepped = False
         try:
@@ -1194,8 +1223,10 @@ class MappedReader:
             if matches(self._mapping.removed.not_found, is_error=is_error, texts=texts):
                 return "gone" if await self._still_reads(document_id, deadline) else "unknown"
             await self._document(document_id, reply, FieldCounts(), deadline)
-        except ReaderError:
-            return "unknown"
+        except ReaderError as e:
+            if e.code == "rate_limited":
+                raise
+            return "gone" if document_id in self._tombstoned else "unknown"
         self._read = document_id
         return "present"
 

@@ -13791,6 +13791,8 @@ export interface KnowledgeSourceSync {
   removed?: number;
   unconverted?: number;
   unconverted_reasons?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason, each one of checks_required, denied, fo */
+  failed_reasons?: Record<string, number>;
   /** How many of the source's files are given up for their size: past LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes 10 MiB, or a */
   too_large?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote with only their first 500 comments, the section's last line saying more are */
@@ -15356,6 +15358,8 @@ export interface KnowledgeSourceWorkerTurn {
   access?: "namespace" | "mirrored";
   permission_lag_bound_s?: number;
   qualify?: KnowledgeSourceWorkerQualify | null;
+  proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
+  cursor_hold_left?: number;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -15562,6 +15566,10 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
+  /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
+  held?: boolean;
+  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
+  failed_reasons?: Record<string, number>;
   /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
   dropped_elements?: Record<string, number>;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */

@@ -28514,6 +28514,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     removed: NotRequired[int]
     unconverted: NotRequired[int]
     unconverted_reasons: NotRequired[dict[str, int]]
+    failed_reasons: NotRequired[dict[str, int]]
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
@@ -29947,6 +29948,26 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     access: NotRequired[Literal["namespace", "mirrored"]]
     permission_lag_bound_s: NotRequired[int]
     qualify: NotRequired[Optional["KnowledgeSourceWorkerQualify"]]
+    proven: NotRequired[
+        list[
+            Literal[
+                "listing",
+                "search",
+                "revisions",
+                "removal_evidence",
+                "subscriptions",
+                "list_changes",
+                "complete_enumeration",
+                "document_permissions",
+                "identities",
+                "service_auth",
+                "live_ops",
+                "relations",
+                "facets",
+            ]
+        ]
+    ]
+    cursor_hold_left: NotRequired[int]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -30017,6 +30038,8 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     link_pattern: NotRequired[Optional[str]]
     link_pattern_check: NotRequired[Optional["KnowledgeSourceWorkerLinkPatternCheck"]]
     revision_contract: NotRequired[Optional["DeclaredContract"]]
+    held: NotRequired[bool]
+    failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
@@ -30155,6 +30178,8 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     link_pattern: NotRequired[Optional[str]]
     link_pattern_check: NotRequired[Optional["KnowledgeSourceWorkerLinkPatternCheck"]]
     revision_contract: NotRequired[Optional["DeclaredContract"]]
+    held: NotRequired[bool]
+    failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
