@@ -42,7 +42,7 @@ _BRIDGE_GENERIC = frozenset(
 def key_slug(name: str) -> str:
     """The form a subject takes inside a memory key: lower-case, every
     non-alphanumeric run one underscore, a leading article dropped
-    ("Carlos Gómez" -> "carlos_g_mez", the way the extractor keys it). Pure."""
+    ("Inés Ruíz" -> "in_s_ru_z", the way the extractor keys it). Pure."""
     slug = re.sub(r"[^a-z0-9]+", "_", (name or "").lower()).strip("_")
     for art in ("the_", "a_", "an_"):
         if slug.startswith(art) and len(slug) > len(art) + 2:
@@ -52,7 +52,7 @@ def key_slug(name: str) -> str:
 
 async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) -> list[Any]:
     """The second hop's rows are the bridge entity's
-    own attributes, and the store keys them by subject (`bernard_arnault_
+    own attributes, and the store keys them by subject (`pell_okafor_
     citizen_of`). One FINAL read of the active rows whose key carries the
     bridge's slug beats a second embedding of the same question, which
     returns the first hop's rows again (125 of 165 follows added nothing).
@@ -164,7 +164,7 @@ def bridge_entities(hits: list[Any], question: str, *, limit: int = 2, top: int 
     seen: set[str] = set()
     # Fact rows first: they carry the settled first-hop
     # value, while a chunk or digest in the window may still name the value
-    # the store retired ("Jack Dorsey" beside the recorded "Bernard Arnault").
+    # the store retired ("Odile Varga" beside the recorded "Pell Okafor").
     window = list(hits)[:top]
     ordered = [h for h in window if str(getattr(h, "source", "fact") or "fact") == "fact"]
     ordered += [h for h in window if str(getattr(h, "source", "fact") or "fact") != "fact"]

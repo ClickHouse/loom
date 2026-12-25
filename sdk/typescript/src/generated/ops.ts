@@ -2118,8 +2118,8 @@ export interface CodeEditContextInput {
   flow_to?: string;
   clues?: string[];
   names?: string[];
-  /** Return bodies by default or locations for a required local read. */
-  source_mode?: "inline" | "local_read";
+  /** Return raw bodies by default, numbered lines or local read locations. */
+  source_mode?: "inline" | "numbered" | "local_read";
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
@@ -4136,6 +4136,8 @@ export interface CodeSymbolInput {
   symbol_id?: string;
   /** Include retained implementation source when available; false returns metadata. */
   include_body?: boolean;
+  /** Return raw bodies by default or prefix source lines with their numbers. */
+  source_mode?: "inline" | "numbered";
   include_history?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */

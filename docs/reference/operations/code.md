@@ -1008,7 +1008,7 @@ Before editing, read source, tests and notes.
 | `flow_to` | `str` | `''` | Trace calls from name. |
 | `clues` | `list[str]` | *(computed)* | Literal text fragments or exact declarations. |
 | `names` | `list[str]` | *(computed)* | Batch of exact names or locations. |
-| `source_mode` | `Literal['inline', 'local_read']` | `'inline'` | Return bodies by default or locations for a required local read. |
+| `source_mode` | `Literal['inline', 'numbered', 'local_read']` | `'inline'` | Return raw bodies by default, numbered lines or local read locations. |
 | `include_related_source` | `bool` | `True` | Set false to omit related bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
@@ -2650,6 +2650,7 @@ Find an exact definition by name or path:line.
 | `name` | `str` | `''` | Definition name, path:line, or path:symbol. |
 | `symbol_id` | `str` | `''` | An index symbol id (a definition's `unit_id`, an edge's `*_symbol_id`); when set it wins over `name` and resolves exactly that definition. |
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
+| `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |

@@ -652,7 +652,7 @@ async def sync(
     retention = await _retention(ch, org, first["repository"], version, deletes=deletes)
     target = await store.database_uuid(ch)
     counts: dict[str, int] = {}
-    caught_up = True  # every stream read up to now (`_retire_scanned`)
+    caught_up = True  # every stream read up to now (`_retire_if_caught_up`)
     deadline = time.monotonic() + TURN_TIMEOUT_S
     async with asyncio.timeout(TURN_TIMEOUT_S):
         access = _Access("")
@@ -694,7 +694,7 @@ async def sync(
     row = await store.repository(ch, org, repo)
     if retention and row:
         # Before the rebuild, which then composes no document of a retired issue.
-        counts["retired"] = await _retire_scanned(
+        counts["retired"] = await _retire_if_caught_up(
             ch,
             spec,
             org,
@@ -1062,7 +1062,7 @@ async def unfollow(ch: _CHClient, *, org: str, owner_uuid: str, repo: str) -> di
     return {"repository": repo, "follows": None}
 
 
-async def _retire_scanned(
+async def _retire_if_caught_up(
     ch: _CHClient,
     spec: _Provider,
     org: str,
