@@ -92,12 +92,13 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --output ./factor
 ```
 
 Harbor's native trajectory supplies total tool calls, Loom tool calls and reported
-generation cost, including recorded subagent activity. Input, output and cache
-tokens come from the result event Claude Code prints when the session ends, and
-agent time from Harbor's trial result. Loom's server ledger supplies attributed
-provider usage and persisted memory writes. Missing measurements stay unknown.
-Provider cost combines solver and Loom usage; setup and posthoc judging stay
-separate. Infrastructure and invoice reconciliation are outside that cost measure.
+generation cost, including recorded subagent activity. Session input, output and
+cache token totals come from the result event Claude Code prints when the session
+ends; first-request counts come from the first response. Agent time comes from
+Harbor's trial result. Loom's server ledger supplies attributed provider usage and
+persisted memory writes. Missing measurements stay unknown. Provider cost combines
+solver and Loom usage; setup and posthoc judging stay separate. Infrastructure and
+invoice reconciliation are outside that cost measure.
 The blind judge uses the pinned Claude Code image with structured output and
 separate native usage receipts. It receives the public issue, pre-task project
 documents, base source and anonymized candidate changes in a read-only

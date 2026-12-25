@@ -149,6 +149,7 @@ class NativePublicExport(TestCase):
         self.assertIs(row["budget_stopped"], True)
         self.assertIsNone(row["solver_token_source"])
         self.assertIsNone(row["model_total_tokens"])
+        self.assertEqual(row["first_cache_read_tokens"], 0)
         self.assertEqual(row["first_cache_write_tokens"], 17610)
 
     def test_symlink_or_foreign_native_result_is_refused(self):
