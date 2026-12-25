@@ -394,6 +394,22 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     assert reads == []
 
 
+def test_an_erasure_export_page_never_replays(reads: list[Any]) -> None:
+    """A page holds the subject's rows, a person's passages and identifiers among them: a
+    stored replay would keep them in `loom.idempotency` after their erasure."""
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["erasure.export"]
+    assert op.replays is False
+    inp = ErasureExportInput(
+        org="acme", scope_type="user_id", scope_value="u1", requester="ops@acme.com"
+    )
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
 def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     """Fails when `knowledge.source.update` sent with `dry_run` and a key reads the stored
     answer. A dry run changes nothing and answers what the caller may read now, so a stored
