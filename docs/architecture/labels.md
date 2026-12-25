@@ -1258,13 +1258,16 @@ readers of the namespace that owns the question's inbox.
   records no decision, since a decision carries no line. It closes the question with its
   choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). When the answer's
   line is kept for the question's holder, or labelled, the row takes the joined line. When
-  it is kept for another identity, the row keeps the question's line, the outcome names
-  that identity (`kept_for`), and the `done` event is kept for it. Every other reader of
-  the question reads the outcome as `{"answered_privately": true}`
-  (`per_item.question_outcome`), and the poll's answer as `answered_privately` with no
-  choice, text, note or time. An answer that carries no item records its decision as
-  before. `question.answer` takes `dry_run` (hidden on MCP), which answers `withheld` and
-  stores nothing; the dashboard's answer dialog sends it once when it opens.
+  it is kept for another identity, the row keeps the question's line, and the outcome names
+  that identity (`kept_for`). Every other reader of the question reads the outcome as
+  `{"answered_privately": true}` (`per_item.question_outcome`), and the poll's answer as
+  `answered_privately` with no choice, text, note or time. The `done` event takes the
+  row's line, as every event of the question does. When an answer moves the row onto a
+  line that leaves out a caller who read the question before, the caller's waiting poll
+  and a retry of the ask's key read the answer as `answered_privately` too, and a later
+  poll finds no question. An answer that carries no item records its decision as before.
+  `question.answer` takes `dry_run` (hidden on MCP), which answers `withheld` and stores
+  nothing; the dashboard's answer dialog sends it once when it opens.
 - **Reads.** Every question statement that serves or counts questions
   (`server/tasks/store/questions.py` and its Postgres twins) leaves out the rows whose
   readers leave the caller out, in the statement (`LeftOut.readers`). The one exception is
@@ -1281,6 +1284,10 @@ readers of the namespace that owns the question's inbox.
   `withheld_from_readers` and `applied`; the stored row does not keep the outcome's
   reason, ways forward or items, so a retry of the ask's idempotency key and a poll answer
   the question as stored.
+- **Erasure.** `readers` names a kept question's person, and a user erasure deletes every
+  version of a question whose readers name the user, as it deletes one addressed to them
+  or posted by their token (`predicates.QUESTION_PEOPLE` and its Postgres twin): a
+  personal agent's question kept for its person goes with that person.
 
 ## One current version per key
 

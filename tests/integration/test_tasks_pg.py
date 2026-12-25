@@ -662,13 +662,17 @@ async def test_the_erasure_step_leaves_no_residue(
             ("human:bob@example.com", "bob@example.com"),
         ]:
             await pg_tasks.create(w, question(addressed, poster))
+        # Kept for alice and asked by her personal agent's token: only its readers name her.
+        kept = {"item_set_id": 5, "kept_person": "alice@example.com"}
+        readers = ["alice@example.com", "sub:agent-alice"]
+        await pg_tasks.create(w, {**question("", "agent-alice"), **kept, "readers": readers})
         await pg_tasks.create(w, question("human:alice@example.com", "bob@example.com", kind="fix"))
     namespace = await steps_pg.pg_residue(ORG, "namespace", ["team"])
     user = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
-    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 13)
+    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 14)
 
     assert await steps_pg.delete_pg_tasks_by_namespace(ORG, "team") == 40
-    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 13
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 14
     assert (await steps_pg.pg_residue(ORG, "namespace", ["team"]))["pg:loom.tasks"] == 0
     after = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
     assert after["pg:loom.tasks"] == 0

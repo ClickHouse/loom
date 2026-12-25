@@ -517,12 +517,15 @@ REMINDER_ACCOUNTS = (
 )
 # A question task that names the user: addressed to one of their principals
 # (`q_addressed_to`, computed from the brief, stamped case-folded as `label_actor` stamps
-# it) or posted by their token (`from_subject`, under any case). The kind is reserved and
-# its brief and poster are never edited (server.tasks.domain.questions), so every row
-# version of a question matches alike.
+# it), posted by their token (`from_subject`, under any case), or kept for them
+# (`readers`, which names a kept question's person lower-cased, as `spellings` are
+# bound, even when their personal agent's token asked it). The kind is reserved and its
+# brief, poster and readers are never edited (server.tasks.domain.questions), so every
+# row version of a question matches alike.
 QUESTION_PEOPLE = (
     f"(kind = '{QUESTION_KIND}' AND (has({{label_actors:Array(String)}}, q_addressed_to)"
-    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))))"
+    " OR has({spellings:Array(String)}, lowerUTF8(from_subject))"
+    " OR hasAny(readers, {spellings:Array(String)})))"
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"

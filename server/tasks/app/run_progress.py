@@ -655,9 +655,7 @@ async def run_waits(
         ),
         task_repo.task_waits(org, list(tasks.values()), concurrency=concurrency, ch=ch),
     )
-    asked = await per_item.counted_groups(
-        org, counts, lambda q: (q["run_ns"], q["rid"], q["namespace"])
-    )
+    asked = await per_item.counted_groups(org, counts)
     by_run: dict[tuple[str, str], list[OpenCountRow]] = {}
     for q in asked:
         by_run.setdefault((str(q["run_ns"]), str(q["rid"])), []).append(q)

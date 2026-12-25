@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
-from typing import Any, Final, cast
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from typing import Any, Final
 
 from server.auth import namespace_labels
 from server.auth.context import current_auth
@@ -31,7 +31,13 @@ from server.settings import settings
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, is_question
 from server.tasks.store import pg_tasks
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import NONE_LEFT_OUT, TASK_COUNT_SETS_MAX, InboxCountRow, LeftOut
+from server.tasks.store.rows import (
+    NONE_LEFT_OUT,
+    TASK_COUNT_SETS_MAX,
+    InboxCountRow,
+    LeftOut,
+    OpenCountRow,
+)
 
 log = logging.getLogger(__name__)
 
@@ -235,36 +241,38 @@ async def counted(
     return out
 
 
-async def counted_groups[R: Mapping[str, Any]](
-    org: str, rows: Sequence[R], group: Callable[[R], Hashable]
-) -> list[R]:
-    """A run's open question count's `rows`, one per `group` and `line_set` (the item set
-    of its labelled questions; a run holds at most six open questions, so few sets), less
-    the groups whose set the current request's check refuses, folded to one row per
-    `group`: `n` summed, the other fields the oldest row's."""
+async def counted_groups(org: str, rows: Sequence[OpenCountRow]) -> list[OpenCountRow]:
+    """Runs' open question counts (`questions.open_counts_by_run`), one row per run,
+    namespace and `line_set` (the item set of its labelled questions; a run holds at most
+    six open questions, so few sets), less the rows whose set the current request's check
+    refuses, folded to one row per run and namespace: `n` summed, the other fields the
+    oldest row's."""
     refused = await refused_sets(org, ({"item_set_id": _line_set(r)} for r in rows))
-    out: dict[Hashable, dict[str, Any]] = {}
+    out: dict[tuple[str, str, str], OpenCountRow] = {}
     for r in rows:
         if _line_set(r) in refused:
             continue
-        key = group(r)
+        key = (r["run_ns"], r["rid"], r["namespace"])
         held = out.get(key)
-        if held is None:
-            out[key] = {k: v for k, v in r.items() if k != "line_set"}
-            continue
-        n = int(held["n"]) + int(r["n"])
-        if _age(r) < _age(held):
-            held.update({k: v for k, v in r.items() if k != "line_set"})
-        held["n"] = n
-    return cast("list[R]", list(out.values()))
+        oldest = r if held is None or _age(r) < _age(held) else held
+        n = int(r["n"]) + (int(held["n"]) if held is not None else 0)
+        out[key] = OpenCountRow(
+            run_ns=oldest["run_ns"],
+            rid=oldest["rid"],
+            namespace=oldest["namespace"],
+            n=n,
+            oldest=oldest["oldest"],
+            oldest_q=oldest["oldest_q"],
+        )
+    return list(out.values())
 
 
-def _line_set(row: Mapping[str, Any]) -> int:
+def _line_set(row: OpenCountRow) -> int:
     return int(row.get("line_set") or 0)
 
 
-def _age(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    return (row["oldest"], tuple(row.get("oldest_q") or ()))
+def _age(row: OpenCountRow) -> tuple[Any, ...]:
+    return (row["oldest"], tuple(row["oldest_q"]))
 
 
 def row_line(row: Mapping[str, Any]) -> labels.Line:

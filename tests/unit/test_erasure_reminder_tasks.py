@@ -1,8 +1,8 @@
 """A user erasure of the tasks that name a person: every row version of a reminder whose
 brief names the user under any of their spellings goes, and so does every version of a
-question addressed to them or posted by their token; a reminder or question of others
-and a task of another kind stay, and the step runs under the lease the namespace's task
-erasure holds. The deletes run as real SQL on clickhouse-local."""
+question addressed to them, posted by their token or kept for them; a reminder or
+question of others and a task of another kind stay, and the step runs under the lease the
+namespace's task erasure holds. The deletes run as real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import pytest
 from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_pg
 from server.erasure.store.census import _CENSUS
 from server.erasure.store.predicates import PERSON_TASKS, REMINDER_ACCOUNTS, label_actors
 from server.observability.budget_notifications import writer_lease_name
@@ -250,3 +251,55 @@ async def test_a_user_erasure_deletes_the_questions_that_name_the_user(
     assert (await ch.query_one(named, params))["n"] == 0
     rows = await ch.query_all("SELECT toString(task_id) AS id FROM loom.tasks ORDER BY id")
     assert [r["id"] for r in rows] == [T3, T4]
+
+
+def _kept_question(task_id: str, version: int, *, poster: str, readers: list[str]) -> str:
+    """A question kept for its person and asked by their personal agent's token: addressed
+    to no one, posted under the agent's subject, its person named only in `readers`."""
+    return (
+        "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, blocked_on,"
+        " title, brief, from_agent, from_subject, item_set_id, kept_person, readers, version)"
+        f" VALUES ('o', 'questions-support', 'support', '{task_id}', '{QUESTION_KIND}',"
+        " 'blocked', 'human', 'Which retry policy?', '{\"v\": 1, \"addressed_to\": \"\"}',"
+        f" 'agent-1', '{poster}', 5, '{readers[0]}', {readers}, {version})"
+    )
+
+
+@sql
+async def test_a_user_erasure_deletes_the_questions_kept_for_the_user(
+    tmp_path: Path, held: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Fails when a question kept for the user survives because their personal agent's
+    token asked it, so neither its addressee nor its poster names them, or when one kept
+    for someone else goes: the predicate reads the people its readers name, as the
+    Postgres step does."""
+    erin_reads = ["erin@example.com", "sub:agent-erin"]
+    ch = KeptCH(
+        tmp_path,
+        ddl("tasks"),
+        _kept_question(T1, 1, poster="agent-erin", readers=erin_reads),
+        _kept_question(T2, 1, poster="agent-alice", readers=["alice@example.com", "sub:x"]),
+    )
+    named = f"SELECT count() AS n FROM loom.tasks WHERE org = 'o' AND {PERSON_TASKS}"
+    erin = ["erin@example.com"]
+    params = {"spellings": erin, "label_actors": label_actors(erin)}
+    assert (await ch.query_one(named, params))["n"] == 1
+
+    assert await ledger_steps.delete_person_tasks_by_user("o", erin, ch=ch) == 1
+
+    rows = await ch.query_all("SELECT toString(task_id) AS id FROM loom.tasks ORDER BY id")
+    assert [r["id"] for r in rows] == [T2]
+
+
+def test_the_postgres_step_matches_a_question_kept_for_the_user() -> None:
+    """Fails when the Postgres step misses a question whose readers name the user, or
+    matches one whose readers name only others."""
+    names = steps_pg.names_the_user(["erin@example.com"])
+    kept = {
+        "kind": QUESTION_KIND,
+        "brief": json.dumps({"v": 1, "addressed_to": ""}),
+        "from_subject": "agent-erin",
+        "readers": ["erin@example.com", "sub:agent-erin"],
+    }
+    assert names(kept)
+    assert not names({**kept, "readers": ["alice@example.com", "sub:agent-erin"]})

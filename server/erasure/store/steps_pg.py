@@ -2936,12 +2936,12 @@ _DELETE_TASKS = (
     "RETURNING status = 'in_progress' AS leased"
 )
 # A user's tasks are the reminders whose brief names one of their accounts and the
-# questions addressed to them in the brief or posted by their token. Both kinds are
-# reserved, so the kind alone finds them: read through tasks_reminders_questions, a page at
-# a time, and matched here as `predicates.PERSON_TASKS` matches them. The kinds are written
-# into the statements, so the partial index serves their generic plans.
+# questions addressed to them in the brief, posted by their token or kept for them. Both
+# kinds are reserved, so the kind alone finds them: read through tasks_reminders_questions,
+# a page at a time, and matched here as `predicates.PERSON_TASKS` matches them. The kinds
+# are written into the statements, so the partial index serves their generic plans.
 _PERSON_TASKS = (
-    "SELECT task_id, kind, brief, from_subject FROM loom.tasks WHERE org = $1 "
+    "SELECT task_id, kind, brief, from_subject, readers FROM loom.tasks WHERE org = $1 "
     f"AND kind IN ('{REMINDER_KIND}', '{QUESTION_KIND}')"
 )
 # The first page and the next ones are separate statements, as for _TASK_PAGE: an optional
@@ -2970,9 +2970,10 @@ def _brief_value(brief: str, key: str) -> Any:
 
 
 def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
-    """Whether a reminder or question task (its `kind`, `brief` and `from_subject`) names
-    the user under one of their lower-cased `spellings`: a reminder whose brief names one of
-    their accounts, a question addressed to them or posted by their token."""
+    """Whether a reminder or question task (its `kind`, `brief`, `from_subject` and
+    `readers`) names the user under one of their lower-cased `spellings`: a reminder whose
+    brief names one of their accounts, a question addressed to them, posted by their token
+    or kept for them."""
     wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
 
     def names(row: Mapping[str, Any]) -> bool:
@@ -2982,6 +2983,8 @@ def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bo
                 a in wanted for a in accounts if isinstance(a, str)
             )
         if row["from_subject"].lower() in wanted:
+            return True
+        if not wanted.isdisjoint(row.get("readers") or ()):
             return True
         addressed = _brief_value(row["brief"], "addressed_to")
         return isinstance(addressed, str) and addressed in actors

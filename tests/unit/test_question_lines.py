@@ -3,13 +3,15 @@ test_questions_ask.py: a kept question names its readers (its person and its ask
 reaches them alone, with every event it logs; a labelled one names none; no question
 carries an item before every build reads question lines. An answer that carries items
 records no decision: it stays on the question, under the joined line, or kept for its
-answerer and read as answered privately by every other reader. A dry run records nothing
+answerer and read as answered privately by every other reader, as it is by a poll that
+read the question before the joined line left it out. A dry run records nothing
 and answers where the answer would be kept. The line each write stores is set by the test
 (`lines`), as is the request's identities; the reads' candidate filter, the event's line
 and the count folds are checked alone."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -227,19 +229,67 @@ async def test_an_answer_kept_for_its_answerer_reads_as_answered_privately(
     row = _row(world, asked.question_id)
     assert json.loads(row["outcome"])[KEPT_FOR] == PERSON
     assert (row["item_set_id"], row["kept_person"], row["readers"]) == (0, "", [])
+    # The event takes the question's line, which is none: it names the outcome's keys.
     done = _events(world, asked.question_id)[-1]
-    assert (done["item_set_id"], done["kept_person"]) == (9, PERSON)
+    assert done.get("item_set_id", 0) == 0
     lines.held = (OTHER,)
     polled = await ask(question_id=asked.question_id)
     assert polled.status == "answered"
     assert polled.answer == QuestionAnswer(answered_privately=True)
     assert "Decide without it" in polled.next
     assert common._payload(row).outcome == {"answered_privately": True}  # type: ignore[arg-type]
-    assert common._event_payload(done).patch == {}  # type: ignore[arg-type]
+    keys = [*HELD_OUTCOME_KEYS, KEPT_FOR]
+    assert common._event_payload(done).patch == {"outcome_keys": keys}  # type: ignore[arg-type]
     lines.held = (PERSON,)
     mine = await ask(question_id=asked.question_id)
     assert mine.answer is not None and mine.answer.label == "Float on latest"
     assert mine.answer.note == "see the page" and not mine.answer.answered_privately
+
+
+async def test_an_answer_kept_for_its_answerer_logs_its_event_under_the_questions_line(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    """Fails when the `done` event of an answer kept for another identity than a labelled
+    question's carries the answer's kept line, which every reader is served as a
+    placeholder: a reader the question's items refuse would read the event of a question
+    it cannot read."""
+    lines.ask = Line(5, "")
+    asked = await ask()
+    lines.answer = Line(9, PERSON)
+    await answer(asked.question_id, "b")
+    done = _events(world, asked.question_id)[-1]
+    assert (done["item_set_id"], done["kept_person"]) == (5, "")
+    lines.held, lines.refused = (OTHER,), frozenset({5})
+    assert await per_item.served(ORG, [done]) == []
+
+
+async def test_a_poll_waiting_when_an_answer_moves_its_question_out_of_reach_reads_it_privately(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    """Fails when a poll that read a question before it was answered serves the answer
+    after the answer moved the row onto a line the poller's check refuses: the waiting
+    poll and a retry of the ask's key read it as answered privately, and the next poll
+    finds no question."""
+    asked = await ask()
+    waiting = asyncio.create_task(
+        ask(question_id=asked.question_id, to=asked.inbox, wait_seconds=10)
+    )
+    await asyncio.sleep(0.05)
+    lines.answer, lines.refused = Line(9, ""), frozenset({9})
+    out = await answer(asked.question_id, "other", text="Pin the image", note="it drifted")
+    assert "only when the items admit that agent" in out.next
+    assert _row(world, asked.question_id)["item_set_id"] == 9
+    polled = await asyncio.wait_for(waiting, 5)
+    assert polled.status == "answered"
+    assert polled.answer == QuestionAnswer(answered_privately=True)
+    assert "Decide without it" in polled.next
+    replayed = await ask()
+    assert replayed.question_id == asked.question_id
+    assert replayed.answer == QuestionAnswer(answered_privately=True)
+    with pytest.raises(NotFoundError):
+        await ask(question_id=asked.question_id)
 
 
 async def test_an_answer_with_no_item_records_its_decision(
@@ -329,9 +379,7 @@ async def test_a_question_count_folds_its_line_sets_without_the_refused(
         {"run_ns": "team", "rid": "r", "namespace": "team", "line_set": 2, "n": 4, "oldest": t0,
          "oldest_q": ("q0", "questions-team")},
     ]  # fmt: skip
-    (got,) = await per_item.counted_groups(
-        ORG, counts, lambda r: (r["run_ns"], r["rid"], r["namespace"])
-    )
+    (got,) = await per_item.counted_groups(ORG, counts)  # type: ignore[arg-type]
     assert (got["n"], got["oldest"], got["oldest_q"][0]) == (3, t0, "q1")
     assert "line_set" not in got
 

@@ -1824,7 +1824,9 @@ answer `withheld`, `withheld_from_readers` and `applied`.
 - **A labelled question** reaches only the readers of the inbox that every document's list admits; the others neither
   list, count, read nor answer it, and the inbox webhook leaves its events out.
 - **An answer that carries documents**, the question's or those the answerer read, records no decision. It closes the
-  question with its choice, text and note, served to the question's readers that every document's list admits.
+  question with its choice, text and note, served to the question's readers that every document's list admits. A
+  reader a list leaves out, the asking agent included, no longer reads the question; a poll that was already waiting
+  for the answer, and a retry of the ask, read it as `answered_privately`.
 - **An answer kept in your own scope**: when some reader of the question is not on a list of what you read, the answer
   is kept for you. The asker's poll, `task.get` and the Tasks page show `answered_privately` and nothing of the answer:
   no choice, text, note or time. The poll's `next` says to decide without it. You read it whole, and the Tasks page and
@@ -1839,9 +1841,10 @@ answer `withheld`, `withheld_from_readers` and `applied`.
 - **Retries.** Only the call that stores a question or an answer answers `withheld`, `withheld_from_readers` and
   `applied`. A retry of the ask with the same `idempotency_key`, and a poll, answer the question as stored, without
   them.
-- **Erasure.** An answer kept on the question goes with the question: a user erasure of its asker or addressee
-  deletes it. An answer kept in your own scope names you in the outcome's `kept_for`, and your own user erasure does
-  not reach it when you are neither the asker nor the addressee.
+- **Erasure.** A kept question goes with its person: a user erasure deletes it, as it does a question addressed to
+  them, even when their personal agent asked it. An answer kept on the question goes with the question: a user erasure
+  of its asker, addressee or person deletes it. An answer kept in your own scope names you in the outcome's
+  `kept_for`, and your own user erasure does not reach it when you are neither the asker nor the addressee.
 - **During an upgrade**, a question or an answer that carries a document is refused 503 `rollout_incomplete` until
   every live process runs this release, and nothing is stored ([rolling upgrades](../architecture/rolling-upgrades.md)).
 

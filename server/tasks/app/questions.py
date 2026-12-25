@@ -4,9 +4,9 @@ owner namespace answers it, and the answer is recorded there as a decision.
 
 No question text goes into a task event's `patch`, `note` or `reason`, and the task holds
 no answerer: its `outcome` keeps `ANSWER_OUTCOME_KEYS`, and the answer's `done` event and
-`last_actor` name `ANSWER_ACTOR`. User erasure reaches a question by its brief and poster,
-never by an event's actor. A served answer reads the decision record version the answer
-wrote (`answer_view`).
+`last_actor` name `ANSWER_ACTOR`. User erasure reaches a question by its brief, poster and
+readers, never by an event's actor. A served answer reads the decision record version the
+answer wrote (`answer_view`).
 
 A question asked after a per-item read is stored with the line of those reads
 (`labels.line_label`, judged for the readers of the inbox's owner namespace): a kept one
@@ -64,7 +64,7 @@ from server.memory.app.decision import (
 )
 from server.memory.app.decision_trust import apply_trust
 from server.memory.app.decisions import decision_key, fields_without_key_text
-from server.memory.app.labels import NO_LINE, Line
+from server.memory.app.labels import Line
 from server.memory.app.provenance import label_actor
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.trust import HUMAN_PREFIX
@@ -890,8 +890,8 @@ def _next(status: str, question_id: str, inbox: str, answer: QuestionAnswer | No
     if status == "answered":
         if answer is not None and answer.answered_privately:
             return (
-                "A person answered, and the answer is kept private to them: it holds "
-                "something not every reader of the question may read. Decide without it."
+                "A person answered, and the answer holds something you may not read, so "
+                "none of it is served here. Decide without it."
             )
         if not key:
             return "Act on answer.label; it is kept with the question, not as a decision."
@@ -912,13 +912,19 @@ async def answer_view(
     the label of an `other` answer, the text, the note and the answerer ''. `versions`:
     the versions a caller read already, by record id. An answer that carries items is
     served from the task (`HELD_OUTCOME_KEYS`), and as answered privately alone to a
-    reader other than the one it is kept for (`per_item.question_outcome`)."""
+    reader other than the one it is kept for (`per_item.question_outcome`), and to one
+    the row's line leaves out: an answer moves its row onto the answer's line, which a
+    request that read the question before it (a long poll, a retry of the ask's key) may
+    not be served."""
     if task["status"] != "done":
         return None
     outcome = per_item.question_outcome(task, _loads(task.get("outcome"), {}))
-    if outcome.get("answered_privately"):
+    held = _answer_on_question(outcome)
+    if outcome.get("answered_privately") or (
+        held and await per_item.left_out(str(task["org"]), task)
+    ):
         return QuestionAnswer(answered_privately=True)
-    if _answer_on_question(outcome):
+    if held:
         return _held_view(outcome, brief)
     key = str(outcome.get("decision_key") or "")
     ns = str(outcome.get("decision_namespace") or "")
@@ -1021,7 +1027,6 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
                 actor=ANSWER_ACTOR,
                 agent=input.agent,
                 patch={"outcome_keys": list(closing.outcome_keys)},
-                line=closing.event_line,
                 status="done",
                 blocked_on="",
                 owner="",
@@ -1091,32 +1096,37 @@ def _given(input: QuestionAnswerInput, task: TaskRow, brief: Brief) -> _Given:
 @dataclass(frozen=True, slots=True)
 class _Closing:
     """What an answer closes its question with: the outcome, the keys its `done` event
-    names, the line that event carries, and the line columns the row takes (none: the row
-    keeps its own)."""
+    names, and the line columns the row takes (none: the row keeps its own). The event
+    takes the row's line, as every event of a question does."""
 
     outcome: dict[str, Any]
     outcome_keys: tuple[str, ...]
-    event_line: Line
     row_line: dict[str, Any]
 
 
 def _kept_on_question(task: TaskRow, given: _Given, via: str, line: Line) -> _Closing:
     """An answer that carries items, kept on its question (`HELD_OUTCOME_KEYS`) under
     the joined `line` when that line is the question holder's or labelled. One kept for
-    another identity leaves the question's own line on the row: its outcome names that
-    identity (`KEPT_FOR`), and its `done` event is kept for it."""
-    values = (given.choice, given.text, given.note, via, utc_now().isoformat(), bool(given.note))
-    outcome = dict(zip(HELD_OUTCOME_KEYS, values, strict=True))
+    another identity leaves the question's own line on the row, so its `done` event too
+    reaches only the question's readers, and its outcome names that identity
+    (`KEPT_FOR`)."""
+    outcome: dict[str, Any] = {
+        "choice": given.choice,
+        "text": given.text,
+        "note": given.note,
+        "answered_via": via,
+        "answered_at": utc_now().isoformat(),
+        "noted": bool(given.note),
+    }
     if line.kept_person and line.kept_person != str(task.get("kept_person") or ""):
         outcome[KEPT_FOR] = line.kept_person
-        kept = Line(line.item_set_id, line.kept_person)
-        return _Closing(outcome, (*HELD_OUTCOME_KEYS, KEPT_FOR), kept, {})
+        return _Closing(outcome, (*HELD_OUTCOME_KEYS, KEPT_FOR), {})
     columns = {
         "item_set_id": line.item_set_id,
         "kept_person": line.kept_person,
         "readers": list(line.readers),
     }
-    return _Closing(outcome, HELD_OUTCOME_KEYS, line, columns)
+    return _Closing(outcome, HELD_OUTCOME_KEYS, columns)
 
 
 async def _recorded_as_decision(
@@ -1162,7 +1172,7 @@ async def _recorded_as_decision(
         "answered_at": utc_now().isoformat(),
         "noted": bool(given.note),
     }
-    return _Closing(outcome, ANSWER_OUTCOME_KEYS, NO_LINE, {}), pending
+    return _Closing(outcome, ANSWER_OUTCOME_KEYS, {}), pending
 
 
 async def _answer_line(input: QuestionAnswerInput, task: TaskRow, *, dry_run: bool = False) -> Line:
@@ -1196,7 +1206,8 @@ def _answered_next(line: Line, stored: Mapping[str, Any]) -> str:
     if line.item_set_id:
         return (
             "The answer is kept with the question, for the readers its items admit, and no "
-            "decision is recorded. The asking agent's next poll returns it."
+            "decision is recorded. The asking agent's next poll returns it only when the "
+            "items admit that agent too."
         )
     return "The asking agent's next poll returns this answer."
 

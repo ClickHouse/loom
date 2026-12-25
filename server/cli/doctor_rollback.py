@@ -500,8 +500,8 @@ def rollback_checks(
             lines.append(_isolating_line(run, pg_read))
         if target_schema < LINE_PER_ITEM_MIGRATION:
             lines.append(_task_lines_line(run, pg_read))
-        # Below every target: an answer kept for another identity leaves no line on its
-        # question's row, and under the Postgres authority its event may still wait in
-        # the outbox, so only the outcome's `kept_for` shows it.
+        # Below every target: a build that reads task lines serves a question whatever its
+        # readers, and an answer kept for another identity on a question with no line
+        # leaves none on its row or event, so only the outcome's `kept_for` shows it.
         lines.append(_question_lines_line(run, pg_read))
     return lines

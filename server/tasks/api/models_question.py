@@ -135,7 +135,8 @@ class QuestionAnswer(BaseModel):
     decision_namespace: str = ""
     # The decision record version this answer reads (memory.record_history takes it).
     decision_record_id: str = ""
-    # True when the answer is kept for its answerer: no other field of it is served.
+    # True when the answer holds what the caller may not read (kept for its answerer, or
+    # under items the caller's check refuses): no other field of it is served.
     answered_privately: bool = False
 
 
