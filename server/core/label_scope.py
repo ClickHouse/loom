@@ -430,21 +430,7 @@ def target_grants(target: str, names: Iterable[str], p: Primitives) -> TargetGra
     everyone when it or an ancestor holds the grant; org-readable code counts as granted
     to everyone too. The public reaches the target by a grant of its own, or as a working
     namespace whose whole default label the public reaches."""
-    return _grants(TargetGrants, target, set(names), p)
-
-
-def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
-    """What the lapse rule reads for `target`'s removals of `names` under `p`: their
-    `target_grants`, and each one's incarnation."""
     wanted = set(names)
-    incarnations = MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)})
-    return _grants(GrantFacts, target, wanted, p, incarnations=incarnations)
-
-
-def _grants[G: TargetGrants](
-    kind: type[G], target: str, wanted: set[str], p: Primitives, **more: Any
-) -> G:
-    """`target_grants` as `kind`, with the fields `more` that `kind` adds."""
     public = _public(p)
     org_readable = p.org_readable & wanted
     everyone = {
@@ -456,14 +442,29 @@ def _grants[G: TargetGrants](
     reachable = target in public or (
         target in p.working_for and bool(label) and public.issuperset(label)
     )
-    return kind(
+    return TargetGrants(
         target=target,
         default_label=frozenset(label),
         public_reachable=reachable,
         granted_public=public & wanted,
         granted_everyone=frozenset(everyone | org_readable),
         org_readable=org_readable,
-        **more,
+    )
+
+
+def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
+    """What the lapse rule reads for `target`'s removals of `names` under `p`: their
+    `target_grants`, and each one's incarnation."""
+    wanted = set(names)
+    g = target_grants(target, wanted, p)
+    return GrantFacts(
+        target=g.target,
+        default_label=g.default_label,
+        public_reachable=g.public_reachable,
+        granted_public=g.granted_public,
+        granted_everyone=g.granted_everyone,
+        org_readable=g.org_readable,
+        incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)}),
     )
 
 

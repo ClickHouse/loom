@@ -4,23 +4,25 @@
 A bot writes into the namespace `t` from a memory of the collection `n` that everyone in
 the org reads: the write stores a removal of `n` (`n#<incarnation>:everyone`) in place of
 a label entry, and its summary entry. Revoking `everyone` on `n`, or detaching `n` from
-the parent it inherited the grant from, hides the row from every reader of `t` who cannot
-read `n` within a grant poll, on every replica, and an id read answers as for a missing
-row, while a reader who holds `n` is still served it; the row stays where it is with its
-removal, and no vector is written again. Narrowing a default label lapses the removals of
-the namespaces it no longer names the same way, and so does a grant to the public on `t`,
-seeded in the store since no op writes one, or, where `t` is a repository, audience grants
-that name the public, whose dry run lists `t`. Where the source is a repository whose
-audience grants name the public, the write stores a `public` removal of it, and dropping
-`public` there lapses it the same way; so does a revoke of a grant to the public on a
-collection `n`, seeded in the store, and restricting a repository `n` the deployment
-configures org-readable, on a server started with that configuration, which clears its
-org readability. A revoke dry run lists `t`, leaves no trace of a place its caller does
-not read and changes nothing. A revision, a copy and a merge with an unlabelled row keep
-the removal, so the change hides them too, and a copy carries the source's default label.
+the parent it inherited the grant from or moving it under one no such grant reaches, hides
+the row from every reader of `t` who cannot read `n` within a grant poll, on every server
+process, and an id read answers as for a missing row, while a reader who holds `n` is
+still served it; the row stays where it is with its removal, and no vector is written
+again. Narrowing a default label lapses the removals of the namespaces it no longer names
+the same way, and so does a grant to the public on `t`, seeded in the store since no op
+writes one, or, where `t` is a repository, audience grants that name the public, whose dry
+run lists `t`. Where the source is a repository whose audience grants name the public, the
+write stores a `public` removal of it, and dropping `public` there lapses it the same way;
+so does a revoke of a grant to the public on a collection `n`, seeded in the store, and
+restricting a repository `n` the deployment configures org-readable, on a server started
+with that configuration, which clears its org readability. A revoke dry run lists `t`,
+leaves no trace of a place its caller does not read and changes nothing. A revision, a
+copy and a merge with an unlabelled row keep the removal, so the change hides them too,
+and a copy carries the source's default label.
 
 Nothing here drives a failed summary read: the unit tests cover it
-(`tests/unit/test_label_lapse.py`).
+(`tests/unit/test_label_lapse.py`). A summary entry written through one ClickHouse
+replica and read through the others is `tests/integration/test_label_lapse_replicas.py`.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, on a server that does not require sign-in
 (it labels no write), and under the Postgres authority, whose heads the ClickHouse reads
@@ -391,14 +393,16 @@ def test_revoking_everyone_hides_the_rows_written_from_the_collection(
     assert _vectors(ch_client, w.org, w.t) == vectors
 
 
-def test_detaching_from_a_parent_granted_to_everyone_hides_the_rows(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+@pytest.mark.parametrize("change", ["detach", "moved"])
+def test_leaving_a_parent_granted_to_everyone_hides_the_rows(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, change: str
 ) -> None:
-    """Fails when `n`, detached from the parent everyone reads, leaves the row its
-    inherited grant lent the removal served to a reader of `t` who cannot read `n`."""
+    """Fails when `n`, detached from the parent everyone reads or moved under a parent
+    no grant to everyone reaches, leaves the row its inherited grant lent the removal
+    served to a reader of `t` who cannot read `n`."""
     w = _world(control_plane_url, mint_test_token, ch_client, parent=True)
     assert w.listed(w.lacking)
-    _hidden_in_place(w, ch_client, within=lapse("detach", w, ch_client))
+    _hidden_in_place(w, ch_client, within=lapse(change, w, ch_client))
 
 
 def _labelled_world(base: str, mint: Any, ch_client: Any) -> World:
@@ -449,13 +453,15 @@ def _clear_label(w: World) -> None:
 
 
 # The changes that lapse a removal: a revoke of `everyone` on `n`, a detach of `n` from the
-# parent granted to everyone, a cleared default label on `t`, `public` dropped from the
-# audience grants of the repository `n`, a revoke of the grant to the public on `n`, a
-# grant to the public on the collection `t`, seeded in the store, and the repository `n`
-# restricted, which clears the org readability its deployment entry gave it.
+# parent granted to everyone, a move of `n` from under that parent to one no grant to
+# everyone reaches, a cleared default label on `t`, `public` dropped from the audience
+# grants of the repository `n`, a revoke of the grant to the public on `n`, a grant to the
+# public on the collection `t`, seeded in the store, and the repository `n` restricted,
+# which clears the org readability its deployment entry gave it.
 LAPSES = (
     "revoke",
     "detach",
+    "moved",
     "narrowed_label",
     "audience_dropped",
     "public_revoke",
@@ -478,7 +484,7 @@ def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> Iterator[
     elif change == "public_revoke":
         yield _public_world(base, mint, ch_client)
     else:
-        parent, collection = change == "detach", change == "public_target"
+        parent, collection = change in ("detach", "moved"), change == "public_target"
         yield _world(base, mint, ch_client, parent=parent, collection=collection)
 
 
@@ -487,9 +493,12 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
     if change in ("revoke", "public_revoke"):
         _revoke(w, subject="everyone" if change == "revoke" else "public")
         return _POLL_S
-    if change == "detach":
-        moved = ok(w.base, w.owner, "collection.move", {"org": w.org, "namespace": w.n})
-        assert moved["moved"] is True
+    if change in ("detach", "moved"):
+        parent = f"col-q-{w.tag}" if change == "moved" else ""
+        if parent:
+            ok(w.base, w.owner, "collection.create", {"org": w.org, "namespace": parent})
+        move = {"org": w.org, "namespace": w.n, "parent": parent}
+        assert ok(w.base, w.owner, "collection.move", move)["moved"] is True
         return _POLL_S
     if change == "audience_dropped":
         preview = _set_audience(w.base, w.owner, w.org, w.n, [])
@@ -592,14 +601,15 @@ def test_restricting_an_org_readable_repository_hides_the_rows(
         _hidden_in_place(w, ch_client, within=lapse("readable_cleared", w, ch_client))
 
 
-def test_every_replica_hides_the_rows_within_a_poll(
+def test_every_process_hides_the_rows_within_a_poll(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Three processes over one store, each of which read `t` before the bot's write, so
     the removal summary each holds lacks the write's entry: a revoke on another process
     right after the write hides the row on each of them within a watermark poll. Fails
     when a process that did not take the revoke, or that has not read the new entry yet,
-    keeps serving the row."""
+    keeps serving the row. Three ClickHouse replicas, a server on each:
+    `tests/integration/test_label_lapse_replicas.py`."""
     needs_sign_in(control_plane_url)
     _skip_under_postgres(control_plane_url)
     env = {"LOOM_AUTH_REQUIRED": "true"}
@@ -607,16 +617,16 @@ def test_every_replica_hides_the_rows_within_a_poll(
         loom_server("label-lapse-b", env) as b,
         loom_server("label-lapse-c", env) as c,
     ):
-        replicas = (control_plane_url, b, c)
-        w = _world(control_plane_url, mint_test_token, ch_client, warm=replicas)
+        processes = (control_plane_url, b, c)
+        w = _world(control_plane_url, mint_test_token, ch_client, warm=processes)
         _revoke(w, base=b)
-        for r in replicas:
+        for base in processes:
             wait_until(
-                lambda r=r: not w.listed(w.lacking, base=r),
+                lambda base=base: not w.listed(w.lacking, base=base),
                 max_wait=_POLL_S,
-                description=f"the row hidden on {r}",
+                description=f"the row hidden on {base}",
             )
-            assert w.listed(w.holding, base=r)
+            assert w.listed(w.holding, base=base)
 
 
 def test_a_revoke_dry_run_lists_the_place_and_changes_nothing(

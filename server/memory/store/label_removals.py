@@ -32,6 +32,10 @@ from server.memory.store.label_sets import REMOVAL_COLUMNS, REMOVALS, removal_ro
 
 # not a setting: the entries one pass counts per org, the oldest count first
 RECOUNT_ENTRIES_PER_PASS: Final = 500
+# How long an entry a count cleared stays due: a row whose write found the entry live, and
+# so wrote no summary entry, may land after the count, and the passes within this count it.
+# not a setting: three passes of the worker's 300 s interval
+RECHECK_SECONDS: Final = 900
 # The distinct entries the rows of one target are read for; a read that meets it refuses
 # rather than add a part (`CarriedPastBound`). The rows of a target that carry this many
 # also carry more than the default `label_removals_max` lets an org's summary hold.
@@ -75,7 +79,10 @@ def counted_tables() -> list[str]:
 
 
 _FIELDS: Final = ", ".join(SUMMARY_COLUMNS)
-_DUE: Final = "((cleared = 0 AND est_rows = 0) OR counted_at < now64(3) - INTERVAL 1 DAY)"
+_DUE: Final = (
+    "((cleared = 0 AND est_rows = 0) OR counted_at < now64(3) - INTERVAL 1 DAY"
+    f" OR (cleared = 1 AND counted_at > now64(3) - INTERVAL {RECHECK_SECONDS} SECOND))"
+)
 _CANDIDATES_SQL: Final = f"""
 SELECT {_FIELDS}
 FROM {REMOVALS} FINAL
@@ -86,7 +93,8 @@ LIMIT {{cap:UInt32}}
 _CANDIDATES_PG: Final = f"""
 SELECT {_FIELDS}
 FROM loom.label_removals
-WHERE org = $1 AND ((NOT cleared AND est_rows = 0) OR counted_at < now() - interval '1 day')
+WHERE org = $1 AND ((NOT cleared AND est_rows = 0) OR counted_at < now() - interval '1 day'
+                   OR (cleared AND counted_at > now() - interval '{RECHECK_SECONDS} seconds'))
   AND NOT namespace = ANY($3::text[])
 ORDER BY counted_at
 LIMIT $2
@@ -192,9 +200,9 @@ async def orgs(*, refused: Collection[str]) -> list[str]:
 
 async def candidates(org: str, *, skip: Collection[str] = ()) -> list[SummaryEntry]:
     """The org's entries due a count, the oldest count first, at most
-    `RECOUNT_ENTRIES_PER_PASS`: each live one no count has estimated yet, and each one
-    last counted a day ago or more, cleared ones included; none of a target `skip`
-    names."""
+    `RECOUNT_ENTRIES_PER_PASS`: each live one no count has estimated yet, each one last
+    counted a day ago or more, cleared ones included, and each one a count cleared within
+    `RECHECK_SECONDS`; none of a target `skip` names."""
     left_out = sorted(skip)
     if pg.enabled():
         rows = await pg.fetch_rows(_CANDIDATES_PG, org, RECOUNT_ENTRIES_PER_PASS, left_out)

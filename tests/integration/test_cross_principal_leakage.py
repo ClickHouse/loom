@@ -23119,6 +23119,7 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     [
         "revoke",
         "detach",
+        "moved",
         "narrowed_label",
         "audience_dropped",
         "public_revoke",
@@ -23131,15 +23132,16 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
 ) -> None:
     """A bot's row in `t` written from `n` carries a removal of `n`, and each change here
     lapses it: a revoke of `everyone` on `n`, a detach of `n` from the parent granted to
-    everyone, a cleared default label on `t`, `public` dropped from the audience grants of
-    the repository `n`, a revoke of the grant to the public on the collection `n`, a grant
-    to the public on the collection `t`, and the repository `n`, org-readable by its
-    deployment entry, restricted. Fails when, before the change, a reader of `t` who
-    cannot read `n` is not served the row by key, by id, by search and in the list's
-    count as a reader who holds `n` is (but under the default label, which refuses `t` to
-    that reader); when that reader then finds the row any of those ways, or its text in
-    any reply; when the reader who holds `n` loses it; or, for a revoke, when its dry run
-    names `t` to an admin of `n` who does not read `t`, or leaves it out for one who does
+    everyone, a move of `n` from under it to a parent no such grant reaches, a cleared
+    default label on `t`, `public` dropped from the audience grants of the repository `n`, a
+    revoke of the grant to the public on the collection `n`, a grant to the public on the
+    collection `t`, and the repository `n`, org-readable by its deployment entry,
+    restricted. Fails when, before the change, a reader of `t` who cannot read `n` is not
+    served the row by key, by id, by search and in the list's count as a reader who holds
+    `n` is (but under the default label, which refuses `t` to that reader); when that reader
+    then finds the row any of those ways, or its text in any reply; when the reader who
+    holds `n` loses it; or, for a revoke, when its dry run names `t` to an admin of `n` who
+    does not read `t`, or leaves it out for one who does
     (tests/integration/test_label_lapse.py)."""
     from tests.integration import test_label_lapse as lapse
 

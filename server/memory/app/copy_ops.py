@@ -268,7 +268,7 @@ async def copy_one(
         or not selects(src)
     ):
         return Outcome("refused", "changed", "")
-    label = await labels.label_for_copy(src.org, src, namespace, owner=trust.subject_of(actor))
+    label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
@@ -608,7 +608,7 @@ async def _shared_label(
     if not settings.auth_actually_required():
         return None, "-"
     ctx = labels.WriteContext.current(org, namespace, op)
-    label = await labels.label_for_copy(org, src, namespace, shared_by=ctx)
+    label = await labels.label_for_copy(org, src, namespace, ctx)
     return label, await labels.person_user(ctx, label, "-") or "-"
 
 

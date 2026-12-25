@@ -534,9 +534,9 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         held = zip(keys, (state.head, state.other), strict=True)
         return {key: row for key, row in held if row is not None}
 
-    async def label_for_copy(org: str, src: Any, target: str, *, owner: str) -> LabelSet:
+    async def label_for_copy(org: str, src: Any, target: str, writer: Any) -> LabelSet:
         # The copy is the rule owner's, whoever asked for the run.
-        assert (org, src.memory_key, target, owner) == (ORG, "a", TEAM, "alice")
+        assert (org, src.memory_key, target, writer) == (ORG, "a", TEAM, "alice")
         return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:

@@ -747,7 +747,8 @@ async def revoke_grant(
     revoke, checked before any change and again on the row read under the
     grant's claim. Every live row of the person's (`_live_grant_rows`) goes. The
     rows and the admin count are read before any claim, past a write another
-    replica just made, as the reads under the claims are."""
+    replica just made, as the reads under the claims are. With `dry_run` the same
+    refusals run, then `_revoke_preview` answers and nothing is written."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():

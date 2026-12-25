@@ -1074,13 +1074,21 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     from server.auth import authz, sharing
     from server.auth.directory import directory
 
-    state = await _state(org)
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        _state(org),
+        sharing.tree(org),
+        grant_cache.grant_map(org, EVERYONE),
+        grant_cache.grant_map(org, PUBLIC),
+    )
+    state: _OrgState
+    tree: sharing.Tree
+    everyone: grant_cache.GrantMap
+    public: grant_cache.GrantMap
+    state, tree, everyone, public = await gather_or_cancel(*reads)
     wanted = set(names)
     # The public reaches a working namespace through its default label's namespaces.
     wanted.update(n for w in wanted & state.working for n in state.default_labels.get(w, ()))
-    tree = await sharing.tree(org)
-    everyone = await grant_cache.grant_map(org, EVERYONE)
-    public = await grant_cache.grant_map(org, PUBLIC)
     code = frozenset(n for n in wanted if directory().code_entry(org, n) is not None)
     return Primitives(
         everyone_direct=_granted(everyone, tree.parent),

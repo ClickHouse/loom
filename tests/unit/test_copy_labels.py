@@ -123,19 +123,19 @@ def test_evidence_of_passes_on_the_holder_of_every_removal() -> None:
 async def test_a_default_label_entry_stays_in_the_copys_label(world: Any) -> None:
     """Fails when a copy of a row of `t` into `u` drops `k`, which `t`'s default label
     names and `u`'s does not: `u`'s readers outside `k` would be served it."""
-    label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    label = await labels.label_for_copy(ORG, _row(), "u", "carol")
     assert (label.entries, label.reach_removed) == (("k#0",), ())
 
 
 async def test_a_default_label_entry_the_destination_names_is_a_removal(world: Any) -> None:
     world["default_label"] = frozenset({"k"})
-    label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    label = await labels.label_for_copy(ORG, _row(), "u", "carol")
     assert (label.entries, label.reach_removed) == ((), ("k#0:default_label",))
 
 
 async def test_a_removal_the_source_carries_stays_a_removal(world: Any) -> None:
     row = _row(reach_removed=["n#0:everyone"])
-    label = await labels.label_for_copy(ORG, row, "u", owner="carol")
+    label = await labels.label_for_copy(ORG, row, "u", "carol")
     assert (label.entries, label.reach_removed) == (("k#0",), ("n#0:everyone",))
 
 
@@ -153,11 +153,11 @@ async def test_a_persons_copy_leaves_the_source_namespace_out(world: Any) -> Non
     person's own reach stands in for as it does for its `memory.set`, or drops what a
     reader of the row needs beside `t`: `k`, which `t`'s default label names, and the
     removal the row carries."""
-    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_PERSON))
+    label = await labels.label_for_copy(ORG, _row(), "u", _caller(_PERSON))
     assert (label.entries, label.reach_removed, label.writer_rule) == (("k#0",), (), "person")
     world["default_label"] = frozenset({"k"})
     row = _row(reach_removed=["n#0:everyone"])
-    label = await labels.label_for_copy(ORG, row, "u", shared_by=_caller(_PERSON))
+    label = await labels.label_for_copy(ORG, row, "u", _caller(_PERSON))
     assert (label.entries, label.reach_removed) == ((), ("k#0:default_label", "n#0:everyone"))
 
 
@@ -168,7 +168,7 @@ async def test_a_bot_copy_names_the_source_namespace(world: Any) -> None:
     rollback check reads."""
     bag = request_work.RequestWork()
     with request_work.bind(bag):
-        label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_BOT))
+        label = await labels.label_for_copy(ORG, _row(), "u", _caller(_BOT))
     assert (bag.writer_rule, bag.writer_kind) == ("bot", "registered_bot")
     assert (label.entries, label.writer_rule, label.writer_kind) == (
         ("k#0", "t#0"),
@@ -184,7 +184,7 @@ async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the
     source namespace out, which the person's `memory.set` there would name; or names the
     person's own personal collection, which no write of the person's carries."""
     world["label_person_writes"] = True
-    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_PERSON))
+    label = await labels.label_for_copy(ORG, _row(), "u", _caller(_PERSON))
     assert (label.entries, label.writer_rule) == (("k#0", "t#0"), "person")
 
     async def owner(client: Any, org: str, namespace: str) -> str:
@@ -194,7 +194,7 @@ async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the
     monkeypatch.setattr(labels.own_namespace, "person_behind", lambda auth: "carol")
     monkeypatch.setattr(personal_namespace, "namespace_owner", owner)
     monkeypatch.setattr(ch, "get_client", lambda: None)
-    label = await labels.label_for_copy(ORG, _row(namespace=mine), "u", shared_by=_caller(_PERSON))
+    label = await labels.label_for_copy(ORG, _row(namespace=mine), "u", _caller(_PERSON))
     assert label.entries == ("k#0",)
 
 
@@ -209,11 +209,11 @@ async def test_a_copy_rules_copy_is_labelled_as_its_owners(
     call's ledger row names another rule than the person's."""
     bag = request_work.RequestWork()
     with request_work.bind(bag):
-        label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+        label = await labels.label_for_copy(ORG, _row(), "u", "carol")
     assert (bag.writer_rule, bag.writer_kind) == ("person", "person")
     assert (label.entries, label.writer_rule, label.writer_kind) == (("k#0",), "person", "person")
     world["label_person_writes"] = True
-    label = await labels.label_for_copy(ORG, _row(), "u", owner="carol")
+    label = await labels.label_for_copy(ORG, _row(), "u", "carol")
     assert label.entries == ("k#0", "t#0")
 
     async def owner(client: Any, org: str, namespace: str) -> str:
@@ -222,21 +222,18 @@ async def test_a_copy_rules_copy_is_labelled_as_its_owners(
     monkeypatch.setattr(personal_namespace, "namespace_owner", owner)
     monkeypatch.setattr(ch, "get_client", lambda: None)
     mine = _row(namespace=f"{PERSONAL_PREFIX}carol")
-    assert (await labels.label_for_copy(ORG, mine, "u", owner="Carol")).entries == ("k#0",)
-    label = await labels.label_for_copy(ORG, mine, "u", owner="dave")
+    assert (await labels.label_for_copy(ORG, mine, "u", "Carol")).entries == ("k#0",)
+    label = await labels.label_for_copy(ORG, mine, "u", "dave")
     assert label.entries == tuple(sorted(("k#0", f"{mine.namespace}#0")))
 
 
-async def test_a_copy_that_names_no_writer_is_labelled_as_a_bots(world: Any) -> None:
-    """Fails when a copy whose caller names neither the caller nor a rule's owner is
-    labelled as a person's, which leaves the source namespace out where the target does
-    not label people's writes and serves the row to every reader of the target; or when a
-    call that names an empty owner, or both writers, is answered with a label."""
-    label = await labels.label_for_copy(ORG, _row(), "u")
+async def test_a_rule_whose_owner_names_no_subject_copies_as_a_bot(world: Any) -> None:
+    """A rule's owner names no subject when its actor is a pipeline's or of no known kind
+    (`trust.subject_of`). Fails when its copy is labelled as a person's, which leaves the
+    source namespace out where the target does not label people's writes and serves the
+    row to every reader of the target."""
+    label = await labels.label_for_copy(ORG, _row(), "u", "")
     assert (label.entries, label.writer_rule) == (("k#0", "t#0"), "bot")
-    for ambiguous in ({"owner": ""}, {"owner": "carol", "shared_by": _caller(_PERSON)}):
-        with pytest.raises(ValueError, match="one writer"):
-            await labels.label_for_copy(ORG, _row(), "u", **ambiguous)
 
 
 async def test_a_callers_copy_with_no_writer_bound_is_labelled_as_a_bots(
@@ -324,7 +321,7 @@ async def test_a_bot_copy_of_a_persons_row_is_filed_under_the_person(
 
     monkeypatch.setattr(labels.aliases, "account_handle", no_account)
     read = _row(input_namespaces=[f"user:p/{_BOT.family}"])
-    label = await labels.label_for_copy(ORG, read, "u", shared_by=_caller(_BOT))
+    label = await labels.label_for_copy(ORG, read, "u", _caller(_BOT))
     assert (label.entries, label.person) == (("k#0", "t#0", f"user:p/{_BOT.family}"), "p")
     user = await labels.person_user(_caller(_BOT), label, "-")
     src = _every_column_row()

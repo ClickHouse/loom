@@ -171,11 +171,35 @@ async def test_an_entry_is_estimated_by_the_head_rows_that_carry_it(
 
 
 async def test_an_entry_no_row_carries_is_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a clear leaves every process holding the entry live: a write that carries
+    it then writes no summary entry, and the clear stands while the write's row carries
+    the entry."""
     ch = _world(monkeypatch, _entry(est_rows=5), carried=0)
     out = await label_upkeep.recount_pass(ORG)
     [written] = ch.inserted("label_removals")
     assert (written["est_rows"], written["cleared"], written["actor"]) == (0, 1, "sa:writer")
     assert out["cleared"] == 1
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
+async def test_a_recheck_of_a_fresh_clear_that_finds_no_row_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a recheck of an entry a count cleared minutes ago writes it again: the
+    write would land over a re-open a labelled write made since, and keep the entry due
+    at every pass."""
+    fresh = naive_utc_now() - timedelta(minutes=5)
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=fresh), carried=0)
+    out = await label_upkeep.recount_pass(ORG)
+    assert ch.inserted("label_removals") == []
+    assert (out["entries"], out["cleared"]) == (0, 0)
+    assert ch.moved == []  # type: ignore[attr-defined]
+    # A day on, the daily count writes the clear again, which moves its next count a day.
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=0)
+    await label_upkeep.recount_pass(ORG)
+    [written] = ch.inserted("label_removals")
+    assert (written["cleared"], written["counted_at"] > old) == (1, True)
 
 
 async def test_a_failed_count_leaves_the_entries(
@@ -261,9 +285,20 @@ async def test_a_pass_starts_at_the_org_the_last_one_did_not_finish(
     assert label_upkeep._from(["acme", "beta", "gamma"], "b") == ["beta", "gamma", "acme"]
 
 
-async def test_a_cleared_entry_carried_again_is_reopened(monkeypatch: pytest.MonkeyPatch) -> None:
-    old = naive_utc_now() - timedelta(days=2)
-    ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
+@pytest.mark.parametrize(
+    "age",
+    [
+        pytest.param(timedelta(minutes=5), id="a-fresh-clear-a-row-landed-after"),
+        pytest.param(timedelta(days=2), id="a-day-old-clear"),
+    ],
+)
+async def test_a_cleared_entry_carried_again_is_reopened(
+    monkeypatch: pytest.MonkeyPatch, age: timedelta
+) -> None:
+    """Fails when a cleared entry that rows carry stays cleared: a revoke's dry run then
+    leaves its target out. A fresh clear's recheck finds the row a write that took the
+    entry as live stored after the count that cleared it."""
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=naive_utc_now() - age), carried=3)
     out = await label_upkeep.recount_pass(ORG)
     [written] = ch.inserted("label_removals")
     assert (written["est_rows"], written["cleared"]) == (3, 0)
@@ -300,11 +335,11 @@ async def test_an_entry_rows_carry_and_the_summary_lacks_is_added(
     assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
 
 
-async def test_a_recount_that_adds_no_entry_moves_no_watermark(
+async def test_a_recount_that_adds_or_clears_no_entry_moves_no_watermark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a pass that only re-counts entries every process already holds makes
-    every process read the summary again."""
+    """Fails when a pass that only re-counts entries every process already holds, or
+    re-opens one, makes every process read the summary again."""
     old = naive_utc_now() - timedelta(days=2)
     ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
     await label_upkeep.recount_pass(ORG)
@@ -489,6 +524,34 @@ def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> Non
         "n#0:everyone": (1, 4),
         "m#1:public": (0, 2),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_due_read_takes_new_old_and_freshly_cleared_entries() -> None:
+    """Run against the table. Fails when the due read leaves out an entry no count has
+    estimated, one last counted a day ago, cleared or not, or one a count cleared within
+    `RECHECK_SECONDS`; or takes one counted since with its estimate, or a clear older than
+    the recheck and younger than a day."""
+    entries = {
+        "new": "0, 0, now64(3)",
+        "estimated": "4, 0, now64(3) - INTERVAL 1 HOUR",
+        "day_old": "4, 0, now64(3) - INTERVAL 2 DAY",
+        "fresh_clear": "0, 1, now64(3) - INTERVAL 5 MINUTE",
+        "settled_clear": f"0, 1, now64(3) - INTERVAL {store.RECHECK_SECONDS + 60} SECOND",
+        "day_old_clear": "0, 1, now64(3) - INTERVAL 2 DAY",
+    }
+    setup = [
+        ddl("label_removals"),
+        *(
+            "INSERT INTO loom.label_removals (org, namespace, removed_namespace, incarnation,"
+            f" rule, est_rows, cleared, counted_at) VALUES ('{ORG}', 't', '{n}', 0,"
+            f" 'everyone', {values})"
+            for n, values in entries.items()
+        ),
+    ]
+    params = {"org": ORG, "cap": store.RECOUNT_ENTRIES_PER_PASS, "skip": []}
+    due = {r["removed_namespace"] for r in run(setup, store._CANDIDATES_SQL, params)}
+    assert due == {"new", "day_old", "fresh_clear", "day_old_clear"}
 
 
 @pytest.mark.parametrize("table", sorted(store.counted_tables()))

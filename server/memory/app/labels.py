@@ -846,46 +846,36 @@ async def _target_facts(
     )
 
 
-async def label_for_copy(
-    org: str,
-    src: Any,
-    target: str,
-    *,
-    shared_by: WriteContext | None = None,
-    owner: str | None = None,
-) -> LabelSet:
+async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext | str) -> LabelSet:
     """The label of a copy of the stored row `src` into `target`, under the removal rules
     that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
     copy's label or in its removals.
 
     A copy is labelled as its writer's write into `target` citing `src` alone. A copy a
-    caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's
-    (`shared_by`), under its writer rules. A copy rule's copy is its owner's, the person
-    on whose standing the rule runs (`owner`, their subject): it is labelled as that
-    person's `memory.copy_to` would be. A call that names neither labels the copy as a
-    bot's, which names the source; one that names both, or an empty owner, raises
-    `ValueError`. Either way the target's facts are read as the writer's `memory.set`
-    reads them. A person's own reach stands in for what it
-    reads where the target does not label people's writes, so the source namespace itself
-    stays out of a person's copy there; every other copy passes it on as a read of it does
-    (`run_reads.served_entries`). What a reader of the row needs beside it always travels:
-    the source's default label and everything `src` carries (`evidence_of`). Raises 422
-    `label_too_wide` or `derived_from_mirror` for a label that cannot be stored, 503
-    `derivation_pending` when the label state cannot be read, and 503
-    `rollout_incomplete` until every build stores what the label needs. The writer rule
-    and kind go on the call's ledger row, as `label_for_write` puts them. With auth off
-    the one user reads every namespace, so no copy is labelled, as no write is."""
-    if owner == "" or (owner is not None and shared_by is not None):
-        raise ValueError("a copy names one writer: the caller, or a copy rule owner's subject")
+    caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's, its
+    `WriteContext`, under its writer rules. A copy rule's copy is its owner's, the person on
+    whose standing the rule runs (their subject): it is labelled as that person's
+    `memory.copy_to` would be. A writer with no principal behind it, a context with none
+    bound or an empty subject, labels the copy as a bot's, which names the source. Either
+    way the target's facts are read as the writer's `memory.set` reads them. A person's own
+    reach stands in for what it reads where the target does not label people's writes, so
+    the source namespace itself stays out of a person's copy there; every other copy passes
+    it on as a read of it does (`run_reads.served_entries`). What a reader of the row needs
+    beside it always travels: the source's default label and everything `src` carries
+    (`evidence_of`). Raises 422 `label_too_wide` or `derived_from_mirror` for a label that
+    cannot be stored, 503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. The writer rule and
+    kind go on the call's ledger row, as `label_for_write` puts them. With auth off the one
+    user reads every namespace, so no copy is labelled, as no write is."""
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
     p: Principal | None = None
     person = ""
-    if shared_by is not None:
-        p, person = shared_by.principal, _person_writer(shared_by)
-    elif owner is not None:
+    if isinstance(writer, WriteContext):
+        p, person = writer.principal, _person_writer(writer)
+    elif writer:
         p = Principal(
-            subject=owner,
+            subject=writer,
             act="",
             impersonated_by="",
             rule="person",
@@ -894,7 +884,7 @@ async def label_for_copy(
             token_id="",
             delegator="",
         )
-        person = owner
+        person = writer
     by_person = p is not None and p.rule == "person"
     source = naming.target_of(str(src.namespace))
     try:
