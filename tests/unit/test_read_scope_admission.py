@@ -801,6 +801,24 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
     _bound_to_u1(ch)
 
 
+async def test_source_bodies_read_only_the_links_of_the_scopes_rows(monkeypatch) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import payload
+
+    _bind(PINNED, U1)
+    ch = _CH()
+    monkeypatch.setattr(payload, "get_client", lambda: ch)
+    await payload._expand_source_bodies(
+        [SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
+        MemorySearchInput(org="o", namespace="n", query="q", user_id="u1", bodies="source"),
+    )
+    _bound_to_u1(ch)
+    # Both reads of the rows: the one that selects the links and the one that names them.
+    [(links_sql, _)] = ch.calls
+    assert links_sql.count("FROM loom.memory\n") == 2
+    assert links_sql.count("user_id = {scope_uid:String}") == 2
+
+
 def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
     return SimpleNamespace(
         memory_id=mid, memory_key=f"k{mid}", value="v", similarity=0.9, user_id=uid, pinned=pinned

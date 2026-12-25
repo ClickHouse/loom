@@ -14,6 +14,12 @@ from tests.integration.test_ask_deep_evidence_rows import CITED, FACTS, KEY, QUE
 from tests.integration.test_ask_deep_evidence_rows import _remember as remember
 
 
+def _hit(key: str, ns: str, **names: Any) -> Any:
+    return SimpleNamespace(
+        memory_key=key, namespace=ns, content_excerpt="the fact", score_components={}, **names
+    )
+
+
 async def test_each_hit_carries_the_passage_of_its_own_row() -> None:
     """Two users hold the key. A search that names neither serves both rows, each its own
     user's turn; one that names a user serves that user's alone."""
@@ -60,19 +66,16 @@ async def test_records_and_hits_that_share_a_key_carry_their_own_memorys_passage
     await remember(org, home, "bob", *CITED, key="flat", turn=flat)
     await remember(org, home, "alice", *CITED, fact="Plans trips", turn=planned, agent="b")
 
-    def hit(key: str, ns: str = home, **names: Any) -> Any:
-        return SimpleNamespace(
-            memory_key=key, namespace=ns, content_excerpt="the fact", score_components={}, **names
-        )
-
     hits = {
-        "home": hit(KEY, _row_identity=("a", "alice", "-")),
-        "agent": hit(KEY, _row_identity=("b", "alice", "-")),
-        "away": hit(KEY, away, _row_identity=("a", "alice", "-")),
-        "cites": hit("lease", source="record", _record_parent=(bobs, "a", "alice", "-")),
-        "cites away": hit("rent", source="record", _record_parent=(ids[away], "a", "bob", "-")),
-        "writer": hit("flat", source="record", _record_parent=("", "a", "bob", "-")),
-        "no row": hit("flat", source="record", _record_parent=("", "a", "alice", "-")),
+        "home": _hit(KEY, home, _row_identity=("a", "alice", "-")),
+        "agent": _hit(KEY, home, _row_identity=("b", "alice", "-")),
+        "away": _hit(KEY, away, _row_identity=("a", "alice", "-")),
+        "cites": _hit("lease", home, source="record", _record_parent=(bobs, "a", "alice", "-")),
+        "cites away": _hit(
+            "rent", home, source="record", _record_parent=(ids[away], "a", "bob", "-")
+        ),
+        "writer": _hit("flat", home, source="record", _record_parent=("", "a", "bob", "-")),
+        "no row": _hit("flat", home, source="record", _record_parent=("", "a", "alice", "-")),
     }
     search = MemorySearchInput(org=org, namespace=home, query=QUESTION, bodies="source")
     assert await _expand_source_bodies(list(hits.values()), search) == (5, 0)
@@ -85,3 +88,34 @@ async def test_records_and_hits_that_share_a_key_carry_their_own_memorys_passage
         "writer": flat,
         "no row": "the fact",
     }
+
+
+async def test_a_tombstoned_link_serves_no_passage() -> None:
+    """The links are read without FINAL, so until a merge a link's live version is still
+    stored beside its tombstone."""
+    from server.core.ch import get_client
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.payload import _expand_source_bodies
+
+    ch = get_client()
+    await ch.connect()
+    org, ns = unique_org("source-tombstone"), f"source-tombstone-{os.urandom(3).hex()}"
+    await remember(org, ns, "alice", *CITED)
+    search = MemorySearchInput(org=org, namespace=ns, query=QUESTION, bodies="source")
+
+    async def served() -> str:
+        hit = _hit(KEY, ns, _row_identity=("a", "alice", "-"))
+        await _expand_source_bodies([hit], search)
+        return str(hit.content_excerpt)
+
+    assert await served() == TURNS["alice"]
+    await ch.execute(
+        """
+        INSERT INTO loom.memory_belief_sources
+        SELECT * REPLACE (created_at + 1 AS created_at, now() AS tombstoned_at)
+        FROM loom.memory_belief_sources
+        WHERE org = {org:String} AND namespace = {ns:String}
+        """,
+        {"org": org, "ns": ns},
+    )
+    assert await served() == "the fact"

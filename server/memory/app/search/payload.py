@@ -695,11 +695,13 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
             SELECT namespace, memory_key, memory_id, evidence_id,
                    min(created_at) AS first_at,
                    argMin(char_start, created_at) AS char_start,
-                   argMin(char_end, created_at) AS char_end
+                   argMin(char_end, created_at) AS char_end,
+                   argMax(tombstoned_at, created_at) AS tomb_latest
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-              AND {links_of(terms, in_scope)} AND tombstoned_at IS NULL
+              AND {links_of(terms, in_scope)}
             GROUP BY namespace, memory_key, memory_id, evidence_id
+            HAVING tomb_latest IS NULL
         ) AS link
         INNER JOIN ({memories_sql(terms, in_scope, named=True)}
         ) AS named
@@ -713,17 +715,17 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
     oldest link whose evidence row the request's scope admits. Two keyed reads."""
     ch = get_client()
+    namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
+    params: dict[str, Any] = {"org": input.org, "nss": namespaces}
+    in_scope = scope_and(request_scope(), params)
+    by_key, by_id, _ = memory_terms(hits, input, params)
+    held = await label_scope.scope(input.org, namespaces)
     # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
     # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
     # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
     # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
     # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
     # does the collapse; the latest version (created_at) decides the tombstone.
-    namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
-    params: dict[str, Any] = {"org": input.org, "nss": namespaces}
-    in_scope = scope_and(request_scope(), params)
-    by_key, by_id, _ = memory_terms(hits, input, params)
-    held = await label_scope.scope(input.org, namespaces)
     links_sql = _source_links_sql([*by_key, *by_id], in_scope)
     links = await ch.query_all(label_scope.fill(links_sql, held, params), params)
     if not links:
