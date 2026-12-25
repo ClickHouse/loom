@@ -2,7 +2,8 @@
 
 In this process, `label_for_write` (`server.memory.app.labels`) over the run records and
 label state the store holds: a bot's token read that its run leaves out, a person's run
-read where the target labels people's writes and refused while it lost reads, a write for
+read where the target, a namespace or a collection, labels people's writes, refused while
+it lost reads and not read once the setting is off, a write for
 one person carrying that person's entry, a working namespace read in place of itself, and
 a user erasure that leaves no label set or run read naming the person, in either form of
 the entry, with no residue the census counts.
@@ -39,7 +40,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth import machines, namespace_labels
-from server.core import ch, instances, label_scope, pg
+from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
@@ -98,8 +99,8 @@ def _recording(org: str, p: Any, key: str) -> run_reads.Recording:
     return run_reads.Recording(org, p, run_reads.Ident(actor=p.subject), "", (key,))
 
 
-async def _label(org: str, p: Any, *, audience: str = "") -> Any:
-    ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, p, audience)
+async def _label(org: str, p: Any, *, audience: str = "", target: str = "c") -> Any:
+    ctx = labels.WriteContext(org, target, EXPERIMENTAL, None, p, audience)
     return await labels.label_for_write(ctx, labels.Declared())
 
 
@@ -115,19 +116,25 @@ async def test_a_token_read_the_run_leaves_out_is_named_apart(
     assert (got.entries, got.token_run_excluded) == ((), ("r1",))
 
 
+@pytest.mark.parametrize("target", ["c", "col-plans"])
 async def test_a_persons_run_labels_their_write_where_the_target_asks(
-    client: Any, monkeypatch: pytest.MonkeyPatch
+    client: Any, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
+    """A namespace and a collection alike: `collection.settings_set` stores the setting by
+    the collection's name, which a write into the collection names as its target."""
     org = unique_org("labels")
     monkeypatch.setattr(run_context, "claimed_run", lambda: "p0")
     await run_reads.begin(org, "p0", PERSON)
     await _read(org, "run:p0", PERSON, "r1")
-    assert (await _label(org, PERSON)).entries == ()
-    await namespace_labels.put_settings(org, "c", set_by="admin", label_person_writes=True)
-    assert (await _label(org, PERSON)).entries == ("r1#0",)
+    assert (await _label(org, PERSON, target=target)).entries == ()
+    await namespace_labels.put_settings(org, target, set_by="admin", label_person_writes=True)
+    assert (await _label(org, PERSON, target=target)).entries == ("r1#0",)
     await run_reads._mark_incomplete(_recording(org, PERSON, "run:p0"))
     with pytest.raises(DerivationPendingError):
-        await _label(org, PERSON)
+        await _label(org, PERSON, target=target)
+    # Turned off, the run is not read: neither its reads nor what it lost.
+    await namespace_labels.put_settings(org, target, set_by="admin", label_person_writes=False)
+    assert (await _label(org, PERSON, target=target)).entries == ()
 
 
 async def test_a_bots_write_for_one_person_carries_that_persons_entry(client: Any) -> None:
@@ -151,6 +158,9 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
     org = unique_org("labels")
     # The spellings the directory ties to P1, lower-cased (`saga_steps.folded_spellings`).
     spellings = ["p1", "p1@example.com"]
+    # P1 has no account here, so no verified email keys an entity record of theirs
+    # (`saga_steps.census_contact_keys`).
+    contact_keys: list[str] = []
     for set_id, entries in (
         (1, ["user:p1"]),
         (2, ["r1#0", "user:p1/sa:x"]),
@@ -168,11 +178,15 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
     await _read(org, "run:x1", X, "r1")
     # The erasure is recorded after the reads: its census counts the reads up to then.
     with erasure_mutations.recorded_scope(datetime.now(UTC) + timedelta(seconds=1)):
-        held = await census.table_residue(org, "user_id", "P1", ch=client, spellings=spellings)
+        held = await census.table_residue(
+            org, "user_id", "P1", ch=client, spellings=spellings, contact_keys=contact_keys
+        )
         assert (held["loom.label_sets"], held["loom.run_reads"]) == (5, 1)
         assert await steps_labels.delete_label_sets_by_user(org, spellings) == 5
         await steps_ledgers.delete_run_reads_by_user(org, spellings)
-        left = await census.table_residue(org, "user_id", "P1", ch=client, spellings=spellings)
+        left = await census.table_residue(
+            org, "user_id", "P1", ch=client, spellings=spellings, contact_keys=contact_keys
+        )
     assert (left["loom.label_sets"], left["loom.run_reads"]) == (0, 0)
     rows = await client.query_all(
         "SELECT label_set_id FROM loom.label_sets FINAL WHERE org = {org:String}"
@@ -189,6 +203,8 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
 # --- Through the ops --------------------------------------------------------------------
 
 NS, KEY, DOC = "notes", "meeting_hours", "people/p1.md"
+# A `namespace.register` body with no owner (""): an owner it names must be a person of the org.
+REGISTER = {"namespace": NS, "owner_email": ""}
 GATEWAY = "gateway"  # the trusted caller of this process (`trusted_callers`)
 HANDLE = "Pat"  # a person whose login handle has capitals
 
@@ -210,10 +226,16 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
+    # Open, as for a current fleet, without storing the real gate's deployment-wide key, which
+    # later refuses a bot 503 `fleet_unread` in a process with no heartbeat.
+    async def gate() -> str:
+        return "open"
+
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(run_reads, "gate", gate)
     # The loader boot installs, with the memory plane's writer rules; put back after.
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
@@ -469,10 +491,9 @@ async def test_label_person_writes_is_set_over_http_alone_and_labels_a_persons_w
     before = await w.ok(w.p1, "memory.set", rota, **run)
     assert (before["label_checked"], before["input_namespaces"]) == (True, [])
 
-    register = {"namespace": NS, "owner_email": "owner@example.com"}
-    turned = await w.ok(w.admin, "namespace.register", {**register, "label_person_writes": True})
+    turned = await w.ok(w.admin, "namespace.register", {**REGISTER, "label_person_writes": True})
     assert turned["label_person_writes"] is True and await w.label_person_writes() == 1
-    call = {"op": "namespace.register", "arguments": {**register, "label_person_writes": False}}
+    call = {"op": "namespace.register", "arguments": {**REGISTER, "label_person_writes": False}}
     rpc = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -512,21 +533,14 @@ async def test_person_read_during_outage_refuses_later_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = world
-
-    # Every replica runs the record's migration, so reads are recorded. Whether the gate
-    # ever opened is put back after, so a later case does not read it as lost.
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True
-
-    monkeypatch.setattr(run_reads._gate_state, "opened", run_reads._gate_state.opened)
-    monkeypatch.setattr(instances, "live_replicas_at", every_replica_current)
-    register = {"namespace": NS, "owner_email": "owner@example.com", "label_person_writes": True}
+    register = {**REGISTER, "label_person_writes": True}
     await w.ok(w.admin, "namespace.register", register)
     await run_reads.begin(w.org, "p9", P1)
     run = {"X-Loom-Run-Id": "p9"}
 
     async def unavailable(rows: Any) -> None:
-        raise ConnectionError("run reads store unavailable")
+        # What the store raises for any failure of its insert.
+        raise run_reads.RunReadsUnavailable("ConnectionError")
 
     read = {"namespace": "r1", "agent": "a", "user_id": "p1", "memory_key": KEY}
     with monkeypatch.context() as m:
@@ -558,7 +572,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_where_people_ar
     body = {"namespace": NS, "agent": "a", "memory_key": "standup", "value": "Standup at nine."}
     # Off by default: a personal agent's write needs no declaration.
     assert (await w.ok(agent, "memory.set", body))["label_checked"] is True
-    register = {"namespace": NS, "owner_email": "owner@example.com", "label_person_writes": True}
+    register = {**REGISTER, "label_person_writes": True}
     await w.ok(w.admin, "namespace.register", register)
     late = {**body, "memory_key": "standup_moved", "value": "Standup moves to ten."}
     refused = await w.op(agent, "memory.set", late)
@@ -598,8 +612,11 @@ async def test_a_bots_write_audits_the_reads_its_label_leaves_out(world: World) 
     )
     await run_reads.begin(w.org, "y2", X)
     await _read(w.org, "run:y2", X, "r1")
-    complete = {**body, "memory_key": "rota_note", "labels": [], "derived_from_complete": True}
+    # A text of its own: one that restates `rota` is merged into it, stores nothing and
+    # writes no receipt.
+    note = {"memory_key": "rota_note", "value": "Leave requests go on the shared sheet."}
+    complete = {**body, **note, "labels": [], "derived_from_complete": True}
     wrote = await w.ok(declares, "memory.set", complete, **{"X-Loom-Run-Id": "y2"})
-    assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
+    assert (wrote["label_checked"], wrote["input_namespaces"], wrote["noop"]) == (True, [], False)
     audited = await w.audited("rota_note")
     assert (audited["declaration"], audited["excluded_reads"]) == ("complete", ["r1"])

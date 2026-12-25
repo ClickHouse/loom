@@ -529,11 +529,14 @@ async def _still_running(ch: Any, ids: list[str]) -> int | None:
     return None
 
 
-# A carried insert of another schema on the service never acknowledges in this one.
-_WRITERS_SQL = (
-    "SELECT DISTINCT splitByChar('/', {id})[2] AS process FROM {source} "
-    "WHERE startsWith({id}, {{prefix:String}}) AND current_database = {{db:String}}"
-)
+def _writers_sql(source: str) -> str:
+    """The processes with a carried insert running in `source`. A carried insert of another
+    schema on the service never acknowledges in this one."""
+    column = _id_column()
+    return (
+        f"SELECT DISTINCT splitByChar('/', {column})[2] AS process FROM {source} "
+        f"WHERE startsWith({column}, {{prefix:String}}) AND current_database = {{db:String}}"
+    )
 
 
 async def _running_writers(ch: Any) -> set[str] | None:
@@ -546,7 +549,7 @@ async def _running_writers(ch: Any) -> set[str] | None:
     for source in [*sources, "system.processes"]:
         try:
             rows = await ch.query_all(
-                _WRITERS_SQL.format(source=source, id=_id_column()),
+                _writers_sql(source),
                 {"prefix": CARRY_QUERY_PREFIX, "db": database()},
             )
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server

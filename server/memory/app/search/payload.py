@@ -330,8 +330,8 @@ async def _fill_hit_tags(
 def _get_call(h: Any, input: Any) -> str:
     """The `memory.get` call that reads `h`'s row, or "" for a shared row, whose copy no
     client read reaches by key. memory.get reads the addressed namespace as the caller's
-    agent, user '-' and session '-' unless the call names others, and its first read is of
-    that identity (`handlers._point_lookup`); its fallback reads the newest row of the key,
+    agent, user '-' and session '-' unless the call names others, and the row of that
+    identity wins (`handlers._point_lookup`); its fallback reads the newest row of the key,
     which one key's other writers and sessions can hold. So the call names the row's
     namespace, its agent, and its user and session where they are not '-'. The namespace is
     named even when it is the addressed one: the client that follows the call (an MCP tool,

@@ -37,6 +37,7 @@ from server.knowledge.app import (
     catalog_tags,
     dependency_holds,
     extractors,
+    ingest_jobs,
     legal_holds,
     source_gate,
     source_gdrive_items,
@@ -335,9 +336,7 @@ class _World:
             q = request.url.params["q"]
             after = q.split("modifiedTime > '")[1].rstrip("'") if "modifiedTime >" in q else ""
             files = [
-                f
-                for f in self.files
-                if f["modifiedTime"] > after and f"mimeType = '{f['mimeType']}'" in q
+                f for f in self.files if f["modifiedTime"] > after and _listed_by(q, f["mimeType"])
             ]
             return httpx.Response(
                 200, json={"files": files, "incompleteSearch": self.incomplete_search}
@@ -349,6 +348,12 @@ class _World:
         if request.url.params.get("alt") == "media":
             return httpx.Response(200, content=b"%PDF-1.7 bytes")
         return httpx.Response(404)
+
+
+def _listed_by(q: str, mime: str) -> bool:
+    """Whether a listing query names the type `mime`, exactly or by its media prefix."""
+    prefix = mime.split("/")[0] + "/"
+    return f"mimeType = '{mime}'" in q or f"mimeType contains '{prefix}'" in q
 
 
 @pytest.fixture
@@ -5340,13 +5345,13 @@ def test_a_turn_merges_what_its_gate_could_not_read_into_the_stored_block() -> N
     turn = source_sync.TurnResult()
     turn.blocked = [RETENTION_UNREADABLE]
     turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
-    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00")
+    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00", transcribing=False)
     assert detail["blocked"] == [RETENTION_UNREADABLE, SUPPRESSION_UNREADABLE]
     # A later turn that reads both clears them; with nothing left, the key goes.
     detail["blocked"] = [RETENTION_UNREADABLE]
     turn = source_sync.TurnResult()
     turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
-    source_sync._record_turn(detail, turn, "2026-12-13T13:15:00+00:00")
+    source_sync._record_turn(detail, turn, "2026-12-13T13:15:00+00:00", transcribing=False)
     assert "blocked" not in detail
 
 
@@ -6291,3 +6296,245 @@ def test_holds_unread_beside_a_rolling_purge_keep_the_queue(
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 2} and r.purges == []
     assert _detail(world)["rolling_purge_below"][DOC1] == [2, r.now.isoformat()]
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_a_listed_audio_file_is_queued_for_transcription_and_not_fetched(
+    world: _World, monkeypatch: pytest.MonkeyPatch, routed: bool
+) -> None:
+    queued: list[Any] = []
+    route = object()
+
+    async def media_route(fmt: str, media_type: str = "") -> object | None:
+        return route if routed else None
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append((ref, kw["fmt"], kw["media_type"]))
+        assert kw["route"] is route
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        """The turn's count of the source's open items: one for each item queued."""
+        return len(queued)
+
+    monkeypatch.setattr(source_sync.extractors, "endpoint_for", lambda fmt, mt="": "http://stt")
+    monkeypatch.setattr(source_sync.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_source(config={"folder_ids": [FOLDER], "include": ["docs", "audio"]})]
+    world.files = [_file("aud1", "audio/mpeg", "2026-01-01T00:00:00.000Z", size="2048")]
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = _detail(world)
+    assert world.docs == {}
+    assert not [r for r in world.requests if r.url.params.get("alt") == "media"]
+    if not routed:
+        assert queued == [] and detail["unconverted_reasons"] == {"no_extractor": 1}
+        return
+    [(ref, fmt, media_type)] = queued
+    assert (fmt, media_type) == ("audio", "audio/mpeg")
+    assert (ref.kind, ref.item_id, ref.file_id) == ("gdrive", "aud1", "")
+    assert (ref.revision, ref.size_bytes) == ("2026-01-01T00:00:00.000Z", 2048)
+    assert detail["pending_transcription"] == 1
+
+
+# Fails when the pass decides once per format whether a transcriber takes it: the first
+# listed file's media type would then decide for every audio file of the turn.
+@pytest.mark.parametrize("routed_first", [True, False])
+def test_each_audio_file_is_judged_by_the_route_of_its_own_media_type(
+    world: _World, monkeypatch: pytest.MonkeyPatch, routed_first: bool
+) -> None:
+    queued: list[str] = []
+    routes = {"audio/mpeg": "http://stt"}  # a media-type route alone: audio/wav has none
+
+    async def media_route(fmt: str, media_type: str = "") -> object | None:
+        return object() if media_type in routes else None
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(kw["media_type"])
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len(queued)
+
+    monkeypatch.setattr(
+        source_sync.extractors, "endpoint_for", lambda fmt, mt="": routes.get(mt, "")
+    )
+    monkeypatch.setattr(source_sync.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_source(config={"folder_ids": [FOLDER], "include": ["audio"]})]
+    files = [
+        _file("aud1", "audio/mpeg", "2026-01-01T00:00:00.000Z", size="2048"),
+        _file("aud2", "audio/wav", "2026-01-01T00:00:00.000Z", size="2048"),
+    ]
+    world.files = files if routed_first else files[::-1]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert queued == ["audio/mpeg"]
+    assert _detail(world)["unconverted_reasons"] == {"no_extractor": 1}
+
+
+# Fails when queuing a file reads the transcriber's route again: once the capabilities
+# cache expired mid-pass, a read the transcriber does not answer would fail the whole turn.
+def test_a_pass_reads_a_media_route_once_and_queues_each_file_under_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    route = object()
+    reads: list[str] = []
+    queued: list[Any] = []
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        reads.append(media_type)
+        if len(reads) > 1:
+            raise extractors.ExtractorUnavailable(
+                "the transcriber did not answer", url="http://stt"
+            )
+        return route
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(kw["route"])
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len(queued)
+
+    monkeypatch.setattr(source_sync.extractors, "endpoint_for", lambda fmt, mt="": "http://stt")
+    monkeypatch.setattr(source_sync.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_source(config={"folder_ids": [FOLDER], "include": ["audio"]})]
+    world.files = [
+        _file("aud1", "audio/mpeg", "2026-01-01T00:00:00.000Z", size="2048"),
+        _file("aud2", "audio/mpeg", "2026-01-01T00:00:00.000Z", size="2048"),
+    ]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert (reads, queued) == (["audio/mpeg"], [route, route])
+    assert _detail(world)["status"] == "ok"
+
+
+def test_a_due_transcript_of_a_rolling_source_is_handed_to_transcription_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source's machine transcript outlives its window: the turn 26
+    days after its job wrote it hands the file to transcription again at its same
+    revision, writes and purges nothing itself, and counts the job in `rederive_queued`,
+    never in `rederived_total`; turns before it is due hand nothing over."""
+    queued: list[tuple[str, bool]] = []
+
+    async def queue_item(
+        src: KnowledgeSource, ref: Any, *, turn: Any, rederive: bool = False, **kw: Any
+    ) -> str:
+        queued.append((ref.revision, rederive))
+        turn.rederive_queued += rederive
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len(queued)
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    monkeypatch.setattr(source_sync.extractors, "endpoint_for", lambda fmt, mt="": "http://stt")
+    monkeypatch.setattr(source_sync.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    r = _Rolling(world, monkeypatch, _source(config={"folder_ids": [FOLDER], "include": ["audio"]}))
+    audio = _file("aud1", "audio/mpeg", REV1, size="2048")
+    world.files = [audio]
+    uri = source_sync.source_uri_of(audio)
+    world.docs[uri] = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": ["source:decks"],
+        "metadata": {
+            "ingested_from": "aud1",
+            "source_revision": REV1,
+            "derived_at": T0.isoformat(),
+        },
+    }
+    asyncio.run(source_sync.run_sync())
+    r.at(25)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert queued == []
+
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert queued == [(REV1, True)]
+    assert r.revisions == {} and r.purges == []
+    detail = _detail(world)
+    assert detail["rederive_queued"] == 1 and "rederived_total" not in detail
+    assert r.counted["rederived"] == 0
+
+
+def test_a_transcript_whose_job_the_quota_holds_takes_none_of_the_lookups(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when due transcripts whose jobs at their stored revision are still open (held
+    by the daily quota), which `sync_file` would hand over to no new job, spend the turn's
+    lookups and keep a due document from being looked up and derived again."""
+    from server.knowledge.domain import media
+    from server.knowledge.domain.media import MediaJob, MediaSourceRef
+
+    queued: list[str] = []
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref.item_id)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 1
+
+    source = _source(config={"folder_ids": [FOLDER], "include": ["docs", "audio"]})
+    audio = _file("aud1", "audio/mpeg", REV1, size="2048")
+    uri = source_sync.source_uri_of(audio)
+    ref = MediaSourceRef(
+        kind="gdrive",
+        source_id=source.source_id,
+        item_id="aud1",
+        file_id="",
+        revision=REV1,
+        size_bytes=2048,
+        address=uri,
+    )
+    job = {"state": "pending", "error_code": "over_quota", "media": MediaJob(source=ref).to_json()}
+
+    async def latest_media_jobs(
+        org: str, namespace: str, source_id: str, *, after: str = "", limit: int
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
+        return {media.job_uri(source_id, uri): dict(job)}, True
+
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    monkeypatch.setattr(ingest_jobs, "latest_media_jobs", latest_media_jobs)
+    r = _Rolling(world, monkeypatch, source)
+    world.files = [audio, _file("doc1", DOCS, REV1)]
+    world.docs[uri] = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": ["source:decks"],
+        "metadata": {
+            "ingested_from": "aud1",
+            "source_revision": REV1,
+            "derived_at": T0.isoformat(),
+        },
+    }
+    asyncio.run(source_sync.run_sync())
+    assert queued == [] and r.revisions == {DOC1: 1}
+
+    # Both are due, the transcript first (its id sorts first); one lookup a turn.
+    monkeypatch.setattr(source_sync, "ROLLING_LOOKUPS_PER_TURN", 1)
+    world.file_answers["doc1"] = _found_doc1
+    world.requests.clear()
+    r.at(26.5)
+    asyncio.run(source_sync.run_sync())
+    assert _looked_up(world) == ["doc1"] and queued == []
+    assert r.revisions == {DOC1: 2}
+    assert _detail(world)["rolling_swept_at"] == r.now.isoformat()
+
+
+def test_a_source_whose_credential_a_job_cannot_open_gives_its_media_up() -> None:
+    turn = source_sync.TurnResult()
+    run = source_sync.Pass(source_sync._budget(), left=5)
+    f = _file("aud1", "audio/mpeg", "2026-01-01T00:00:00.000Z")
+    src = _source(credential_mode="crawl")
+    uri = "https://x.example.com/a"
+    got = asyncio.run(source_sync._queue_media(src, f, uri, "audio", run, turn))
+    assert got == "given_up"
+    assert turn.reasons == {"transcription_failed:unsupported_source": 1}

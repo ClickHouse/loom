@@ -357,7 +357,7 @@ async def _after_expiry(
         # The next pass never selects these keys: the repair replays the record.
         log.warning("memory_expiry_sweep: embeddings mirror failed for %d keys: %s", len(items), e)
         res.failures.append(f"mirror:{len(items)} keys: {type(e).__name__}")
-        await _record_mirror_failures(items, e)
+        await record_mirror_failures(items, e, source_operation="memory.sweep_expired")
 
 
 def _demote_overrides(row: Any, cfg: ExpiryConfig) -> dict[str, Any]:
@@ -521,11 +521,22 @@ async def replay_mirror(recorded: list[MirrorItem], *, ch: Any | None = None) ->
     only when its clock trails the head's, and then the later insert of the two wins.
     Any other head (rewritten or deleted since) takes the recorded version.
 
-    A demote copies the key's live head, its expiry and confidence, onto the key's live
-    vectors as a metadata copy at read + 1: a write since the sweep (a touch, a verify, a
-    tag edit) keeps what it set, and a row a writer that draws its own version
-    (`memory.set`, `update_by_id`) lands after the read is newer than the copy. A key
-    with no live head, or a 'high' one, has nothing to copy.
+    A demote copies the key's live head, its expiry, confidence and tags, onto each live
+    vector of the key below the head's version + 1, at that version (`_copy_row`'s pin).
+    A vector at or above the pin is left as it is, so a write over the head after the
+    read (a label, a touch, `version_over`'s two above it) keeps the tags or expiry it
+    set. Two cases keep a vector's stale columns after the replay:
+    - A vector-only copy at head + 1 (an entity heal, a status copy, a conflict mark:
+      `reemit_version`'s read + 1) copies the vector, not the head, and is left too.
+      When a mirror of one column (a touch's expiry) lifted the vector to the head's
+      version after the failed mirror, the vector holds the old tags or confidence, so
+      the copy does, and they stay until the key's next write.
+    - A touch of a row with no content hash copies at the vector's read + 1, not above
+      the head, so a replay that read the head before the touch writes over its copy,
+      and the vector keeps the old expiry until the key's next write.
+    A key with no live head, or a 'high' one, has nothing to copy. `apply.mirror` and
+    `memory.touch` copy no column but these, so their failures are recorded as demotes
+    too.
 
     Every read is sequentially consistent, so it sees a row that landed on another
     replica."""
@@ -547,17 +558,47 @@ async def replay_mirror(recorded: list[MirrorItem], *, ch: Any | None = None) ->
                     pin = head.version + 2  # above a vector-only copy of the head
                 retires.append((key, pin))
             elif head is not None and head.sensitivity != "high":
-                copies.append((key, {"expires_at": head.expires_at, "confidence": head.confidence}))
+                copied = {
+                    "expires_at": head.expires_at,
+                    "confidence": head.confidence,
+                    "tags": list(head.tags or []),
+                    "version": head.version + 1,  # below a later write's vectors
+                }
+                copies.append((key, copied))
         if retires:
             await memory_repo.retire_vectors_for_keys(retires, ch=ch, bare=True)
         if copies:
             await memory_repo.reemit_embedding_rows_for_keys(copies, ch=ch)
 
 
-async def _record_mirror_failures(items: list[MirrorItem], error: Exception) -> None:
+@dataclass
+class FailedMirrors:
+    """The search mirrors of one call that failed (`add`), recorded once after its loop
+    (`record`): one projection failure per writer however many keys failed, not a waited
+    insert per key inside the call."""
+
+    source_operation: str
+    items: list[MirrorItem] = field(default_factory=list)
+    error: Exception | None = None
+
+    def add(self, items: list[MirrorItem], error: Exception) -> None:
+        """`items` failed with `error`; the record names the last error."""
+        self.items.extend(items)
+        self.error = error
+
+    async def record(self) -> None:
+        """Record what failed (`record_mirror_failures`); nothing when nothing did."""
+        if self.items and self.error is not None:
+            items, self.items = self.items, []
+            await record_mirror_failures(items, self.error, source_operation=self.source_operation)
+
+
+async def record_mirror_failures(
+    items: list[MirrorItem], error: Exception, *, source_operation: str
+) -> None:
     """One `memory_expiry_mirror` projection failure per writer (org, namespace, agent,
-    user_id), its items in the payload, so the repair replays each as one batch and a
-    user erasure finds it by `user_id`."""
+    user_id), its items in the payload, so the repair replays each as one batch
+    (`replay_mirror`) and a user erasure finds it by `user_id`."""
     from server.memory.app.projection_failures import (
         EXPIRY_MIRROR,
         insert_projection_failures,
@@ -575,7 +616,7 @@ async def _record_mirror_failures(items: list[MirrorItem], error: Exception) -> 
                 namespace=namespace,
                 agent=agent,
                 projection=EXPIRY_MIRROR,
-                source_operation="memory.sweep_expired",
+                source_operation=source_operation,
                 memory_keys=[key[5] for key, *_rest in group],
                 error=error,
                 payload={"items": [[list(key), version, action] for key, version, action in group]},
@@ -584,5 +625,7 @@ async def _record_mirror_failures(items: list[MirrorItem], error: Exception) -> 
         )
     try:
         await insert_projection_failures(rows)
-    except Exception as e:  # noqa: BLE001 — the pass reports the mirror failure either way
-        log.warning("memory_expiry_sweep: recording %d mirror failures failed: %s", len(rows), e)
+    except Exception as e:  # noqa: BLE001 — the writer logged the mirror failure either way
+        log.warning(
+            "%s: recording %d search mirror failures failed: %s", source_operation, len(rows), e
+        )

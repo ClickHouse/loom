@@ -58,17 +58,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
-    # A server a release behind names the attribution opt-out lists, `dry_run` and
-    # `facet_person_grouping` in `ignored_args` and writes the call's other settings.
-    # `ignored_args` alone tells: a current server answers no `attribution_preview` for
-    # empty lists, which change nothing. A call that sends `facet_person_grouping` alone
-    # sends no setting that server knows, so it refuses it with a 422 (`supply at least
-    # one collection setting`) and stores nothing.
+    # A server a release behind names the attribution opt-out lists, `dry_run`,
+    # `facet_person_grouping` and `label_person_writes` in `ignored_args` and writes the
+    # call's other settings. `ignored_args` alone tells for the lists: a current server
+    # answers no `attribution_preview` for empty lists, which change nothing; a current
+    # server echoes `label_person_writes`. A call that sends `facet_person_grouping` or
+    # `label_person_writes` alone sends no setting that server knows, so it refuses it
+    # with a 422 (`supply at least one collection setting`) and stores nothing.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.

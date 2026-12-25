@@ -7,20 +7,27 @@ moves".
 
 A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
 Postgres cannot store is left out, since no request under the Postgres authority can
-address it; a text it cannot store is copied with U+FFFD in its place.
+address it. So is a block whose label entries or removal entries Postgres cannot store,
+which the copy's statement refuses: the block cannot be copied with the label ClickHouse
+holds, and a block copied without its removal entries would reach the readers those entries
+exclude. A text Postgres cannot store is copied with U+FFFD in its place: the block's, and
+the name of the run it was derived in, which decides no read.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Final
 
-from server.core import boot_copies, mode_steps, pg
+from server.core import boot_copies, label_scope, mode_steps, pg
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_working_memory import DEFAULT_CHAR_LIMIT, MAX_CHAR_LIMIT
 from server.memory.store import pg_working_memory
 
 log = logging.getLogger("loom.memory.working_memory_boot")
+
+# The texts copied with U+FFFD for what Postgres cannot store: none decides a read.
+_MENDED: Final = ("content", "derived_from_run")
 
 
 def _copied(row: dict[str, Any]) -> dict[str, Any]:
@@ -28,12 +35,18 @@ def _copied(row: dict[str, Any]) -> dict[str, Any]:
     limit = int(row["char_limit"]) or DEFAULT_CHAR_LIMIT
     return {
         **row,
-        "content": boot_copies.storable_text(str(row["content"])),
+        **{c: boot_copies.storable_text(str(row[c])) for c in _MENDED},
         "char_limit": min(limit, MAX_CHAR_LIMIT),
         # A block copied at version 0, the placeholder's (`pg_working_memory`), would read
         # as missing.
         "version": max(int(row["version"]), 1),
     }
+
+
+def _label_storable(row: dict[str, Any]) -> bool:
+    """Whether Postgres can store the entries of the block's label that decide who reads it."""
+    label = label_scope.carried(row)
+    return not pg.unstorable([label["input_namespaces"], label["reach_removed"]])
 
 
 def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
@@ -54,13 +67,18 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             live="tombstoned_at IS NULL",
         )
         kept = [r for r in rows if not unfinished.covers(r["org"], r["namespace"], r["user_id"])]
-        storable = [r for r in kept if not pg_working_memory.unstorable_key(r, r["block_key"])]
+        storable = [
+            r
+            for r in kept
+            if not pg_working_memory.unstorable_key(r, r["block_key"]) and _label_storable(r)
+        ]
         if len(storable) < len(kept):
             log.warning(
-                "working-memory copy: %d block(s) whose key Postgres cannot store left out",
+                "working-memory copy: %d block(s) whose key, label entries or removal entries "
+                "Postgres cannot store left out",
                 len(kept) - len(storable),
             )
-        if replaced := sum(1 for r in storable if pg.unstorable(str(r["content"]))):
+        if replaced := sum(1 for r in storable if pg.unstorable([str(r[c]) for c in _MENDED])):
             log.warning(
                 "working-memory copy: %d block(s) copied with U+FFFD for text Postgres "
                 "cannot store",

@@ -227,3 +227,55 @@ async def test_a_person_grouping_change_waits_for_the_fleet_and_is_audited(
     assert rows == [("namespace.facet_person_grouping", {"from": "allow", "to": "deny"})]
     out = await h.handle_collection_settings_set(request(facet_person_grouping="deny"))
     assert not out.changed and len(store.writes) == 1 and len(rows) == 1
+
+
+@pytest.fixture
+def label_settings(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], bool]:
+    """The org's stored `label_person_writes` by (org, namespace), which `put_settings`
+    changes as the real one does, under the account lock: a value already stored writes
+    nothing."""
+    from server.auth import namespace_labels
+
+    held: dict[tuple[str, str], bool] = {}
+
+    async def put_settings(org: str, ns: str, *, set_by: str = "", **changes: Any) -> bool:
+        assert store.held and set(changes) == {"label_person_writes"}
+        value = bool(changes["label_person_writes"])
+        if held.get((org, ns), False) == value:
+            return False
+        held[(org, ns)] = value
+        return True
+
+    monkeypatch.setattr(namespace_labels, "put_settings", put_settings)
+    return held
+
+
+async def test_people_s_writes_are_labelled_by_the_collection_s_name(
+    store: Store, label_settings: dict[tuple[str, str], bool]
+) -> None:
+    """Fails when the call stores `label_person_writes` anywhere but the label settings of
+    the collection's name, which the write-label path reads for a write into it
+    (`labels._evidence`), writes the directory row for it, or says nothing changed."""
+    out = await h.handle_collection_settings_set(request(label_person_writes=True))
+    assert label_settings == {("o", "col-a"): True}
+    assert out.changed and out.label_person_writes is True
+    assert store.writes == []
+    again = await h.handle_collection_settings_set(request(label_person_writes=True))
+    assert not again.changed and again.label_person_writes is True
+    off = await h.handle_collection_settings_set(request(label_person_writes=False))
+    assert off.changed and label_settings == {("o", "col-a"): False}
+
+
+async def test_a_dry_run_stores_no_label_setting(
+    store: Store, label_settings: dict[tuple[str, str], bool]
+) -> None:
+    out = await h.handle_collection_settings_set(request(label_person_writes=True, dry_run=True))
+    assert out.label_person_writes is True and not out.changed
+    assert label_settings == {} and store.writes == []
+
+
+def test_mcp_refuses_label_person_writes_on_a_collection() -> None:
+    op = {op.name: op for op in ALL_OPERATIONS}["collection.settings_set"]
+    assert op.person_fields is not None
+    assert op.person_fields(request(label_person_writes=False)) == ("label_person_writes",)
+    assert op.person_fields(request(archived_on=ON)) == ()

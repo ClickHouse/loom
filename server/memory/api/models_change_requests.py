@@ -112,8 +112,9 @@ class CurrentMemory(BaseModel):
     # Who wrote that version, and when (UTC).
     changed_by: str = ""
     changed_at: datetime | None = None
-    # How that version's text entered memory, as the row stores it, `imported` for a row
-    # that names none (`provenance.fenced_class`).
+    # `imported` or `external` when that version's text was copied from outside Loom,
+    # `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's
+    # own text.
     source_class: str = ""
 
 
