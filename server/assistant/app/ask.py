@@ -20,6 +20,7 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         messages,
         declared=inp.namespaces,
         answer_reach=reach.current(),
+        live=inp.live,
     )
     read = answer.answer_set
     return AssistantAskOutput(
@@ -32,4 +33,5 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         model=service.current_definition().model,
         namespaces_read=list(read.namespaces) if read else None,
         namespaces_unread_count=read.unread_count if read else None,
+        live=answer.live,
     )

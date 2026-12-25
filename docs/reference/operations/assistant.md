@@ -18,6 +18,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `namespaces` | `list[str] \| None` | `None` | Namespaces the answer reads besides the home namespace, in order; `@me` is your personal collection. |
+| `live` | `bool \| None` | `None` | Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
@@ -35,5 +36,6 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
+| `live` | `bool \| None` | The `live` option this answer applied; null when the request left it unset. |
 
 <!-- prettier-ignore-end -->

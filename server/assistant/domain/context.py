@@ -172,15 +172,28 @@ _BY_PLANE = {
         "grants.list": "List the live grants on this namespace: who has access, at which role.",
     },
 }
+# The tool offered when the answer's namespaces hold approved live operations, whatever
+# the plan reads (`relevant`).
+_LIVE = {
+    "live.query": (
+        "Run approved live operations of this answer's namespaces, each `op` named "
+        "<namespace>/<live source>/<operation> with its typed `params`; each call that "
+        "answers rows carries the `cite` marker a live citation writes."
+    ),
+}
 DESCRIPTIONS = {
     **_ALWAYS,
     **{op: text for tools in _BY_PLANE.values() for op, text in tools.items()},
+    **_LIVE,
 }
 
 
-def relevant(ops: set[str]) -> set[str]:
-    """Expose only the planes the initial plan needs, plus bounded cross-plane search."""
+def relevant(ops: set[str], *, live: bool = False) -> set[str]:
+    """Expose only the planes the initial plan needs, plus bounded cross-plane search, and
+    the live operations when `live`."""
     names = set(_ALWAYS)
     for plane in {op.split(".")[0] for op in ops}:
         names.update(_BY_PLANE.get(plane, {}))
+    if live:
+        names.update(_LIVE)
     return names

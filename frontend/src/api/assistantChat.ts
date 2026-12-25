@@ -28,7 +28,7 @@ export interface ChatMessage {
 }
 
 /** One citation of a finished answer, as the server checked it against Loom: `ref` is the
- *  memory key, document source, documentation page or code path it names. */
+ *  memory key, document source, documentation page, code path or live operation it names. */
 export interface Citation {
   kind: string;
   text: string;
@@ -37,6 +37,12 @@ export interface Citation {
   ref: string;
   /** A verified help citation's section anchor on its page; "" otherwise. */
   anchor?: string;
+  /** A verified live citation's call: its operation (`<namespace>/<live source>/<operation>`),
+   *  when the rows were read, how many it answered, and whether it answered every row. */
+  operation?: string;
+  fetchedAt?: string;
+  rowCount?: number | null;
+  complete?: boolean;
 }
 
 /** One tool call the answer made, as its ledger row shows it (server/assistant/domain/steps.py):
@@ -100,6 +106,12 @@ function citationOf(raw: unknown): Citation | null {
     reason: str(raw.reason),
     ref: str(raw.ref),
     anchor: str(raw.anchor),
+    ...(raw.kind === "live" && {
+      operation: str(raw.operation),
+      fetchedAt: str(raw.fetched_at),
+      rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
+      complete: raw.complete === true,
+    }),
   };
 }
 

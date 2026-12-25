@@ -8,6 +8,7 @@ from typing import Any
 
 from server.assistant.api.models import AssistantCitation
 from server.assistant.app.tools import Receipt
+from server.assistant.domain import live_cites
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
 from server.assistant.domain.citations import Citation, parse, section_path
@@ -208,6 +209,42 @@ def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None
 
 _UNREAD = "this answer did not read this source"
 _NOT_QUOTED = "the cited text is not in what this answer read"
+_NO_LIVE = "this answer ran no such live operation"
+_AMBIGUOUS = "the live citation is ambiguous"
+
+
+def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
+    """A live citation, verified when exactly one call of this answer's `live.query`
+    receipts answered rows under a receipt digest starting with the cited one: it then
+    carries what that call answered, never its rows."""
+    pool = [
+        call
+        for receipt in receipts
+        if receipt.op == "live.query"
+        for call in live_cites.calls(receipt.result)
+        if live_cites.succeeded(call)
+    ]
+    hit = live_cites.find(pool, citation.digest)
+    if hit is None:
+        ran = any(live_cites.digest(call).startswith(citation.digest) for call in pool)
+        return AssistantCitation(
+            kind="live", text=citation.text, reason=_AMBIGUOUS if ran else _NO_LIVE
+        )
+    op = str(hit.get("op") or "")
+    source = hit.get("source")
+    return AssistantCitation(
+        kind="live",
+        text=citation.text,
+        verified=True,
+        ref=op,
+        namespace=op.split("/", 1)[0],
+        operation=op,
+        parameter_digest=str(hit.get("operation_digest") or ""),
+        fetched_at=hit.get("as_of"),
+        row_count=hit.get("row_count"),
+        source=str(source.get("name") or "") if isinstance(source, dict) else "",
+        complete=hit.get("status") == "ok" and not hit.get("truncated") and not hit.get("cut"),
+    )
 
 
 def _cited_text(span: CitationSpan) -> str | None:
@@ -248,6 +285,9 @@ def verify(
             quoted.setdefault(marker, cited)
     out = []
     for citation in parse(text):
+        if citation.kind == "live":
+            out.append(_live(citation, receipts))
+            continue
         help_source = _help(citation, receipts) if citation.kind == "help" else None
         fields = None if citation.kind == "help" else _matched(citation, receipts)
         unquoted = citation.text in failed

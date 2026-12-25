@@ -3,8 +3,8 @@ written, `ask` returns it whole. Both send `POST /v1/assistant/chat/completions`
 agent's namespace; the server checks each citation the answer writes against Loom, as
 the caller, when the answer ends. An answer that began is never resent: asking again
 is a new answer, with its own spend. `namespaces` names more namespaces for the answer to
-read beside its own, and `audience` the reader it is written for: the answer reads only
-what that reader may also read.
+read beside its own, `audience` the reader it is written for: the answer reads only
+what that reader may also read, and `live=False` runs no live operation.
 
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
@@ -33,16 +33,17 @@ DEFAULT_READ_TIMEOUT_S = 300.0
 
 # The fields of the request's `loom` object, each with the field of the answer only a
 # server that applied it sends.
-_APPLIED = {"namespaces": "namespaces_read", "audience": "audience"}
+_APPLIED = {"namespaces": "namespaces_read", "audience": "audience", "live": "live"}
 # What the answer's last event echoes of what it read.
-_ECHO = ("namespaces_read", "namespaces_unread_count", "audience")
+_ECHO = ("namespaces_read", "namespaces_unread_count", "audience", "live")
 
 
 @dataclass(frozen=True)
 class AssistantCitation:
-    """One citation the answer wrote: `memory`, `doc`, `help`, `code` or `sql`, its text,
-    whether Loom verified it, why not, the memory key, document source, documentation
-    page or code path it names (`ref`), and a verified help citation's section anchor.
+    """One citation the answer wrote: `memory`, `doc`, `help`, `code`, `sql` or `live`, its
+    text, whether Loom verified it, why not, the memory key, document source, documentation
+    page, code path or live operation it names (`ref`), and a verified help citation's
+    section anchor.
 
     A verified citation also carries what the item of the read it matched holds: its
     `title`, `link`, the `date` to show and which one it is (`date_kind`, `created` or
@@ -51,7 +52,11 @@ class AssistantCitation:
     covered it whole (`complete`), where the passage sits (`origin`), its `namespace`,
     the `source` that wrote it and that source's kind (`source_kind`), its `tags` and the
     passage of it a provider citation points at, else the start of its text (`snippet`); a
-    `sql` citation adds the statement's `sql_digest`.
+    `sql` citation adds the statement's `sql_digest`. A verified `live` citation carries
+    the call it names: its `operation`, the digest of the operation and its bound
+    parameters (`parameter_digest`), when the rows were read (`fetched_at`), how many it
+    answered (`row_count`), the live `source` it ran on and whether it answered every row
+    (`complete`).
     Each is empty where the read carried none, and from an older server. A citation stays
     hashable: the hash leaves out `origin`, which holds a dict."""
 
@@ -78,6 +83,10 @@ class AssistantCitation:
     tags: tuple[str, ...] = ()
     snippet: str = ""
     sql_digest: str = ""
+    operation: str = ""
+    parameter_digest: str = ""
+    fetched_at: str = ""
+    row_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -113,8 +122,9 @@ class AssistantAnswer:
 
     `namespaces_read`: the namespaces it read, its own first, then each named one its
     caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
-    left out, never which; `audience`: the audience it was written for, as sent, or ''.
-    Each is empty from an older server."""
+    left out, never which; `audience`: the audience it was written for, as sent, or '';
+    `live`: the `live` option it applied, None when none was sent. Each is empty from an
+    older server."""
 
     text: str
     run_id: str
@@ -129,6 +139,7 @@ class AssistantAnswer:
     namespaces_read: tuple[str, ...] = ()
     namespaces_unread_count: int = 0
     audience: str = ""
+    live: bool | None = None
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -167,6 +178,7 @@ class _Reading:
             tuple(str(n) for n in read) if isinstance(read, list) else (),
             _int(unread),
             str(self.echo.get("audience") or ""),
+            live if isinstance(live := self.echo.get("live"), bool) else None,
         )
 
 
@@ -174,7 +186,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
     def text(key: str) -> str:
         return str(c.get(key, ""))
 
-    origin, tags = c.get("origin"), c.get("tags")
+    origin, tags, rows = c.get("origin"), c.get("tags"), c.get("row_count")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -199,6 +211,10 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         tags=tuple(str(t) for t in tags) if isinstance(tags, list) else (),
         snippet=text("snippet"),
         sql_digest=text("sql_digest"),
+        operation=text("operation"),
+        parameter_digest=text("parameter_digest"),
+        fetched_at=str(c.get("fetched_at") or ""),
+        row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
     )
 
 
@@ -218,13 +234,17 @@ def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[d
     return [*(history or []), {"role": "user", "content": question}]
 
 
-def _options(namespaces: Sequence[str] | None, audience: str | None) -> dict[str, Any]:
+def _options(
+    namespaces: Sequence[str] | None, audience: str | None, live: bool | None
+) -> dict[str, Any]:
     """The request's `loom` object: what the answer reads beyond its own namespace."""
     options: dict[str, Any] = {}
     if namespaces is not None:
         options["namespaces"] = list(namespaces)
     if audience:
         options["audience"] = audience
+    if live is not None:
+        options["live"] = live
     return options
 
 
@@ -244,6 +264,7 @@ class AssistantClient:
         namespace: str | None = None,
         namespaces: Sequence[str] | None = None,
         audience: str | None = None,
+        live: bool | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AsyncIterator[AssistantText | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
@@ -251,13 +272,14 @@ class AssistantClient:
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
         `namespaces` names more namespaces to read (one the caller cannot read is left
         out and counted); `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
-        or `public`) narrows what it reads to what that reader may read too.
+        or `public`) narrows what it reads to what that reader may read too; `live=False`
+        runs no live operation.
         A refusal before the answer starts raises its typed error; a failure once it
         has started (The native assistant failing, the answer limit) raises the same way, after
-        the text written so far. A server that did not apply `namespaces` or `audience`
-        raises `NotAppliedError` once the answer ends, in place of the answer."""
+        the text written so far. A server that did not apply `namespaces`, `audience` or
+        `live` raises `NotAppliedError` once the answer ends, in place of the answer."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
-        if options := _options(namespaces, audience):
+        if options := _options(namespaces, audience, live):
             body["loom"] = options
         reading = _Reading()
         complete = False
@@ -308,6 +330,7 @@ class AssistantClient:
         namespace: str | None = None,
         namespaces: Sequence[str] | None = None,
         audience: str | None = None,
+        live: bool | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
@@ -317,6 +340,7 @@ class AssistantClient:
             namespace=namespace,
             namespaces=namespaces,
             audience=audience,
+            live=live,
             read_timeout_s=read_timeout_s,
         ):
             if isinstance(event, AssistantAnswer):

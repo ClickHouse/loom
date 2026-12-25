@@ -165,6 +165,7 @@
           "namespace",
           "namespaces",
           "audience",
+          "live",
           "read_timeout_s"
         ],
         "stream": [
@@ -173,6 +174,7 @@
           "namespace",
           "namespaces",
           "audience",
+          "live",
           "read_timeout_s"
         ]
       }

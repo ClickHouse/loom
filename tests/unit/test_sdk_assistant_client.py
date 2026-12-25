@@ -439,8 +439,37 @@ def test_a_citation_from_a_server_without_display_fields_reads_them_as_empty() -
 
 
 def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:
-    (cited,) = _cited({**SHOWN, "origin": "page 3", "tags": "deploys", "complete": "yes"})
-    assert (cited.origin, cited.tags, cited.complete) == (None, (), False)
+    odd = {"origin": "page 3", "tags": "deploys", "complete": "yes", "row_count": "3"}
+    (cited,) = _cited({**SHOWN, **odd})
+    assert (cited.origin, cited.tags, cited.complete, cited.row_count) == (None, (), False, None)
+
+
+def test_a_live_citation_carries_what_its_call_answered() -> None:
+    live = {
+        "kind": "live",
+        "text": "[live:0123456789ab]",
+        "verified": True,
+        "ref": "handbook/tickets/status",
+        "namespace": "handbook",
+        "source": "tickets",
+        "operation": "handbook/tickets/status",
+        "parameter_digest": "9f2c",
+        "fetched_at": "2026-03-02T09:30:00Z",
+        "row_count": 3,
+    }
+    (cited,) = _cited(live)
+    assert cited == AssistantCitation(
+        "live",
+        live["text"],
+        True,
+        ref="handbook/tickets/status",
+        namespace="handbook",
+        source="tickets",
+        operation="handbook/tickets/status",
+        parameter_digest="9f2c",
+        fetched_at="2026-03-02T09:30:00Z",
+        row_count=3,
+    )
 
 
 def test_a_citation_with_a_locator_stays_hashable() -> None:
@@ -477,12 +506,25 @@ def test_the_named_namespaces_and_audience_ride_the_loom_object_and_come_back() 
     assert (plain.namespaces_read, plain.audience) == (("handbook", "docs"), "group:support")
 
 
+def test_live_false_rides_the_loom_object_and_its_echo_comes_back() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=_over_set(live=False))
+
+    answer = _collect(_agent(handler), live=False)[-1]
+    assert json.loads(sent[0].content)["loom"] == {"live": False}
+    assert answer.live is False
+
+
 @pytest.mark.parametrize(
     ("kw", "echo", "unapplied"),
     [
         ({"namespaces": ["docs"]}, {}, ("namespaces",)),
         ({"audience": "public"}, {"namespaces_read": ["handbook"]}, ("audience",)),
         ({"namespaces": ["docs"], "audience": "public"}, {}, ("namespaces", "audience")),
+        ({"live": False}, {"namespaces_read": ["handbook"]}, ("live",)),
     ],
 )
 def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answer(

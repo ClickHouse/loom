@@ -10,6 +10,7 @@ import { TipTarget } from "../../components/ui/TipTarget";
 import { Tip } from "../../components/ui/Tooltip";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { docsUrl } from "../../lib/docsLinks";
+import { listTime } from "../../lib/format";
 import { useStore } from "../../lib/state";
 import { CITATION, citationKey } from "./AnswerText";
 
@@ -224,6 +225,7 @@ export function Sources({
                       <span className={c.verified ? "text-text" : "text-text-muted"}>{name}</span>
                     </TipTarget>
                   )}
+                  {c.kind === "live" && c.verified && <span className="text-text-muted">{liveFacts(c)}</span>}
                   {!c.verified && (
                     <span className="text-text-muted">{` · not confirmed${c.reason ? ` (${c.reason})` : ""}`}</span>
                   )}
@@ -242,13 +244,23 @@ const KINDS: Record<string, string> = {
   doc: "Document",
   help: "Docs page",
   code: "Code",
+  live: "Live operation",
 };
 
+/** What a verified live citation's call answered, after its name: how many rows, when they
+ *  were read, and "partial" when the call did not answer every row. */
+export function liveFacts(c: Citation): string {
+  const rows = c.rowCount ?? 0;
+  const read = listTime(c.fetchedAt);
+  return ` · ${rows} ${rows === 1 ? "row" : "rows"}${read ? ` · read ${read}` : ""}${c.complete ? "" : " · partial"}`;
+}
+
 /** A citation as the reader knows it: a memory's key, a document's address and section, a
- *  docs page, a code path, a SQL query by its first line. `detail` (its tooltip) adds the
- *  kind and a memory's version, null where it would add nothing; `versioned`, a memory's
- *  key with its version, tells two rows of one memory apart. */
+ *  docs page, a code path, a SQL query by its first line, a live call by its operation. `detail`
+ *  (its tooltip) adds the kind and a memory's version, null where it would add nothing;
+ *  `versioned`, a memory's key with its version, tells two rows of one memory apart. */
 export function sourceName(c: Citation): { name: string; detail: string | null; versioned?: string } {
+  if (c.kind === "live" && c.operation) return { name: c.operation, detail: `${KINDS.live} ${c.operation}` };
   if (c.kind === "sql") {
     // The statement's first line tells one query of the answer from another.
     const first =

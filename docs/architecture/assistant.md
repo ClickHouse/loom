@@ -154,6 +154,9 @@ same fields.
 | `tags`                      | Its tags, at most 20.                                         |
 | `snippet`                   | The cited passage, else its start, at most 200 characters.    |
 | `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
+| `operation`                 | For `live`: the operation the call ran, also its `ref`.       |
+| `parameter_digest`          | For `live`: the digest of the operation and its parameters.   |
+| `fetched_at`, `row_count`   | For `live`: when the rows were read, and how many came back.  |
 
 A document citation whose read carried no title, link or date, such as a
 `knowledge.grep` line, takes them from the document's live row, in one read per answer.
@@ -161,6 +164,50 @@ That read runs only at addresses a verified receipt named and only in the answer
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
 is stored: the snippet and tags leave only in the response, never on the ledger.
+
+### Live operations
+
+An answer runs the approved operations of its live sources through `live.query` and
+cites the calls that answered rows. It offers `live.query` when its `live` option is not
+`false` and a namespace of its set holds a live source with an approved spec, read once
+from the cached registrations when the answer opens; a failed read offers none. Under
+`live: false` no live operation is offered.
+
+Each call of a request counts as one tool call against `assistant_max_tool_calls`, so one
+request cannot fan out past the answer's budget. The host checks a request before it is
+sent, in this order:
+
+| Check                                                              | A failure                                                    |
+| ------------------------------------------------------------------ | ------------------------------------------------------------ |
+| A call names a statement of its own (`source`, `sql` or `promql`)  | Shown to the model: `this answer runs named operations only` |
+| A call carries a key `live.query` does not take                    | The answer ends, `model_failed`                              |
+| A call's operation belongs to a namespace outside the answer's set | The answer ends, `namespace_not_in_set`, naming only the set |
+| Its calls would pass the tool budget                               | Shown to the model: `the answer has N tool calls left`       |
+| Less than a second is left before the answer's deadline            | Shown to the model: `no time is left for a live operation`   |
+
+A refusal shown to the model is its call's result, `{"error": {"code", "message"}}`, and
+counts as one tool call. A request is sent with `deadline_ms`, the smaller of
+`live_query_deadline_s` and the time left before the answer's deadline. A whole request
+refused `RATE_LIMITED`, `OVERLOADED` or `BACKEND_UNAVAILABLE` is shown to the model the
+same way, with `retry_after_s` when the refusal carries one, and the answer goes on
+without it; on any other op those refusals end the answer. Per-call statuses
+(`rate_limited`, `cut_off` and the rest) arrive in a whole result and stay as they are.
+
+Each call that answered rows (`ok` or `partial`) and carries a receipt gains a `cite`
+marker, `[live:<12 hex>]`: the first 12 hex digits of the call's own `receipt.digest`,
+which the live plane computes over the operation, its bound parameters and the whole
+result. The host never computes a digest of its own. A live citation verifies when
+exactly one such call of this answer has a digest starting with the cited one; a prefix
+two calls share is `the live citation is ambiguous`, and one no call has is `this answer
+ran no such live operation`. A verified live citation carries the call's `operation`
+(its `ref`), `namespace`, `parameter_digest`, `fetched_at`, `row_count`, the live
+`source` it ran on, and `complete`: the call answered `ok`, neither truncated nor cut.
+
+The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
+marks are added after them, before the receipt is stored, so the receipt and the model
+read the same result: at most 31 characters per call, and a request holds at most
+`assistant_max_tool_calls` calls. Live rows stay in the answer's receipts and leave only
+in the model's context; no table, log or ledger row holds them.
 
 ### Steps
 

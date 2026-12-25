@@ -91,6 +91,8 @@ export interface AssistantAskInput {
   audience?: string | null;
   /** Namespaces the answer reads besides the home namespace, in order; `@me` is your personal collection. Omitted or [] reads the home namespace only. Names you cann */
   namespaces?: string[] | null;
+  /** Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any. */
+  live?: boolean | null;
   org: string;
   namespace: string;
   /** The question about this namespace, answered as the caller, at most 20,000 characters. */
@@ -100,7 +102,7 @@ export interface AssistantAskInput {
 }
 
 export interface AssistantCitation {
-  kind: "memory" | "doc" | "help" | "code" | "sql";
+  kind: "memory" | "doc" | "help" | "code" | "sql" | "live";
   text: string;
   verified?: boolean;
   reason?: string;
@@ -124,13 +126,13 @@ export interface AssistantCitation {
   status?: string;
   /** How far readers may rely on the item's source, as graded. */
   authority?: string;
-  /** True when the read covered the cited item completely. */
+  /** True when the read covered the cited item completely; for live, when the call answered ok with every row, neither truncated nor cut. */
   complete?: boolean;
   /** Where the cited passage sits in its item (its locator). */
   origin?: Record<string, unknown> | null;
   /** The namespace the read found the item in. */
   namespace?: string;
-  /** The name of the source that wrote the item. */
+  /** The name of the source that wrote the item, or the live source a call ran on. */
   source?: string;
   /** The kind of that source, such as wiki. */
   source_kind?: string;
@@ -140,6 +142,14 @@ export interface AssistantCitation {
   snippet?: string;
   /** For sql: the digest of the statement the read ran. */
   sql_digest?: string;
+  /** For live: the operation, as <namespace>/<live source>/<operation>. */
+  operation?: string;
+  /** For live: the digest of the operation and its bound parameters. */
+  parameter_digest?: string;
+  /** For live: when the live source read the rows. */
+  fetched_at?: string | null;
+  /** For live: how many rows the call answered. */
+  row_count?: number | null;
 }
 
 export interface AssistantAskOutput {
@@ -154,6 +164,7 @@ export interface AssistantAskOutput {
   unknown_names?: string[];
   namespaces_read?: string[] | null;
   namespaces_unread_count?: number | null;
+  live?: boolean | null;
 }
 
 export interface AuditListInput {
@@ -24928,7 +24939,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"namespaces": "namespaces_read", "audience": "audience"} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience"} },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": ""} },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },

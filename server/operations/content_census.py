@@ -13,6 +13,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.assistant.api.models:AssistantCitation.anchor": "address",
     "server.assistant.api.models:AssistantCitation.authority": "enum",
     "server.assistant.api.models:AssistantCitation.date": "time",
+    "server.assistant.api.models:AssistantCitation.operation": "address",
     "server.assistant.api.models:AssistantCitation.source": "own_name",
     "server.code.api.models_agent_use:CodeAgentUseOutput.method": "server_text",
     "server.code.api.models_agent_use:CodeAgentUseOutput.summary": "server_text",

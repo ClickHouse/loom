@@ -45,6 +45,7 @@ STEP_TEXT: dict[str, str] = {
     "code.symbol": "Looked up a symbol",
     "insights.catalog": "Read the SQL catalog",
     "insights.query": "Ran a SQL query",
+    "live.query": "Ran a live operation",
 }
 
 

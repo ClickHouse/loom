@@ -302,17 +302,21 @@ async def run(
     *,
     reads_mirrors: bool = False,
     members: tuple[str, ...] = (),
+    offers_live: bool = False,
+    ends_at: float | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for, over
     `members`, the answer's set with `namespace` first (that namespace alone when empty).
     The tools of an answer whose token `reads_mirrors` serve the set's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`)."""
+    carry text no namespace names (`endpoint_posture.UNNAMED`). An answer that
+    `offers_live` lists `live.query`, whose requests never wait past `ends_at`, the
+    answer's end in the event loop's time."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
     set_query_tag("assistant.native")
-    tools = Tools(org, namespace, token, state.run_id, members)
+    tools = Tools(org, namespace, token, state.run_id, members, ends_at=ends_at)
     state.receipts = tools.receipts
     # Its tool results may hold any namespace of its set's text: each turn is judged by
     # them too.
@@ -328,7 +332,7 @@ async def run(
         *history,
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
-    descriptors = tools.descriptors(context.relevant({op for op, _ in plan}))
+    descriptors = tools.descriptors(context.relevant({op for op, _ in plan}, live=offers_live))
     offered = {t["function"]["name"] for t in descriptors}
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must

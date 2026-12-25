@@ -13,3 +13,8 @@ def test_the_instruction_says_to_state_each_definition_of_a_disputed_name() -> N
         "they disagree unless dispute is none; a later date does not make one definition "
         "replace another." in text
     )
+
+
+def test_the_instruction_says_to_cite_live_rows_with_their_marker() -> None:
+    text = " ".join(INSTRUCTIONS.split())
+    assert "Cite a live operation's rows with the cite marker its result gives, as written." in text

@@ -3,14 +3,14 @@
 The caller's own Loom token (a dashboard session's, an SDK's, an agent's) asks one
 question about the namespace `X-Loom-Namespace` names (the token's default namespace
 when absent), with the earlier turns in `messages`; Loom stores no conversation. The
-body's `loom` object takes the options `assistant.ask` takes as fields (`namespaces`), and
-the audience the answer is read for (`audience`, or the `X-Loom-Audience` header). The
-answer streams as chat-completion chunks (`stream: true`) or comes back whole, and
-leaves one ledger row (`operation = assistant.ask`) carrying its model spend and the
-answer's id as `run_id`, the id its tool calls are ledgered under. The route is admitted
-as an op is: `assistant.ask`'s org and credential buckets once the token is verified and
-the body parsed, its namespace bucket once the caller is authorized, then one of the
-org's held slots, held until the response ends.
+body's `loom` object takes the options `assistant.ask` takes as fields (`namespaces`,
+`live`), and the audience the answer is read for (`audience`, or the `X-Loom-Audience`
+header). The answer streams as chat-completion chunks (`stream: true`) or comes back
+whole, and leaves one ledger row (`operation = assistant.ask`) carrying its model spend
+and the answer's id as `run_id`, the id its tool calls are ledgered under. The route is
+admitted as an op is: `assistant.ask`'s org and credential buckets once the token is
+verified and the body parsed, its namespace bucket once the caller is authorized, then
+one of the org's held slots, held until the response ends.
 """
 
 from __future__ import annotations
@@ -410,7 +410,12 @@ async def _opened(
         )
         slots.enter_context(tenant_slots.hold(org))
         return await runtime.open_answer(
-            auth, org, namespace, declared=options.namespaces, answer_reach=answer_reach
+            auth,
+            org,
+            namespace,
+            declared=options.namespaces,
+            answer_reach=answer_reach,
+            live=options.live,
         )
 
 
@@ -545,7 +550,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                     "finish_reason": "stop",
                 }
             ],
-            "citations": [c.model_dump() for c in answer.citations],
+            "citations": [c.model_dump(mode="json") for c in answer.citations],
             "support": answer.support,
             "unknown_names": answer.unknown_names,
             **runtime.read_echo(answer),

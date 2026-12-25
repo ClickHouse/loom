@@ -287,6 +287,15 @@ An operation's `audience` admits every reader when empty, else a caller holding
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
+## Assistant answers
+
+An assistant answer calls `live.query` as any caller does, under its answer token: viewer
+on each namespace of its set, so each leg's reach is the asker's within that set. The
+answer checks each request before it sends it (named operations of the set only, each
+call one tool call of its budget) and sends `deadline_ms` so a request never waits past
+the answer's own deadline. It cites a call by the start of the call's `receipt.digest`
+([assistant design](assistant.md#live-operations)).
+
 ## Private work
 
 Work that reads a mirrored or connected source, or a person's own account, runs as

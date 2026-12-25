@@ -60,6 +60,7 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name
 from server.identity.domain.read_scope import request_read_narrowed
 from server.knowledge.app import source_access
+from server.live.app import registrations
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.memory.app import run_reads
 from server.observability.budget import operation_over_share
@@ -105,6 +106,10 @@ class Ticket:
     answer_set: AnswerSet | None = None
     # The request's reach, its audience included; None outside a bound request.
     answer_reach: reach.Reach | None = None
+    # The request's `live` option, as sent; and whether the answer offers `live.query`:
+    # never under `live: false`, else when its set holds approved live operations.
+    live: bool | None = None
+    offers_live: bool = False
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -136,16 +141,19 @@ class Answer:
     answer_set: AnswerSet | None = None
     # The audience it was read for, as the request sent it; None for the caller alone.
     audience: str | None = None
+    # The `live` option it applied, as the request sent it; None when it sent none.
+    live: bool | None = None
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
     """What a chat answer echoes of what it read: its set, home first, and how many named
-    namespaces it left out; the audience as sent, only when one was. Empty for an answer
-    with no set."""
+    namespaces it left out, and the audience as sent, only when one was (none for an
+    answer with no set); the `live` option, only when one was sent."""
+    echo: dict[str, Any] = {} if answer.live is None else {"live": answer.live}
     sets = answer.answer_set
     if sets is None:
-        return {}
-    echo: dict[str, Any] = {
+        return echo
+    echo |= {
         "namespaces_read": list(sets.namespaces),
         "namespaces_unread_count": sets.unread_count,
     }
@@ -484,13 +492,15 @@ async def open_answer(
     *,
     declared: Sequence[str] | None = None,
     answer_reach: reach.Reach | None = None,
+    live: bool | None = None,
 ) -> Ticket:
     """After `authorize` and the caller's rate-limit buckets: the audience's fleet gate,
     the answer set over `declared` under the request's bound reach `answer_reach`, the
     org's vector-scan admission, the cost refusals, the answer's slot, its token and its
     asker line, run before anything streams, so a refused request is an HTTP error and
-    pays for no line. The stream gives the slot back; so does `Ticket.release` on a
-    refusal after this."""
+    pays for no line; then whether it offers live operations (`live` not false and
+    `_holds_live_operations`). The stream gives the slot back; so does `Ticket.release`
+    on a refusal after this."""
     await answer_set_app.admit_audience(answer_reach)
     candidates = answer_set_app.candidates(auth, org, namespace, declared)
     # The single user's names are gated as its answer token is, as `authorize` gates home.
@@ -518,11 +528,37 @@ async def open_answer(
                 answer_reach=answer_reach,
             )
             asker = await asker_line(auth, org, namespace)
+            offers_live = live is not False and await _holds_live_operations(org, sets.namespaces)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
     log.debug("assistant answer set: %d read, %d left out", len(sets.namespaces), sets.unread_count)
-    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors, sets, answer_reach)
+    return Ticket(
+        org,
+        namespace,
+        token,
+        slot,
+        asker,
+        mirrored,
+        reads_mirrors,
+        sets,
+        answer_reach,
+        live=live,
+        offers_live=offers_live,
+    )
+
+
+async def _holds_live_operations(org: str, namespaces: Sequence[str]) -> bool:
+    """Whether a namespace of the answer's set holds a live source with an approved spec,
+    from the cached registrations (one read). A failed read offers no live operation: the
+    answer goes on without them."""
+    set_query_tag("assistant.live.offer")
+    try:
+        found = await registrations.rows(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — an unread registration list never refuses an answer
+        log.warning("reading the answer set's live sources failed: %s", e)
+        return False
+    return any(not row.deleted and row.active_spec for row in found)
 
 
 async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
@@ -577,7 +613,11 @@ async def stream(
     live: bool = False,
 ) -> AsyncIterator[bytes]:
     """Provisional native output, then checked citations and the terminal marker."""
-    answer.mirrored, answer.answer_set = ticket.mirrored, ticket.answer_set
+    answer.mirrored, answer.answer_set, answer.live = (
+        ticket.mirrored,
+        ticket.answer_set,
+        ticket.live,
+    )
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
@@ -616,6 +656,7 @@ async def _stream(
     state = agent.State()
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
+    ends_at = asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
     source = agent.run(
         ticket.org,
         ticket.namespace,
@@ -625,9 +666,11 @@ async def _stream(
         state,
         reads_mirrors=ticket.reads_mirrors,
         members=ticket.members,
+        offers_live=ticket.offers_live,
+        ends_at=ends_at,
     )
     try:
-        async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):
+        async with asyncio.timeout_at(ends_at):
             async with contextlib.aclosing(source):
                 async for frame in source:
                     if live and frame.get("object") in ("loom.context", "loom.tool"):
@@ -715,7 +758,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     return _event(
         "loom.citations",
         answer.run_id,
-        citations=[c.model_dump() for c in answer.citations],
+        citations=[c.model_dump(mode="json") for c in answer.citations],
         support=answer.support,
         unknown_names=answer.unknown_names,
         **read_echo(answer),
@@ -741,12 +784,15 @@ async def ask(
     *,
     declared: Sequence[str] | None = None,
     answer_reach: reach.Reach | None = None,
+    live: bool | None = None,
 ) -> Answer:
     """One whole answer, for `assistant.ask`, over the `declared` namespaces besides
-    `namespace` under the request's bound reach `answer_reach`."""
+    `namespace` under the request's bound reach `answer_reach`, with its `live` option."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
-    ticket = await open_answer(auth, org, namespace, declared=declared, answer_reach=answer_reach)
+    ticket = await open_answer(
+        auth, org, namespace, declared=declared, answer_reach=answer_reach, live=live
+    )
     answer = Answer(mirrored=ticket.mirrored)
     with request_tail.publication_group() as publication:
         try:

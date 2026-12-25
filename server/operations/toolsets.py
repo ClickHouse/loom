@@ -507,6 +507,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         # Read-only SQL over the analysis allowlist, held to the namespace by ClickHouse.
         "insights.catalog",
         "insights.query",
+        # Live operations; a native answer runs approved ones only, each call one tool
+        # call of its budget (`server.assistant.app.tools.Tools._live_refusal`).
+        "live.query",
     }
 )
 # Per op, the arguments an assistant call always carries, whatever the model sent: a
@@ -613,6 +616,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "code.search",
         "code.symbol",
         "insights.query",
+        "live.query",
     }
 )
 ASSISTANT_NO_NAMESPACE_DATA_OPS: frozenset[str] = frozenset(
@@ -644,6 +648,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     # A fuzzy candidate is no find; a presence answer is.
     "code.symbol": ("definitions", "presence"),
     "insights.query": ("rows",),
+    # A call that answered rows is a find; a refused or empty one is not
+    # (`event_args._found_rows`).
+    "live.query": ("calls",),
     "help.search": ("hits",),
     "grants.list": ("rows",),
     "namespace.audit": ("findings",),

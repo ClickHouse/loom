@@ -72,9 +72,11 @@ answer is never marked as mirrored.
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `knowledge.get`, `insights.query` | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted |
 | `knowledge.search`                | The whole set in one call: the home namespace as `namespace` and the rest as `namespaces`, whatever the call sent             |
+| `live.query`                      | The approved operations of any namespace of the set, each call naming its own as the first part of its `op`                   |
 | Every other op                    | The home namespace                                                                                                            |
 
-A call naming a namespace outside what its op reads is refused before it is sent,
+A call naming a namespace outside what its op reads, or a `live.query` call whose
+operation belongs to a namespace outside the set, is refused before it is sent,
 `ASSISTANT_UPSTREAM_FAILED`, reason `namespace_not_in_set`; the message names only the
 namespaces the tool may read. A tool of an answer over its home namespace alone takes
 no `namespace` input. Each model turn is judged against every namespace
@@ -86,13 +88,13 @@ only within the set.
 
 ## What an answer says back
 
-| Surface                  | Fields                                                                                                |
-| ------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent |
-| Chat route, whole answer | The same fields on the response                                                                       |
-| Chat route, stream       | The same fields on the `loom.citations` event                                                         |
+| Surface                  | Fields                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent, `live` when one was sent |
+| Chat route, whole answer | The same fields on the response                                                                                                 |
+| Chat route, stream       | The same fields on the `loom.citations` event                                                                                   |
 
-A build that does not read `namespaces` or an audience answers without these fields;
+A build that does not read `namespaces`, an audience or `live` answers without these fields;
 both SDKs then raise `NotAppliedError` in place of the answer
 ([unknown fields](../reference/http-api.md#unknown-and-removed-fields)).
 

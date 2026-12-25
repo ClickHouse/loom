@@ -50,6 +50,8 @@ class ScriptedModel:
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         self.turns = [Turn(text=t) if isinstance(t, str) else t for t in turns]
         self.requests: list[list[dict[str, Any]]] = []
+        # The names of the tools each request offered.
+        self.offered: list[list[str]] = []
 
     async def stream(
         self,
@@ -58,8 +60,9 @@ class ScriptedModel:
         max_tokens: int,
         turn: model.Turn,
     ) -> AsyncGenerator[str]:
-        del tools, max_tokens
+        del max_tokens
         self.requests.append(messages)
+        self.offered.append([t["function"]["name"] for t in tools])
         step = self.turns[len(self.requests) - 1]
         if step.stall:
             await asyncio.sleep(step.stall)
@@ -125,6 +128,9 @@ def run_answer(
     clock: ManualClock | None = None,
     search_results: bool = False,
     answer_set: AnswerSet | None = None,
+    live_option: bool | None = None,
+    offers_live: bool = False,
+    scripted: list[ScriptedModel] | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
@@ -133,9 +139,10 @@ def run_answer(
     loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
     clock alone. With `search_results`, the scripted route sends document reads as search
     results, as a route of `SEARCH_RESULT_PROVIDERS` does. With `answer_set`, the answer
-    reads that set, its home namespace first; else `acme-handbook` alone. Returns the
-    answer and the events a client reads, decoded, a failure ending them as the route's
-    error event."""
+    reads that set, its home namespace first; else `acme-handbook` alone. `live_option` is
+    the request's `live` option, and the answer offers `live.query` when `offers_live`.
+    With `scripted`, the model is appended to it. Returns the answer and the events a
+    client reads, decoded, a failure ending them as the route's error event."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -154,15 +161,26 @@ def run_answer(
     async def affordable(*_: Any) -> None:
         return None
 
-    scripted = ScriptedModel(turns)
+    played = ScriptedModel(turns)
+    if scripted is not None:
+        scripted.append(played)
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(model, "model_for", lambda *_: scripted)
+    monkeypatch.setattr(model, "model_for", lambda *_: played)
     monkeypatch.setattr(tools, "_app", _mcp(tools_answer))
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
         home = answer_set.home if answer_set else "acme-handbook"
-        ticket = runtime.Ticket("acme", home, "answer-token", 1, "viewer", answer_set=answer_set)
+        ticket = runtime.Ticket(
+            "acme",
+            home,
+            "answer-token",
+            1,
+            "viewer",
+            answer_set=answer_set,
+            live=live_option,
+            offers_live=offers_live,
+        )
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
