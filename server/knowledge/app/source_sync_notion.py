@@ -630,6 +630,15 @@ class PageRead:
     skipped: dict[str, int]  # the blocks left out, by type
 
 
+async def read_blocks(
+    token: Credential, page_id: str, *, layout: frozenset[str] = frozenset()
+) -> PageRead:
+    """Read one page's blocks and convert them (`convert.page_markdown_spans` with
+    `layout`); the client's errors raise."""
+    blocks = await notion.page_blocks(token, page_id, max_requests=MAX_BLOCK_REQUESTS)
+    return PageRead(blocks, *convert.page_markdown_spans(blocks, layout=layout))
+
+
 async def read_page(
     token: Credential,
     result: sync.TurnResult,
@@ -637,13 +646,12 @@ async def read_page(
     *,
     layout: frozenset[str] = frozenset(),
 ) -> PageRead | str:
-    """Read one page's blocks and convert them (`convert.page_markdown_spans` with
-    `layout`); else the outcome `sync.sync_item` takes (`given_up`, `waiting`, or `stop`
-    once a rate limit or a refused token ended the turn). Mirror readiness that the
-    checkout finds not green raises `mirror_readiness.NotServing`, the turn's wait."""
+    """Read one page's blocks and convert them (`read_blocks`); else the outcome
+    `sync.sync_item` takes (`given_up`, `waiting`, or `stop` once a rate limit or a
+    refused token ended the turn). Mirror readiness that the checkout finds not green
+    raises `mirror_readiness.NotServing`, the turn's wait."""
     try:
-        blocks = await notion.page_blocks(token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
-        content, spans, skipped = convert.page_markdown_spans(blocks, layout=layout)
+        return await read_blocks(token, f["id"], layout=layout)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the checkout read (`sync._sync_turn`)
     except notion.TooLarge:
@@ -658,7 +666,6 @@ async def read_page(
     except Exception as e:  # noqa: BLE001 — one page's conversion must not stop the others
         log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
         return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
-    return PageRead(blocks, content, spans, skipped)
 
 
 async def write_page(
@@ -787,6 +794,7 @@ __all__ = [
     "block_page",
     "fail_turn",
     "page_item",
+    "read_blocks",
     "read_page",
     "refetch_unchanged",
     "settled",
