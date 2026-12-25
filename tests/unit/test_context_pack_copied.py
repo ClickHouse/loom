@@ -297,6 +297,19 @@ def test_another_claim_of_no_class_loom_knows_fences_the_memories_section(
     assert _fenced(rendered, "memories"), rendered
 
 
+@pytest.mark.parametrize("case", ["startup recall", "other namespaces' pins"])
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+def test_a_listed_row_that_names_no_class_fences_its_section(
+    monkeypatch: pytest.MonkeyPatch, case: str, stored: str
+) -> None:
+    """Fails when a row the pack lists as it is stored (`list_by_namespace`), which stores
+    no class or a class Loom does not know, prints in a section the pack does not fence."""
+    name, scenario = SECTIONS[case]
+    meta, rendered = scenario(monkeypatch, stored)
+    assert meta.get("copied") is True
+    assert _fenced(rendered, name), rendered
+
+
 def _stack_state(
     stored: str,
     key: str = "team/pin",

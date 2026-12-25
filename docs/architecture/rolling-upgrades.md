@@ -19933,12 +19933,14 @@ NNN. **The fence reads a record of class `unknown` by the record that holds it**
      definition's dispute as written. N's `context.pack` fences its `procedures` section
      in `rendered` for a procedure whose row names no class, sets
      `section_meta.procedures.copied` and counts the markers in the section's budget
-     (`fence_room`), where N-1 prints the section with no fence. N reads a `source_class`
-     that is not a string, which JSON its writer shaped can hold, as naming no class,
-     where N-1 reads it as a class written in Loom or answers the MCP call that serves it
-     with an error. Each process fences its own answers, so while both builds serve, the
-     same call reads that scope or section fenced from N and as written from N-1. Nothing
-     is stored in another form, so a rollback needs no step.
+     (`fence_room`), where N-1 prints the section with no fence, and it fences the same
+     way its startup `memories`, `other_namespaces` and `private_notes` sections for a
+     listed row, a pin or a private note that stores no such class. N reads a
+     `source_class` that is not a string, which JSON its writer shaped can hold, as
+     naming no class, where N-1 reads it as a class written in Loom or answers the MCP
+     call that serves it with an error. Each process fences its own answers, so while
+     both builds serve, the same call reads that scope or section fenced from N and as
+     written from N-1. Nothing is stored in another form, so a rollback needs no step.
      `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_stack.py` and
      `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
      not check this rule.

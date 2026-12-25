@@ -1195,7 +1195,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
-            copied=_copied(r),
+            copied=_row_copied(r),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -1403,7 +1403,7 @@ def _listed_evidence(namespace: str, rows: list[Any], listed: RecallGuidance) ->
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
-            copied=_copied(r),
+            copied=_row_copied(r),
         )
         for r, use_guidance, flag, changed, t in zip(
             rows, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
@@ -1453,7 +1453,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         input, "other_namespaces", st.default_section_tokens["other_namespaces"]
     ) - (
         fence_room("other_namespaces")
-        if any(_copied(pin) for other in served for pin in other.pins)
+        if any(_row_copied(pin) for other in served for pin in other.pins)
         else 0
     )
     more = _more_namespaces(rest)
@@ -2036,6 +2036,13 @@ def _copied(row: Any) -> bool:
     """Whether a row, a search hit or a passage names a class of text copied from outside
     Loom or read live (`UNTRUSTED_CLASSES`)."""
     return getattr(row, "source_class", None) in UNTRUSTED_CLASSES
+
+
+def _row_copied(row: Any) -> bool:
+    """Whether a stored memory row is read as text copied from outside Loom or read live:
+    the class it stores is one of `UNTRUSTED_CLASSES`, or it stores none, or one Loom does
+    not know, as every read of such a row names it (`provenance.fenced_class`)."""
+    return fenced_class(str(getattr(row, "source_class", "") or "")) in UNTRUSTED_CLASSES
 
 
 def _guidance_copied(guidance: UseGuidance | None) -> bool:
