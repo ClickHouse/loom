@@ -139,6 +139,40 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
+    _register_assign(ssub)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "for an assigned source the answer's documents_pending counts those still live "
+        "(knowledge.source.remove).",
+    )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Remove the source's documents for good, every copy, which cannot be restored; "
+        "a namespace source's documents stay by default",
+    )
+    _removal_options(p_remove, "privacy, with --delete-documents only")
+    p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
+    _register_push(ssub)
+    _register_archive(ssub)
+    _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
+    _register_worker_capabilities(ssub)
+    _register_worker_links(ssub)
+    _register_live(ssub)
+    _register_search(ssub)
+
+
+def _register_assign(ssub: Any) -> None:
+    """`assign`: a source's worker assignment, with its access, identity and mail options."""
     p_assign = ssub.add_parser(
         "assign",
         help="Assign a source to a worker subject, or change that assignment; who reads the "
@@ -256,35 +290,6 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--dry-run", action="store_true", help="Preview the assignment and write nothing"
     )
     p_assign.set_defaults(func=_cmd_assign)
-    p_remove = ssub.add_parser(
-        "remove",
-        help="Retire a source: its row goes inactive and its credential is cleared. The "
-        "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live "
-        "(knowledge.source.remove).",
-    )
-    _common(p_remove)
-    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_remove.add_argument(
-        "--confirm", required=True, help="Type the source's name again to confirm"
-    )
-    p_remove.add_argument(
-        "--delete-documents",
-        action="store_true",
-        help="Remove the source's documents for good, every copy, which cannot be restored; "
-        "a namespace source's documents stay by default",
-    )
-    _removal_options(p_remove, "privacy, with --delete-documents only")
-    p_remove.set_defaults(func=_cmd_remove)
-    _register_exclude(ssub)
-    _register_push(ssub)
-    _register_archive(ssub)
-    _register_worker_setup(ssub)
-    _register_worker_resources(ssub)
-    _register_worker_capabilities(ssub)
-    _register_worker_links(ssub)
-    _register_live(ssub)
-    _register_search(ssub)
 
 
 def _register_reads(ssub: Any) -> None:

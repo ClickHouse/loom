@@ -264,6 +264,10 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         identity_kind=None,
         owner_webhook=None,
         derived=None,
+        mailbox=None,
+        attest_mailbox=[],
+        withdraw_attestation=[],
+        acknowledge_wide_credential=None,
         preview_sha256="",
         dry_run=False,
     )

@@ -2488,50 +2488,7 @@ async def handle_knowledge_source_inspect(
             utc_now(),
             op="knowledge.source.inspect",
         )
-        if src.access == domain.MIRRORED_ACCESS and details:
-            titles = await source_titles.collect(
-                plan, src.namespace, limit=200, source_id=src.source_id
-            )
-            output.documents = [
-                KnowledgeSourceDocument(
-                    source_uri=title.source_uri,
-                    title=title.title,
-                    source_revision=title.source_revision,
-                    ingested_at=_iso(title.ingested_at),
-                )
-                for title in titles
-            ]
-            maps = await _title_maps(src, titles)
-            for doc, title in zip(output.documents, titles, strict=True):
-                if (tm := maps.get(title.stored_at)) is not None:
-                    doc.item_time, doc.time_precision = _iso(tm.item_time), tm.time_precision
-            for title in titles:
-                source_publication.retain(title.proof)
-            if src.credential_mode == "connected" and owned:
-                # After the titles: a plan that failed while they were read is not `fresh`.
-                output.permission_evidence = source_access.listing_state(plan, src)
-        elif domain.served(src):
-            docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
-            held = await legal_holds.fill_sources(src.org, src.namespace, [output])
-            uris = [str(d.get("source_uri") or "") for d in docs]
-            precisions = await _fill_turn_times(src, output, uris) if details else {}
-            output.documents = [
-                KnowledgeSourceDocument(
-                    source_uri=uri,
-                    title=str(d.get("title") or ""),
-                    source_revision=str(d.get("source_revision") or ""),
-                    ingested_at=_iso(d.get("ingested_at")),
-                    # What an exclusion of the document stores as its upstream id.
-                    document_id=str(d.get("document_id") or uri),
-                    item_time=_iso(parse_time(str(d.get("source_modified_at") or ""))),
-                    time_precision=precisions.get(uri, ""),
-                )
-                for uri, d in zip(uris, docs, strict=True)
-            ]
-            for doc, d in zip(output.documents, docs, strict=True):
-                doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
-                    held, doc.source_uri, d.get("tags") or ()
-                )
+        await _fill_documents(plan, src, output, owned=owned, details=details)
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -2548,6 +2505,63 @@ async def handle_knowledge_source_inspect(
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _fill_documents(
+    plan: source_access.ReadPlan,
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    *,
+    owned: bool,
+    details: bool,
+) -> None:
+    """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
+    caller may read, with its permission evidence for an owner of a connected one, or a
+    served source's stored documents with their item times and holds."""
+    if src.access == domain.MIRRORED_ACCESS and details:
+        titles = await source_titles.collect(
+            plan, src.namespace, limit=200, source_id=src.source_id
+        )
+        output.documents = [
+            KnowledgeSourceDocument(
+                source_uri=title.source_uri,
+                title=title.title,
+                source_revision=title.source_revision,
+                ingested_at=_iso(title.ingested_at),
+            )
+            for title in titles
+        ]
+        maps = await _title_maps(src, titles)
+        for doc, title in zip(output.documents, titles, strict=True):
+            if (tm := maps.get(title.stored_at)) is not None:
+                doc.item_time, doc.time_precision = _iso(tm.item_time), tm.time_precision
+        for title in titles:
+            source_publication.retain(title.proof)
+        if src.credential_mode == "connected" and owned:
+            # After the titles: a plan that failed while they were read is not `fresh`.
+            output.permission_evidence = source_access.listing_state(plan, src)
+    elif domain.served(src):
+        docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
+        held = await legal_holds.fill_sources(src.org, src.namespace, [output])
+        uris = [str(d.get("source_uri") or "") for d in docs]
+        precisions = await _fill_turn_times(src, output, uris) if details else {}
+        output.documents = [
+            KnowledgeSourceDocument(
+                source_uri=uri,
+                title=str(d.get("title") or ""),
+                source_revision=str(d.get("source_revision") or ""),
+                ingested_at=_iso(d.get("ingested_at")),
+                # What an exclusion of the document stores as its upstream id.
+                document_id=str(d.get("document_id") or uri),
+                item_time=_iso(parse_time(str(d.get("source_modified_at") or ""))),
+                time_precision=precisions.get(uri, ""),
+            )
+            for uri, d in zip(uris, docs, strict=True)
+        ]
+        for doc, d in zip(output.documents, docs, strict=True):
+            doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
+                held, doc.source_uri, d.get("tags") or ()
+            )
 
 
 async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:

@@ -6878,7 +6878,7 @@ SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS loom.person_address_history
 (
     `org` LowCardinality(String),
-    `address_sha256` FixedString(64),
+    `address_sha256` String,
     `source` LowCardinality(String),
     `first_seen_at` DateTime64(3, 'UTC'),
     `last_seen_at` DateTime64(3, 'UTC'),

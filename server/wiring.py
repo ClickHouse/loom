@@ -28,7 +28,6 @@ from __future__ import annotations
 
 
 def wire() -> None:
-    from server.auth import scim
     from server.auth.directory import use_directory
     from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
@@ -42,11 +41,8 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.app import anchor_lag, catalog, hold_release
-    from server.knowledge.app.composites import CompositeCards
+    from server.knowledge.app import anchor_lag, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
-    from server.knowledge.store import person_addresses
-    from server.live.app.cards import LiveCards
     from server.memory.app import (
         blacklist_guard,
         change_requests,
@@ -81,13 +77,9 @@ def wire() -> None:
         pg_registry.register_mirror()
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
-    catalog.register_provider(LiveCards())
-    catalog.register_provider(CompositeCards())
+    _wire_knowledge()
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
-    scim.use_address_recorder(
-        lambda org, found: person_addresses.record(org, found, person_addresses.PROVISIONING)
-    )
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(
@@ -150,4 +142,21 @@ def wire() -> None:
                 anchor_lag.mark_lag_p95(),
             ),
         )
+    )
+
+
+def _wire_knowledge() -> None:
+    """The knowledge plane's seams: the cards of live sources and composites the catalogue
+    lists, and the provisioning store's recorder of the addresses it drops, which a mail
+    source's guard reads."""
+    from server.auth import scim
+    from server.knowledge.app import catalog
+    from server.knowledge.app.composites import CompositeCards
+    from server.knowledge.store import person_addresses
+    from server.live.app.cards import LiveCards
+
+    catalog.register_provider(LiveCards())
+    catalog.register_provider(CompositeCards())
+    scim.use_address_recorder(
+        lambda org, found: person_addresses.record(org, found, person_addresses.PROVISIONING)
     )
