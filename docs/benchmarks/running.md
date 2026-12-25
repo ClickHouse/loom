@@ -2448,8 +2448,9 @@ mining state. A push source has settled when nothing is queued or waiting and tw
 the review queue agree; the server serves no mining state of uploads, so once they are
 ingested the queue must read the same for `--settle-s` (600), longer than the mining
 worker's period. Past `--timeout-s` (3600), with a source queued past its budget, the
-namespace's spend past the cap, a failed ingest or a request that failed after its
-retries, the run is `broken`, scores nothing and exits 2. It writes `results.json` and
+namespace's spend past the cap, a failed ingest, a request that failed after its retries,
+or a decision served under an origin the run did not load or that none of its quoted items
+has, the run is `broken`, scores nothing and exits 2. It writes `results.json` and
 `report.md` to `--out` and erases the namespace unless `--keep`, which registers it so the
 idle cleanup leaves it. `--origins meeting,chat` runs a subset; `--org` defaults to
 `LOOM_ORG`, else `bench`.
@@ -3080,6 +3081,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
+| `bench/fixtures/decision_strata/`                                                | 10 items, 11 gold decisions and a recorded review-queue answer                  | `decision_strata.py`, `tests/unit/test_bench_decision_strata.py`        | Synthetic: invented people and companies                                                                  |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |

@@ -185,6 +185,20 @@ def test_unchecked_gold_counts_in_no_recall_and_a_decision_quoting_only_it_in_no
     assert _figs(figs, "document")["decision_precision"] == (1, 2)
 
 
+def test_a_mined_decision_pairs_with_checked_gold_before_unchecked_gold_it_quotes_more() -> None:
+    gold = [GoldDecision("gc", "a", (Span(2, 0, 20),)), GoldDecision("gu", "a", (Span(1, 0, 20),))]
+    # Two quotes on unchecked gu and one on checked gc: gu alone is no evidence either way.
+    x = MinedDecision(
+        "x", "meeting", (("a", Span(1, 0, 5)), ("a", Span(1, 10, 15)), ("a", Span(2, 0, 5)))
+    )
+    m = ds.match({"a": A}, gold, [x], unchecked={"gu"})
+    assert (m.pairs, m.missed) == ((("x", "gc"),), ("gu",))
+    figs = _figs(ds.figures({"a": A}, gold, [x], m, person=_person, unchecked={"gu"}), "meeting")
+    assert figs["decision_precision"] == figs["decision_recall"] == (1, 1)
+    # Without checked gold to read, the most overlapping candidate wins as before.
+    assert ds.match({"a": A}, gold, [x]).pairs == (("x", "gu"),)
+
+
 def test_an_owner_recalled_needs_the_mined_owner_to_be_the_gold_owner() -> None:
     gold = [GoldDecision("g", "a", (Span(1, 0, 20),), owner=Span(1, 25, 30))]
     for owner, hits in (("marco", 1), ("Lena", 0), ("", 0)):
@@ -212,6 +226,9 @@ def test_gate_compares_the_lower_bound_for_decision_precision_and_the_value_else
     assert gated["decision_recall"].state == "pass"
     assert gated["owner_precision"].state == "not_measured"  # the miner named no owner
     assert gated["owner_recall"].state == "fail"  # a recall over no gold fails
+    # No decision of the origin was judged: nothing shows the miner works there.
+    nothing = ds.gate({"decision_precision": _figure("decision_precision", 0, 0)})
+    assert nothing["decision_precision"].state == "fail"
     assert (
         ds.gate({"decision_precision": _figure("decision_precision", 400, 400)})[
             "decision_precision"
@@ -316,7 +333,7 @@ def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:
         ("ＰＲＩＹＡ", "priya", True),  # NFKC folds the full-width letters
         ("tomas@acme.example", "Tomas", True),
         ("Tomas", "tomas@acme.example", True),
-        ("tomas@acme.example", "tomas@other.example", True),
+        ("tomas@acme.example", "tomas@other.example", False),  # two addresses, two people
         ("tomas\uff20acme.example", "Tomas", True),  # NFKC reads the full-width at sign as @
         ("dev.", "dev", False),  # the dot is kept
         ("Priya", "Marco", False),
@@ -324,7 +341,7 @@ def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:
         ("@acme.example", "", False),
     ],
 )
-def test_same_person_folds_case_punctuation_whitespace_and_email_local_parts(
+def test_same_person_folds_case_punctuation_whitespace_and_an_address_to_a_bare_name(
     a: str, b: str, same: bool
 ) -> None:
     assert ds.same_person(a, b) is same

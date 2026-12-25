@@ -4,7 +4,7 @@ quality figures with their intervals.
 A mined decision matches a gold decision when one of its quotes lies in one of the gold
 decision's support spans, counted in the item's own turns; no model grades. Gold holds
 references only (spans, a date), so no label holds an item's words. The public stratum
-(`bench/decision_strata.py`) and a deployment stratum score through this one module.
+(`bench/decision_strata.py`) scores through this module.
 
 Coordinates. A span names a 1-based turn of the item's turn map and characters [start, end)
 of that turn's text, or the whole turn (start == end == -1, for a person: its speaker), or,
@@ -16,9 +16,10 @@ of `same_as`). Decisions join into one only within one scope, so a group's gold 
 one scope are one gold decision there: a mined decision pairs with that whole unit, and a
 second mined decision on it is a split, counted wrong for precision.
 
-Gold that no person checked, which `figures` takes as `unchecked`, is evidence neither way: it
-counts in no recall figure, and a mined decision whose quotes state only such gold counts in
-no precision or lineage figure.
+Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
+neither way: it counts in no recall figure, a mined decision whose quotes state only such
+gold counts in no precision or lineage figure, and one whose quotes also state checked gold
+pairs with that first.
 """
 
 from __future__ import annotations
@@ -65,7 +66,8 @@ PRECISION_KEYS: Final = (
 RECALL_MINIMUM: Final = 30
 SUPPORT_MAX: Final = 8  # not a setting: the spans one gold decision's support holds at most
 
-_REF: Final = re.compile(r"[a-z0-9_-]{1,40}")
+# A gold ref, and an item id of the public stratum.
+REF: Final = re.compile(r"[a-z0-9_-]{1,40}")
 _GOLD_KEYS: Final = frozenset({"ref", "item", "support", "maker", "owner", "due", "same_as"})
 _SPAN_KEYS: Final = frozenset({"turn", "start", "end"})
 
@@ -224,7 +226,7 @@ def gold_from_json(obj: Mapping[str, Any]) -> GoldDecision:
     one. Counts and positions against the item are `check_gold`'s."""
     no_unknown(obj, _GOLD_KEYS)
     ref, item = obj.get("ref"), obj.get("item")
-    if not isinstance(ref, str) or not _REF.fullmatch(ref):
+    if not isinstance(ref, str) or not REF.fullmatch(ref):
         raise ValueError("ref: needs 1 to 40 of a-z, 0-9, _ and -")
     if not isinstance(item, str) or not item:
         raise ValueError("item: needs an item id")
@@ -440,6 +442,7 @@ class _Edge(NamedTuple):
     """A mined decision's claim on one gold decision (a group within a scope); edges sort
     best first."""
 
+    unchecked: bool  # the quotes state only unchecked gold of the unit, so it sorts last
     rank: int  # minus the quotes that overlap, so the most overlapping sorts first
     ref: str  # the lowest gold ref of the unit
     mined: str
@@ -448,13 +451,19 @@ class _Edge(NamedTuple):
 
 
 def match(
-    items: Mapping[str, Item], gold: Sequence[GoldDecision], mined: Sequence[MinedDecision]
+    items: Mapping[str, Item],
+    gold: Sequence[GoldDecision],
+    mined: Sequence[MinedDecision],
+    *,
+    unchecked: Collection[str] = (),
 ) -> Matching:
     """Pairs each mined decision with at most one gold decision, a group within a scope: its
-    candidates are the gold decisions whose support a quote overlaps, and its best one has
-    the most overlapping quotes, then the lowest gold ref. Best candidates are taken in that
+    candidates are the gold decisions whose support a quote overlaps, and its best one holds
+    checked gold (outside `unchecked`) before one holding only unchecked gold, then has the
+    most overlapping quotes, then the lowest gold ref. Best candidates are taken in that
     order, then by mined id, one to one; a mined decision whose best candidate another one
     already holds is a split and pairs with nothing else."""
+    skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
     group = _groups(by_item)
     edges: list[_Edge] = []
@@ -470,7 +479,7 @@ def match(
                 held[unit] |= stated
         for unit, count in overlap.items():
             refs = tuple(sorted(held[unit]))
-            edges.append(_Edge(-count, refs[0], m.id, unit, refs))
+            edges.append(_Edge(skip.issuperset(refs), -count, refs[0], m.id, unit, refs))
     decided: set[str] = set()
     taken: set[tuple[str, str]] = set()
     split: set[str] = set()
@@ -622,17 +631,21 @@ def _state(f: Figure, min_n: int) -> FigureState:
     if min_n > 0 and f.n < min_n:
         return "too_few"
     if f.n == 0 or f.value is None:
-        # Precision over nothing: the miner stated no such value. Recall over nothing: the
-        # origin ran with no gold of a kind, which only the public stratum reaches.
-        return "not_measured" if f.key in PRECISION_KEYS else "fail"
+        # An attribution or lineage precision over nothing: the miner stated no such value
+        # or joined no items. Decision precision over nothing: no decision of the origin was
+        # judged, so nothing shows the miner works there. Recall over nothing: the origin ran
+        # with no gold of a kind. Only the public stratum reaches the last two.
+        unstated = f.key in PRECISION_KEYS and f.key != "decision_precision"
+        return "not_measured" if unstated else "fail"
     measured = f.ci[0] if f.key == "decision_precision" and f.ci else f.value
     return "pass" if measured >= GATE[f.key] else "fail"
 
 
 def gate(figs: Mapping[str, Figure], *, min_n: int = 0) -> dict[str, Figure]:
     """Each figure with its state: `too_few` below `min_n` items (0 included, only when
-    `min_n` is above 0), then over no items `not_measured` for a precision figure and `fail`
-    for a recall figure, then the comparison with `GATE`."""
+    `min_n` is above 0), then over no items `not_measured` for an attribution or lineage
+    precision and `fail` for decision precision and a recall figure, then the comparison
+    with `GATE`."""
     return {key: replace(f, state=_state(f, min_n)) for key, f in figs.items()}
 
 
@@ -655,13 +668,14 @@ def _person_key(name: str) -> str:
 
 def same_person(a: str, b: str) -> bool:
     """Equal after NFKC, case folding, dropping punctuation other than `@` and `.` and
-    collapsing whitespace; or, when one side is an email address, equal local parts."""
+    collapsing whitespace; or, when exactly one side is an email address, equal local parts
+    (two addresses with other domains are two people)."""
     x, y = _person_key(a), _person_key(b)
     if not x or not y:
         return False
     if x == y:
         return True
-    if "@" in x or "@" in y:
+    if ("@" in x) != ("@" in y):
         local_x, local_y = x.partition("@")[0], y.partition("@")[0]
         return bool(local_x) and local_x == local_y
     return False

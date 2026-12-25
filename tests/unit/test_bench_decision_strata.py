@@ -4,6 +4,7 @@ quote placement, the gate with its committed files, and the generated page."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import shutil
 from collections.abc import Mapping, Sequence
@@ -24,6 +25,13 @@ from tests.unit.clock_fake import ManualClock
 FIXTURE = b.DATASET
 SERVED = json.loads((FIXTURE / "served.json").read_text())
 ALL = ",".join(STRATUM_ORIGINS)
+
+
+@pytest.fixture(autouse=True)
+def _no_run_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run's defaults read these, so a machine that sets them would change a case."""
+    for name in ("LOOM_ORG", "LOOM_PUSH_SUBJECT", "LOOM_PUSH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -116,9 +124,15 @@ def test_check_names_the_file_line_and_field_of_a_malformed_row(
             lambda r: {**r, "licence": "CC-BY-4.0"},
             "attribution: licence CC-BY-4.0 needs an attribution",
         ),
+        # A served address maps back by its last segment, so an id holds none of / : #.
+        (lambda r: {**r, "id": "meeting:1"}, "id: needs 1 to 40 of a-z, 0-9, _ and -"),
+        (
+            lambda r: {**r, "turns": [r["turns"][1], r["turns"][0], *r["turns"][2:]]},
+            "turns[1].at: needs a time no earlier than turns[0].at",
+        ),
     ],
 )
-def test_check_refuses_an_item_with_an_unknown_field_or_an_unattributed_licence(
+def test_check_refuses_a_malformed_item(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], edit: Any, message: str
 ) -> None:
     dataset = _copy(tmp_path)
@@ -255,9 +269,10 @@ class FakeServer:
         ignored: Mapping[str, list[str]] | None = None,
         mining: bool = True,
         failing: str = "",
+        spent: float = 3.3,
     ) -> None:
         self.rows, self.clock, self.fill_at = list(rows), clock, fill_at
-        self.queued, self.pending, self.ingest = queued, pending, ingest
+        self.queued, self.pending, self.ingest, self.spent = queued, pending, ingest, spent
         self.ignored, self.mining, self.failing = dict(ignored or {}), mining, failing
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.uploads: list[str] = []
@@ -294,7 +309,7 @@ class FakeServer:
         if op == "cost.summary":
             models = [{"model": "embedder-1", "embed_tokens": 900, "cost_usd": 0.2}]
             models.append({"model": "miner-1", "embed_tokens": 0, "cost_usd": 3.1})
-            return {"total_cost_usd": 3.3, "rows": models}
+            return {"total_cost_usd": self.spent, "rows": models}
         return {}
 
     async def upload(self, ctx: b.RunContext, filename: str, data: bytes) -> dict[str, Any]:
@@ -443,6 +458,7 @@ def test_a_paid_run_scores_the_served_decisions_into_results(
     # Every source and setting, and a first queue read, before any item is loaded.
     ops = [op for op, _ in server.calls]
     assert ops.index("decision.review_queue") < ops.index("knowledge.ingest")
+    assert ops.count("collection.settings_set") == 1  # one setting for both upload origins
     # Pending sources at 0 s, then a queue that reads the same from 30 s to 90 s.
     assert clock.sleeps == [30] * 3
 
@@ -490,6 +506,55 @@ def test_a_source_queued_past_its_budget_breaks_the_run(
     assert results["reason"] == "budget"
     assert results["origins"]["chat"]["state"] == "broken"
     assert results["origins"]["meeting"]["state"] == "not_run"
+
+
+def test_a_namespace_spending_past_the_cap_breaks_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    server = FakeServer(SERVED["rows"], spent=50.01)
+    assert _paid(tmp_path, monkeypatch, server) == 2  # the cap is 50
+    results = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert (results["state"], results["reason"]) == ("broken", "budget")
+    assert all(e["figures"] == {} for e in results["origins"].values())
+    assert server.calls[-1][0] == "erasure.request"
+
+
+@pytest.mark.parametrize(
+    ("served_as", "origins", "said"),
+    [
+        ("document", ALL, "decision mem-rota is served as document with quotes on email items"),
+        ("recorded", ALL, "decision mem-rota is served as recorded with quotes on email items"),
+        (
+            "email",
+            "meeting,chat",
+            "decision mem-rota is served as email with quotes on email items",
+        ),
+    ],
+)
+def test_a_decision_served_under_another_origin_than_its_items_breaks_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    clock: ManualClock,
+    served_as: str,
+    origins: str,
+    said: str,
+) -> None:
+    # Precision counts under the served origin: email decisions served as another origin
+    # would leave email's precision unmeasured and add to the other's. The server serves the
+    # loaded origins' decisions and the email ones, under `served_as`.
+    rows = [
+        {**r, "origin": served_as} if r["origin"] == "email" else r
+        for r in SERVED["rows"]
+        if r["origin"] in (*origins.split(","), "email")
+    ]
+    server = FakeServer(rows)
+    assert _paid(tmp_path, monkeypatch, server, "--origins", origins) == 2
+    results = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert (results["state"], results["reason"], results["passing"]) == ("broken", "origin", [])
+    assert all(e["figures"] == {} for e in results["origins"].values())
+    assert said in capsys.readouterr().err
+    assert server.calls[-1][0] == "erasure.request"
 
 
 @pytest.mark.parametrize(
@@ -564,11 +629,29 @@ def test_a_failed_request_or_ingest_after_setup_breaks_the_run(
 def test_a_kept_run_registers_a_namespace_the_idle_gc_leaves_and_erases_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    server = FakeServer(SERVED["rows"])
+    server = FakeServer([r for r in SERVED["rows"] if r["origin"] == "chat"])
     assert _paid(tmp_path, monkeypatch, server, "--origins", "chat", "--keep") == 0
     op, registered = server.calls[0]
     assert op == "namespace.register" and registered["kind"] == "memory"
     assert not any(op == "erasure.request" for op, _ in server.calls)
+
+
+def test_a_paid_push_run_refuses_when_the_sdk_does_not_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    find_spec = importlib.util.find_spec
+
+    def missing_sdk(name: str, package: str | None = None) -> Any:
+        if name.partition(".")[0] == "loom":
+            raise ModuleNotFoundError(f"No module named {name.partition('.')[0]!r}")
+        return find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", missing_sdk)
+    monkeypatch.setenv("LOOM_TOKEN", "admin-token")
+    monkeypatch.setenv("LOOM_PUSH_TOKEN", "push-token")
+    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "5", *SUBJECT, "--origins", "chat")
+    assert b.main(args) == 2
+    assert "push with the SDK's push session" in capsys.readouterr().err
 
 
 def test_the_http_client_retries_a_5xx_and_waits_out_a_rate_limited_upload(

@@ -129,6 +129,11 @@ def _participants(
     return tuple(people), index
 
 
+def comment_label(author: str, created_at: datetime) -> str:
+    """`<author> commented at <time>:`, the line over a comment's body (`created_at` in UTC)."""
+    return f"{author} commented at {created_at:%Y-%m-%dT%H:%M:%SZ}:"
+
+
 def compose_issue(
     record: IssueRecord,
     ignore: IgnoreLists,
@@ -157,8 +162,7 @@ def compose_issue(
         elif not (text := clean_markdown(c.body)).strip():
             dropped["empty"] += 1  # a template's prompts and nothing else
         else:
-            when = f"{c.created_at:%Y-%m-%dT%H:%M:%SZ}"
-            said.append((f"{c.author or 'unknown'} commented at {when}:\n{text}", c))
+            said.append((f"{comment_label(c.author or 'unknown', c.created_at)}\n{text}", c))
     head = _head(record)
     body = clean_markdown(record.body)
     # The body is the issue author's first turn, cited by the issue's own link.

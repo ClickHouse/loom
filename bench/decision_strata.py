@@ -15,7 +15,9 @@ of the gold decision's support spans (server/knowledge/domain/decision_strata.py
 places each served quote by its text in the bench's own copy of its item, laid out as the
 server lays out the text it was sent, never by the served turn id, since a server turn is a
 run of one speaker. A run cut by its timeout, its budget, or a failed ingest or request is
-broken and scores nothing, so a cut never reads as low recall.
+broken and scores nothing, so a cut never reads as low recall. So is a run whose server
+serves a decision under an origin the run did not load or none of its quoted items has:
+precision counts under the served origin.
 
 Run as `PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py <command>`.
 """
@@ -39,6 +41,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol, cast, get_args
 
@@ -49,11 +52,13 @@ from bench._http import apost, apost_json
 from bench.bench_namespaces import erase_on_exit, register_bench_namespace, remember_bench_namespace
 from server.core.decision_origins import STRATUM_ORIGINS
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain.kinds.issues import comment_label
+from server.knowledge.domain.kinds.mail import message_label
 from server.knowledge.domain.slack import paragraph_prefix
 from server.knowledge.domain.transcripts import Entry, layout_transcript
 
 ROOT = Path(__file__).resolve().parents[1]
-# The example set until the public stratum's own dataset lands.
+# The example set; --dataset names another.
 DATASET = ROOT / "bench" / "fixtures" / "decision_strata"
 PROVENANCE = ("unverified", *get_args(GoldProvenance))
 BY_MAX = 128  # characters of a verifier's pseudonymous key
@@ -108,9 +113,15 @@ class RunRefused(Exception):
     """A paid run refused before it loads any item, so before mining spends: exit 2."""
 
 
+class ReleasedLineError(Exception):
+    """server/core/decision_origins.py does not hold its RELEASED_DEFAULT_ORIGINS line exactly
+    once, so `gate` and `release-check` can neither read nor rewrite it: exit 2."""
+
+
 class Broken(Exception):
-    """A run cut by its timeout, its budget, a failed ingest or a failed request: it scores
-    nothing. `detail` says what failed; it may name the host, so no result holds it."""
+    """A run cut by its timeout, its budget, a failed ingest or a failed request, or one whose
+    server serves a decision under another origin than its items': it scores nothing.
+    `detail` says what failed; it may name the host, so no result holds it."""
 
     def __init__(self, reason: str, detail: str = "") -> None:
         super().__init__(reason)
@@ -208,9 +219,20 @@ def _licence(obj: Mapping[str, Any]) -> tuple[str, str]:
     return licence, attribution
 
 
+def _in_order(turns: Sequence[Turn]) -> None:
+    """Turns said in time order: a meeting's cues are timed from its first turn."""
+    for i, (before, turn) in enumerate(pairwise(turns), 1):
+        if _utc(turn.at) < _utc(before.at):
+            raise ValueError(f"turns[{i}].at: needs a time no earlier than turns[{i - 1}].at")
+
+
 def item_from_json(obj: Mapping[str, Any]) -> DatasetItem:
-    """One line of items.jsonl: a document has `text` and no turns, every other origin turns."""
+    """One line of items.jsonl: a document has `text` and no turns, every other origin turns
+    in time order. The id follows a gold ref's pattern, so a served address maps back to it."""
     ds.no_unknown(obj, _ITEM_KEYS)
+    item_id = _text(obj, "id")
+    if not ds.REF.fullmatch(item_id):
+        raise ValueError("id: needs 1 to 40 of a-z, 0-9, _ and -")
     origin = obj.get("origin")
     if origin not in STRATUM_ORIGINS:
         raise ValueError(f"origin: needs one of {', '.join(STRATUM_ORIGINS)}")
@@ -221,14 +243,16 @@ def item_from_json(obj: Mapping[str, Any]) -> DatasetItem:
     if origin != "document" and ("text" in obj or not isinstance(raw_turns, list) or not raw_turns):
         raise ValueError("turns: a turn item needs turns and no text")
     licence, attribution = _licence(obj)
+    turns = tuple(_turn(t, i) for i, t in enumerate(raw_turns))
+    _in_order(turns)
     return DatasetItem(
-        id=_text(obj, "id"),
+        id=item_id,
         origin=origin,
         set_id=_text(obj, "set", empty=True),
         title=_text(obj, "title", empty=True),
         said_at=_instant(obj, "said_at"),
         licence=licence,
-        turns=tuple(_turn(t, i) for i, t in enumerate(raw_turns)),
+        turns=turns,
         text=_text(obj, "text", empty=True),
         attribution=attribution,
     )
@@ -352,17 +376,12 @@ def _transcript_pieces(item: DatasetItem) -> list[Piece]:
     return pieces
 
 
-def _stamp(t: Turn) -> str:
-    return f"{_utc(t.at):%Y-%m-%dT%H:%M:%SZ}"
-
-
 # The label the server's composer of each thread writes over every message: the chat
-# renderer's paragraph prefix (server/knowledge/domain/slack.py), and the mail and issue
-# composers' header lines (server/knowledge/domain/kinds/mail.py and kinds/issues.py).
+# renderer's paragraph prefix, and the mail and issue composers' lines over a message.
 _MESSAGE_LABELS: Mapping[str, Callable[[Turn], str]] = {
     "chat": lambda t: paragraph_prefix(t.speaker, _utc(t.at)),
-    "email": lambda t: f"{t.speaker} wrote at {_stamp(t)}:\n",
-    "issue": lambda t: f"{t.speaker} commented at {_stamp(t)}:\n",
+    "email": lambda t: message_label(t.speaker, _utc(t.at)) + "\n",
+    "issue": lambda t: comment_label(t.speaker, _utc(t.at)) + "\n",
 }
 
 
@@ -485,6 +504,20 @@ def mined_decisions(
             )
         )
     return mined, unplaced
+
+
+def check_served_origins(
+    mined: Sequence[ds.MinedDecision], data: Dataset, origins: Sequence[str]
+) -> None:
+    """Broken("origin") at the first mined decision served under an origin the run did not
+    load, or under one that none of the items its quotes land on has. Precision counts under
+    the served origin, so a server that names origins otherwise would score one origin's
+    decisions under another and leave the first unmeasured."""
+    for m in mined:
+        quoted = {data.items[item_id].origin for item_id, _ in m.quotes}
+        if m.origin not in origins or (quoted and m.origin not in quoted):
+            on = f" with quotes on {', '.join(sorted(quoted))} items" if quoted else ""
+            raise Broken("origin", f"decision {m.id} is served as {m.origin or 'no origin'}{on}")
 
 
 # --- results --------------------------------------------------------------------------------
@@ -674,7 +707,7 @@ def released_origins(path: Path) -> tuple[str, ...]:
     """The released default origins as the module's one assignment line states them."""
     found = [m[2] for m in _RELEASED_LINE.finditer(path.read_text(encoding="utf-8"))]
     if len(found) != 1:
-        raise RunRefused(
+        raise ReleasedLineError(
             f"{path.name}: the RELEASED_DEFAULT_ORIGINS line is not there exactly once"
         )
     return tuple(ast.literal_eval(found[0]))
@@ -692,7 +725,8 @@ def rewrite_released(path: Path, origins: Sequence[str]) -> None:
 
 def _failing(fig: Mapping[str, Any], key: str) -> str:
     if not fig.get("n"):
-        return f"{NAMES[key]} over no gold"
+        over = "mined decision" if key == "decision_precision" else "gold"
+        return f"{NAMES[key]} over no {over}"
     measured, what = fig["value"], ""
     if key == "decision_precision":
         measured, what = fig["ci"][0], " lower bound"
@@ -875,10 +909,6 @@ class UploadLoader:
     how: str
     jobs: dict[str, str] = field(default_factory=dict)  # ingestion id -> item id
 
-    async def setup(self, client: Client, ctx: RunContext) -> None:
-        body = {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": True}
-        await _served(client, "collection.settings_set", body)
-
     async def load(self, client: Client, ctx: RunContext, items: Sequence[DatasetItem]) -> None:
         for it in items:
             upload = await client.upload(ctx, f"{it.id}{self.suffix}", self.render(it))
@@ -1060,11 +1090,15 @@ async def miner_model(client: Client, ctx: RunContext) -> str:
 
 
 async def _setup(client: Client, ctx: RunContext, run: Sequence[Loader]) -> None:
-    """Each loader's setting or source, then one review-queue read. A server that ignores a
-    field the run sends, or serves no mining counts, refuses the run here, before any item is
-    loaded."""
+    """Upload mining once for the upload loaders, each push loader's source, then one
+    review-queue read. A server that ignores a field the run sends, or serves no mining
+    counts, refuses the run here, before any item is loaded."""
+    if any(isinstance(loader, UploadLoader) for loader in run):
+        body = {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": True}
+        await _served(client, "collection.settings_set", body)
     for loader in run:
-        await loader.setup(client, ctx)
+        if isinstance(loader, ThreadLoader):
+            await loader.setup(client, ctx)
     await _served(client, "decision.review_queue", _queue_body(ctx, limit=1))
 
 
@@ -1073,7 +1107,8 @@ async def paid_run(
 ) -> dict[str, Any]:
     """Sets mining up in a bench namespace (`_setup`, which refuses a server that does not
     serve what the run sends), loads each origin's items, waits for mining to settle, reads
-    the mined decisions and scores them; a failed ingest or request breaks the run. Erases
+    the mined decisions and scores them; a failed ingest or request, or a decision served
+    under another origin than its items' (`check_served_origins`), breaks the run. Erases
     the namespace unless `keep`."""
 
     async def post(path: str, body: dict[str, Any]) -> Any:
@@ -1100,12 +1135,13 @@ async def paid_run(
                 await loader.load(client, ctx, data.of_origin(loader.origin))
             rows = await wait_mined(client, ctx, run, timeout_s)
             model = await miner_model(client, ctx)
+            mined, unplaced = mined_decisions(rows, data)
+            check_served_origins(mined, data, ctx.origins)
         except (Broken, httpx.HTTPError) as e:
             cut = e if isinstance(e, Broken) else Broken("error", f"a request failed: {e}")
             if cut.detail:
                 print(cut.detail, file=sys.stderr)
             return broken_results(data, ctx.origins, cut.reason)
-        mined, unplaced = mined_decisions(rows, data)
         return score(data, ctx.origins, mined, unplaced, model)
 
 
@@ -1154,6 +1190,15 @@ def _refusal(args: argparse.Namespace, data: Dataset) -> str:
     return ""
 
 
+def _importable(module: str) -> bool:
+    """Whether `module` is there to import; `find_spec` imports its parent package first,
+    which may be missing."""
+    try:
+        return importlib.util.find_spec(module) is not None
+    except ImportError:
+        return False
+
+
 async def _run_paid(
     args: argparse.Namespace, data: Dataset, client: Client | None
 ) -> dict[str, Any]:
@@ -1170,7 +1215,7 @@ async def _run_paid(
         return await paid_run(client, data, ctx, timeout_s=args.timeout_s, keep=args.keep)
     push_token = os.environ.get("LOOM_PUSH_TOKEN", "")
     if set(PUSHED) & set(ctx.origins):
-        if importlib.util.find_spec("loom.push_session") is None or not push_token:
+        if not push_token or not _importable("loom.push_session"):
             raise RunRefused("the chat, email and issue origins push with the SDK's push session")
     async with httpx.AsyncClient() as http:
         http_client = HttpClient(http, args.base_url, os.environ["LOOM_TOKEN"], push_token)
@@ -1284,7 +1329,7 @@ def main(
             return run_command(args, client)
         if args.command == "gate":
             return gate_command(args.results, write=args.write, drop=args.drop, paths=paths)
-    except (DatasetError, RunRefused) as e:
+    except (DatasetError, ReleasedLineError) as e:
         print(str(e), file=sys.stderr)
         return 1 if isinstance(e, DatasetError) else 2
     parser().print_help()

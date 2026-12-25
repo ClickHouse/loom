@@ -1360,10 +1360,11 @@ sends it: a meeting's transcript labels each run of one speaker once and joins i
 with one space, and a thread writes each message under the label its composer writes. A
 quote lands in the turn that holds its first character, its end clipped to that turn. A
 quote found nowhere is dropped and counted as unplaced. Gold decisions joined by `same_as`
-within one scope are one decision there. A mined decision's best candidate is the one its
-quotes overlap most, then the one with the lowest gold reference; best candidates are paired
-in that order, then by mined id, and a mined decision whose best candidate another one
-already holds is a split, which pairs with nothing else and counts as wrong.
+within one scope are one decision there. A mined decision's best candidate is one holding
+person-verified gold before one holding only unverified gold, then the one its quotes
+overlap most, then the one with the lowest gold reference; best candidates are paired in
+that order, then by mined id, and a mined decision whose best candidate another one already
+holds is a split, which pairs with nothing else and counts as wrong.
 
 **Only person-verified gold counts.** Gold that no person verified is evidence neither way:
 it counts in no recall figure, attribution reads only verified gold, and a mined decision
@@ -1383,20 +1384,24 @@ joins its `same_as` group, so a verified decision linked through it keeps its li
 
 A people field or due date whose basis is `self` (the writer named itself) or `asserted`
 (stated with no evidence) reads as not stated. Names compare after Unicode normalization,
-case folding and dropping punctuation other than `@` and `.`, or by the local part when one
-side is an email address.
+case folding and dropping punctuation other than `@` and `.`, or by the local part when
+exactly one side is an email address.
 
 **The gate.** Each figure prints its 95% Wilson interval. Decision precision passes when
 the interval's lower bound is at least 0.85; every other figure compares its point
 estimate: decision recall 0.60, decision-maker precision 0.90, owner precision 0.90, owner
-recall 0.60, due precision 0.90, lineage precision 0.90 and lineage recall 0.70. A
-precision figure over no items is not measured (the miner stated no such value); a recall
-figure over no gold fails. `check --minimum N` requires per origin N gold decisions, at
-least 30 that name an owner and 30 same-decision item pairs, so both recall figures are
-measured on every origin. An origin passes only with at least 100 `person_verified` gold
-decisions and every figure passing or not measured; with fewer it reads `unverified`. A run
-cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken` and
-scores nothing, so a cut never reads as low recall.
+recall 0.60, due precision 0.90, lineage precision 0.90 and lineage recall 0.70. An
+attribution or lineage precision over no items is not measured (the miner stated no such
+value or joined no items). Decision precision over no mined decision fails, since nothing
+then shows the miner works on that origin, and so does a recall figure over no gold.
+`check --minimum N` requires per origin N gold decisions, at least 30 that name an owner and
+30 same-decision item pairs, so both recall figures are measured on every origin. An origin
+passes only with at least 100 `person_verified` gold decisions and every figure passing or
+not measured; with fewer it reads `unverified`. A run cut by its timeout, its spend cap, a
+failed ingest or a failed request reads `broken` and scores nothing, so a cut never reads as
+low recall. A run whose server serves a decision under an origin it did not load, or under
+one that none of the items the decision quotes has, is `broken` too: precision counts under
+the served origin, so such a run would score one origin's decisions under another.
 
 **Why no model grades.** Quote positions answer the question exactly, so a judge would add
 cost and its own error without adding information, and would need its own fingerprint and
