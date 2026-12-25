@@ -2975,12 +2975,12 @@ jobs:
           node-version: "22.13.0"
           package-manager-cache: false
       # Build tools run above on the development runtime. The packed SDK, with the locked
-      # Anthropic 1.8 baseline, runs at its floor, as do the 1.11 and 1.25 bands below.
+      # Anthropic 1.8 baseline, runs at its floor, as do the peer bands below.
       - name: Distribution and packed consumers on minimum Node
         working-directory: sdk/typescript
         run: npm run test:dist
-      # Keep the locked 1.8 baseline above and qualify the 1.11 band against the same
-      # source, native tool runner and package exports.
+      # Keep the locked 1.8 baseline above and qualify the 1.11 and 1.25 bands against the
+      # same source, native tool runner and package exports.
       - name: Claude memory tool with Anthropic 1.11
         working-directory: sdk/typescript
         run: |
@@ -2990,7 +2990,6 @@ jobs:
           npm run type-check
           npx vitest run src/integrations/claude-memory.test.ts src/integrations/claude-memory-runner.test.ts
           npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
-      # The same checks for the 1.25 band.
       - name: Claude memory tool with Anthropic 1.25
         working-directory: sdk/typescript
         run: |
