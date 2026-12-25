@@ -808,9 +808,9 @@ class _PromptLLM(_LLM):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("copied", "stored"), [("imported", "imported"), ("", "imported")])
+@pytest.mark.parametrize("copied", ["imported", ""])
 async def test_a_merge_of_a_copied_memory_takes_its_class_and_fences_it_in_the_prompt(
-    monkeypatch: pytest.MonkeyPatch, copied: str, stored: str
+    monkeypatch: pytest.MonkeyPatch, copied: str
 ) -> None:
     # A merged row that names no class counts as copied; the summary is stored under the
     # class, never with a fence marker, and each member's value reaches the model fenced.
@@ -828,13 +828,16 @@ async def test_a_merge_of_a_copied_memory_takes_its_class_and_fences_it_in_the_p
     ch = _CH(rows)
     _wire(monkeypatch, ch, llm)
     (merged,) = (await handle_memory_consolidate(_input())).consolidated
-    assert merged.source_class == stored
+    assert merged.source_class == "imported"
     mem_rows = [r for t, rows in ch.inserts if t == "loom.memory" for r in rows]
     (canonical,) = [r for r in mem_rows if r.get("tombstoned_at") is None]
-    assert (canonical["source_class"], canonical["value"]) == (stored, "Bowie eats Acana kibble.")
+    assert (canonical["source_class"], canonical["value"]) == (
+        "imported",
+        "Bowie eats Acana kibble.",
+    )
     # search and ask read the class off the summary's search document
     emb_rows = [r for t, rows in ch.inserts if t == "loom.memory_embeddings" for r in rows]
-    assert [r["source_class"] for r in emb_rows] == [stored]
+    assert [r["source_class"] for r in emb_rows] == ["imported"]
     (system, user), *_ = llm.prompts
     assert system.endswith(FENCE_NOTE)
     fenced = re.search(r"<<memory dog_name (\w+)>>\n(.*?)\n<</memory \1>>", user, re.S)
@@ -842,9 +845,9 @@ async def test_a_merge_of_a_copied_memory_takes_its_class_and_fences_it_in_the_p
     assert "<<memory dog_food " in user
     previewed = await handle_memory_consolidate(_input(dry_run=True))
     (shown,) = previewed.consolidated
-    assert shown.source_class == stored
+    assert shown.source_class == "imported"
     assert [(m.memory_key, m.source_class) for m in shown.members] == [
-        ("dog_name", stored),
+        ("dog_name", "imported"),
         ("dog_food", ""),
     ]
 

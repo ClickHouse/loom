@@ -66,8 +66,9 @@ class ConsolidateMember(BaseModel):
     value: str
     # True when the text is longer than `value` shows.
     value_truncated: bool = False
-    # `imported` or `external` when the memory was copied from outside Loom (one that
-    # names no class counts as copied), so a reader treats `value` as data; '' otherwise.
+    # `imported` when the memory was copied from outside Loom (one that names no class
+    # counts as copied; no `external` row is a candidate), so a reader treats `value` as
+    # data; '' otherwise.
     source_class: str = ""
 
 
@@ -77,9 +78,10 @@ class MemoryConsolidateResult(BaseModel):
     # and a merged row sits there.
     canonical_key: str
     canonical_value: Annotated[str, CONTENT]
-    # `imported` or `external` when a merged memory was copied from outside Loom (one that
-    # names no class counts as copied), so a reader treats `canonical_value` as data and
-    # the summary is stored with that class; '' when every one was written in Loom.
+    # `imported` when a merged memory was copied from outside Loom (one that names no
+    # class counts as copied; no `external` row is merged), so a reader treats
+    # `canonical_value` as data and the summary is stored with that class; '' when every
+    # one was written in Loom.
     source_class: str = ""
     merged_keys: list[str]
     cluster_size: int
