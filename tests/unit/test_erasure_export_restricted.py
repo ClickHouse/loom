@@ -303,6 +303,46 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
 
 
 @pytest.mark.asyncio
+async def test_an_export_serves_and_counts_only_the_audit_rows_its_label_scope_admits(
+    exports, monkeypatch
+) -> None:
+    """An audit row that names a row of the derived shadow, which the caller's label scope
+    does not read, is neither exported nor counted, and the row served carries no labels.
+    Fails when the count is the rows read rather than those served."""
+    import json
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    label = {
+        "namespace": f"{STD}~derived",
+        "input_namespaces": ["r1#0"],
+        "label_set_id": 7,
+        "reach_removed": [],
+    }
+    subjects = [
+        json.dumps({"memory_key": "plan", "row_labels": [label]}),
+        json.dumps({"memory_key": "plain"}),
+    ]
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown, **_page):
+        rows = [{"event_type": "memory.set", "namespace": STD, "subject": s} for s in subjects]
+        return rows, None
+
+    async def _no_shadow(org, targets):
+        return LabelScope(targets=(STD,))
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(label_scope, "_loader", _no_shadow)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert out.counts["audit_log"] == out.audit_log.count == 1
+    assert [json.loads(str(r["subject"])) for r in out.audit_log.rows] == [{"memory_key": "plain"}]
+
+
+@pytest.mark.asyncio
 async def test_an_export_names_a_forks_original_only_to_a_reader_of_it(
     exports, monkeypatch
 ) -> None:
@@ -422,6 +462,57 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
     )
     assert [r["memory_key"] for r in out.memory.rows] == ["plain", "vault"]
     assert audited == [(STD, ["vault"])]
+
+
+@pytest.mark.asyncio
+async def test_the_audit_row_of_a_high_row_carrying_a_removal_takes_its_label(
+    exports, monkeypatch
+) -> None:
+    """The export reads each memory row with its label columns: the `memory.sensitive_read`
+    subject of a high row that carries a removal holds its label, so a reader the removal
+    leaves out is not listed it, that of a plain high row holds none, and no served row
+    carries the columns."""
+    removal = "finance#0:default_label"
+
+    def row(key: str, reach_removed: list[str]) -> dict:
+        return {
+            "namespace": STD,
+            "memory_key": key,
+            "memory_id": f"id-{key}",
+            "version": 1,
+            "sensitivity": "high",
+            "value": "v",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": reach_removed,
+        }
+
+    async def _mem(*_a, shown, **_k):
+        return [row("plain", []), row("removed", [removal])], None
+
+    audited: list[dict] = []
+
+    async def _emit_many(event, **kw):
+        audited.extend(kw["subjects"])
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    label = {
+        "namespace": STD,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert audited == [
+        {"memory_key": "plain", "memory_id": "id-plain", "version": 1, "row_labels": []},
+        {"memory_key": "removed", "memory_id": "id-removed", "version": 1, "row_labels": [label]},
+    ]
+    assert all("reach_removed" not in r and "label_set_id" not in r for r in out.memory.rows)
+    assert all("input_namespaces" not in r for r in out.memory.rows)
 
 
 @pytest.mark.asyncio

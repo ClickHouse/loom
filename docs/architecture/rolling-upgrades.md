@@ -19916,7 +19916,34 @@ in ClickHouse as before.
      `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-826. **Typed records, their conflicts and recalled turns store their class**
+825. **An audit row names a labelled row only to its readers** (no migration; a stored
+     form: the audit subject key `row_labels`). N's audit row of a write, removal or read
+     of a row stored in a derived shadow, or carrying a removal, holds the row's
+     namespace and label columns under `row_labels`, and N's `audit.list`, namespace
+     snapshot audit tail and `erasure.export` serve such a row only to a caller whose
+     label scope admits each entry, without the key
+     ([labels](labels.md#audit-rows-of-labelled-rows)). A row without the key is served
+     as stored, to every reader of its namespace. No release before N stores a labelled
+     write: 1.4 ends at migration 119 and computes no label, and N is the first release
+     after 1.4, whose upgrade is a full stop, so no 1.4 process reads or writes an audit
+     row while N serves and none lists N's rows with the key. A rollback is the full
+     stop's restore. `tests/unit/test_audit_label.py` and
+     `tests/integration/test_labelled_audit_rows.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+826. **A `memory.get` poll names the row's class** (no migration; no wire field added or
+     removed). When the `if_version` of a `memory.get` request holds the live version, N
+     answers `unchanged: true` with the class the whole answer names, read with the row
+     the poll reads: the class the row stores, and `imported` for one that stores none or
+     a class N does not know (`provenance.fenced_class`). N-1 answers that poll with
+     `source_class: ""`. So over MCP N fences a copied row's `memory_type` on that answer,
+     and N-1 serves it unfenced. A client that reads the class off a poll reads `""` from
+     N-1 and the row's class from N; the whole answer names the row's class on both
+     builds. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+827. **Typed records, their conflicts and recalled turns store their class**
      (`412_record_turn_source_class.sql`, Postgres `164_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),

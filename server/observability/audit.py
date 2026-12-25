@@ -24,6 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
+from server.core import audit_label
 from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.ch_writes import batched_insert_settings, unawaited_insert_settings
@@ -578,7 +579,8 @@ def audit_row(
     consumer: str | None = None,
 ) -> dict[str, Any]:
     """One audit row, hashed over its time, event, scope, actor, subject and request; the
-    build, consumer and token stamps sit outside the hash. A subject whose keys `sort_keys`
+    build, consumer and token stamps sit outside the hash. The subject carries the labels of
+    the rows it names (`audit_label.stored_subject`). A subject whose keys `sort_keys`
     cannot order (mixed str and int) raises TypeError to the caller.
 
     `request_id`: None reads the id the transport bound for the request this row is
@@ -590,6 +592,7 @@ def audit_row(
         # Read before the canonical payload: the hash covers it.
         request_id = request_id_var.get() or ""
     ts_norm = _normalize_ts(ts or datetime.now(UTC))
+    subject = audit_label.stored_subject(org, namespace, subject)
     subject_json = json.dumps(subject if subject is not None else {}, sort_keys=True, default=str)
     canonical = {
         "ts": _ts_canonical_form(ts_norm),

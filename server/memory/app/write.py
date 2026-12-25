@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import org_quota, pg
+from server.core import audit_label, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -944,6 +944,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     if w.label is not None:
         # The stored label, in place of the one carried from the row it replaces.
         memory_row.update(namespace=_stored_in(input, w.label), **labels.label_columns(w.label))
+        # The request's other audit rows name the row it stores only to its readers.
+        audit_label.note(memory_row)
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor

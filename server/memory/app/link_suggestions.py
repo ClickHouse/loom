@@ -1447,7 +1447,9 @@ def _parsed(reply: LLMResult) -> tuple[domain.Reply, bool]:
     text = json_text.strip_code_fence(reply.text)
     try:
         return domain.parse_reply(json.loads(text)), False
-    except ValueError:  # domain.ReplyError and json.JSONDecodeError are ValueErrors
+    # domain.ReplyError and json.JSONDecodeError are ValueErrors; RecursionError is a
+    # reply nested past the parser's depth.
+    except (ValueError, RecursionError):
         if not _cut(reply):
             raise JobFailed("parse") from None
     kinds = json_text.salvage_objects(text, "kinds") or []

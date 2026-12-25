@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from server.core import audit_label
 from server.knowledge.api.models_knowledge import (
     KnowledgeDedupListInput,
     KnowledgeDedupListOutput,
@@ -113,6 +114,11 @@ async def handle_knowledge_dedup_resolve(
         heads = await source_claims.heads_under_claim(
             input.org, input.namespace, {target_uri: None}
         )
+        head = heads.rows[target_uri]
+        if head is not None:
+            # The call's audit rows name a document it may read only to its label's readers;
+            # the read leaves no document out, so one it may not read is noted for none.
+            await audit_label.note_admitted(input.org, input.namespace, head)
         await document_rules.judge(
             "knowledge.dedup_resolve",
             org=input.org,
