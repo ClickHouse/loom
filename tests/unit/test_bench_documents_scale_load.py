@@ -595,3 +595,27 @@ def test_a_server_with_auth_off_withholds_every_row(
     rows = [*report["entries"].values(), *report["rows"].values()]
     assert {(r["verdict"], r["reason"]) for r in rows} == {("withheld", dsl.AUTH_OFF)}
     assert report["verdict"] == {"verdict": "withheld", "reasons": [dsl.AUTH_OFF]}
+
+
+async def test_the_mix_runs_a_legs_stream_beside_it_and_reports_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def measure(run: Any, plan: Any, mirrored: Any, keep: Any, extra: Any) -> str:
+        keep("rows.core", {"verdict": "pass"})
+        await extra()
+        keep("verdict", {"verdict": "pass", "reasons": []})
+        return "pass"
+
+    async def stream() -> int:
+        seen.append("stream")
+        return 7
+
+    monkeypatch.setattr(dsl, "_measure", measure)
+    report, got = await dsl.run_mix(_run(), None, "", stream)  # type: ignore[arg-type]
+    assert got == 7 and seen == ["stream"]
+    assert report == {
+        "rows": {"core": {"verdict": "pass"}},
+        "verdict": {"verdict": "pass", "reasons": []},
+    }

@@ -695,6 +695,16 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
+- **`documents_scale_class.py`** — the class run: per vector class, the values each
+  vector search method's settings take at a capacity class (`10m` or `100m`), measured
+  on a listed corpus against the exact scan, beside the load mix: the codes shortlist
+  multiplier, the scan thresholds from a fitted ladder, the graph's search settings and
+  loaded bytes, the part budget, the graph's minimum scope and its filter settings.
+  Prints the plan; `--apply-settings` stores it through the settings ops, with the value
+  in force as `expected`. A random or unlisted corpus is no evidence, and with
+  `--admission` it stops the run. Spends: probe queries are embedded with the corpus's
+  model, so `--spend-cap-usd` is required
+  ([results](../docs/benchmarks/results.md#class-run)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
