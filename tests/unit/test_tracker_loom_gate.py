@@ -17,6 +17,7 @@ import pytest
 
 from server.auth import authz
 from server.core import ch, label_scope, naming
+from server.core.errors import AuthInsufficientError
 from server.core.field_classes import Declaration, Held
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, field_masking
@@ -516,7 +517,7 @@ async def test_a_duplicate_check_reads_a_hidden_class_refusal_as_a_tracker_that_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The refusal carries no cause and no context, so a duplicate check's leg classifies
-    it by its own type, as any tracker that cannot serve: unavailable, and not run again."""
+    it as a plain `TrackerUnavailable` of the same text: unavailable, and not run again."""
     from server.tracker.app import dupcheck_legs
 
     classed_world(monkeypatch, [CLASSED])
@@ -528,6 +529,22 @@ async def test_a_duplicate_check_reads_a_hidden_class_refusal_as_a_tracker_that_
     plain = dupcheck_legs.Failure("unavailable", dupcheck_legs.MESSAGES["unavailable"], False)
     assert dupcheck_legs.classify(TrackerUnavailable(str(e))) == plain
     assert dupcheck_legs.classify(e) == plain
+
+
+async def test_a_refusal_with_no_text_refuses_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 403 decides, not its text: one that carries no text refuses the read and
+    leaves its note."""
+
+    async def refuse(org: str, namespaces: Any, op: str) -> None:
+        raise AuthInsufficientError("")
+
+    monkeypatch.setattr(field_masking, "refuse_hidden", refuse)
+    degradations.begin()
+    with pytest.raises(TrackerUnavailable) as refused:
+        await loom_gate.read_scope(_cfg())
+    assert refused.value.__cause__ is None and refused.value.__context__ is None
+    (note,) = degradations.current()
+    assert note.startswith("tracker: field_class_not_granted")
 
 
 async def test_field_classes_that_cannot_be_read_make_the_read_unavailable(

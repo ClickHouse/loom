@@ -160,15 +160,15 @@ async def _refuse_hidden_class(org: str, readable: list[str]) -> None:
     mask none. The error's text names the namespace and the class, and the note holds
     it up to a note's bound. The refusal is raised outside the handler, so it carries no
     cause: a reader that classifies a tracker error by its chain reads a tracker that
-    cannot serve, not a connection that failed."""
-    refused: str | None = None
+    cannot serve, not a connection that failed. The 403 itself decides, not its text."""
+    refused, text = False, ""
     try:
         await field_masking.refuse_hidden(org, readable, "a tracker read")
     except AuthInsufficientError as e:
-        refused = e.message
-    if refused is not None:
-        degradations.partial("tracker", "field_class_not_granted", refused)
-        raise TrackerUnavailable(refused)
+        refused, text = True, e.message
+    if refused:
+        degradations.partial("tracker", "field_class_not_granted", text)
+        raise TrackerUnavailable(text)
 
 
 async def _strong_extractors(org: str, namespaces: list[str]) -> list[tuple[str, str]]:
