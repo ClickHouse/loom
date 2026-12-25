@@ -151,14 +151,6 @@ def scope_key(kind: ScopeKind, scope: str) -> str:
     return f"{kind}:{scope}"
 
 
-def position_key(key: str, read_from: str, repo: str) -> str:
-    """The receipt key of a caller's position for the scope `key`, in the pull requests of
-    the repository `read_from`: a position in another repository's is none in these. The
-    entry's own name, `repo`, is left out: its positions carry the scope alone."""
-    source = read_from.lower()
-    return key if source == repo.lower() else f"{source}:{key}"
-
-
 def _folder(path: str) -> str:
     """The folder a file is in, with a trailing `/`; `/` for the repository's root."""
     parent = posixpath.dirname(path)

@@ -12,7 +12,6 @@ import dataclasses
 import json
 import time
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -20,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.auth import aliases, machines
-from server.code.app import person_rows, pr_history_source
+from server.code.app import person_rows
 from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
@@ -1056,16 +1055,10 @@ class World:
         monkeypatch.setattr(speaker_documents, "source_kinds", source_kinds)
         monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
         monkeypatch.setattr(mirrors, "home_of", home_of)
-
-        async def none_read(*_: Any) -> list[Any]:
-            return []
-
         monkeypatch.setattr(speaker_code_rows, "logins_of", logins_of)
         monkeypatch.setattr(speaker_code_rows, "strip_text_rows", strip_text_rows)
         monkeypatch.setattr(speaker_code_rows, "count_code_rows", count_code_rows)
-        monkeypatch.setattr(person_rows, "configured_repos", list)
-        monkeypatch.setattr(pr_history_source, "lease", lambda _org, _ns: nullcontext())
-        monkeypatch.setattr(speaker_decisions, "read_back", none_read)
+        monkeypatch.setattr(person_rows, "citation_repositories", lambda org: {})
         monkeypatch.setattr(
             person_rows, "login_repositories", lambda org: dict.fromkeys(w.code_hosted, "acme/app")
         )

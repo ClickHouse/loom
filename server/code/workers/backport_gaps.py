@@ -134,7 +134,6 @@ async def _run(
     from server.code.app.index import shards
     from server.code.app.index.bootstrap import awaits_first_index
     from server.code.app.index.packs import tracker_on_loom_store
-    from server.code.app.pr_history_source import SourceMoved
     from server.code.domain.index.repos import derived_once
     from server.code.store.backport_gaps import CodeBackportGapsRepo
     from server.code.store.index import CodeRepo
@@ -169,8 +168,6 @@ async def _run(
                     started=started,
                 )
                 result.namespaces += 1
-            except SourceMoved as e:  # the next pass reads the history that replaced it
-                logger.info("code_backport_gaps: %s", e)
             except Exception as e:
                 result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
                 note_failure(e, f"code_backport_gaps:{cfg.namespace}")
@@ -347,14 +344,7 @@ async def refresh_namespace(
 ) -> None:
     """One trunk's pass: the labelled fixes of the window (ledger + QA), the
     table's stamps, then the composed read per fix — paced, capped, budgeted
-    — written in batches with one computed_at / version per pass. Nothing is made of a
-    history, the trunk's or a release branch's, that `pr_history_source` is about to
-    replace, nor written of one replaced since."""
-    from server.code.app import pr_history_source
-
-    for c in (cfg, *sibs):
-        if not await pr_history_source.settled(c, code_repo):
-            return
+    — written in batches with one computed_at / version per pass."""
     started = time.monotonic() if started is None else started
     days = int(settings.code_backport_gaps_days)
     cap = int(settings.code_backport_gaps_prs_per_pass)
@@ -395,8 +385,7 @@ async def refresh_namespace(
             )
         )
         if len(batch) >= INSERT_EVERY * max(1, len(sibs)):
-            async with pr_history_source.held(cfg, code_repo, branches=sibs):
-                await repo.insert_rows(batch)
+            await repo.insert_rows(batch)
             result.statements += 1
             result.rows_written += len(batch)
             batch = []
@@ -404,8 +393,7 @@ async def refresh_namespace(
         if wait > 0:
             await asyncio.sleep(wait)
     if batch:
-        async with pr_history_source.held(cfg, code_repo, branches=sibs):
-            await repo.insert_rows(batch)
+        await repo.insert_rows(batch)
         result.statements += 1
         result.rows_written += len(batch)
 

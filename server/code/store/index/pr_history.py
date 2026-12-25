@@ -16,14 +16,13 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, TypedDict, cast
 
-from server.code.store.index.base import CodeRepoBase, _fenced
+from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import (
     _branch_predicate,
     _head_bound,
     _head_bound_having,
     _hex,
 )
-from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import query_all_sliced
 
 
@@ -59,19 +58,6 @@ _AUTHOR_ROWS = f"""
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND pr_number IN {_CHANGES}
 """
 
-# What is read from an entry's code host, and what is kept by PR number from those rows and
-# is built again from the rows that replace them: the descriptions queued for read-back, the
-# review briefs and the backport verdicts. Each with the columns that name an entry whose
-# history the row is made of: a verdict's are its trunk's and its release branch's.
-_HISTORY_TABLES = {
-    "loom.code_pr_history": ("namespace",),
-    "loom.code_gh_items": ("namespace",),
-    "loom.code_pr_reviews": ("namespace",),
-    "loom.code_pr_decision_reads": ("namespace",),
-    "loom.code_review_briefs": ("namespace",),
-    "loom.code_backport_gaps": ("code_namespace", "branch_namespace"),
-}
-
 
 class PrFacts(TypedDict):
     """One merged PR's ledger row as the convention rules read it. `target_branch` is ''
@@ -90,46 +76,6 @@ class PrFacts(TypedDict):
 
 class PrHistoryMixin(CodeRepoBase):
     """The merged-PR ledger."""
-
-    async def delete_pr_history(self, org: str, ns: str) -> int:
-        """Delete every version of the namespace's `_HISTORY_TABLES` rows, and answer how many
-        there were. A tombstone would not do: the history walk reads no PR again that the
-        ledger holds a tombstone of (`pr_numbers_merged_on`)."""
-        params, deleted = {"org": org, "ns": ns}, 0
-        for table, columns in _HISTORY_TABLES.items():
-            of = " OR ".join(f"{c} = {{ns:String}}" for c in columns)
-            scope = f"org = {{org:String}} AND ({of})"
-            row = await self._ch.query_one(
-                f"SELECT count() AS n FROM {table} WHERE {scope}", params
-            )
-            if n := int((row or {}).get("n") or 0):
-                with _fenced():
-                    await self._ch.execute(
-                        f"DELETE FROM {table} WHERE {scope} SETTINGS lightweight_deletes_sync = 2",
-                        params=params,
-                    )
-                deleted += n
-        return deleted
-
-    async def pr_authors(
-        self, org: str, ns: str, pr_numbers: list[int]
-    ) -> dict[tuple[int, datetime], str]:
-        """(number, merge time) -> the login that authored the PR, as the ledger's newest row
-        naming one writes it, '' where none does, a tombstoned row included, one statement.
-        The merge time tells two repositories' PRs of one number apart."""
-        if not pr_numbers:
-            return {}
-        rows = await self._ch.query_all(
-            "SELECT pr_number, merged_at, argMaxIf(author, version, author != '') AS login"
-            " FROM loom.code_pr_history"
-            " WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND pr_number IN {prs:Array(UInt32)} GROUP BY pr_number, merged_at",
-            {"org": org, "ns": ns, "prs": sorted(set(pr_numbers))},
-        )
-        return {
-            (int(r["pr_number"]), to_naive_utc_second(r["merged_at"])): str(r["login"])
-            for r in rows
-        }
 
     async def merge_commits_of(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
         """The ledger's merge commit for each PR, one statement."""

@@ -881,8 +881,8 @@ def _code_rows() -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
     counted: dict[str, int] = {}
 
     def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "SELECT DISTINCT pr_number FROM loom.code_pr_history" in sql:
-            return [{"pr_number": 7}]
+        if "SELECT pr_number, groupUniqArray(merged_at) AS merged" in sql:
+            return [{"pr_number": 7, "merged": []}]
         if sql.startswith("SELECT count() AS n FROM") and " FINAL WHERE " in sql:
             counted[sql] = counted.get(sql, 0) + 1
             return [{"n": counted[sql] % 2}]

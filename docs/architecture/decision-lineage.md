@@ -34,13 +34,8 @@ most 600 characters), the support check's flags, and the edge's `state`, `cause`
 `kept_by`, `pass_id` and `judged_version`. Bloom filters on `source_uri` and `memory_id`
 serve "the decisions of a document" and "the edge of a row". The columns of a decision's
 versions are read and copied by every rewrite and written by no writer yet:
-`said_at`, `speaker`, `record_ids`, `scope` and `stance`
-([versions and their sources](#versions-and-their-sources)). `speaker_keys` is copied the
-same way, and holds the author of a pull request, as `uid:github:<login>`, where the entry's
-stored history may be deleted, since its row is what else names them. For an entry named
-apart from its GitHub remote the edge is written with it (`PrText.author`), and before a
-history read from another repository is deleted, each edge without one that cites a pull
-request of it gets it (`speaker_decisions.name_authors`).
+`said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
+([versions and their sources](#versions-and-their-sources)).
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -559,7 +554,7 @@ pass apart before trusting a count above 0.
 ## Erasure
 
 Quotes are document text, and `speaker` and `speaker_keys` are the label and person keys
-of whoever said the outcome quote, or of the author of the pull request it is from, so the erasure census counts the table, an edge holding
+of whoever said the outcome quote, so the erasure census counts the table, an edge holding
 any of them:
 
 - **Namespace** (`decision_sources.delete`): every edge of the namespace's decisions is

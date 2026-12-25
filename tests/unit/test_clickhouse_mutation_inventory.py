@@ -913,9 +913,6 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The twin purge's delete, from the twin its caller passes, a helper whose call is
         # listed in `_UNREAD_HELPER_CALLS`.
         ("server/code/store/index/prefix_twin.py", "purge_sql"): 1,
-        # What an entry holds of another repository's change history, table by table
-        # (`pr_history._HISTORY_TABLES`).
-        ("server/code/store/index/pr_history.py", "delete_pr_history"): 1,
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,

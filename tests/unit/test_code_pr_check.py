@@ -8,6 +8,7 @@ MCP text."""
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,7 +21,6 @@ from server.memory.domain import pr_block
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
 
 ORG, NS = "acme", "code-app"
 
@@ -181,9 +181,6 @@ class _Repo:
         self.calls.append(name)
         if name in self.fail:
             raise RuntimeError(f"{name} down")
-
-    async def get_state(self, org: str, ns: str, key: str) -> str:
-        return "acme/widgets"  # the history is the remote's
 
     async def gh_prs_matching(
         self,
@@ -355,9 +352,7 @@ async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_
 
 @pytest.mark.asyncio
 async def test_handler_reads_issue_urls_in_the_namespaces_repository(stub, monkeypatch) -> None:
-    # Named after its upstream: its PRs and issues are its remote's.
-    remote = "https://github.com/acme/widgets.git"
-    entries = {(ORG, NS): repo_config(repo="up/widgets", git_remote=remote)}
+    entries = {(ORG, NS): SimpleNamespace(remote_repo="acme/widgets")}
     monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: entries.get((org, ns)))
     body = (
         "Fixes https://github.com/acme/widgets/issues/120\n"

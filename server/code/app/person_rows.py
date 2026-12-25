@@ -9,10 +9,10 @@ preview says it was not searched.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.code.app import pr_history_source
+from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
 from server.code.store.index.pr_history import CodeRow
@@ -32,14 +32,14 @@ def login_repositories(org: str) -> dict[str, str]:
     return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
-async def of_history[T](org: str, ns: str, read: Callable[[str], Awaitable[T]]) -> T:
-    """`read`'s answer about `ns`'s stored history, given the repository it was read from,
-    which is not its remote's until the step has run (`pr_history_source.steady`); given ''
-    unless `ns` is an entry of `org` whose history names its authors by login (`_by_login`)."""
-    for cfg in _by_login(org):
-        if cfg.namespace == ns:
-            return await pr_history_source.steady(cfg, CodeRepo(), read)
-    return await read("")
+def citation_repositories(org: str) -> dict[str, tuple[str, ...]]:
+    """code namespace -> its repository as a read-back decision's citation names it
+    (`display_repo`), then as one of an older version does, by the entry's name, when that is
+    another; for each entry of `org` whose history names its authors by login (`_by_login`)."""
+    return {
+        cfg.namespace: tuple(dict.fromkeys((display_repo(cfg), f"github.com/{cfg.repo}")))
+        for cfg in _by_login(org)
+    }
 
 
 def histories_elsewhere(org: str) -> dict[str, tuple[str, str]]:
@@ -82,8 +82,8 @@ async def rows_of(
 
 __all__ = [
     "authors_by_namespace",
+    "citation_repositories",
     "histories_elsewhere",
     "login_repositories",
-    "of_history",
     "rows_of",
 ]

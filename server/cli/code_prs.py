@@ -4,17 +4,13 @@ history backfills: reviews, items and assignees."""
 from __future__ import annotations
 
 import argparse
-import functools
 import getpass
 import sys
-from collections.abc import Callable, Coroutine
 from typing import Any
 
 from server.cli._ch import connect_code_plane
 from server.cli.code_run import _note, _repo_cfg, _require_token
 from server.core.datetimes import naive_utc_now
-
-_Command = Callable[[argparse.Namespace], Coroutine[Any, Any, int]]
 
 
 def _cli_actor() -> str:
@@ -23,36 +19,6 @@ def _cli_actor() -> str:
     return f"cli:{getpass.getuser()}"
 
 
-async def _settled(cfg: Any) -> bool:
-    """Have the history the entry holds be its remote's (`pr_history_source.settle`), once
-    the command is connected; False, with the reason on stderr, when it must wait."""
-    from server.code.app import pr_history_source
-    from server.code.store.index import CodeRepo
-
-    if waits := await pr_history_source.settle(cfg, CodeRepo()):
-        print(waits, file=sys.stderr)
-        return False
-    return True
-
-
-def _of_one_source(command: _Command) -> _Command:
-    """`command`, stopped with the reason on stderr when the history it stores became
-    another repository's while it read (`pr_history_source.held`); a later run goes on."""
-
-    @functools.wraps(command)
-    async def run(args: argparse.Namespace) -> int:
-        from server.code.app.pr_history_source import SourceMoved
-
-        try:
-            return await command(args)
-        except SourceMoved as e:
-            print(f"{e}; run the command again", file=sys.stderr)
-            return 1
-
-    return run
-
-
-@_of_one_source
 async def _backfill_prs(args: argparse.Namespace) -> int:
     from server.clients.github import RateLimited
     from server.code.store.index import CodeRepo
@@ -82,8 +48,6 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     await connect_code_plane(get_client(), args)
-    if not await _settled(cfg):
-        return 1
     step = await walk_window(
         cfg,
         CodeRepo(),
@@ -173,7 +137,7 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
             print(f"forgejo error at page {page}: {e}", file=sys.stderr)
             return 1
         if prs:
-            rows = await pr_rows(repo, org, ns, prs, repository=cfg.issue_repo)
+            rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
             await repo.insert_rows("code_pr_history", rows)
             total += len(prs)
         print(f"  from page {page}: {len(prs)} merged PRs (total {total})")
@@ -188,27 +152,8 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
     return 0
 
 
-async def _hand_back_prs(_args: argparse.Namespace) -> int:
-    """Before a rollback: each entry that holds its remote's history under another name
-    gives it up (`pr_history_source.hand_back`)."""
-    from server.cli._ch import connect_declared
-    from server.code.app import pr_history_source
-    from server.code.domain.index.repos import configured_repos
-    from server.code.store.index import CodeRepo
-    from server.core.ch import get_client
-
-    entries = [c for c in configured_repos() if pr_history_source.may_be_replaced(c)]
-    await connect_declared(get_client(), orgs=sorted({c.org for c in entries}))
-    done = [await pr_history_source.hand_back(c, CodeRepo()) for c in entries]
-    for ready, line in done:
-        print(line, file=None if ready else sys.stderr)
-    return 0 if all(ready for ready, _ in done) else 1
-
-
-@_of_one_source
 async def _backfill_reviews(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, pr_review_comments
-    from server.code.app import pr_history_source
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo
     from server.code.store.pr_reviews_rows import review_rows
@@ -226,8 +171,6 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
         )
         return 2
     await connect_code_plane(get_client(), args)
-    if not await _settled(cfg):
-        return 1
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     rows = await repo._ch.query_all(
@@ -261,9 +204,8 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
         # The marker row for an empty fetch is what makes this command
         # resumable: without it every comment-less PR came back "pending".
         fetched_rows = review_rows(org, ns, n, comments)
-        async with pr_history_source.held(cfg, repo):
-            await keep.blank("code_pr_reviews", fetched_rows)
-            await repo.insert_rows("code_pr_reviews", fetched_rows)
+        await keep.blank("code_pr_reviews", fetched_rows)
+        await repo.insert_rows("code_pr_reviews", fetched_rows)
         await keep.audit()
         written += len(comments)
         if not comments:
@@ -275,12 +217,10 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
     return 0
 
 
-@_of_one_source
 async def _backfill_items(args: argparse.Namespace) -> int:
     from datetime import datetime, timedelta
 
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
-    from server.code.app import pr_history_source
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo, build_row
     from server.core.ch import get_client
@@ -295,8 +235,6 @@ async def _backfill_items(args: argparse.Namespace) -> int:
         print("backfill-items: LOOM_CODE_GITHUB_TOKEN required", file=sys.stderr)
         return 2
     await connect_code_plane(get_client(), args)
-    if not await _settled(cfg):
-        return 1
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     if args.since:
@@ -341,14 +279,12 @@ async def _backfill_items(args: argparse.Namespace) -> int:
         for it in items
     ]
     keep = KeepOut(cfg, _cli_actor())
-    newest = items_cursor(items) or since
-    async with pr_history_source.held(cfg, repo):
-        # a kept-out author's items are stored without a title
-        await keep.blank("code_gh_items", rows)
-        for i in range(0, len(rows), 1000):
-            await repo.insert_rows("code_gh_items", rows[i : i + 1000])
-        await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
+    await keep.blank("code_gh_items", rows)  # a kept-out author's items are stored without a title
+    for i in range(0, len(rows), 1000):
+        await repo.insert_rows("code_gh_items", rows[i : i + 1000])
     await keep.audit()
+    newest = items_cursor(items) or since
+    await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
     prs = sum(1 for it in items if it.is_pr)
     print(
         f"backfill-items: {len(items)} items ({prs} PRs, {len(items) - prs} issues) since "
@@ -357,10 +293,8 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     return 0
 
 
-@_of_one_source
 async def _backfill_assignees(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, merged_pr_assignees
-    from server.code.app import pr_history_source
     from server.code.store.index import CODE_PR_COLS, CodeRepo, build_row
     from server.core.ch import get_client
 
@@ -373,8 +307,6 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
         print("backfill-assignees: LOOM_CODE_GITHUB_TOKEN required", file=sys.stderr)
         return 2
     await connect_code_plane(get_client(), args)
-    if not await _settled(cfg):
-        return 1
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     try:
@@ -391,31 +323,29 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
         return 0
     # Re-emit the stored row with assignees set (ReplacingMergeTree: every
     # column travels, a fresh version wins); rows already carrying the same
-    # assignees are left alone so the command is idempotent. Read under the
-    # lease: an erasure takes the text of a stored row under it.
-    async with pr_history_source.held(cfg, repo):
-        rows = await repo._ch.query_all(
-            """
-            SELECT * FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND pr_number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns, "nums": list(with_assignees)},
-        )
-        out = []
-        for r in rows:
-            want = with_assignees[int(r["pr_number"])]
-            if [str(a) for a in (r.get("assignees") or [])] == want:
+    # assignees are left alone so the command is idempotent.
+    rows = await repo._ch.query_all(
+        """
+        SELECT * FROM loom.code_pr_history FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND pr_number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL
+        """,
+        {"org": org, "ns": ns, "nums": list(with_assignees)},
+    )
+    out = []
+    for r in rows:
+        want = with_assignees[int(r["pr_number"])]
+        if [str(a) for a in (r.get("assignees") or [])] == want:
+            continue
+        clean = {}
+        for k, v in r.items():
+            if k not in CODE_PR_COLS or k == "version":
                 continue
-            clean = {}
-            for k, v in r.items():
-                if k not in CODE_PR_COLS or k == "version":
-                    continue
-                clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
-            clean["assignees"] = want
-            out.append(build_row("code_pr_history", **clean))
-        for i in range(0, len(out), 500):
-            await repo.insert_rows("code_pr_history", out[i : i + 500])
+            clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
+        clean["assignees"] = want
+        out.append(build_row("code_pr_history", **clean))
+    for i in range(0, len(out), 500):
+        await repo.insert_rows("code_pr_history", out[i : i + 500])
     print(
         f"backfill-assignees: {len(fetched)} merged PRs listed, {len(with_assignees)} with "
         f"assignees, {len(rows)} stored here, {len(out)} rows updated"

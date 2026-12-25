@@ -6,6 +6,7 @@ reads of those changes. Each row keeps its key, files and merge commit and loses
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from datetime import datetime
 
 from server.code.domain.author_text import TEXT_COLUMNS
 from server.core.ch import decision_settings, sequential_reads
@@ -105,10 +106,10 @@ async def strip_text_rows(
         org, ns, logins, after=after, limit=CHANGES_PAGE, ch=client
     ):
         chosen = f"{_ONE} AND pr_number IN {{prs:Array(UInt32)}}"
-        written += await _strip(client, _READS, chosen, {**params, "prs": prs})
+        written += await _strip(client, _READS, chosen, {**params, "prs": list(prs)})
         if len(prs) < CHANGES_PAGE:
             break
-        after = prs[-1]
+        after = max(prs)
     return written
 
 
@@ -157,20 +158,20 @@ async def authored_changes(
     after: int,
     limit: int,
     ch: _CHClient | None = None,
-) -> list[int]:
-    """The numbers of the changes `logins` authored in `ns`'s history, above `after`, at
-    most `limit`: the changes whose read-back decisions an erasure purges and whose
-    decision reads it strips. A decision statement."""
+) -> dict[int, list[datetime]]:
+    """The changes `logins` authored in `ns`'s history, above `after`, at most `limit`, by
+    number, each with when the rows naming them say it merged: the changes whose read-back
+    decisions an erasure purges and whose decision reads it strips. A decision statement."""
     if not logins:
-        return []
+        return {}
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT pr_number FROM loom.code_pr_history WHERE {_MINE}"
-        " AND pr_number > {after:UInt32}"
+        "SELECT pr_number, groupUniqArray(merged_at) AS merged FROM loom.code_pr_history"
+        f" WHERE {_MINE} AND pr_number > {{after:UInt32}} GROUP BY pr_number"
         " ORDER BY pr_number LIMIT {lim:UInt32}",
         {"org": org, "one": ns, "logins": sorted(logins), "after": after, "lim": limit},
         settings=decision_settings(),
     )
-    return [int(r["pr_number"]) for r in rows]
+    return {int(r["pr_number"]): list(r["merged"]) for r in rows}
 
 
 __all__ = [

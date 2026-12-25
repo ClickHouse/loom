@@ -193,7 +193,6 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 
 def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError
-    from server.code.app import pr_history_source
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_scope import trunk_namespace_of
     from server.code.app.run_links import repo_id_of_entry
@@ -201,7 +200,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.domain.pr_decisions import READ_BACK_FORGES
     from server.code.domain.pr_lexemes import strip_for_read_back
-    from server.code.store.index import CodeRepo, pr_decision_reads
+    from server.code.store.index import pr_decision_reads
     from server.code.workers import pr_history
     from server.memory.app.pr_decision_extract import PrText, extract_pr
     from server.memory.domain import decision_extract as dx
@@ -224,17 +223,13 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        # As the backfills do: a dry run writes no edge, so it need not wait.
-        if not args.dry_run and (waits := await pr_history_source.settle(cfg, CodeRepo())):
-            print(f"error: {waits}", file=sys.stderr)
-            return 1
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)
         except GitHubError as e:
-            print(f"error: #{args.pr} of {cfg.repo} could not be read: {e}", file=sys.stderr)
+            print(f"error: #{args.pr} of {cfg.remote_repo} could not be read: {e}", file=sys.stderr)
             return 1
         if pr is None:
-            print(f"error: #{args.pr} is not a merged PR of {cfg.repo}", file=sys.stderr)
+            print(f"error: #{args.pr} is not a merged PR of {cfg.remote_repo}", file=sys.stderr)
             return 1
         repo = display_repo(cfg)
         stripped = strip_for_read_back(pr.title, pr.body)
@@ -247,32 +242,23 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                     "read-back calls no model"
                 )
                 return 0
-        # From a last check of the history's repository to the edge's write: the step names
-        # the author of the edges it finds, and of none written later.
-        history = pr_history_source.held(None if args.dry_run else cfg, CodeRepo())
-        try:
-            async with history:
-                report = await extract_pr(
-                    args.org,
-                    args.namespace,
-                    PrText(
-                        repo=repo,
-                        repo_id=repo_id_of_entry(cfg),
-                        number=pr.number,
-                        title=pr.title,
-                        body=stripped,
-                        files=tuple(pr.files),
-                        merged_at=pr.merged_at,
-                        author_association=pr.author_association,
-                        forge=cfg.pr_source,
-                        block_claims=unedited_claims(pr.body),
-                        author=pr.author if pr_history_source.may_be_replaced(cfg) else "",
-                    ),
-                    dry_run=bool(args.dry_run),
-                )
-        except pr_history_source.SourceMoved as e:
-            print(f"error: {e}; run the command again", file=sys.stderr)
-            return 1
+        report = await extract_pr(
+            args.org,
+            args.namespace,
+            PrText(
+                repo=repo,
+                repo_id=repo_id_of_entry(cfg),
+                number=pr.number,
+                title=pr.title,
+                body=stripped,
+                files=tuple(pr.files),
+                merged_at=pr.merged_at,
+                author_association=pr.author_association,
+                forge=cfg.pr_source,
+                block_claims=unedited_claims(pr.body),
+            ),
+            dry_run=bool(args.dry_run),
+        )
         print_report(report)
         return exit_code(report)
 

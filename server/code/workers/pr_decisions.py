@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from server.code.app import pr_decisions_state, pr_history_source
+from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
 from server.code.app.index.pass_budget import PassBudget, cut_key, rotate_to
 from server.code.app.index.repo_registry import refresh_db_repos
@@ -37,12 +37,12 @@ from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import configured_repos
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
-from server.code.store.index import CodeRepo, pr_decision_reads
+from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
 from server.core import leases, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
-from server.core.datetimes import naive_utc_now, to_naive_utc_second
+from server.core.datetimes import naive_utc_now
 from server.core.logging_config import log_value
 from server.llm import customer
 from server.memory.app.decision_extract import PERMANENT_REFUSALS, ExtractReport, finish_writes
@@ -171,14 +171,10 @@ async def _trunk(
         return  # the purge waits for no pass that starts after it
     set_worker_identity(WORKER, org=org, namespace=ns)
     pass_context.set_namespace(ns)
-    # The step that replaces the history takes this lease too, so what is read stays.
-    name = pr_history_source.mining_lease(org, ns)
-    async with leases.cluster_lease(name, ttl_s=LEASE_TTL_S) as lease:
+    async with leases.cluster_lease(f"{WORKER}:{org}:{ns}", ttl_s=LEASE_TTL_S) as lease:
         ch = get_client()
         now = naive_utc_now()
         with own_write_reads():  # the marks this worker wrote a moment ago
-            if not await pr_history_source.settled(cfg, CodeRepo()):
-                return  # a history of another repository's: its step drops the queued rows
             due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)
             if not due:
                 return
@@ -296,7 +292,7 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
                 report = await extract_pr(
                     cfg.org,
                     cfg.namespace,
-                    await _pr_text(cfg, row),
+                    _pr_text(cfg, row),
                     dry_run=False,
                     may_write=lambda: lease.held and not pass_context.stop_requested(),
                     writes=writes,
@@ -403,14 +399,7 @@ def _standing_refusals(report: ExtractReport) -> list[str]:
     ]
 
 
-async def _pr_text(cfg: Any, row: ReadRow) -> PrText:
-    """The queued PR as the extractor reads it, with its author where the edge must keep one.
-    The queue holds no author: the ledger's row of the PR does, and is written just after
-    the queue's, so a PR without one yet raises and is read again."""
-    author = ""
-    if pr_history_source.may_be_replaced(cfg):
-        found = await CodeRepo().pr_authors(cfg.org, cfg.namespace, [row.pr_number])
-        author = found[(row.pr_number, to_naive_utc_second(row.merged_at))]
+def _pr_text(cfg: Any, row: ReadRow) -> PrText:
     return PrText(
         repo=display_repo(cfg),
         repo_id=row.repo_id,
@@ -422,7 +411,6 @@ async def _pr_text(cfg: Any, row: ReadRow) -> PrText:
         author_association=row.author_association,
         forge=row.forge,
         block_claims=row.block_claims,
-        author=author,
     )
 
 

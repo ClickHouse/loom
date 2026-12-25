@@ -50,7 +50,7 @@ from server.auth import aliases, authz, machines
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import admits_org_wide, org_wide_view_read
-from server.code.app import person_rows, pr_history_source
+from server.code.app import person_rows
 from server.core import governance_journal, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
@@ -1545,30 +1545,23 @@ async def _record_decisions(
 
 async def _read_back(run: SpeakerRun, ns: str) -> list[MemoryKey]:
     """The decisions read back from the descriptions of the changes the person's logins
-    authored in `ns`: `speaker.code_rows` strips those descriptions, and a decision mined
-    from one quotes the person. The changes are those of the stored history, read
-    DECISION_BATCH at a time, and those of a history deleted since, whose author the
-    decision's edge names (`speaker_decisions.read_back`)."""
+    authored in `ns`'s history, DECISION_BATCH changes a read: `speaker.code_rows` strips
+    those descriptions, and a decision mined from one quotes the person."""
     logins = await run.logins()
-    if not logins and not run.person.uids:
+    repos = person_rows.citation_repositories(run.org).get(ns) if logins else None
+    if repos is None:
         return []
-
-    async def citations(repository: str) -> set[str]:
-        cited: set[str] = set()
-        after = 0
-        while repository and (
-            prs := await speaker_code_rows.authored_changes(
-                run.org, ns, logins, after=after, limit=DECISION_BATCH
-            )
-        ):
-            cited.update(pr_citation(pr_history_source.cited(repository), n) for n in prs)
-            if len(prs) < DECISION_BATCH:
-                break
-            after = prs[-1]
-        return cited
-
-    cited = await person_rows.of_history(run.org, ns, citations) if logins else set()
-    return await speaker_decisions.read_back(run.org, ns, cited, run.person.has_uid)
+    keys: set[MemoryKey] = set()
+    after = 0
+    while prs := await speaker_code_rows.authored_changes(
+        run.org, ns, logins, after=after, limit=DECISION_BATCH
+    ):
+        cited = {pr_citation(repo, n): merged for n, merged in prs.items() for repo in repos}
+        keys.update(await speaker_decisions.read_back(run.org, ns, cited))
+        if len(prs) < DECISION_BATCH:
+            break
+        after = max(prs)
+    return sorted(keys)
 
 
 async def step_decisions(run: SpeakerRun) -> int:
@@ -2190,8 +2183,7 @@ async def step_code_rows(run: SpeakerRun) -> int:
     stripped = 0
     if logins:
         for ns in run.code_namespaces():
-            async with pr_history_source.lease(run.org, ns):  # no row is written back later
-                stripped += await speaker_code_rows.strip_text_rows(run.org, ns, logins)
+            stripped += await speaker_code_rows.strip_text_rows(run.org, ns, logins)
         holders = run.detail.setdefault("upstream_holders", [])
         if sm.CODE_HOST_KIND not in holders:
             holders.append(sm.CODE_HOST_KIND)

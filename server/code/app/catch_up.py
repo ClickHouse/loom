@@ -40,7 +40,7 @@ from server.code.api.models_history import (
     CodeCatchUpInput,
     CodeCatchUpOutput,
 )
-from server.code.app import pr_history_source, run_links
+from server.code.app import run_links
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -130,54 +130,6 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     if not settings.code_pr_history_enabled:
         return _traced(out, input, org, key, [], [], started)
     repo = CodeRepo()
-    # The position and every part of the list are of one repository's pull requests.
-    position_key, paths, rows = await pr_history_source.steady(
-        target.cfg,
-        repo,
-        lambda read_from: _listed(
-            out, repo, org, target, read_from, kind, scope, since, until, input.limit, now
-        ),
-    )
-    if rows:
-        last = rows[-1]
-        if out.truncated:
-            out.next_since = cu.cursor_token(last["merged_at"], last["pr_number"])
-        if input.remember:
-            # A list from the caller's position ends past it; one from a date or a commit
-            # can end before it.
-            position = cu.encode_cursor(last["merged_at"], last["pr_number"])
-            past_kept = since.kind == "last"
-
-            async def remember() -> None:
-                out.remembered, out.remember_cause = await note_catch_up(
-                    input, org, target.namespace, position_key, position, past_kept=past_kept
-                )
-
-            await once_served(remember)
-    # The file or folder the list read, or the symbol's definition files.
-    read = paths if kind == "symbol" else [scope]
-    return _traced(out, input, org, key, read, rows, started)
-
-
-async def _listed(
-    out: CodeCatchUpOutput,
-    repo: CodeRepo,
-    org: str,
-    target: ReadableRepository,
-    read_from: str,
-    kind: cu.ScopeKind,
-    scope: str,
-    since: cu.Bound,
-    until: cu.Bound,
-    limit: int,
-    now: datetime,
-) -> tuple[str, list[str], list[dict[str, Any]]]:
-    """Fill `out` with the pull requests listed of the history read from the repository
-    `read_from` (`pr_history_source.steady`): (the caller's position key, the files read,
-    the ledger's rows)."""
-    key = cu.position_key(cu.scope_key(kind, scope), read_from, str(target.cfg.repo or ""))
-    out.groups, out.causes = [], []
-    out._run_decisions.clear()
     # Three reads that need nothing of each other; a refused commit cancels the others.
     try:
         async with asyncio.TaskGroup() as tg:
@@ -202,16 +154,33 @@ async def _listed(
                 since_pr=since_pr,
                 until_at=until_at,
                 branch=str(target.cfg.git_branch or ""),
-                limit=limit + 1,
+                limit=input.limit + 1,
             )
             span_attrs(sp, results=len(rows))
-    out.truncated = len(rows) > limit
-    rows = rows[:limit]
-    remote = pr_history_source.ledger_remote(target.cfg, read_from)
-    await _fill(out, repo, org, target, kind, scope, rows, read_from, remote)
+    out.truncated = len(rows) > input.limit
+    rows = rows[: input.limit]
+    await _fill(out, repo, org, target, kind, scope, rows)
     if files_cut:
         out.causes.append("symbol_files_cut")
-    return key, paths, rows
+    if rows:
+        last = rows[-1]
+        if out.truncated:
+            out.next_since = cu.cursor_token(last["merged_at"], last["pr_number"])
+        if input.remember:
+            # A list from the caller's position ends past it; one from a date or a commit
+            # can end before it.
+            position = cu.encode_cursor(last["merged_at"], last["pr_number"])
+            past_kept = since.kind == "last"
+
+            async def remember() -> None:
+                out.remembered, out.remember_cause = await note_catch_up(
+                    input, org, target.namespace, key, position, past_kept=past_kept
+                )
+
+            await once_served(remember)
+    # The file or folder the list read, or the symbol's definition files.
+    read = paths if kind == "symbol" else [scope]
+    return _traced(out, input, org, key, read, rows, started)
 
 
 def _scope(input: CodeCatchUpInput) -> tuple[cu.ScopeKind, str]:
@@ -318,14 +287,10 @@ async def _fill(
     kind: cu.ScopeKind,
     scope: str,
     rows: Sequence[Mapping[str, Any]],
-    read_from: str,
-    remote: str,
 ) -> None:
     """`out`'s groups, causes and `pr_history_from`, from the optional reads made at once:
     the stored briefs, the linked runs and the decisions of the listed pull requests'
-    files, and when the PR history begins. Each part that fails is left out and named, and
-    so are the runs when the rows, read from `read_from`, are not of the repository the
-    caller's runs are linked in."""
+    files, and when the PR history begins. Each part that fails is left out and named."""
     deadline = _deadline()
     prs = [int(r["pr_number"]) for r in rows]
     top_paths, paths_cut = _top_paths(rows)
@@ -335,14 +300,13 @@ async def _fill(
         out.coverage.pr_history_from = start.date().isoformat() if start else ""
         return
     trunk = target.repository.code_namespace
-    ours = pr_history_source.is_the_remotes(target.cfg, read_from)
     heads, views, decisions, start = await asyncio.gather(
         _optional("briefs_unread", repo.review_brief_heads(org, target.namespace, prs), deadline),
         _optional(
             "runs_unread",
             run_links.linked_runs(
                 org,
-                target.repository.repo_id if ours else "",
+                target.repository.repo_id,
                 prs=prs,
                 with_checks=True,
                 decisions_per_run=_DECISIONS_PER_RUN,
@@ -364,7 +328,7 @@ async def _fill(
     linked = _Linked.of(decisions.served if decisions is not None else [])
     causes = [
         *(["briefs_unread"] if heads is None else []),
-        *(["runs_unread"] if views is None or not ours else []),
+        *(["runs_unread"] if views is None else []),
         *(_RUN_CAUSES.get(c, c) for c in runs.causes),
         *(["decisions_unread"] if decisions is None else []),
         *(["decision_paths_cut"] if paths_cut else []),
@@ -374,16 +338,7 @@ async def _fill(
     # runs are listed without their decisions (`CodeCatchUpOutput._run_decisions`).
     versions = out._run_decisions
     listed = [
-        _pr(
-            row,
-            target,
-            remote,
-            (heads or {}).get(int(row["pr_number"])),
-            runs,
-            linked,
-            trunk,
-            versions,
-        )
+        _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk, versions)
         for row in rows
     ]
     modules = {int(r["pr_number"]): cu.module_of(kind, scope, r["scope_files"]) for r in rows}
@@ -425,7 +380,6 @@ class _Linked:
 def _pr(
     row: Mapping[str, Any],
     target: ReadableRepository,
-    remote: str,
     head: Mapping[str, Any] | None,
     views: LinkedViews,
     linked: _Linked,
@@ -434,8 +388,7 @@ def _pr(
 ) -> dict[str, Any]:
     """One listed pull request as a `CatchUpPr` dict: the ledger's row, its stored brief's
     headline and changed definitions, its runs in goal form with how many the bounds left
-    out, its decisions and checks. `remote` is the ledger's
-    (`pr_history_source.ledger_remote`). `versions` takes the version of each run decision it
+    out, its decisions and checks. `versions` takes the version of each run decision it
     lists (`run_links.run_decision_refs`)."""
     number, cfg = int(row["pr_number"]), target.cfg
     runs = [LinkedRun.model_validate(run) for run in views.by_pr.get(number, ())]
@@ -444,7 +397,9 @@ def _pr(
         "title": str(row.get("title") or ""),
         "author": str(row.get("author") or ""),
         "merged_at": iso_z(row["merged_at"]),
-        "url": pr_web_url(str(cfg.repo or ""), number, git_remote=remote, pr_source=cfg.pr_source),
+        "url": pr_web_url(
+            str(cfg.repo or ""), number, git_remote=cfg.git_remote, pr_source=cfg.pr_source
+        ),
         "headline": str(head.get("symbols_note") or "") if head else "",
         "brief_stored": head is not None,
         "callers_changed": _callers(head.get("symbol_rows") if head else ""),

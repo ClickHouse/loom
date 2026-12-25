@@ -421,7 +421,6 @@ class _Cfg:
     def __init__(self, namespace: str, branch: str) -> None:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
         self.git_dir, self.repo = GIT, "ClickHouse/ClickHouse"
-        self.remote_repo = self.repo
         self.git_remote, self.pr_source = "https://github.com/ClickHouse/ClickHouse.git", "github"
         self.trunk = False  # a trunk by its branch alone
         self.label, self.source = f"{ORG}/{namespace}", "config"
@@ -434,9 +433,6 @@ class _Repo:
         self.window_calls: list[tuple[str, str, datetime, datetime]] = []
         self.indexed = {PATH}
         self.fail_ledger = False
-
-    async def get_state(self, org: str, ns: str, key: str) -> str:
-        return ""
 
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         head = self.state.get(ns, "")

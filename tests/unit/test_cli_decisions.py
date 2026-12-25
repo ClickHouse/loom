@@ -10,13 +10,12 @@ import argparse
 import asyncio
 from datetime import datetime
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
 from server.cli import decisions as cli
 from server.clients.github import MergedPR
-from server.code.app import pr_history_source, repo_scope
+from server.code.app import repo_scope
 from server.code.app.index import repo_registry
 from server.code.domain.index import repos
 from server.code.store.index import pr_decision_reads
@@ -25,7 +24,6 @@ from server.code.workers import pr_history
 from server.memory.app import decision_extract, pr_decision_extract
 from server.memory.domain import pr_block
 from server.settings import settings
-from tests.unit.claims_fake import history_stays
 from tests.unit.code_fixtures import repo_config
 
 ORG, TRUNK = "o", "code-shop"
@@ -182,40 +180,6 @@ def test_extract_pr_off_github_and_forgejo_exits_1(
     assert cli._cmd_extract_pr(_args("--apply")) == 1
     assert "acme/shop's PRs are on neither GitHub nor a Forgejo host" in capsys.readouterr().err
     assert stub.forge_reads == 0 and stub.extracted == []
-
-
-def test_extract_pr_writes_nothing_before_the_history_is_the_remotes(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """While an entry's stored history is another repository's, a decision read from the
-    remote's PR would take the author of that repository's PR of the same number."""
-
-    async def settle(cfg: Any, _repo: Any) -> str:
-        return f"{cfg.label}: PR history not read"
-
-    monkeypatch.setattr(pr_history_source, "settle", settle)
-    stub = _Cli(monkeypatch, remote="https://github.com/fork/shop.git")
-    stub.body = "Retry with backoff, since a fixed delay overloaded the store. " * 10
-    assert cli._cmd_extract_pr(_args("--apply")) == 1
-    assert "PR history not read" in capsys.readouterr().err
-    assert stub.forge_reads == 0 and stub.extracted == []
-
-
-@pytest.mark.parametrize(("remote", "author"), [("fork/shop", "ana"), ("acme/shop", "")])
-def test_extract_pr_hands_on_the_author_of_an_entry_named_apart(
-    monkeypatch: pytest.MonkeyPatch, remote: str, author: str
-) -> None:
-    """The decision's edge names the PR's author where the stored history may go."""
-    from server.memory.app.decision_extract import ExtractReport
-
-    monkeypatch.setattr(pr_history_source, "settle", AsyncMock(return_value=""))
-    history_stays(monkeypatch)
-    stub = _Cli(monkeypatch, remote=f"https://github.com/{remote}.git")
-    stub.body = "Retry with backoff, since a fixed delay overloaded the store. " * 10
-    stub.report = ExtractReport("pr:github.com/acme/shop#7", False)
-    assert cli._cmd_extract_pr(_args("--apply")) == 0
-    (((_org, _ns, pr), _kw),) = stub.extracted
-    assert pr.author == author
 
 
 def _extract_unconfigured(

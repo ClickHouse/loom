@@ -61,7 +61,7 @@ and from the trailer. Which clients begin a run at all is in the runs page's
 A PR's linked issues are the issues its description closes in the entry's repository: a
 closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved),
 then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
-`owner/name` is the entry's `repo`, ignoring case. An entry whose `repo` is
+`owner/name` is the repository the PRs are read from, ignoring case. An entry whose `repo` is
 `host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
 fenced block, a code span or an HTML comment, links nothing; one in an indented code block
 or in a fence inside a blockquote still links.
@@ -85,24 +85,15 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
-A GitHub entry's history is that of the repository its remote names, whatever the entry is
-named. An entry that holds another repository's history, because an older version read the
-repository it is named after or because the operator moved its remote, has that history
-deleted once, before the next read, and collected again from the window's start. The
-decisions read back from that history stay, each with the login of the pull request's
-author, so that a person's erasure still finds them; one whose pull request has no stored
-row gets no author, and no erasure by login finds it. A run's links to those pull requests
-go with the history, and each commit linked for the repository waits for its pull request
-again; a link the run made itself stays. A position remembered in `code.catch_up` counts for the
-repository whose pull requests it was remembered in. During a rolling upgrade this waits
-until every server runs the new version, and neither the entry's history nor a decision
-from its pull requests is read meanwhile. A review brief is then built for its caller and
-not stored, no backport verdict is written, `code.pr_check` answers that the history is
-unavailable, pull requests are listed without their runs, and `code.catch_up`, `code.blame_range` and the
-bisect candidates link a pull request at the repository its row was read from
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 863). A pass or a command
-that was reading pull requests when the history was replaced stores none of them and moves
-no cursor; the next one reads again.
+A GitHub entry's PRs, issues and review comments are read from the repository its
+`git_remote` names, whatever its `repo` says, and its links and citations name that
+repository. Older versions asked GitHub for the entry's name. An entry named after another
+GitHub repository than its remote, such as a fork indexed under its original's name, may
+therefore still hold pull requests, issues, review comments and decisions of that other
+repository. Signs of it are titles or authors that do not belong to the remote, and decisions
+that cite the other repository. Loom does not remove them. A stored pull request or issue is
+replaced when the remote's own of the same number is read, and reading goes on from where it
+stood, so older ones of the remote may be missing.
 
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one

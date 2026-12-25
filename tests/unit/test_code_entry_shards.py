@@ -33,16 +33,10 @@ from server.settings import settings
 from server.workers import leader, pass_context, status_store
 from server.workers import supervisor as sup
 from server.workers.registry import WorkerSpec
-from tests.unit.claims_fake import FakeLeaseRows, history_stays, install_lease_rows, lease_rows
+from tests.unit.claims_fake import FakeLeaseRows, install_lease_rows, lease_rows
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_code_ingest_pass_budget import _cfg, _Clock, _wire_run
 from tests.unit.test_code_tier_round_robin import _ingest_plans, _StateRepo
-
-
-@pytest.fixture(autouse=True)
-def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    history_stays(monkeypatch)
-
 
 PODS = ("loom-workers-0", "loom-workers-1", "loom-workers-2")
 GRACE_S = 600
@@ -851,11 +845,6 @@ async def test_a_link_recheck_runs_only_the_repositories_of_its_shard(
     assert ran == ["code-b"]
 
 
-def _no_state() -> Any:
-    """A store whose namespaces hold no state row."""
-    return SimpleNamespace(get_state=AsyncMock(return_value=""))
-
-
 async def _pr_history_legs(
     monkeypatch: pytest.MonkeyPatch, holders: list[str] | None = None
 ) -> list[tuple[str, str]]:
@@ -887,7 +876,7 @@ async def _pr_history_legs(
         return False
 
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
-    monkeypatch.setattr("server.code.store.index.CodeRepo", _no_state)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
     monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
     monkeypatch.setattr(pr_history, "_sync_repo", leg("sync", True))
     monkeypatch.setattr(pr_history, "_sync_items", leg("items"))
@@ -987,8 +976,7 @@ async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
     monkeypatch.setattr(pr_history, "walk_window", walk)
     budget = SimpleNamespace(exhausted=lambda: False)
     entries = [repo_config(namespace=n) for n in ("code-a", "code-b")]
-    result = pr_history.CodePrHistoryResult()
-    await pr_history._backfill_windows(entries, _no_state(), budget, result)
+    await pr_history._backfill_windows(entries, object(), budget, pr_history.CodePrHistoryResult())
     assert stops == [False, True], "the walk stops, and the next entry's is not started"
 
 

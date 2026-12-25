@@ -18,15 +18,8 @@ from server.code.workers import pr_history as w
 from server.core import ttl_cache
 from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.claims_fake import history_stays
 from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import repo_config
-
-
-@pytest.fixture(autouse=True)
-def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    history_stays(monkeypatch)
-
 
 NOW = datetime(2026, 12, 2, 12, 0, 0)
 LAST = date.fromordinal(NOW.date().toordinal() - 360).isoformat()  # the window's oldest day

@@ -218,23 +218,6 @@ class RepoConfig:
         return "git"
 
     @property
-    def remote_repo(self) -> str:
-        """The repository the entry's forge is asked about (`remote_repo`): the one its
-        remote names, else its name."""
-        from server.code.domain.index.remote import remote_repo
-
-        return remote_repo(self.repo, self.git_remote)
-
-    @property
-    def issue_repo(self) -> str:
-        """The repository as a closing reference in one of the entry's pull requests names
-        it (`linked_issues`): `owner/name` of `remote_repo`, without a Forgejo host. An
-        entry whose history no forge API serves keeps its name."""
-        if self.pr_source not in ("github", "forgejo"):
-            return self.repo
-        return "/".join(self.remote_repo.split("/")[-2:])
-
-    @property
     def pr_source(self) -> str:
         """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
         (the mirror's first-parent history, for an entry with `forge: git` this deployment
@@ -248,6 +231,14 @@ class RepoConfig:
         # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
         on_server = (public_provider(self.git_remote) or self.provider) == "git"
         return "git" if self.forge == "git" and on_server and not externally_indexed(self) else ""
+
+    @property
+    def remote_repo(self) -> str:
+        """The repository GitHub is asked about: the one the entry's remote names, which its
+        name need not be. The entry's name for any other PR source."""
+        from server.code.domain.index.remote import remote_repo
+
+        return remote_repo(self.repo, self.git_remote) if self.pr_source == "github" else self.repo
 
     @property
     def profile(self) -> str:

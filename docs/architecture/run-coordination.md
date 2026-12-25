@@ -624,10 +624,9 @@ resolver, which reads the PR history every pass. For a `pr_number` it writes the
 marker once. When that pull request is the only one the run named that can hold a pending
 commit (`marked_pr`, the rule a new commit follows), the commit gets a linked row and then
 its `moved` version, in the same insert block, so no reader sees it pending and linked at
-once. An explicit marker over the run's trailer marker keeps that marker's `recorded_at`;
-the merge facts are the PR history's to tell. `run.complete` records its links before it
-closes the run or counts usage, so a failed insert closes nothing and a retry stores no sha
-twice.
+once. An explicit marker over the run's trailer marker keeps that marker's `recorded_at`
+and merge facts. `run.complete` records its links before it closes the run or counts
+usage, so a failed insert closes nothing and a retry stores no sha twice.
 
 **Trailers.** A pull request's full body is in hand only while the `code_pr_history`
 worker syncs it (`_sync_repo`, `walk_window`); the ledger keeps an excerpt. There
@@ -667,12 +666,7 @@ names a run only when one namespace holds the run id. The branch rule takes the 
 merged at or after the commit, not one open at the time: a commit pushed before its PR was
 opened belongs to it, and a PR on a reused branch name that merged before the commit is
 left out. The pass checks its lease before it writes, and two overlapping passes write the
-same keys. A failure is the pass's error and leaves the commits pending. Before an entry's
-history is deleted as another repository's (`pr_history_source.settle`), `take_back` deletes
-the trailer markers read from that repository, which each marker names (`repo_name`), and
-writes every commit the resolver linked in the entry's repository pending again. For 30 days
-from then the resolver reads that repository's pending commits of any age (`SET_BACK_KEY`).
-A link the run made itself stays, without its copy of the merge facts.
+same keys. A failure is the pass's error and leaves the commits pending.
 
 `run.get` reads the run's links (`for_run`), each commit and pull request named with its
 repository, and for a repository whose code namespace the caller reads, the merge facts
@@ -817,12 +811,7 @@ below the namespace is refused at admission.
    day: the oldest merge's day, from the read `ledger_horizon` keeps, without the mirror.
 4. With `remember`, `note_catch_up` writes the newest listed pull request as the
    caller's position: one receipt row, waited on, its `actor` the token's subject and its
-   run `-` ([catch-up cursors](read-receipts.md#catch-up-cursors)). Its key names the
-   repository the listed history was read from when that is not the entry's own name
-   (`cu.position_key`), so a position in another repository's pull requests is none here.
-
-Steps 1 to 3 are made again when the repository the history was read from changed
-meanwhile (`pr_history_source.steady`).
+   run `-` ([catch-up cursors](read-receipts.md#catch-up-cursors)).
 
 The runs are listed by goal, their checks and decisions summed up at the pull request,
 at most 5 a pull request and 200 in all; `LinkedViews.left_out` counts, by pull request,

@@ -256,19 +256,6 @@ def _in_view(found: Iterable[str], view: OrgWideView | None) -> list[str]:
     return [ns for ns in found if view is None or admits_org_wide(ns, view)]
 
 
-async def _authors(
-    org: str, namespaces: Sequence[str], logins: Sequence[str], **view: Any
-) -> dict[str, list[str]]:
-    """namespace -> each of `logins` as its change history, or the lineage of a decision
-    read back from a history deleted since, writes it (`person_rows.authors_by_namespace`,
-    `speaker_decisions.authors_named`, which take `view`)."""
-    rows = await person_rows.authors_by_namespace(org, namespaces, logins, **view)
-    edges = await speaker_decisions.authors_named(org, namespaces, logins, **view)
-    return {
-        ns: sorted({*rows.get(ns, ()), *edges.get(ns, ())}) for ns in sorted(rows.keys() | edges)
-    }
-
-
 async def _code_reach(
     org: str,
     reach: _Reach,
@@ -277,16 +264,16 @@ async def _code_reach(
     elsewhere: Mapping[str, tuple[str, str]],
 ) -> tuple[_Reach, dict[str, list[str]]]:
     """(the reach, under `["*"]` with each of `repositories`' namespaces in the caller's
-    view that holds a row by one of `logins` (`_authors`), and each of `elsewhere`'s,
+    view whose change history holds a row by one of `logins`, and each of `elsewhere`'s,
     whose block says its history was not searched, all counted under S0's bound; each
     repository namespace the preview may search -> `logins` as its rows write them)."""
     if not logins or not (repositories or elsewhere):
         return reach, {}
     if reach.star is None:
         named = sorted(repositories.keys() & set(reach.namespaces))
-        return reach, await _authors(org, named, logins, limit=len(named))
+        return reach, await person_rows.authors_by_namespace(org, named, logins, limit=len(named))
     cap = settings.erasure_preview_org_max_namespaces
-    authors = await _authors(
+    authors = await person_rows.authors_by_namespace(
         org,
         sorted(repositories),
         logins,
@@ -379,7 +366,7 @@ class _Ids:
     # ns -> its chat sources whose workspace's names were not read in full: a member id
     # with no name may have one there
     names_unread: Mapping[str, tuple[str, ...]]
-    repositories: Mapping[str, str]  # a searched repository namespace -> its remote's
+    repositories: Mapping[str, str]  # a searched repository namespace -> its repository
     # The chat member ids found from an email, as a block that answers them lists them
     resolved: tuple[SpeakerResolved, ...]
     # (kind, id) of each upstream id S10 found, a chat member id's under CHAT_KIND: every
@@ -1787,23 +1774,19 @@ async def _beside(
     more = 0
     elsewhere = ctx.elsewhere.get(ns)
     unchecked = [_elsewhere_line(*elsewhere)] if elsewhere else []
-    if ns in ctx.ids.repositories:
-
-        async def of(repository: str) -> tuple[list[SpeakerCodeRow], int]:
-            found, more = await person_rows.rows_of(
-                org, ns, ctx.ids.logins, limit=MAX_PREVIEW_DOCUMENTS
+    if repository := ctx.ids.repositories.get(ns):
+        found, more = await person_rows.rows_of(
+            org, ns, ctx.ids.logins, limit=MAX_PREVIEW_DOCUMENTS
+        )
+        rows = [
+            SpeakerCodeRow(
+                repository=repository,
+                number=int(r["number"]),
+                row_kind=cast(CodeRowKind, r["row_kind"]),
+                time=r["time"],
             )
-            return [
-                SpeakerCodeRow(
-                    repository=repository,
-                    number=int(r["number"]),
-                    row_kind=cast(CodeRowKind, r["row_kind"]),
-                    time=r["time"],
-                )
-                for r in found
-            ], more
-
-        rows, more = await person_rows.of_history(org, ns, of)
+            for r in found
+        ]
     return _Beside(
         _matched_ids(ctx, ns, matched, labels),
         rows,

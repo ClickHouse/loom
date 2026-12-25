@@ -25,14 +25,7 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import suppression
 from server.knowledge.app.removal_audit import address_sha256
-from tests.unit.claims_fake import history_stays
 from tests.unit.code_fixtures import repo_config
-
-
-@pytest.fixture(autouse=True)
-def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    history_stays(monkeypatch)
-
 
 ORG, NS = "acme", "code-acme-app"
 AT = datetime(2026, 12, 1, 10, 0)
@@ -187,7 +180,7 @@ async def test_a_kept_out_authors_change_is_written_without_its_text(
         ("sx_1", repo_id_of_entry(CFG), "excluded: person")
     }
     assert "ana-dev" not in str(world["audit"])
-    assert world["reads"] == 3  # for each set of rows it tests, under the lease
+    assert world["reads"] == 1
 
 
 async def test_a_kept_out_authors_issue_is_written_without_its_title(
@@ -215,11 +208,10 @@ async def test_a_kept_out_authors_issue_is_written_without_its_title(
     assert world["audit"] == []
 
 
-async def test_an_entry_named_apart_from_its_remote_keys_changes_by_its_github_pages(
+async def test_an_entry_named_with_its_host_audits_the_changes_of_its_remote(
     world: dict[str, Any],
 ) -> None:
-    """An entry whose name is not its GitHub `owner/name` (it names the host) keys each
-    change by the change's page at its remote, so no two changes share one count."""
+    """The web address of a change is its remote's, whatever the entry is named."""
     hosted = repo_config(
         org=ORG,
         namespace=NS,
@@ -235,9 +227,8 @@ async def test_an_entry_named_apart_from_its_remote_keys_changes_by_its_github_p
     ]
     await keep.blank("code_gh_items", rows)
     await keep.audit()
-    pages = ["https://github.com/acme/app/issues/3", "https://github.com/acme/app/pull/4"]
     assert sorted(a["address_sha256"] for a in world["audit"]) == sorted(
-        address_sha256(page) for page in pages
+        address_sha256(f"https://github.com/acme/app/{page}") for page in ("issues/3", "pull/4")
     )
 
 
@@ -369,7 +360,6 @@ def command(
     from server.code.store import index
 
     repo, written = _repo()
-    repo.get_state.return_value = ""  # no cursor, and no other repository recorded
     repo._ch = AsyncMock()
     repo._ch.query_all.return_value = [{"pr_number": 7}, {"pr_number": 8}]
 

@@ -52523,51 +52523,6 @@
           }
          ]
         },
-        "pr-history-hand-back": {
-         "prog": "loom code pr-history-hand-back",
-         "usage": null,
-         "description": null,
-         "epilog": null,
-         "formatter_class": "argparse:HelpFormatter",
-         "add_help": true,
-         "allow_abbrev": true,
-         "defaults": {
-          "func": "server.cli.code:_cmd_hand_back_prs"
-         },
-         "groups": [
-          {
-           "title": "positional arguments",
-           "description": null,
-           "dests": []
-          },
-          {
-           "title": "options",
-           "description": null,
-           "dests": [
-            "help"
-           ]
-          }
-         ],
-         "mutually_exclusive": [],
-         "arguments": [
-          {
-           "option_strings": [
-            "-h",
-            "--help"
-           ],
-           "dest": "help",
-           "action": "_HelpAction",
-           "default": "==SUPPRESS==",
-           "const": null,
-           "choices": null,
-           "nargs": 0,
-           "type": null,
-           "required": false,
-           "help": "show this help message and exit",
-           "metavar": null
-          }
-         ]
-        },
         "backfill-assignees": {
          "prog": "loom code backfill-assignees",
          "usage": null,
@@ -53374,7 +53329,6 @@
         "warm": "loom code warm",
         "scip-retry": "loom code scip-retry",
         "backfill-reviews": "loom code backfill-reviews",
-        "pr-history-hand-back": "loom code pr-history-hand-back",
         "backfill-assignees": "loom code backfill-assignees",
         "backfill-items": "loom code backfill-items",
         "stats": "loom code stats",
@@ -53492,11 +53446,6 @@
          "dest": "backfill-reviews",
          "help": "Inline review comments for merged PRs already in code_pr_history that have none stored yet (newest first, one GitHub request per PR).",
          "metavar": "backfill-reviews"
-        },
-        {
-         "dest": "pr-history-hand-back",
-         "help": "Before a rollback to a build that reads an entry's GitHub history by the entry's name: delete the history read from the remote of each entry named otherwise. Memories and decisions stay. Run it once every Loom process is stopped.",
-         "metavar": "pr-history-hand-back"
         },
         {
          "dest": "backfill-assignees",

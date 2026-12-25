@@ -203,8 +203,6 @@ class World:
     names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
     names_by: list[float] = field(default_factory=list)
     repositories: dict[str, str] = field(default_factory=dict)
-    # namespace -> the repository its stored history was read from, where not its remote's
-    read_from: dict[str, str] = field(default_factory=dict)
     elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
     code_namespaces_asked: list[list[str]] = field(default_factory=list)
     code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
@@ -416,11 +414,6 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
         return {ns: found[ns] for ns in sorted(found)[:limit]}
 
-    async def authors_named(
-        org: str, namespaces: Any, logins: Any, **_: Any
-    ) -> dict[str, list[str]]:
-        return {}
-
     async def admitted(scope: auth_context.OrgScopeFilter, names: Any) -> list[str]:
         hidden = set(scope.params.get("ns_hidden") or ())
         return sorted(ns for ns in names if ns not in hidden)
@@ -435,9 +428,6 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
-
-    async def of_history(org: str, ns: str, read: Any) -> Any:
-        return await read(w.read_from.get(ns, w.repositories[ns]))
 
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
@@ -472,13 +462,11 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
     monkeypatch.setattr(person_rows, "login_repositories", lambda org: dict(w.repositories))
-    monkeypatch.setattr(person_rows, "of_history", of_history)
     monkeypatch.setattr(person_rows, "histories_elsewhere", lambda org: dict(w.elsewhere))
     monkeypatch.setattr(auth_context, "admitted", admitted)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
-    monkeypatch.setattr(speaker_decisions, "authors_named", authors_named)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
 
     async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:

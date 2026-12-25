@@ -16,12 +16,7 @@ from server.workers.pass_context import PassStopped
 from tests.unit.ch_fake import RecordingCH
 
 MERGED = datetime(2030, 2, 3, 4, 5, 6, tzinfo=UTC)
-CFG = SimpleNamespace(
-    org="o",
-    repo="up/widgets",
-    remote_repo="acme/widgets",
-    git_remote="https://github.com/acme/widgets",
-)
+CFG = SimpleNamespace(org="o", repo="acme/widgets", git_remote="https://github.com/acme/widgets")
 
 
 def _pr(number: int, body: str, head_ref: str = "feat/x") -> SimpleNamespace:
@@ -74,7 +69,6 @@ async def test_a_trailer_writes_one_marker_the_same_on_every_ingest(
         "trailer",
     )
     assert row["version"] == TRAILER_MARKER_VERSION
-    assert row["repo_name"] == "acme/widgets"  # where the PR was read, not the entry's name
     assert row["recorded_at"] == row["merged_at"] == MERGED.replace(tzinfo=None)
     assert (row["actor"], row["client"], row["presence"]) == ("", "", "off")
     assert (row["namespace"], row["user_id"], row["session_id"], row["agent"]) == (

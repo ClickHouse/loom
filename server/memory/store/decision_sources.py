@@ -293,83 +293,6 @@ async def edges_of_documents(
     return out
 
 
-PrEdgeKey = tuple[str, str, str, str, str, str]
-FIRST_PR_EDGE: Final[PrEdgeKey] = ("", "", "", "", "", "")
-# An edge read back from a PR's description, as the extractor writes it (`extract_pr`). Its
-# address alone does not say so: a document may be stored at one of the same shape.
-_READ_FROM_PR: Final = (
-    "item_type = 'pr_description' AND doc_revision = 0 AND match(source_uri, {pr:String})"
-)
-
-
-async def pr_edges(
-    org: str,
-    doc_namespace: str,
-    *,
-    after: PrEdgeKey = FIRST_PR_EDGE,
-    limit: int,
-    ch: _CHClient | None = None,
-) -> list[LineageEdge]:
-    """The edges read back from a PR's description in `doc_namespace`, no document's at such
-    an address, of decisions in any namespace and in any state but `deleted`, in (decision
-    key, address) order past `after`, at most `limit`: one keyset page."""
-    rows = await (ch or _default_client()).query_all(
-        f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
-        WHERE org = {{org:String}} AND doc_namespace = {{dns:String}}
-          AND {_READ_FROM_PR} AND state != 'deleted'
-          AND (namespace, agent, user_id, session_id, memory_key, source_uri)
-              > {{after:Tuple(String, String, String, String, String, String)}}
-        ORDER BY namespace, agent, user_id, session_id, memory_key, source_uri
-        LIMIT {{lim:UInt32}}""",
-        {
-            "org": org,
-            "dns": doc_namespace,
-            "pr": PR_ADDRESS_PATTERN,
-            "after": after,
-            "lim": limit,
-        },
-    )
-    return [_decode(org, r) for r in rows]
-
-
-async def keyed_namespaces(
-    org: str,
-    doc_namespaces: Sequence[str],
-    keys: Sequence[str],
-    *,
-    limit: int,
-    where: str = "",
-    params: Mapping[str, Any] | None = None,
-    ch: _CHClient | None = None,
-) -> dict[str, list[str]]:
-    """Each of `doc_namespaces` an edge read back from a PR names under one of the person keys
-    `keys`, compared case-insensitively -> those keys as the edges hold them, by name, at
-    most `limit`; `where` and `params`, a caller's org-wide view
-    (`auth_context.every_namespace_scope`), keep only the namespaces it reads."""
-    if not keys or not doc_namespaces:
-        return {}
-    rows = await (ch or _default_client()).query_all(
-        f"""SELECT namespace, groupUniqArray(held) AS keys FROM
-        (
-            SELECT doc_namespace AS namespace, held FROM loom.decision_sources FINAL
-            ARRAY JOIN speaker_keys AS held
-            WHERE org = {{org:String}} AND doc_namespace IN {{nss:Array(String)}}
-              AND {_READ_FROM_PR} AND state != 'deleted'
-              AND lower(held) IN {{keys:Array(String)}}
-        )
-        WHERE 1{where} GROUP BY namespace ORDER BY namespace LIMIT {{lim:UInt32}}""",
-        {
-            **(params or {}),
-            "org": org,
-            "nss": sorted(set(doc_namespaces)),
-            "keys": sorted({k.lower() for k in keys}),
-            "pr": PR_ADDRESS_PATTERN,
-            "lim": limit,
-        },
-    )
-    return {str(r["namespace"]): sorted(map(str, r["keys"])) for r in rows}
-
-
 async def edges_of_source(
     org: str,
     namespace: str,
@@ -717,54 +640,6 @@ def _landed(head: Mapping[str, Any] | None, edge: LineageEdge, over: int) -> boo
         int(head["doc_revision"]),
         str(head["pass_id"]),
     ) == (over + 1, edge.memory_id, edge.state, edge.cause, edge.doc_revision, edge.pass_id)
-
-
-_KEYED: Final = {
-    "speaker_keys": "[arrayElement({names:Array(String)}, i)]",
-    "version": "version + 1",
-}
-_KEYED_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, speaker_keys
-    FROM loom.decision_sources FINAL
-    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
-
-
-def _keyed_widths(item: tuple[LineageEdge, str]) -> tuple[int, int, int]:
-    """What one (edge, person key) item adds to {keys}, {vers} and {names}."""
-    edge, name = item
-    return (
-        ch_params.rendered_width(edge_key(edge)),
-        ch_params.rendered_width(edge.version),
-        ch_params.rendered_width(name),
-    )
-
-
-async def set_person_key(
-    pairs: Sequence[tuple[LineageEdge, str]], *, ch: _CHClient | None = None
-) -> int:
-    """Write each edge's one person key beside what its stored head holds, at
-    `edge.version + 1`, only while that head is still at `edge.version`: every other
-    column, `changed_at` included, stays. Answers the edges written, read back."""
-    if not pairs:
-        return 0
-    edges = [e for e, _name in pairs]
-    _read_copies(edges)
-    org = _one_org(edges)
-    client = ch or _default_client()
-    written = 0
-    for part in ch_params.chunks_multi(list(pairs), widths=_keyed_widths):
-        keys = [edge_key(e) for e, _name in part]
-        bound = {
-            "org": org,
-            "keys": keys,
-            "vers": [e.version for e, _name in part],
-            "names": [name for _edge, name in part],
-        }
-        with own_write_reads():
-            await client.execute(_rewrite_sql(_KEYED), bound)
-            back = await client.query_all(_KEYED_BACK, {"org": org, "keys": keys})
-        heads = {_key_of(r): (int(r["version"]), list(r["speaker_keys"])) for r in back}
-        written += sum(heads.get(edge_key(e)) == (e.version + 1, [name]) for e, name in part)
-    return written
 
 
 # The columns `stamp_versions` writes, one tuple per edge in {vals}.

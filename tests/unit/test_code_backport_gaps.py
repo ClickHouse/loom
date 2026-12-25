@@ -34,13 +34,6 @@ from server.settings import settings
 from server.tracker.app import patch_history as ph
 from server.tracker.domain import backport as bp
 from server.tracker.domain import patch_presence as pp
-from tests.unit.claims_fake import history_stays
-
-
-@pytest.fixture(autouse=True)
-def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    history_stays(monkeypatch)
-
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
 
@@ -59,8 +52,6 @@ class _Cfg:
     git_dir: str = "var/code_repos/clickhouse.git"
     classification: str = "standard"
     source: str = "config"
-    remote_repo: str = "ClickHouse/ClickHouse"
-    pr_source: str = "github"
 
 
 def _groups() -> list[pp.HunkGroup]:

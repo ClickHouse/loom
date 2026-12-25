@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.api.models_review import CodePrCheckOutput
-from server.code.app import pr_history_source
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -163,11 +162,26 @@ def _item(
     }
 
 
-async def _candidates(
-    repo: CodeRepo, org: str, ns: str, draft: pc.Draft, status: dict[str, Any], since: datetime
-) -> tuple[dict[tuple[str, int], pc.Candidate], dict[str, float]]:
-    """The candidates of every leg by (state, number), each leg's outcome in `status`, and the
-    idf table of the draft's title tokens."""
+async def handle_code_pr_check(input: Any) -> Any:
+    require_code_intel()
+    started = time.monotonic()
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    entry = repo_for_namespace(org, ns)
+    draft = pc.Draft.build(
+        title=input.title,
+        body=input.body,
+        paths=list(input.paths),
+        symbols=list(input.symbols),
+        issues=list(input.issues),
+        pr_number=int(input.pr_number or 0),
+        repo=entry.remote_repo if entry is not None else "",
+    )
+    if draft.empty():
+        raise ValidationError("code.pr_check needs a title, changed paths or an issue number")
+    repo = CodeRepo()
+    status: dict[str, Any] = {}
+    th = thresholds()
+    since = naive_utc_now() - timedelta(days=int(settings.code_pr_check_merged_days))
     cands: dict[tuple[str, int], pc.Candidate] = {}
     closed_days = int(settings.code_pr_check_closed_days)
     with code_span("pr_check.candidates") as sp:
@@ -219,45 +233,10 @@ async def _candidates(
                 c.legs.add("old")
             cands[("merged", c.number)] = c
         span_attrs(sp, results=len(cands))
-    return cands, idf
-
-
-async def handle_code_pr_check(input: Any) -> Any:
-    require_code_intel()
-    started = time.monotonic()
-    org, ns = resolve_code_identity(input.org, input.namespace)
-    entry = repo_for_namespace(org, ns)
-    draft = pc.Draft.build(
-        title=input.title,
-        body=input.body,
-        paths=list(input.paths),
-        symbols=list(input.symbols),
-        issues=list(input.issues),
-        pr_number=int(input.pr_number or 0),
-        repo=entry.issue_repo if entry is not None else "",
-    )
-    if draft.empty():
-        raise ValidationError("code.pr_check needs a title, changed paths or an issue number")
-    repo = CodeRepo()
-    status: dict[str, Any] = {}
-    th = thresholds()
-    since = naive_utc_now() - timedelta(days=int(settings.code_pr_check_merged_days))
-
-    async def read(read_from: str) -> Any:
-        # Another repository's numbers would match the draft's by accident.
-        if entry is not None and not pr_history_source.is_the_remotes(entry, read_from):
-            return None
-        status.clear()
-        return await _candidates(repo, org, ns, draft, status, since)
-
-    found = await (pr_history_source.steady(entry, repo, read) if entry is not None else read(""))
-    if found is None:
-        status = {"history": "unavailable: it is being read again from the entry's remote"}
-    cands, idf = found or ({}, {})
     if input.pr_number:
         cands = {k: v for k, v in cands.items() if v.number != int(input.pr_number)}
     unavailable = [k for k, v in status.items() if isinstance(v, str)]
-    if found is None or (not cands and len(unavailable) >= 2):
+    if not cands and len(unavailable) >= 2:
         return CodePrCheckOutput(
             verdict="none",
             epistemic="unavailable",

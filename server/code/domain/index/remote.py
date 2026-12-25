@@ -405,14 +405,10 @@ def issue_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) ->
 
 
 def remote_repo(repo: str, git_remote: str) -> str:
-    """The repository a forge is asked about for the entry `repo` fetched from
-    `git_remote`: the one its remote names (`parse_remote`: `owner/name` on GitHub,
-    `host/owner/name` on any other host), as `forgejo_api_repo` reads a Forgejo entry's;
-    `repo` where the remote names none (no remote, a path on the machine). An entry's name
-    may differ from its remote's: the entries of one repository share one name
-    (`repo_members`), and a branch of it may be fetched from another copy. A name that
-    differs from the remote's only in case keeps its spelling, which stored citations
-    hold (`lineage.pr_citation`)."""
+    """The repository `git_remote` names (`parse_remote`), and `repo` where it names none (no
+    remote, a path on the machine) or the same one in another case, whose spelling stored
+    citations hold. An entry's name may be another repository's: the entries of one
+    repository share a name (`repo_members`)."""
     try:
         remote = parse_remote(git_remote).repo if git_remote else repo
     except ValueError:

@@ -1959,23 +1959,24 @@ async def test_late_and_read_back_decisions_outside_the_reach_are_counted_not_pu
     back_here, back_there = (NS, "extractor", "-", "-", "back"), ("sales", "x", "-", "-", "b2")
     world.late[NS] = [(late_here, PLANNING, 2), (late_there, PLANNING, 2)]
     world.logins = ("octo-ana",)
-    cited: list[set[str]] = []
+    cited: list[list[str]] = []
 
-    async def authored_changes(org: str, ns: str, logins: Any, **kw: Any) -> list[int]:
-        return [41] if kw["after"] == 0 else []
+    async def authored_changes(org: str, ns: str, logins: Any, **kw: Any) -> dict[int, list[Any]]:
+        return {41: []} if kw["after"] == 0 else {}
 
-    async def read_back(org: str, ns: str, uris: set[str], has_uid: Any) -> list[Any]:
-        cited.append(uris)
+    async def read_back(org: str, ns: str, uris: Any) -> list[Any]:
+        cited.append(list(uris))
         return [back_here, back_there]
 
-    monkeypatch.setattr(speaker_saga.person_rows, "of_history", lambda _org, _ns, read: read("A/b"))
+    monkeypatch.setattr(
+        speaker_saga.person_rows, "citation_repositories", lambda org: {NS: ("a/b",)}
+    )
     monkeypatch.setattr(speaker_saga.speaker_code_rows, "authored_changes", authored_changes)
     monkeypatch.setattr(speaker_saga.speaker_decisions, "read_back", read_back)
     run = _run(world, upstream_ids=[LOGIN])
     await _recorded_planning(run)
     await speaker_saga.step_decisions(run)
-    assert world.decisions() == {late_here, back_here}
-    assert cited == [{"pr:github.com/a/b#41"}]
+    assert world.decisions() == {late_here, back_here} and len(cited) == 1
     assert run.counts["decisions_outside_scope"] == 2
 
 

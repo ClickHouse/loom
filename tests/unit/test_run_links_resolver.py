@@ -3,17 +3,15 @@ run commits, its cursor, its writes and its failure."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.code.app import pr_history_source, run_links
+from server.code.app import run_links
 from server.code.store import run_links as store
 from server.tasks.store.runs import RunSession
 from server.workers.pass_context import PassStopped
@@ -25,7 +23,6 @@ CFG = SimpleNamespace(
     org="o",
     namespace="code-acme",
     repo="acme/widgets",
-    pr_source="forgejo",
     git_remote="https://github.com/acme/widgets",
     git_branch="main",
     label="acme/widgets",
@@ -425,39 +422,6 @@ async def test_the_stop_is_checked_before_the_write(monkeypatch: pytest.MonkeyPa
     with pytest.raises(PassStopped):
         await run_links.resolve_pending(CFG, repo, _result())
     assert ch.inserted("code_run_links") == []
-
-
-@pytest.mark.asyncio
-async def test_the_history_is_held_for_the_writes_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The mirror and the stores are read before the hold, so no other writer of the history
-    waits for them; a hold that is refused leaves the links and the cursor."""
-    full = [_pending(A)] * store.PENDING_BATCH
-    ch = _ch(monkeypatch, [full, full])
-    repo = FakeRepo(by_branch=[{"pr_number": 8, "branch_key": "feat/x", "merged_at": T0}])
-    before: list[int] = []
-
-    @contextlib.asynccontextmanager
-    async def held(*_a: Any) -> AsyncIterator[None]:
-        before.append(len(ch.calls))
-        assert (ch.inserted("code_run_links"), repo.sets) == ([], [])
-        yield
-        assert ch.inserted("code_run_links") and len(repo.sets) == 1
-        before.append(len(ch.calls))
-
-    @contextlib.asynccontextmanager
-    async def refused(*_a: Any) -> AsyncIterator[None]:
-        raise RuntimeError("moved")
-        yield
-
-    result = _result()
-    monkeypatch.setattr(pr_history_source, "held", refused)
-    await run_links.resolve_pending(CFG, repo, result)
-    assert (ch.inserted("code_run_links"), repo.sets) == ([], [])
-    assert result.errors == [f"{CFG.label} run links: RuntimeError"]
-    monkeypatch.setattr(pr_history_source, "held", held)
-    await run_links.resolve_pending(CFG, repo, _result())
-    reads = [c for c in ch.calls[before[0] : before[1]] if "SELECT" in str(c)]
-    assert reads == []
 
 
 @pytest.mark.asyncio

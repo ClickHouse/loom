@@ -217,8 +217,7 @@ async def test_an_explicit_marker_over_a_trailer_marker_keeps_its_partition(
         MERGED,
         "human:ana@x.io",
     )
-    # The PR history tells the merge: the trailer read here may be of one replaced since.
-    assert (marker["merged"], marker["merge_sha"], marker["merged_at"]) == (False, "", None)
+    assert (marker["merged"], marker["merge_sha"]) == (True, C)
 
 
 @pytest.mark.asyncio

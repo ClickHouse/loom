@@ -1105,9 +1105,7 @@ that matches:
 | `direct`   | the commit is on the trunk's first-parent chain and is no pull request's merge commit: a push straight to the trunk, `pr_number` 0                                                                                                                                |
 
 A rule that finds two pull requests does not match, and the next one is tried. A commit
-older than 30 days stays pending unless the run names its pull request or its link was taken
-back with a history of another repository
-([history and pull requests](code-index/history-and-prs.md)). The pass counts
+older than 30 days stays pending unless the run names its pull request. The pass counts
 `links_resolved` and `links_pending` in `/v1/admin/workers.status`, with
 `trailer_markers`, the runs it linked by a pull request's trailer, and
 `trailers_ambiguous`, the trailer run ids it skipped because more than one namespace

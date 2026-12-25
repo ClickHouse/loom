@@ -41,23 +41,25 @@ def _holding(s: suppression.Suppressor, author: str, address: str) -> tuple[Supp
 
 @dataclass(slots=True)
 class KeepOut:
-    """The keep-out entries of one entry's namespace, read as rows are tested (a pass with
-    nothing to write reads none), and the rows written without their text since the last
-    `audit`, whose rows `actor` writes. A writer tests its rows under the lease it writes
-    them under (`pr_history_source.held`): an erasure stores its entry before it strips the
-    stored rows under that lease, so a row is blanked here or stripped there."""
+    """The keep-out entries of one entry's namespace, read on the first rows a write tests
+    and kept for the rest (a pass with nothing to write reads none), and the rows written
+    without their text since the last `audit`, whose rows `actor` writes."""
 
     cfg: Any
     actor: str
+    suppressor: suppression.Suppressor | None = None  # None until the first rows are tested
     kept: suppression.KeptRows = field(default_factory=suppression.KeptRows)
 
     async def _entries(self) -> suppression.Suppressor:
-        """The entry's keep-out: none for an entry not read from GitHub. Raises
+        """The entry's keep-out, read once: none for an entry not read from GitHub. Raises
         SuppressionUnreadable, so the caller writes nothing rather than the person's
         words."""
-        if self.cfg.pr_source != CODE_HOST_KIND:
-            return suppression.Suppressor.of(self.cfg.org, ())
-        return await suppression.suppressor(self.cfg.org, self.cfg.namespace)
+        if self.suppressor is None:
+            if self.cfg.pr_source != CODE_HOST_KIND:
+                self.suppressor = suppression.Suppressor.of(self.cfg.org, ())
+            else:
+                self.suppressor = await suppression.suppressor(self.cfg.org, self.cfg.namespace)
+        return self.suppressor
 
     def _address(self, number: int, *, pr: bool) -> str:
         """The change's web address, or for an entry whose web address is not known the

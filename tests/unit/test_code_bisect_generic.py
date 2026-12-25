@@ -15,7 +15,6 @@ import server.code.app.bisect as cb
 from server.code.app import bisect_scan
 from server.code.domain import time_window
 from server.tracker.domain.bisect import DEV_BRANCHES, master_reproduces
-from tests.unit.code_fixtures import repo_config
 
 NOW = datetime(2026, 9, 25, 12, 0, 0)
 
@@ -108,9 +107,6 @@ async def test_the_history_read_matches_paths_and_directories(monkeypatch) -> No
     seen: dict[str, Any] = {}
 
     class _Ch:
-        async def query_one(self, sql: str, params: dict) -> None:
-            return None  # no step has run
-
         async def query_all(self, sql: str, params: dict) -> list[dict]:
             seen.update(params)
             return [
@@ -132,7 +128,7 @@ async def test_the_history_read_matches_paths_and_directories(monkeypatch) -> No
     monkeypatch.setattr(
         repos,
         "repo_for_namespace",
-        lambda org, ns: repo_config(repo="Acme/w", git_remote=""),
+        lambda org, ns: SimpleNamespace(repo="Acme/w", git_remote="", pr_source="github"),
     )
     out = await bisect_scan._code_history_rows("o", "code-x", _plan(dirs=["src/Parsers"]), limit=10)
     assert seen["dirs"] == ["src/Parsers/"] and seen["before"] - seen["after"] == timedelta(days=90)

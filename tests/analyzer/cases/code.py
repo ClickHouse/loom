@@ -483,7 +483,6 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_merge_facts(ORG, NS, pr_number=1, within_head=False)
     # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
-    await repo.pr_authors(ORG, NS, [1, 2])
     await repo.merge_commit_of(ORG, NS, 1)
     # The oldest merge a why answer's blame starts from, on any branch and on one
     await repo.ledger_horizon_row(ORG, NS, branch="" if tests_flag else "main")
@@ -784,7 +783,6 @@ async def _run_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_links.direct_for_shas(ch, ORG, repo_id, ["a" * 40])
     await run_links.markers_for_runs(ch, ORG, repo_id, [(NS, "r1"), ("team", "r2")])
     await run_links.markers_for_prs(ch, ORG, repo_id, [1, 2])
-    await run_links.take_back(ch, ORG, repo_id, "org/app")
     await run_links.pending(ch, ORG, repo_id, None)
     await run_links.pending(ch, ORG, repo_id, (datetime(2026, 1, 1, tzinfo=UTC), NS, "r1", "a"))
 

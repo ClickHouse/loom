@@ -19,7 +19,6 @@ import pytest
 from server.code.app.index import gitrepo
 from server.code.app.index import pr_overlay as po
 from server.settings import settings
-from tests.unit.claims_fake import history_stays
 
 ORG, NS = "o", "n"
 HEAD = "a" * 40
@@ -815,7 +814,7 @@ async def test_review_brief_open_requires_pr_number_and_keys_by_head(monkeypatch
         },
     }
 
-    async def build(repo, org, ns, *, pr_number, head_sha, store, read_from):
+    async def build(repo, org, ns, *, pr_number, head_sha, store):
         assert head_sha == HEAD and store is False  # `eval-*` consumers never fill the cache
         return h._Served(payload, "built")
 
@@ -1117,7 +1116,6 @@ async def test_pr_history_fills_heads_from_the_mirror_and_carries_them_forward(
         repo: str = "o/r"
         label: str = "o/n"
 
-    history_stays(monkeypatch)
     res = w.CodePrHistoryResult()
     await w._fill_pr_heads(_Cfg(), _R(), res)
     assert res.heads_filled == 1 and len(written) == 1

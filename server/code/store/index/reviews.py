@@ -282,7 +282,7 @@ class ReviewsMixin(CodeRepoBase):
         self, org: str, ns: str, *, limit: int, offset: int, pr_number: int = 0
     ) -> tuple[list[dict[str, Any]], int]:
         """Newest-first page of live packs, decorated with the PR's title /
-        author / merged_at when code_pr_history has the PR at that merge commit. Returns
+        author / merged_at when code_pr_history has the PR. Returns
         (rows, total_live_packs). Packs of PRs merged after the indexed head are
         neither listed nor counted."""
         # The filter sits inside the `p` subquery, where the outer alias is
@@ -307,11 +307,11 @@ class ReviewsMixin(CodeRepoBase):
                   {within_head}
             ) AS p
             LEFT JOIN (
-                SELECT pr_number, merge_commit_sha, title, author, merged_at
+                SELECT pr_number, title, author, merged_at
                 FROM loom.code_pr_history FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND tombstoned_at IS NULL
-            ) AS h ON h.pr_number = p.pr_number AND h.merge_commit_sha = p.merge_commit_sha
+            ) AS h ON h.pr_number = p.pr_number
             ORDER BY p.created_at DESC, p.pr_number DESC
             LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
             """,

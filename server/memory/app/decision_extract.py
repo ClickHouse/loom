@@ -503,8 +503,6 @@ class ExtractSource:
     max_candidates: int
     # What quotes are located in (`_located`); a PR's quotes are left unlocated.
     located: Located
-    # The person keys a new edge holds from its first write: a PR's author (`PrText.author`).
-    speaker_keys: tuple[str, ...] = ()
 
     def cite(self, doc_namespace: str, section: str) -> str:
         """A row's source_resource_id: the PR citation itself, or a document section's
@@ -803,14 +801,7 @@ async def _record_edges(
         mined = await _wanted_edges(org, t, source, state, cands, bodies)
         if mined and _may_go_on(report, may_write):
             missed = await decision_lineage.record_mined(
-                org,
-                [
-                    (
-                        row,
-                        replace(fresh, doc_user_id=source.owner, speaker_keys=source.speaker_keys),
-                    )
-                    for row, fresh in mined
-                ],
+                org, [(row, replace(fresh, doc_user_id=source.owner)) for row, fresh in mined]
             )
             report.edges_moved += [e.key[4] for e in missed]
     except Exception as e:  # noqa: BLE001 — the decisions are written; a later run adds their edges
@@ -1408,7 +1399,6 @@ async def _backfill_pr(org: str, t: Target, source: ExtractSource, *, dry_run: b
                     check_flags=(),
                 ),
                 doc_user_id=source.owner,
-                speaker_keys=source.speaker_keys,
             ),
         )
         for row in rows.values()

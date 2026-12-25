@@ -39,7 +39,6 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.code.api.models_history import CodeBlameRangeOutput
-from server.code.app import pr_history_source
 from server.code.app import search_fanout as fanout
 from server.code.app.common import (
     new_trace_run_id,
@@ -468,15 +467,11 @@ async def _ledger_leg(
         namespaces.extend(readable)
     since = datetime.fromtimestamp(w.from_time, tz=UTC).replace(tzinfo=None)
     until = datetime.fromtimestamp(w.to_time, tz=UTC).replace(tzinfo=None)
-
     # Each namespace's rows must name its own branch (a backport filed under the master
-    # namespace is not a master candidate), and the remote its numbers are of.
-    async def read(n: str) -> list[dict[str, Any]]:
-        entry = next((c for c in siblings if c.namespace == n), None)
-
-        async def rows(read_from: str) -> list[dict[str, Any]]:
-            of = {"git_remote": pr_history_source.ledger_remote(entry, read_from)} if entry else {}
-            found = await repo.pr_history_in_window(
+    # namespace is not a master candidate).
+    results = await asyncio.gather(
+        *(
+            repo.pr_history_in_window(
                 org,
                 n,
                 path,
@@ -485,11 +480,10 @@ async def _ledger_leg(
                 limit=_LEDGER_LIMIT,
                 branch=branch_of.get(n, ""),
             )
-            return [{**r, **of} for r in found]
-
-        return await (pr_history_source.steady(entry, repo, rows) if entry else rows(""))
-
-    results = await asyncio.gather(*(read(n) for n in namespaces), return_exceptions=True)
+            for n in namespaces
+        ),
+        return_exceptions=True,
+    )
     rows: list[dict[str, Any]] = []
     ok = True
     for res in results:

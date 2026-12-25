@@ -19,11 +19,10 @@ from typing import Any
 
 import pytest
 
-from server.code.app import pr_decisions_state, pr_history_source
+from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
 from server.code.domain.index import repos
 from server.code.domain.pr_decisions import RETRY_BASE_S, RETRY_MAX_S, PrDecisionsState
-from server.code.store.index import CodeRepo
 from server.code.store.index import pr_decision_reads as store
 from server.code.store.index.pr_decision_reads import Head, ReadRow
 from server.code.workers import pr_decisions as worker
@@ -143,13 +142,10 @@ class World:
         self.flushed = 0
         self.order: list[str] = []
         self.read: list[int] = []
-        self.authors: list[str] = []  # the author each PR read was handed with
-        self.ledger = True  # the change history holds the queued PRs, each by ana
         self.events: list[dict[str, Any]] = []
         self.answer: Callable[[int], ExtractReport] = lambda n: _report("written")
         self.entries = [_entry()]
         self.held = True
-        self.history_of = ""  # the repository the entry's step recorded, '' for none
 
 
 @pytest.fixture
@@ -168,14 +164,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def states(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], PrDecisionsState]:
         return {p: w.switch for p in pairs}
 
-    async def get_state(_repo: Any, org: str, ns: str, key: str) -> str:
-        assert key == pr_history_source.STATE_KEY
-        return w.history_of
-
-    async def pr_authors(_repo: Any, org: str, ns: str, numbers: list[int]) -> dict[Any, str]:
-        at = {r.pr_number: r.merged_at.replace(microsecond=0) for r in q.rows.values()}
-        return {(n, at[n]): "ana" for n in numbers} if w.ledger else {}
-
     async def not_erased(org: str, ns: str) -> bool:
         return False
 
@@ -186,7 +174,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def extract(org: str, trunk: str, pr: Any, **kw: Any) -> ExtractReport:
         w.order.append(f"extract {pr.number}")
         w.read.append(pr.number)
-        w.authors.append(pr.author)
         cost_accumulator.current().cost_usd += 0.002  # type: ignore[union-attr]
         return w.answer(pr.number)
 
@@ -212,8 +199,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(pr_decisions_state, "model_ok", lambda: w.model)
     monkeypatch.setattr(erasing, "being_erased", not_erased)
     monkeypatch.setattr(leases, "cluster_lease", lease)
-    monkeypatch.setattr(CodeRepo, "get_state", get_state)
-    monkeypatch.setattr(CodeRepo, "pr_authors", pr_authors)
     monkeypatch.setattr(worker, "extract_pr", extract)
     monkeypatch.setattr(worker, "finish_writes", finish)
     monkeypatch.setattr(worker, "emit_worker_cost_event_for", emit)
@@ -242,58 +227,6 @@ async def test_switch_off_counts_then_ages_out(world: World) -> None:
     # the reason is written once, not at every pass
     await worker.run_pass()
     assert world.queue.marks_of(1) == [{"reason": "switch_off"}]
-
-
-async def test_rows_queued_from_another_repository_are_not_read(world: World) -> None:
-    """Fails when a PR queued from the repository the entry is named after is read before the
-    step of `pr_history_source` has run: its decision would cite the remote's PR of the same
-    number, and the step might delete the history that names its author first."""
-    world.entries = [replace(_entry(), git_remote="https://github.com/fork/shop.git")]
-    world.queue.add(4)
-    await worker.run_pass()
-    assert world.read == [] and world.queue.marks == []
-    world.history_of = "fork/shop"
-    await worker.run_pass()
-    assert world.read == [4] and world.authors == ["ana"]
-
-
-async def test_a_pr_the_ledger_does_not_hold_yet_is_read_again(world: World) -> None:
-    """Fails when a PR of an entry named apart from its remote is mined before the ledger
-    says who wrote it: its edge would name no author."""
-    world.entries = [replace(_entry(), git_remote="https://github.com/fork/shop.git")]
-    world.history_of, world.ledger = "fork/shop", False
-    world.queue.add(4)
-    result = await worker.run_pass()
-    assert world.read == [] and len(result.errors) == 1
-    assert world.queue.marks_of(4) == [{"attempts": 1}]
-    assert world.queue.row(4).state == "queued"
-
-
-async def test_an_entry_named_as_its_remote_asks_for_no_author(world: World) -> None:
-    world.ledger = False
-    world.queue.add(4)
-    await worker.run_pass()
-    assert world.read == [4] and world.authors == [""]
-
-
-async def test_a_step_that_ends_as_the_queue_is_read_lets_no_old_row_through(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the rows are listed before the history is known to be the remote's: the
-    step ends between the two reads, and a row it dropped is read as the remote's PR."""
-    world.entries = [replace(_entry(), git_remote="https://github.com/fork/shop.git")]
-    world.queue.add(4)
-    due = world.queue.due
-
-    async def the_step_ends(*a: Any, **kw: Any) -> list[ReadRow]:
-        rows = await due(*a, **kw)
-        world.queue.rows.clear()
-        world.history_of = "fork/shop"
-        return rows
-
-    monkeypatch.setattr(store, "due", the_step_ends)
-    await worker.run_pass()
-    assert world.read == [] and world.queue.marks == []
 
 
 async def test_too_short_calls_no_model(world: World) -> None:

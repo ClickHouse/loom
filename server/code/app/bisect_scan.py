@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.code.app import pr_history_source
 from server.code.app.bisect_facts import _MAX_PATHS, IssueFacts, Widening
 from server.code.app.spans import code_span
 from server.code.domain.index.remote import pr_web_url
@@ -268,25 +267,18 @@ async def _code_history_rows(
     after = plan.after or (before - timedelta(days=days))
     paths = list(plan.paths)[:200]
     dirs = [d.rstrip("/") + "/" for d in plan.dirs][:20]
-    cfg = repo_for_namespace(org, ns)
-    repo = cfg.repo if cfg else ""
-    source = cfg.pr_source if cfg else ""
     try:
         with code_span("bisect.code_history", seeds=len(paths) or len(dirs)):
-
-            async def read(read_from: str) -> tuple[str, list[dict[str, Any]]]:
-                rows = await CodeRepo().prs_touching_in_window(
-                    org, ns, paths=paths, dirs=dirs, before=before, after=after, limit=limit
-                )
-                return pr_history_source.ledger_remote(cfg, read_from) if cfg else "", rows
-
-            remote, found = (
-                await pr_history_source.steady(cfg, CodeRepo(), read) if cfg else await read("")
+            found = await CodeRepo().prs_touching_in_window(
+                org, ns, paths=paths, dirs=dirs, before=before, after=after, limit=limit
             )
     except Exception as e:  # noqa: BLE001 — a failed history read is no candidates
         degradations.partial("code_index", "history_candidates_dropped", e)
         logger.info("bisect: code history of %s/%s unavailable: %s", org, ns, e)
         return []
+    cfg = repo_for_namespace(org, ns)
+    repo = cfg.repo if cfg else ""
+    remote, source = (cfg.git_remote, cfg.pr_source) if cfg else ("", "")
     wanted = set(paths)
     out: list[dict[str, Any]] = []
     for r in found:

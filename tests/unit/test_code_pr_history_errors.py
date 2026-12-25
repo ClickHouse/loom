@@ -7,6 +7,7 @@ private repo answering 404 or a revoked token shows in the logs and in
 
 from __future__ import annotations
 
+import argparse
 import logging
 from datetime import UTC
 from typing import Any
@@ -15,13 +16,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.workers import pr_history as w
-from tests.unit.claims_fake import history_stays
 from tests.unit.code_fixtures import repo_config
-
-
-@pytest.fixture(autouse=True)
-def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    history_stays(monkeypatch)
 
 
 def _Cfg(*_a: Any, **_k: Any) -> Any:
@@ -314,10 +309,8 @@ async def _pass_order(
         return None
 
     ctx = pass_context.begin("code_pr_history", resume_cursor=resume)
-    repo = AsyncMock()
-    repo.get_state.side_effect = lambda org, ns, key: "a" * 40 if key == "git_head" else ""
     with (
-        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
         patch("server.code.domain.index.repos.configured_repos", return_value=entries or _three()),
         patch.object(w, "_pass_budget", return_value=budget),
         patch.object(w, "_sync_repo", _sync),
@@ -590,77 +583,116 @@ async def test_enqueue_failure_keeps_the_cursor() -> None:
 
 # ---- an entry named apart from its GitHub remote ---------------------------------
 
+# A repository's entries share its name; this one fetches a branch from GitHub.
+_APART = ("git.example.com/team/loom", "https://github.com/ClickHouse/loom.git", "ClickHouse/loom")
+_NAMES = [
+    _APART,
+    ("org/loom", "https://github.com/ClickHouse/loom.git", "ClickHouse/loom"),
+    ("Org/Repo", "", "Org/Repo"),
+    # One repository in two spellings: the entry's own, which stored citations hold.
+    ("Org/Repo", "https://github.com/org/repo.git", "Org/Repo"),
+]
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """(read, repository) of each request the fake GitHub gets; it holds nothing."""
+    seen: list[tuple[str, str]] = []
+
+    def reads(name: str, answer: Any) -> None:
+        async def read(repo: str, *_a: Any, **_k: Any) -> Any:
+            seen.append((name, repo))
+            return answer
+
+        monkeypatch.setattr(f"server.clients.github.{name}", read)
+
+    for name in ("merged_prs_since", "github_items_since", "pr_review_comments"):
+        reads(name, [])
+    reads("pr_head_and_base", ("", ""))
+    reads("merged_pr_assignees", {})
+    reads("merged_pr", None)
+
+    async def window(repo: str, *_a: Any, **_k: Any) -> Any:
+        seen.append(("merged_prs_window", repo))
+        for pr in ():
+            yield pr
+
+    monkeypatch.setattr("server.clients.github.merged_prs_window", window)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    monkeypatch.setattr(w, "_SEARCH_GAP_S", 0.0)
+    return seen
+
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("name", "remote", "asked"),
-    [
-        # A repository's entries share its name; this one fetches a branch from GitHub.
-        ("git.example.com/team/loom", "https://github.com/ClickHouse/loom.git", "ClickHouse/loom"),
-        ("Org/Repo", "", "Org/Repo"),
-        ("Org/Repo", "https://github.com/Org/Repo.git", "Org/Repo"),
-    ],
-)
+@pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
 async def test_github_is_asked_for_the_repository_of_the_entrys_remote(
     monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
 ) -> None:
-    from datetime import datetime
-
-    from server.clients.github import GhItem, MergedPR
-    from server.code.domain.index.remote import pr_web_url
-
     cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
-    assert cfg.pr_source == "github"
-    seen: list[tuple[str, str]] = []
-
-    async def merged_prs_since(
-        repo: str, token: str, since: datetime | None, *, max_prs: int = 50, base: str = ""
-    ) -> list[MergedPR]:
-        seen.append(("pulls", repo))
-        return []
-
-    async def github_items_since(
-        repo: str,
-        token: str,
-        since: datetime | None,
-        *,
-        max_pages: int = 5,
-        per_page: int = 100,
-        pace_s: float = 0.0,
-    ) -> list[GhItem]:
-        seen.append(("items", repo))
-        return []
-
-    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
-    repo, _, _ = _synced([])
+    seen = _asked(monkeypatch)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
     result = w.CodePrHistoryResult()
-    with (
-        patch("server.clients.github.merged_prs_since", merged_prs_since),
-        patch("server.clients.github.github_items_since", github_items_since),
-    ):
-        keep = w.KeepOut(cfg, w.WORKER_ACTOR)
-        assert await w._sync_repo(cfg, repo, result, keep) is True
-        await w._sync_items(cfg, repo, result, keep)
-    assert seen == [("pulls", asked), ("items", asked)]
+    keep = w.KeepOut(cfg, w.WORKER_ACTOR)
+    assert await w._sync_repo(cfg, repo, result, keep) is True
+    await w._sync_items(cfg, repo, result, keep)
+    await w._sync_reviews(cfg, repo, "o", "code-x", [7], keep)
+    await w._fill_from_github(cfg, [{"number": 7}], limit=1)
+    await w.walk_window(cfg, repo, months=0, max_prs=1)
+    await w.merged_pr(cfg, 7)
+    assert [read for read, _ in seen] == [
+        "merged_prs_since",
+        "github_items_since",
+        "pr_review_comments",
+        "pr_head_and_base",
+        "merged_prs_window",
+        "merged_pr",
+    ]
+    assert {repo for _, repo in seen} == {asked}
     assert result.errors == []
-    url = pr_web_url(cfg.repo, 7, git_remote=cfg.git_remote, pr_source=cfg.pr_source)
-    assert url == f"https://github.com/{asked}/pull/7"
 
 
-@pytest.mark.parametrize(
-    ("name", "remote", "asked"),
-    [
-        ("git.example.com/team/loom", "https://github.com/ClickHouse/loom.git", "ClickHouse/loom"),
-        ("team/loom", "https://git.example.com/team/loom.git", "git.example.com/team/loom"),
-        ("Org/Repo", "", "Org/Repo"),
-        ("Org/Repo", "/srv/git/repo.git", "Org/Repo"),
-        # One repository in two spellings: the entry's own, which stored citations hold.
-        ("Org/Repo", "https://github.com/org/repo.git", "Org/Repo"),
-    ],
-)
-def test_a_forge_is_asked_about_the_repository_the_remote_names(
-    name: str, remote: str, asked: str
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["prs", "reviews", "items", "assignees"])
+async def test_a_backfill_command_asks_for_the_repository_of_the_entrys_remote(
+    monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    """One rule for every PR source: the remote names the repository, the entry's name
-    only where the remote names none."""
-    assert repo_config(repo=name, git_remote=remote).remote_repo == asked
+    from server.cli import code_prs
+
+    name, remote, asked = _APART
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
+    seen = _asked(monkeypatch)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo._ch.query_all.return_value = [{"pr_number": 7}]
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _args: cfg)
+    monkeypatch.setattr(code_prs, "connect_code_plane", AsyncMock())
+    monkeypatch.setattr("server.settings.settings.code_pr_backfill_months", 0)
+    args = argparse.Namespace(months=0, max_prs=1, prs=1, pages=1, since="")
+    assert await getattr(code_prs, f"_backfill_{command}")(args) == 0
+    assert {repo for _, repo in seen} == {asked}
+
+
+@pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
+def test_links_and_citations_name_the_repository_of_the_entrys_remote(
+    monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
+) -> None:
+    from server.code.app import person_rows
+    from server.code.domain.index.remote import issue_web_url, pr_web_url
+
+    cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote)
+    at = {"git_remote": cfg.git_remote, "pr_source": cfg.pr_source}
+    assert pr_web_url(cfg.repo, 7, **at) == f"https://github.com/{asked}/pull/7"
+    assert issue_web_url(cfg.repo, 7, **at) == f"https://github.com/{asked}/issues/7"
+    monkeypatch.setattr(person_rows, "configured_repos", lambda: [cfg])
+    assert person_rows.login_repositories("o") == {"code-x": asked}
+    # A decision an older version read back cites the entry's name.
+    cited = person_rows.citation_repositories("o")["code-x"]
+    assert cited == ((f"github.com/{asked}",) + ((f"github.com/{name}",) if name != asked else ()))
+
+
+def test_an_entry_not_read_from_github_keeps_its_name() -> None:
+    cfg = repo_config(
+        repo="team/loom", git_remote="https://git.example.com/a/b.git", forge="forgejo"
+    )
+    assert (cfg.pr_source, cfg.remote_repo) == ("forgejo", "team/loom")

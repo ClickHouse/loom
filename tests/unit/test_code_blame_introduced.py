@@ -328,7 +328,6 @@ class _Cfg:
     def __init__(self, namespace: str, branch: str) -> None:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
         self.git_dir, self.repo = GIT, "ClickHouse/ClickHouse"
-        self.remote_repo = self.repo
         self.git_remote, self.pr_source = "https://github.com/ClickHouse/ClickHouse.git", "github"
         self.trunk = False  # a trunk by its branch alone
 
@@ -354,9 +353,6 @@ class _Repo:
         self.items: dict[int, dict[str, Any]] = {}
         self.calls: list[str] = []
         self.fail_functions = False
-
-    async def get_state(self, org: str, ns: str, key: str) -> str:
-        return ""  # no step has run: the history is of the entry's name
 
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         return {"git_head": {"value": TO}}
