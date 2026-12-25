@@ -925,12 +925,24 @@ def _erased(served: _Served, body: dict[str, Any], key: str) -> Any:
 _UNKNOWN = (404, "NAMESPACE_NOT_FOUND")
 
 
+def _holds_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hold store cannot be read: the erasure answers without its hold fields, and its
+    hold read records no check."""
+
+    async def _unread(*_a: Any, **_k: Any) -> list[Any]:
+        raise RuntimeError("the hold store is down")
+
+    monkeypatch.setattr(hold_waits.store, "hold_counts", _unread)
+
+
 @pytest.mark.parametrize(
-    ("label", "claims", "lost"),
+    ("label", "claims", "lost", "holds_read"),
     [
-        ("n", ("n",), _the_grant_is_gone),
-        ("n", ("n",), _the_token_no_longer_names_it),
-        ("team", (), _it_is_restricted_since),
+        ("n", ("n",), _the_grant_is_gone, True),
+        ("n", ("n",), _the_grant_is_gone, False),
+        ("n", ("n",), _the_token_no_longer_names_it, True),
+        ("n", ("n",), _the_token_no_longer_names_it, False),
+        ("team", (), _it_is_restricted_since, True),
     ],
 )
 def test_an_org_admins_erasure_records_the_label_namespaces_of_each_name_it_shows(
@@ -939,17 +951,21 @@ def test_an_org_admins_erasure_records_the_label_namespaces_of_each_name_it_show
     label: str,
     claims: tuple[str, ...],
     lost: Any,
+    holds_read: bool,
 ) -> None:
     """Fails when the stored answer of an org admin's erasure of a namespace whose default
     label names `label`, which carries no label of its own, records another check than
     viewer on `label`, is not served to a repeat while the org admin reads `label`, or is
     served after it stopped: the repeat runs and the handler refuses the name as unknown,
     as the same call with no key, before any saga. The restricted `n` is read through the
-    token's claim, which the hold read records too; `team` through the org admin's own
-    reach, which the label step alone records. An erasure's answer counts the rows it
-    erased there."""
+    token's claim, which the hold read records too, so the label step's own check is the
+    one that records it only where the hold store cannot be read; `team` is read through
+    the org admin's own reach, which the label step alone records. An erasure's answer
+    counts the rows it erased there."""
     _labelled(monkeypatch, {"lobby": [label]})
     started = _sagas_start(served, monkeypatch)
+    if not holds_read:
+        _holds_unread(monkeypatch)
     body = _an_org_admin_erases(served, monkeypatch, ["lobby"], claims)
     first, replayed = _erased(served, body, "key")
     assert (first["status"], replayed) == ("completed", False)
@@ -975,11 +991,7 @@ def test_an_org_admins_erasure_of_a_restricted_name_it_reads_asks_its_grant_at_a
     _labelled(monkeypatch, {"sealed": ["home"]})
     started = _sagas_start(served, monkeypatch)
     if not holds_read:
-
-        async def _unread(*_a: Any, **_k: Any) -> list[Any]:
-            raise RuntimeError("the hold store is down")
-
-        monkeypatch.setattr(hold_waits.store, "hold_counts", _unread)
+        _holds_unread(monkeypatch)
     _an_org_admin(served, monkeypatch, ("sealed",))
     served.grants["sealed"] = Role.VIEWER
     body = {"org": "o", "scope_type": "namespace", "scope_value": "sealed", "requester": "a"}
