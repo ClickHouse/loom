@@ -512,6 +512,24 @@ async def test_tracker_item_answers_unavailable_and_says_why(
     assert note.startswith(NOTE) and gate.statements == []
 
 
+async def test_a_duplicate_check_reads_a_hidden_class_refusal_as_a_tracker_that_cannot_serve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal carries no cause and no context, so a duplicate check's leg classifies
+    it by its own type, as any tracker that cannot serve: unavailable, and not run again."""
+    from server.tracker.app import dupcheck_legs
+
+    classed_world(monkeypatch, [CLASSED])
+    degradations.begin()
+    with pytest.raises(TrackerUnavailable) as refused:
+        await loom_gate.read_scope(_cfg())
+    e = refused.value
+    assert e.__cause__ is None and e.__context__ is None
+    plain = dupcheck_legs.Failure("unavailable", dupcheck_legs.MESSAGES["unavailable"], False)
+    assert dupcheck_legs.classify(TrackerUnavailable(str(e))) == plain
+    assert dupcheck_legs.classify(e) == plain
+
+
 async def test_field_classes_that_cannot_be_read_make_the_read_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -526,6 +544,38 @@ async def test_field_classes_that_cannot_be_read_make_the_read_unavailable(
     with pytest.raises(TrackerUnavailable, match="read scope: "):
         await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
     assert gate.statements == []
+
+
+async def test_a_caller_who_views_no_read_namespace_is_asked_no_field_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No declaration is read for a caller who views no read namespace: it gets the empty
+    scope while the declarations cannot be read, with no note."""
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    tl.reach(monkeypatch, {})
+    degradations.begin()
+    scope = await loom_gate.read_scope(_cfg())
+    assert scope.namespaces == () and degradations.current() == []
+
+
+async def test_a_grant_that_could_not_be_verified_refuses_before_a_field_class_is_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read namespace whose grant could not be verified refuses first: the read says so
+    and marks the answer unverified, and no field class is asked of the read namespaces
+    the caller views."""
+    noted: list[bool] = []
+    monkeypatch.setattr(loom_gate, "note_answered_unverified", lambda: noted.append(True))
+    classed_world(monkeypatch, [Declaration("team", "customer", "customer_id", "facet:gh/r1")])
+    tl.reach(monkeypatch, {"team": True, "vault": None})
+    degradations.begin()
+    with pytest.raises(TrackerUnavailable, match="could not be verified"):
+        await loom_gate.read_scope(_cfg())
+    assert noted == [True] and degradations.current() == []
 
 
 async def test_a_scope_for_counts_is_built_where_a_class_is_hidden(

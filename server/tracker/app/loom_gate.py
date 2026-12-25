@@ -158,12 +158,17 @@ async def _refuse_hidden_class(org: str, readable: list[str]) -> None:
     """Refuse a read of rows where a field class is hidden from the request in a read
     namespace it views: the statements project titles, text and facet values in SQL and
     mask none. The error's text names the namespace and the class, and the note holds
-    it up to a note's bound."""
+    it up to a note's bound. The refusal is raised outside the handler, so it carries no
+    cause: a reader that classifies a tracker error by its chain reads a tracker that
+    cannot serve, not a connection that failed."""
+    refused: str | None = None
     try:
         await field_masking.refuse_hidden(org, readable, "a tracker read")
     except AuthInsufficientError as e:
-        degradations.partial("tracker", "field_class_not_granted", e.message)
-        raise TrackerUnavailable(e.message) from e
+        refused = e.message
+    if refused is not None:
+        degradations.partial("tracker", "field_class_not_granted", refused)
+        raise TrackerUnavailable(refused)
 
 
 async def _strong_extractors(org: str, namespaces: list[str]) -> list[tuple[str, str]]:
