@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -1268,7 +1268,7 @@ function ConflictsPanel() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [index, setIndex] = useState(0);
-  const [reason, setReason] = useState("");
+  const [draft, setDraft] = useState<{ scope: string; text: string } | null>(null);
   const selectedNow = useRef("");
   const resumeAfterRead = useRef<{ selection: string; limit: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1353,6 +1353,34 @@ function ConflictsPanel() {
   const rowsNow = useRef(rows);
   rowsNow.current = rows;
 
+  const reread = useCallback((preserveSelection: boolean) => {
+    if (preserveSelection && rowsNow.current?.length) {
+      resumeAfterRead.current = {
+        selection: selectedNow.current,
+        limit: Math.min(500, Math.max(CONFLICT_PAGE, rowsNow.current.length)),
+      };
+    }
+    rowsOnlyReload.current = null;
+    setLastDecision(null);
+    setRows(null);
+    setTotal(null);
+    setBacklog(null);
+    setReload((n) => n + 1);
+  }, []);
+  // A decision sent before leaving the tab may finish after returning. The
+  // original panel can update its rows itself. A new panel needs a fresh list.
+  const decisions = useStore((s) => s.reviewDecisions);
+  const handled = useRef(decisions);
+  const decidedHere = () => {
+    reviewDecided();
+    handled.current = useStore.getState().reviewDecisions;
+  };
+  useEffect(() => {
+    if (handled.current === decisions) return;
+    handled.current = decisions;
+    reread(true);
+  }, [decisions, reread]);
+
   useAbortableEffect(
     (signal, live) => {
       queueSignal.current = signal;
@@ -1387,7 +1415,7 @@ function ConflictsPanel() {
             setRows(nextRows);
             setNext(r.next_version_cursor ?? r.next_before_version);
             setIndex(Math.max(0, selected));
-            if (selected < 0) setReason("");
+            if (selected < 0) setDraft(null);
           }
         })
         .catch((e) => {
@@ -1613,7 +1641,8 @@ function ConflictsPanel() {
   const queued = conflictsOf(rows);
   const at = Math.min(index, queued.length - 1);
   const picked = queued[at];
-  selectedNow.current = comparisonVersion(picked);
+  const selection = comparisonVersion(picked);
+  selectedNow.current = selection;
   const flip = picked.peer !== undefined && swapped === picked.key;
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
@@ -1735,7 +1764,11 @@ function ConflictsPanel() {
         { org: myOrg, namespace: myNamespace },
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
-      if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
+      if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) {
+        if (result.resolved) reviewDecided();
+        return;
+      }
+      if (result.resolved) decidedHere();
       // Keep the labels the reviewer saw, including for rows about to leave the queue.
       setBulkResults(
         result.results.map((r) => {
@@ -1757,13 +1790,12 @@ function ConflictsPanel() {
         result.resolved ? "ok" : "error",
       );
       if (result.resolved) {
-        reviewDecided();
         setBacklog(null);
         const accepted = result.results.filter((r) => r.status === "resolved");
         // The kept memory is active even if it names a third memory. Only that
         // third memory can still need review.
         const gone = new Set(accepted.flatMap((r) => [r.memory_id, r.peer_id]));
-        if (gone.has(current.memory_id)) setReason("");
+        if (gone.has(current.memory_id)) setDraft(null);
         const dropped = removeResolvedRows(gone);
         if (dropped > 0) setLastDecision("uncounted");
         setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));
@@ -1813,6 +1845,10 @@ function ConflictsPanel() {
   const pair = !multiple && !restate ? other : undefined;
   const unpaired = !cut && !restate && !other && !multiple;
   const allConflicts = multiple || unpaired;
+  // A late reply, a page of peers or a swap can change what the next decision
+  // means. Never record a reason written for another comparison.
+  const draftScope = JSON.stringify([selection, current.memory_id, peerId, allConflicts, !!restate]);
+  const reason = draft?.scope === draftScope ? draft.text : "";
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1897,9 +1933,10 @@ function ConflictsPanel() {
         setReload((n) => n + 1);
         return;
       }
+      decidedHere();
       if (sameVisit && !queueSignal.current?.aborted) {
         setBacklog(null);
-        setReason("");
+        setDraft(null);
         // The first reference can be settled already. Name only the peer the server wrote.
         const peers = res.affected_memory_ids.filter((id) => id !== current.memory_id);
         const affected = !peers.length
@@ -1919,8 +1956,6 @@ function ConflictsPanel() {
         );
       }
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
-      // The tabs and sidebar use the worklist even when the list reads again.
-      if (queueNow.current === myQueue && !queueSignal.current?.aborted) reviewDecided();
       // The answer names IDs, not versions. A peer on an unloaded page could
       // already belong to a new pair by the time this queue is read again.
       if (
@@ -1931,18 +1966,7 @@ function ConflictsPanel() {
         )
       ) {
         for (const row of byId.values()) if (gone.has(row.memory_id)) rememberDecision(row);
-        if (rowsNow.current?.length && !sameVisit) {
-          resumeAfterRead.current = {
-            selection: selectedNow.current,
-            limit: Math.min(500, Math.max(CONFLICT_PAGE, rowsNow.current.length)),
-          };
-        }
-        rowsOnlyReload.current = null;
-        setLastDecision(null);
-        setRows(null);
-        setTotal(null);
-        setBacklog(null);
-        setReload((n) => n + 1);
+        reread(!sameVisit);
         return;
       }
       const dropped = removeResolvedRows(gone);
@@ -2229,7 +2253,7 @@ function ConflictsPanel() {
         <TextAreaField
           label="Reason for the decision"
           value={reason}
-          onChange={(value) => setReason(value)}
+          onChange={(text) => setDraft({ scope: draftScope, text })}
           // Like the buttons, held while a decision is out: its answer moves on from here.
           disabled={busy}
           placeholder="Optional — recorded in the audit trail"
@@ -2252,7 +2276,7 @@ function ConflictsPanel() {
             htmlType="button"
             iconLeft="slide-in"
             onClick={() => {
-              setReason("");
+              setDraft(null);
               setIndex((i) => Math.min(queued.length - 1, i + 1));
             }}
             disabled={busy || at >= queued.length - 1}
@@ -2326,7 +2350,7 @@ function ConflictsPanel() {
             conflicts={queued}
             current={picked.key}
             onPick={(i) => {
-              if (i !== at) setReason("");
+              if (i !== at) setDraft(null);
               setIndex(i);
               comparison.current?.focus();
               comparison.current?.scrollIntoView?.({ block: "nearest" });
@@ -3360,6 +3384,8 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
 
 function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
   const identity = useIdentity();
+  // An Allow decision can finish while its author is already looking here.
+  const decisions = useStore((s) => s.reviewDecisions);
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
   const [reload, setReload] = useState(0);
@@ -3392,7 +3418,7 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
           if (live()) setRefreshing(false);
         });
     },
-    [identity.org, identity.namespace, reload],
+    [identity.org, identity.namespace, reload, decisions],
   );
 
   const remove = async (a: string, b: string) => {
@@ -3411,7 +3437,6 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
       await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
       toast("Removed", "ok");
       reviewDecided();
-      setReload((n) => n + 1);
     } catch (e) {
       toastError("Failed", e);
     }
