@@ -524,8 +524,16 @@ async def test_a_list_and_an_unconfirmed_release_or_purge_refuse_a_request_a_fie
     requests = await requests_with_another_party(
         monkeypatch, "knowledge.source.held", org="acme", namespace="docs"
     )
+    sources_read: list[str] = []
+
+    async def source_or_404(org: str, namespace: str, name: str) -> Any:
+        sources_read.append(name)
+        return world.src
+
+    monkeypatch.setattr(app.source_ops, "_source_or_404", source_or_404)
     for auth, bound in requests:
         world.log.clear()
+        sources_read.clear()
         with acting_as(auth), reach.bound(bound):
             for body in (
                 {},
@@ -536,8 +544,8 @@ async def test_a_list_and_an_unconfirmed_release_or_purge_refuse_a_request_a_fie
                     await call(**body)
                 assert refused.value.extra["reason"] == "field_class_not_granted"
                 assert "ACME-7" not in refused.value.message
-            # The refusal comes before every read the world records.
-            assert world.log == []
+            # The refusal comes before the source is read and every read the world records.
+            assert sources_read == [] and world.log == []
             with pytest.raises(ValidationError) as missing:
                 await call(action="release")
             assert missing.value.to_detail()["reason"] == "item_id_missing"

@@ -23645,12 +23645,14 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
             params["ids"] = ids
         return list(ch_client.query(sql, parameters=params).result_rows)
 
-    served = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
+    # The served reads and the four refusals each leave a ledger row.
+    awaited = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
+    awaited |= {r.headers["X-Request-Id"] for r in answers[7:]}
 
     def ledger() -> list[Any] | None:
         found = rows("loom.agent_events")
         landed = {v for row in found for v in row if isinstance(v, str)}
-        return found if served <= landed else None
+        return found if awaited <= landed else None
 
     recorded = {
         "loom.agent_events": wait_until(ledger, max_wait=30, description="the reads' ledger rows"),

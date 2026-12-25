@@ -106,9 +106,9 @@ def parties_world(monkeypatch: pytest.MonkeyPatch, declared: Iterable[Declaratio
 async def requests_with_another_party(
     monkeypatch: pytest.MonkeyPatch, op: str, *, org: str, namespace: str
 ) -> list[tuple[AuthInfo, reach.Reach]]:
-    """Three requests of an admin of `namespace`, each with another party: the person `ci`
-    under the audience `group:g` as the gate binds it for `op`, the agent
-    `sa:helper:triage` of a bot, and the person `u1` whose call runs through the bot
+    """Three requests `parties_world` admits as an admin of `namespace`, each with another
+    party: the person `ci` under the audience `group:g` as the gate binds it for `op`, the
+    agent `sa:helper:triage` of a bot, and the person `u1` whose call runs through the bot
     `sa:helper`. A case runs each inside `acting_as(auth)` and `reach.bound(bound)`."""
     agent = principal("admin", org=org, namespaces=(namespace,), subject="sa:helper:triage")
     through_a_bot = principal(
