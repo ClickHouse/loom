@@ -36,11 +36,11 @@ MAPPED = [
     "default=env:DEFAULT_TOKEN",
 ]
 # Each hit the fixture's report counts missing: its cell, and the report's figure that says
-# why ('' when only the map's silence does).
+# why.
 MISSING = {
     "s2-c": ("bot", "semantic", "excluded"),
     "w2-c": ("bot", "all_words", "deleted_upstream"),
-    "f2-c": ("bot", "filter_heavy", ""),
+    "f2-c": ("bot", "filter_heavy", "unmapped"),
     "f4-c": ("person", "filter_heavy", "not_readable"),
     "m3-c": ("person", "identifier_with_meaning", "waived"),
 }
@@ -69,7 +69,7 @@ def report(out: Path) -> dict[str, Any]:
 def why(cell: dict[str, Any]) -> set[str]:
     """The figures of a coverage cell that name why a hit is missing."""
     named = set(cell["missing"]) | {r.split("/", 1)[0] for r in cell["reasons"]}
-    return named | ({"deleted_upstream"} if cell["deleted_upstream"] else set())
+    return named | {count for count in ("deleted_upstream", "unmapped") if cell[count]}
 
 
 def test_parity_is_known_and_every_miss_explained_before_cutover(
@@ -184,7 +184,8 @@ def test_parity_is_known_and_every_miss_explained_before_cutover(
         for name in ("parity-report.json", "parity-report.md"):
             assert (a / name).read_bytes() == (b / name).read_bytes(), (a, name)
 
-    # 6. Outcome: every row carries its figures, and every missing hit is explained.
+    # 6. Outcome: every row carries its figures, and every missing hit is explained by the
+    # report as well as by its state in step 3.
     for cell in printed["phase1"]:
         assert {"hits", "present", "missing", "reasons"} <= set(cell)
     for cell in printed["phase2"]:
@@ -197,5 +198,4 @@ def test_parity_is_known_and_every_miss_explained_before_cutover(
     }
     cells = {(c["principal"], c["class"]): c for c in printed["phase1"]}
     for baseline_id, (principal, cls, figure) in MISSING.items():
-        in_report = bool(figure) and figure in why(cells[principal, cls])
-        assert in_report or located[baseline_id][0], baseline_id
+        assert figure in why(cells[principal, cls]), baseline_id

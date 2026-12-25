@@ -6,14 +6,15 @@ compared with the baseline's per class through the bench gate.
 on request: it spends one judge call per pooled document, two per compared query.
 
 1. Pool. Per measured query, the union of the baseline's first k documents and Loom's,
-   keyed by upstream link. A document Loom holds no text of for the query's principal at
-   the query's time (an unmapped baseline document, one Loom lacks) is unjudged: counted
-   per system and never graded as irrelevant, which would reward the system that missed
-   it for the other's broken link.
+   keyed by upstream link, each document once. A document Loom holds no text of for the
+   query's principal at the query's time (an unmapped baseline document, one Loom lacks)
+   is unjudged: counted per system and never graded as irrelevant, which would reward the
+   system that missed it for the other's broken link.
 2. Grade. The judge grades each pooled document's text, read with `knowledge.get` under
    the query's principal's token at the query's time, 0, 1 or 2 against the query, at
    temperature 0 and in sorted (query, link) order. Every grade goes to `--judged-out`
-   with the judge's fingerprint; `--from-judged` reads them back instead of calling it.
+   with the judge's fingerprint, also from a phase stopped part way; `--from-judged`
+   reads a whole phase's back instead of calling the judge.
 3. Audit. `--human-audit-share` of the pooled documents with text, drawn with `--seed`
    over the sorted pool, go to `--human-audit-out` without the judge's grades, so people
    grade them blind; `--human-audit-labels` reads their grades back, and the report gives
@@ -28,7 +29,9 @@ on request: it spends one judge call per pooled document, two per compared query
    shown first once and both cut to one length; a verdict that changes with the order is
    a tie, and a judge error is broken, never a tie.
 
-The judged and audit files hold query text and are written readable by their owner alone.
+A stand-in model, a bad flag or a file the phase cannot read or write refuses the run
+before the replay's first query (`prepare`). The judged and audit files hold query text and
+are written readable by their owner alone.
 """
 
 from __future__ import annotations
@@ -39,12 +42,13 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Coroutine, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -52,7 +56,7 @@ import httpx
 
 try:
     from loom.parity import replay
-except ModuleNotFoundError:  # a checkout without the SDK installed
+except ModuleNotFoundError:  # `bench/judge_configs.py` imports this module with no SDK installed
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
     from loom.parity import replay
 from loom._files import write_atomic
@@ -137,33 +141,30 @@ class _Entry:
 
 def pool(query_id: str, ranked: replay.Ranked) -> list[PoolItem]:
     """The union of both systems' first k, the baseline's in its order and then Loom's
-    other hits. A Loom hit joins a baseline document of its link or its address; a
-    baseline document gets text only when Loom holds it for the query's principal or a
-    Loom hit names it."""
+    other hits, one item per document: a hit joins an earlier one of its link, else of
+    its address, and each system keeps its first rank of it. A document gets text only
+    when Loom holds it for the query's principal or a Loom hit names it."""
     entries: list[_Entry] = []
     keyed: dict[str, _Entry] = {}
 
-    def add(entry: _Entry, *keys: str) -> None:
-        entries.append(entry)
-        for key in keys:
+    def entry_of(hit: replay.RankedHit, rank: int) -> _Entry:
+        entry = (keyed.get(hit.link) if hit.link else None) or keyed.get(hit.address)
+        if entry is None:
+            entry = _Entry(hit.link or hit.address or f"rank:{rank}", None, "")
+            entries.append(entry)
+        if entry.address is None and hit.state == "present":
+            entry.address, entry.namespace = hit.address, hit.namespace
+        for key in (hit.link, hit.address):
             if key:
                 keyed.setdefault(key, entry)
+        return entry
 
     for rank, hit in enumerate(ranked.baseline, 1):
-        held = hit.state == "present"
-        link = hit.link or hit.address or f"rank:{rank}"
-        entry = _Entry(link, hit.address if held else None, hit.namespace if held else "", rank)
-        add(entry, hit.link, hit.address)
+        entry = entry_of(hit, rank)
+        entry.in_baseline = entry.in_baseline or rank
     for rank, hit in enumerate(ranked.loom, 1):
-        joined = keyed.get(hit.link) if hit.link else None
-        joined = joined or keyed.get(hit.address)
-        if joined is None:
-            entry = _Entry(hit.link or hit.address, hit.address, hit.namespace, in_loom=rank)
-            add(entry, hit.link, hit.address)
-        elif joined.in_loom is None:  # a second hit of one link is the same document
-            joined.in_loom = rank
-            if joined.address is None:
-                joined.address, joined.namespace = hit.address, hit.namespace
+        entry = entry_of(hit, rank)
+        entry.in_loom = entry.in_loom or rank
     return [
         PoolItem(query_id, e.link, e.address, e.namespace, e.in_baseline, e.in_loom)
         for e in entries
@@ -308,10 +309,10 @@ def _jsonl(path: Path, flag: str) -> list[dict[str, Any]]:
     return rows
 
 
-def read_labels(path: Path, drawn: Mapping[str, AuditItem]) -> dict[str, int]:
-    """People's grade of each drawn document, the majority of its labels; a tie leaves the
-    document unlabelled."""
-    votes: defaultdict[str, Counter[int]] = defaultdict(Counter)
+def read_labels(path: Path) -> list[tuple[str, int]]:
+    """Each label's (audit id, grade), read before the replay's first request; the labeler
+    is checked and dropped, so no report can name one."""
+    votes: list[tuple[str, int]] = []
     for n, row in enumerate(_jsonl(path, "--human-audit-labels"), 1):
         aid, grade, labeler = row.get("audit_id"), row.get("grade"), row.get("labeler")
         well_formed = (
@@ -326,11 +327,20 @@ def read_labels(path: Path, drawn: Mapping[str, AuditItem]) -> dict[str, int]:
                 f"--human-audit-labels {path} label {n}: a label is "
                 f"{{audit_id, grade 0, 1 or 2, labeler of 1-{LABELER_MAX_CHARS} characters}}"
             )
+        votes.append((aid, grade))
+    return votes
+
+
+def majority(votes: Iterable[tuple[str, int]], drawn: Container[str]) -> dict[str, int]:
+    """People's grade of each drawn document, the majority of its labels; a tie leaves the
+    document unlabelled. A label of a document the seed did not draw refuses the file."""
+    tallies: defaultdict[str, Counter[int]] = defaultdict(Counter)
+    for aid, grade in votes:
         if aid not in drawn:
             raise replay.InputError(f"labels file names {aid}, which this seed did not draw")
-        votes[aid][grade] += 1
+        tallies[aid][grade] += 1
     labels = {}
-    for aid, counted in votes.items():
+    for aid, counted in tallies.items():
         (grade, top), *rest = counted.most_common()
         if not rest or rest[0][1] < top:
             labels[aid] = grade
@@ -376,15 +386,69 @@ async def _health(base_url: str) -> dict[str, Any]:
     return health
 
 
-def instrument(args: argparse.Namespace, base_url: str) -> dict[str, Any]:
-    """The server's embedder and build, which the report records, once neither it nor the
-    judge is a stand-in: `SystemExit` with the line otherwise, before any query or judge
-    call."""
+def _require_writable(path: Path, flag: str) -> None:
+    """Refuse a file the phase could not write once it has judged, as the replay refuses
+    `--out`: its folder, or that folder's nearest parent that exists, is a directory this
+    process may write."""
+    held = next((p for p in path.parents if p.exists()), None)
+    if path.is_dir() or held is None or not held.is_dir() or not os.access(held, os.W_OK | os.X_OK):
+        raise replay.InputError(f"{flag} {path}: the file cannot be written there")
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """What the judged phase reads before the replay's first request, so a stand-in model
+    or a bad file refuses the run before it spends anything: the server's embedder and
+    build, which the report records; the judge's context, its gold set once people
+    labelled the sample; the rows `--from-judged` names; and each label's (audit id,
+    grade)."""
+
+    instrument: dict[str, Any]
+    judge: _gate.JudgeContext
+    reused: list[dict[str, Any]]
+    votes: list[tuple[str, int]]
+
+
+def prepare(args: argparse.Namespace, base_url: str) -> Prepared:
+    """The phase's inputs, checked before any query or judge call: `SystemExit` with the
+    line for a stand-in embedder or judge, `replay.InputError` for a file the phase could
+    not read or write."""
     measured = run_metadata(asyncio.run(_health(base_url)))
     require_real_embedder(measured)
-    if args.judge_model or not args.from_judged:
-        judges.require_real_judge(args.judge_model or "")
-    return measured
+    if args.judge_model:
+        judges.require_real_judge(args.judge_model)
+    reused: list[dict[str, Any]] = []
+    if args.from_judged:
+        reused = _jsonl(args.from_judged, "--from-judged")
+        if any(row.get("stopped") for row in reused):
+            raise replay.InputError(
+                f"--from-judged {args.from_judged} is of a judged phase that stopped part way; "
+                "judge again with --judge"
+            )
+    else:
+        for flag, path in (
+            ("--judged-out", args.judged_out),
+            ("--human-audit-out", args.human_audit_out),
+        ):
+            if path is not None:
+                _require_writable(path, flag)
+    try:
+        fp = (
+            _gate.rows_fingerprint(reused, source=str(args.from_judged))
+            if args.from_judged
+            else fingerprint_of(FINGERPRINT_NAME, models=(args.judge_model,))
+        )
+        ctx = _gate.judge_context(
+            args,
+            fingerprint=fp,
+            judge_models=(args.judge_model,) if args.judge_model else (),
+            arms={},  # neither system answers with a model, so no judge grades its own
+            gold=None,
+        )
+    except ValueError as e:  # a mixed fingerprint, or a trust file that cannot be read
+        raise replay.InputError(str(e)) from e
+    votes = read_labels(args.human_audit_labels) if args.human_audit_labels else []
+    return Prepared(measured, ctx, reused, votes)
 
 
 def judge_client() -> httpx.AsyncClient:
@@ -444,8 +508,8 @@ class _Texts:
 
 async def read_texts(
     replayed: replay.Replayed, queries: Sequence[RecordedQuery], pools: Mapping[str, list[PoolItem]]
-) -> dict[tuple[str, str], str]:
-    """(query id, link) -> the text the judge reads, for each pooled document Loom holds."""
+) -> dict[str, dict[str, str]]:
+    """Query id -> link -> the text the judge reads, for each pooled document Loom holds."""
     options = replayed.result.options
     wanted: dict[tuple[str, str, str, str], list[tuple[str, str]]] = defaultdict(list)
     for q in queries:
@@ -462,12 +526,16 @@ async def read_texts(
     async with contextlib.AsyncExitStack() as stack:
         texts = _Texts(replayed, stack)
         read = await _gathered([texts.read(*k, wanted[k][0][0]) for k in keys])
-    return {item: text for k, text in zip(keys, read, strict=True) if text for item in wanted[k]}
+    by_query: defaultdict[str, dict[str, str]] = defaultdict(dict)
+    for k, text in zip(keys, read, strict=True):
+        if text:
+            for qid, link in wanted[k]:
+                by_query[qid][link] = text
+    return by_query
 
 
 @dataclass(frozen=True, slots=True)
 class _Judged:
-    fingerprint: str
     grades: Grades
     orders: Orders
 
@@ -487,60 +555,73 @@ async def judge(
     replayed: replay.Replayed,
     queries: Sequence[RecordedQuery],
     pools: Mapping[str, list[PoolItem]],
+    fp: str,
 ) -> _Judged:
     """Grade every pooled document with text and, with `--pairwise`, compare each query's
-    lists in both orders; every judgement goes to `--judged-out`."""
+    lists in both orders. Every judgement made goes to `--judged-out`, also when the phase
+    stops before the last one, since each was paid for; the file of a stopped phase ends in
+    a `stopped` row, which `--from-judged` refuses."""
     model = args.judge_model
-    fp = fingerprint_of(FINGERPRINT_NAME, models=(model,))
     texts = await read_texts(replayed, queries, pools)
     limit = asyncio.Semaphore(args.judge_workers)
     by_id = {q.query_id: q for q in queries}
-    async with judge_client() as client:
+    graded: dict[tuple[str, str], tuple[int | None, str]] = {}
+    orders: Orders = {}
+    stopped = True
+    try:
+        async with judge_client() as client:
 
-        async def graded(qid: str, link: str) -> tuple[int | None, str]:
-            async with limit:
-                return await grade_one(client, model, by_id[qid].query, texts[qid, link])
+            async def grade(qid: str, link: str) -> None:
+                async with limit:
+                    graded[qid, link] = await grade_one(
+                        client, model, by_id[qid].query, texts[qid][link]
+                    )
 
-        todo = sorted(texts)
-        answers = await _gathered([graded(qid, link) for qid, link in todo])
+            await _gathered(
+                [grade(qid, link) for qid in sorted(texts) for link in sorted(texts[qid])]
+            )
+            if args.pairwise:
+
+                async def compared(q: RecordedQuery, base: str, loom: str) -> None:
+                    async with limit:
+                        pair = await compare(client, model, q.query, base, loom)
+                    orders.update(zip(((q.query_id, o) for o in ORDERS), pair, strict=True))
+
+                lists = []
+                for q in queries:
+                    docs = texts.get(q.query_id, {})
+                    base, loom = _sides(pools[q.query_id], docs)
+                    if base and loom:
+                        lists.append(compared(q, render(base, docs), render(loom, docs)))
+                await _gathered(lists)
+        stopped = False
+    finally:
         rows: list[dict[str, Any]] = [
             {"query_id": qid, "link": link, "grade": g, "error": err, "judge": fp}
-            for (qid, link), (g, err) in zip(todo, answers, strict=True)
+            for (qid, link), (g, err) in sorted(graded.items())
         ]
-        orders: Orders = {}
-        if args.pairwise:
-
-            async def compared(q: RecordedQuery, base: str, loom: str) -> None:
-                async with limit:
-                    pair = await compare(client, model, q.query, base, loom)
-                orders.update(zip(((q.query_id, o) for o in ORDERS), pair, strict=True))
-
-            lists = []
-            for q in queries:
-                mine = {link: text for (qid, link), text in texts.items() if qid == q.query_id}
-                base, loom = _sides(pools[q.query_id], mine)
-                if base and loom:
-                    lists.append(compared(q, render(base, mine), render(loom, mine)))
-            await _gathered(lists)
-            rows += [
-                {"query_id": qid, "order": o, "better": orders[qid, o], "judge": fp}
-                for qid, o in sorted(orders)
-            ]
-    _write_private(_judged_out(args), rows)
-    grades: Grades = {(qid, link): g for (qid, link), (g, _) in zip(todo, answers, strict=True)}
-    return _Judged(fp, grades, orders)
+        rows += [
+            {"query_id": qid, "order": o, "better": orders[qid, o], "judge": fp}
+            for qid, o in sorted(orders)
+        ]
+        if stopped:
+            rows.append({"stopped": True, "judge": fp})
+        _write_private(_judged_out(args), rows)
+    return _Judged({key: g for key, (g, _) in graded.items()}, orders)
 
 
-def reuse(path: Path, pools: Mapping[str, list[PoolItem]], *, pairwise: bool) -> _Judged:
-    """The judgements of an earlier `--judge` run of the same replay, of one judge."""
-    rows = _jsonl(path, "--from-judged")
-    try:
-        fp = _gate.rows_fingerprint(rows, source=str(path))
-    except _gate.MixedFingerprintError as e:
-        raise replay.InputError(str(e)) from e
+def reuse(
+    rows: Sequence[Mapping[str, Any]],
+    path: Path,
+    pools: Mapping[str, list[PoolItem]],
+    *,
+    pairwise: bool,
+) -> _Judged:
+    """The judgements an earlier `--judge` run of the same replay wrote to `path`."""
     pooled = {(qid, i.link) for qid, items in pools.items() for i in items}
     grades: Grades = {}
     orders: Orders = {}
+    judged: defaultdict[str, list[str]] = defaultdict(list)
     for n, row in enumerate(rows, 1):
         qid, link, grade, order = (
             row.get("query_id"),
@@ -552,6 +633,7 @@ def reuse(path: Path, pools: Mapping[str, list[PoolItem]], *, pairwise: bool) ->
             orders[str(qid), str(order)] = row["better"]
         elif (qid, link) in pooled and (grade is None or (type(grade) is int and grade in _GRADES)):
             grades[str(qid), str(link)] = grade
+            judged[str(qid)].append(str(link))
         else:
             raise replay.InputError(
                 f"--from-judged {path} judgement {n} is not of a document or a query this "
@@ -559,13 +641,13 @@ def reuse(path: Path, pools: Mapping[str, list[PoolItem]], *, pairwise: bool) ->
             )
     if pairwise:
         for qid, items in pools.items():
-            base, loom = _sides(items, (link for q, link in grades if q == qid))
+            base, loom = _sides(items, judged.get(qid, ()))
             if base and loom and any((qid, o) not in orders for o in ORDERS):
                 raise replay.InputError(
                     f"--from-judged {path} holds no order-swapped comparison of query {qid}; "
                     "judge again with --judge --pairwise"
                 )
-    return _Judged(fp, grades, orders if pairwise else {})
+    return _Judged(grades, orders if pairwise else {})
 
 
 def _judged_out(args: argparse.Namespace) -> Path:
@@ -773,9 +855,10 @@ def _audit(
     queries: Sequence[RecordedQuery],
     pools: Mapping[str, list[PoolItem]],
     grades: Grades,
+    votes: Iterable[tuple[str, int]],
 ) -> tuple[list[AuditItem], dict[str, int]]:
     """The sample drawn for people from the documents the judge graded, written to
-    `--human-audit-out` by a `--judge` run, and the grades `--human-audit-labels` gives."""
+    `--human-audit-out` by a `--judge` run, and the grades people's labels give."""
     graded = [i for q in queries for i in pools[q.query_id] if (q.query_id, i.link) in grades]
     drawn = draw_audit(graded, args.human_audit_share, args.seed)
     if args.judge:
@@ -793,40 +876,29 @@ def _audit(
                 for a in drawn
             ),
         )
-    by_id = {a.audit_id: a for a in drawn}
-    labels = read_labels(Path(args.human_audit_labels), by_id) if args.human_audit_labels else {}
-    return drawn, labels
+    return drawn, majority(votes, {a.audit_id for a in drawn})
 
 
 async def run(
-    args: argparse.Namespace, replayed: replay.Replayed, *, instrument: Mapping[str, Any]
+    args: argparse.Namespace, replayed: replay.Replayed, *, prepared: Prepared
 ) -> tuple[dict[str, Any], bool]:
     """The judged phase of a complete replay: the report's `judged` block, and whether a
     gate `--gate` asked for failed or was refused."""
     result = replayed.result
     queries = [q for q in replayed.recording.queries if q.query_id in result.ranked]
     pools = {q.query_id: pool(q.query_id, result.ranked[q.query_id]) for q in queries}
+    fp = prepared.judge.fingerprint
     if args.from_judged:
-        judged = reuse(Path(args.from_judged), pools, pairwise=args.pairwise)
+        judged = reuse(prepared.reused, args.from_judged, pools, pairwise=args.pairwise)
     else:
-        judged = await judge(args, replayed, queries, pools)
-    drawn, labels = _audit(args, queries, pools, judged.grades)
+        judged = await judge(args, replayed, queries, pools, fp)
+    drawn, labels = _audit(args, queries, pools, judged.grades, prepared.votes)
     gold: _gate.GoldProvenance | None = (
         "person_verified" if drawn and len(labels) == len(drawn) else None
     )
-    try:
-        judge_ctx = _gate.judge_context(
-            args,
-            fingerprint=judged.fingerprint,
-            judge_models=(args.judge_model,) if args.judge_model else (),
-            arms={},  # neither system answers with a model, so no judge grades its own
-            gold=gold,
-        )
-    except ValueError as e:
-        raise replay.InputError(str(e)) from e
     by_class = _classes(queries)
     scored = score(queries, pools, judged.grades, result.options.k)
-    gated = gates(args, by_class, scored, judge_ctx)
+    gated = gates(args, by_class, scored, replace(prepared.judge, gold=gold))
     for cls, measure, res in gated:
         print(f"parity: judged {cls} {measure}", file=sys.stderr)
         print("\n".join(_gate.printed_lines(res, args)), file=sys.stderr)
@@ -835,9 +907,9 @@ async def run(
         line = REFUSED_GATE.format(labelled=len(labels), drawn=len(drawn))
         print(f"parity: {line}", file=sys.stderr)
     block = {
-        "judge": judged.fingerprint,
-        "judge_model": args.judge_model or "",
-        "instrument": dict(instrument),
+        "judge": fp,
+        "judge_model": args.judge_model,
+        "instrument": dict(prepared.instrument),
         "verdict": _gate.worst(res.verdict for _, _, res in gated) if gated else None,
         "pool": _pool_rows(by_class, pools, judged.grades, scored),
         "metrics": _measure_rows(by_class, scored),

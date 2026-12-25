@@ -20,7 +20,8 @@ docs/benchmarks/running.md, "Parity replay".
 
 `--judge --judge-model M` adds the judged phase (`bench/baseline_judged.py`), which spends
 one judge call per pooled document: it runs only on request, and the replay imports it
-only then. `--from-judged` reads the judgements of an earlier `--judge` run back.
+only then. `--from-judged` reads the judgements of an earlier `--judge` run back; the
+phase's flags, the gate's among them, are refused without one of the two.
 """
 
 from __future__ import annotations
@@ -42,6 +43,23 @@ except ModuleNotFoundError:  # a checkout without the SDK installed
     from loom.parity import replay
 
 JUDGE_WORKERS_MAX = 16
+# The flags only the judged phase reads: without --judge or --from-judged each would do
+# nothing, so each is refused.
+JUDGED_ONLY = (
+    "--judge-model",
+    "--human-audit-share",
+    "--human-audit-out",
+    "--human-audit-labels",
+    "--judged-out",
+    "--pairwise",
+    "--judge-workers",
+    "--gate",
+    "--gate-band",
+    "--gate-min-delta",
+    "--gate-failure-limit",
+    "--trust-snapshot",
+    "--trust-thresholds",
+)
 
 
 def _share(value: str) -> float:
@@ -120,6 +138,16 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--judge needs --judge-model")
     if args.judge and args.from_judged:
         ap.error("pass --judge to judge or --from-judged to reuse judgements, not both")
+    if args.judge_calibration:
+        ap.error(
+            "--judge-calibration does not apply: the judged gates compare graded scores, which "
+            "take no calibration; a trust snapshot carries the judge's rates"
+        )
+    if not (args.judge or args.from_judged):
+        for flag in JUDGED_ONLY:
+            dest = flag.removeprefix("--").replace("-", "_")
+            if getattr(args, dest) != ap.get_default(dest):
+                ap.error(f"{flag} is read by the judged phase alone: pass --judge or --from-judged")
     if not 0 <= args.gate_failure_limit <= 1:
         ap.error("--gate-failure-limit takes a share from 0 to 1")
     base_url = args.server or os.environ.get("LOOM_BASE_URL")
@@ -130,8 +158,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.judge or args.from_judged:
         from bench import baseline_judged  # the paid phase, and the server code it reads
 
-        measured = baseline_judged.instrument(args, base_url)
-        after = functools.partial(baseline_judged.run, args, instrument=measured)
+        try:
+            prepared = baseline_judged.prepare(args, base_url)
+        except replay.InputError as e:
+            print(e, file=sys.stderr)
+            return 2
+        after = functools.partial(baseline_judged.run, args, prepared=prepared)
     return asyncio.run(
         replay.run(args, base_url=base_url, default_token=default_token, after=after)
     )

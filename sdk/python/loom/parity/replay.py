@@ -242,12 +242,11 @@ class ReplayResult:
 
 @dataclass(frozen=True, slots=True)
 class Replayed:
-    """A complete replay, as `run` hands it to the phase its caller runs next: the inputs,
-    the result, the server, and the tokens each principal label replays under
+    """A complete replay, as `run` hands it to the phase its caller runs next: the
+    recording, the result, the server, and the tokens each principal label replays under
     (`token_for`)."""
 
     recording: Recording
-    id_map: IdMap
     result: ReplayResult
     server: str
     tokens: Mapping[str, str]
@@ -1125,8 +1124,8 @@ async def run(
     a stop prints one line on standard error and writes no file; an interrupt or a
     cancellation ends here, in the report so far, marked incomplete. `after` runs once the
     replay is complete: the report carries its block as `judged`, and a gate of it that
-    failed exits 1."""
-    failed = False
+    failed exits 1; an interrupt in it ends in the replay's report, without the block."""
+    failed = stopped = False
     try:
         recording = read_recording(args.recording)
         id_map = read_id_map(args.map)
@@ -1143,8 +1142,15 @@ async def run(
             partial=True,
         )
         if after is not None and result.complete:
-            replayed = Replayed(recording, id_map, result, base_url, tokens, default)
-            result.judged, failed = await after(replayed)
+            try:
+                result.judged, failed = await after(
+                    Replayed(recording, result, base_url, tokens, default)
+                )
+            except asyncio.CancelledError:
+                # The phases before it finished, so their report is written in its place.
+                if (task := asyncio.current_task()) is not None:
+                    task.uncancel()
+                stopped = True
     except RecordingError as e:
         print(f"parity: {e}", file=sys.stderr)
         return 2
@@ -1175,6 +1181,12 @@ async def run(
         print(
             f"parity: interrupted after {_finished(result)}; the report so far is in {out}, "
             "marked incomplete",
+            file=sys.stderr,
+        )
+        return 130
+    if stopped:
+        print(
+            f"parity: interrupted after the replay; the report in {out} holds its phases alone",
             file=sys.stderr,
         )
         return 130

@@ -256,7 +256,7 @@ def _judged(j: dict[str, Any], k: int) -> list[str]:
     """The judged phase's section: the judge, the pool, the graded measures per system, each
     gate's printed lines, the human audit's agreement and the order-swapped comparison."""
     model = f" ({j['judge_model']})" if j.get("judge_model") else ""
-    lines = ["## Judged", "", f"Judge {j['judge']}{model}; verdict {j['verdict']}.", ""]
+    lines = ["## Judged", "", f"Judge {j['judge']}{model}; verdict {_cell(j['verdict'])}.", ""]
     cls = {"class": "Class"}
     lines += _table(
         "Judged pool",

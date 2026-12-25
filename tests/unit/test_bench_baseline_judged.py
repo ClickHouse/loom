@@ -1,8 +1,8 @@
 """The parity replay's judged phase (`bench/baseline_judged.py`) against the parity fake
 server and a scripted judge: the refusals before any request, no judge call without
 `--judge`, the pool, the graded measures, a judge error, the human audit sample and the
-agreement it gives, the gate's trust, both presentation orders, judgements read back, and a
-report that is deterministic and holds no text."""
+agreement it gives, the gate's trust, both presentation orders, judgements read back, an
+interrupted phase, and a report that is deterministic and holds no text."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ MODEL = "acme-judge-large"
 FP = fingerprint_of("baseline_judged", models=(MODEL,))
 LINK = "https://baseline.example.test/"
 SNAPSHOT = ROOT / "bench" / "fixtures" / "judge_trust" / "snapshot.json"
+RECORDING = FIXTURES / "recording.jsonl"
 REFUSED_GATE = (
     "parity: the judged pool's grades are a model's; label the human audit sample "
     "(0 of {drawn} labelled) before --gate"
@@ -42,7 +43,7 @@ def argv(out: Path, *extra: str, classes: str | None = "semantic") -> list[str]:
     """The flags of a run over the shared fixture; `classes` None replays every class."""
     return [
         "--recording",
-        str(FIXTURES / "recording.jsonl"),
+        str(RECORDING),
         "--map",
         str(FIXTURES / "idmap.csv"),
         "--principal-token",
@@ -118,6 +119,11 @@ def test_judged_flags_refuse_before_any_request(
             ("--judge", "--judge-model", MODEL, "--from-judged", str(tmp_path / "j.jsonl")),
             "pass --judge to judge or --from-judged to reuse judgements, not both",
         ),
+        (("--gate",), "--gate is read by the judged phase alone: pass --judge or --from-judged"),
+        (
+            ("--judge", "--judge-model", MODEL, "--judge-calibration", "0.9,0.1,50,50"),
+            "--judge-calibration does not apply: the judged gates compare graded scores",
+        ),
     ):
         with pytest.raises(SystemExit) as e:
             baseline_replay.main(argv(out, *extra))
@@ -127,6 +133,20 @@ def test_judged_flags_refuse_before_any_request(
     with pytest.raises(SystemExit) as e:
         judged(out, "--judge-model", "fake-judge")  # the last --judge-model wins
     assert e.value.code == "judge model 'fake-judge' is unknown or fake: no judged numbers"
+    # A file the phase reads or writes refuses the run before the replay's first query.
+    missing, blocked = tmp_path / "missing.json", tmp_path / "a-file"
+    blocked.write_text("")
+    for extra, line in (
+        (("--trust-snapshot", str(missing)), f"{missing}: cannot read the trust snapshot"),
+        (("--trust-thresholds", str(missing)), f"{missing}: cannot read the trust thresholds"),
+        (("--human-audit-labels", str(missing)), f"--human-audit-labels {missing}: "),
+        (("--judged-out", str(blocked / "j.jsonl")), "the file cannot be written there"),
+        (("--human-audit-out", str(blocked / "a.jsonl")), "the file cannot be written there"),
+    ):
+        assert judged(out, *extra) == 2
+        assert line in capsys.readouterr().err
+    assert baseline_replay.main(argv(out, "--from-judged", str(missing))) == 2
+    assert f"--from-judged {missing}: " in capsys.readouterr().err
     serve_judged(srv, {**HEALTH, "embedding_model": "fake-embed"})
     with pytest.raises(SystemExit) as e:
         judged(out)
@@ -149,7 +169,7 @@ def test_without_judge_no_model_is_called(srv: ParityServer, judge: Judge, tmp_p
 def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path: Path) -> None:
     result = asyncio.run(
         replay.replay(
-            read_recording(FIXTURES / "recording.jsonl"),
+            read_recording(RECORDING),
             read_id_map(FIXTURES / "idmap.csv"),
             base_url=BASE,
             tokens={"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["PERSON_TOKEN"]},
@@ -175,10 +195,39 @@ def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path
         bj.PoolItem("u", f"{LINK}u-1", None, "", 1, None),
         bj.PoolItem("u", "doc:k", "doc:k", "", 2, 1),  # joined by its address
     ]
+    # Two baseline ids of one link, and two of one address with no link, are one document
+    # each, at the first rank: counted twice, its gain would lift the baseline's nDCG past 1.
+    twice = replay.Ranked(
+        (
+            replay.RankedHit("", f"{LINK}t", "unmapped"),
+            replay.RankedHit("doc:t", f"{LINK}t", "present", "docs"),
+            replay.RankedHit("doc:v", "", "present", "docs"),
+            replay.RankedHit("doc:v", "", "present", "docs"),
+        ),
+        (replay.RankedHit("doc:t", f"{LINK}t", namespace="docs"),),
+    )
+    items = bj.pool("t", twice)
+    assert items == [
+        bj.PoolItem("t", f"{LINK}t", "doc:t", "docs", 1, 1),  # the second id has its text
+        bj.PoolItem("t", "doc:v", "doc:v", "docs", 3, None),
+    ]
+    base, _ = bj._sides(items, [i.link for i in items])
+    assert bj.graded_ndcg(base, {f"{LINK}t": 2, "doc:v": 1}, 2) <= 1
+    drawn = bj.draw_audit(items, 1.0, seed=0)
+    assert len({a.audit_id for a in drawn}) == len(drawn) == 2
 
     out = tmp_path / "out"
     assert judged(out) == 0
     assert "doc:s2-x" in judge.relevance() and "doc:s2-c" not in judge.relevance()
+    # The judged phase reads each document as its query's time saw it, as the replay does.
+    last_search = max(n for n, p in enumerate(srv.paths()) if p == "/v1/knowledge.search")
+    reads = srv.requests[last_search + 1 :]
+    recorded_at = {q.query_id: q.recorded_at for q in read_recording(RECORDING).queries}
+    assert reads and {p for p, _, _ in reads} == {"/v1/knowledge.get"}
+    for _, body, _ in reads:
+        qid = body["source_uri"].removeprefix("doc:").split("-", 1)[0]
+        stamp = recorded_at[qid].isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        assert (body["known_as_of"], body["consumer"]) == (stamp, replay.CONSUMER), body
     graded = {(r["query_id"], r["link"].removeprefix(LINK)) for r in rows(out / "judged.jsonl")}
     assert ("s2", "s2-x") in graded and ("s2", "s2-c") not in graded
     [row] = report(out)["judged"]["pool"]
@@ -279,7 +328,7 @@ def test_agreement_from_labels(
     labels.write_text(
         "".join(json.dumps({"audit_id": a, "grade": g, "labeler": w}) + "\n" for a, g, w in votes)
     )
-    assert bj.read_labels(labels, drawn) == {"a1": 2, "a3": 0}  # a2's tie drops it
+    assert bj.majority(bj.read_labels(labels), drawn) == {"a1": 2, "a3": 0}  # a2's tie drops it
     row = bj.agreement("all", [(2, 2), (1, 0), (0, 0), (2, 1)])
     assert (row["labelled"], row["exact"], row["binary"]) == (4, 0.5, 0.75)
     assert row["exact_lower"] == round(wilson_lower(2, 4), 4)
@@ -287,7 +336,7 @@ def test_agreement_from_labels(
     assert row["confusion"] == {"0/0": 1, "1/0": 1, "2/1": 1, "2/2": 1}
     labels.write_text(json.dumps({"audit_id": "zz", "grade": 1, "labeler": "p"}) + "\n")
     with pytest.raises(replay.InputError, match="labels file names zz, which this seed did not"):
-        bj.read_labels(labels, drawn)
+        bj.majority(bj.read_labels(labels), drawn)
 
     out = tmp_path / "out"
     assert judged(out) == 0
@@ -389,6 +438,55 @@ def test_from_judged_reuses_and_checks_one_fingerprint(
     err = capsys.readouterr().err
     assert FP in err and other in err
     assert not (tmp_path / "mixed").exists()
+    # A judgement of a document the replay did not pool, and a query compared in one order;
+    # the first line, of another judge, left out.
+    unpooled = [json.dumps({**json.loads(lines[1]), "link": f"{LINK}elsewhere"}), *lines[2:]]
+    one_order = lines[1:-1]  # the last comparison's second order
+    for name, kept, extra, line in (
+        ("unpooled", unpooled, (), "judgement 1 is not of a document or a query this replay"),
+        ("one-order", one_order, ("--pairwise",), "holds no order-swapped comparison of query s4"),
+    ):
+        edited = tmp_path / f"{name}.jsonl"
+        edited.write_text("\n".join(kept) + "\n")
+        assert (
+            baseline_replay.main(argv(tmp_path / name, "--from-judged", str(edited), *extra)) == 2
+        )
+        assert line in capsys.readouterr().err
+        assert not (tmp_path / name).exists()
+
+
+def test_an_interrupted_judged_phase_keeps_its_judgements_and_the_replays_report(
+    srv: ParityServer,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked: list[str] = []
+
+    def grade(address: str) -> int:
+        asked.append(address)
+        if len(asked) == 3:
+            raise asyncio.CancelledError  # an interrupt while the third grade is asked for
+        return by_suffix(address)
+
+    Judge(grade).install(monkeypatch)
+    out = tmp_path / "out"
+    assert judged(out, "--judge-workers", "1") == 130
+    *made, last = rows(out / "judged.jsonl")
+    assert last == {"stopped": True, "judge": FP}
+    kept = {r["link"].removeprefix(LINK) for r in made}
+    assert {a.removeprefix("doc:") for a in asked[:2]} <= kept
+    assert asked[2].removeprefix("doc:") not in kept
+    assert {r["judge"] for r in made} == {FP}
+    written = report(out)
+    assert written["complete"] and "judged" not in written
+    assert not (out / "audit.jsonl").exists()
+    assert "parity: interrupted after the replay" in capsys.readouterr().err
+    # Read back, the judgements of a stopped phase would leave the rest unjudged.
+    reused = ("--from-judged", str(out / "judged.jsonl"))
+    assert baseline_replay.main(argv(tmp_path / "again", *reused)) == 2
+    assert "stopped part way; judge again with --judge" in capsys.readouterr().err
+    assert not (tmp_path / "again").exists()
 
 
 def test_report_is_deterministic_and_text_free(
@@ -398,7 +496,7 @@ def test_report_is_deterministic_and_text_free(
     assert judged(tmp_path / "two", "--pairwise") == 0
     for name in ("parity-report.json", "parity-report.md", "judged.jsonl", "audit.jsonl"):
         assert (tmp_path / "one" / name).read_bytes() == (tmp_path / "two" / name).read_bytes()
-    texts = [q.query for q in read_recording(FIXTURES / "recording.jsonl").queries]
+    texts = [q.query for q in read_recording(RECORDING).queries]
     for name in ("parity-report.json", "parity-report.md"):
         written = (tmp_path / "one" / name).read_text()
         assert BODY not in written
