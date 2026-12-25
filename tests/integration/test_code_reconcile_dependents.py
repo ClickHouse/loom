@@ -702,3 +702,108 @@ async def test_jsx_reference_and_calls_keep_one_stable_row(env: Any) -> None:
         assert [source[a:b] for a, b in bound["site_ranges"]] == [b"Label()", b"Label()"]
         versions.append(bound["max_version"])
     assert versions[0] == versions[1]
+
+
+async def test_many_edges_in_one_path_do_not_hide_another_importer(env: Any) -> None:
+    from server.code.store.index.rows import build_row
+
+    repo, cfg, _, _ = env
+    scope = cfg.org, cfg.namespace
+    rows = [
+        build_row(
+            "code_edges",
+            org=cfg.org,
+            namespace=cfg.namespace,
+            edge_kind="includes",
+            from_symbol_id="file",
+            to_symbol_id="lib",
+            path="src/first.ts" if i <= 5000 else "src/last.ts",
+            line=i,
+            indexed_commit="d" * 40,
+        )
+        for i in range(1, 5002)
+    ]
+    await repo.insert_rows("code_edges", rows)
+    live = await repo.live_edges_to_symbols(*scope, ["lib"], edge_kinds=["includes"])
+    assert {row["path"] for row in live} == {"src/first.ts", "src/last.ts"}
+    assert len(live) == 2
+    await repo.insert_rows("code_edges", [repo.tombstone_of("code_edges", rows[-1])])
+    assert (
+        await repo.live_edges_to_symbols(
+            *scope, ["lib"], edge_kinds=["includes"], after="src/first.ts"
+        )
+        == []
+    )
+
+
+async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from server.code.app.index import dependents, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 1)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
+    files = _reexport_files("ts", "a")
+    body = files.pop("src/app.ts")
+    callers = [f"src/app{i}.ts" for i in range(4)]
+    files.update(dict.fromkeys(callers, body))
+    first = _commit(work, files)
+    with git_text_source(cfg.git_dir, first):
+        await _index(repo, cfg, embedder, first, list(files))
+    for path in callers:
+        await _importer_edges(repo, cfg, path, "a")
+
+    files["src/lib/index.ts"] = _reexport_files("ts", "b")["src/lib/index.ts"]
+    head = _commit(work, files)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, clean, embedder, head, list(files))
+    result = await _reconcile(repo, cfg, head)
+    assert (result.dependents_reingested, result.dependents_queued) == (1, 1)
+    assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
+
+    async def interrupted(*_a: Any, **_kw: Any) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(dependents, "reextract_paths", interrupted)
+        m.setattr(settings, "code_reconcile_enabled", False)
+        with pytest.raises(_Killed):
+            await ingest_pass._drain_pending_unscheduled(repo, cfg, head, CodeIngestResult())
+    for _ in range(2):
+        assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
+    assert (await _reconcile_detail(repo, cfg))["dependents_scans"] == 0
+    assert (await _reconcile(repo, cfg, head)).dependents_drained == 0
+    for path in callers:
+        expected = await _importer_edges(repo, clean, path, "b")
+        assert await _importer_edges(repo, cfg, path, "b") == expected
+
+
+async def test_a_full_closure_read_repairs_the_remaining_callers(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    callers = [f"src/caller{i}.cpp" for i in range(3)]
+    files = {"src/lib.cpp": _LIB} | {path: _caller(i) for i, path in enumerate(callers)}
+    first = _commit(work, files)
+    await _index(repo, cfg, embedder, first, list(files))
+    monkeypatch.setattr(settings, "code_closure_repair_max_sites", 1)
+
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+    result = await _reconcile(repo, cfg, head)
+    assert result.closure_resolved == 1
+    assert result.dependents_reingested == 2
+    helper = await _helper_id(repo, cfg)
+    for path in callers:
+        (edge,) = await _edges_to(repo, cfg, path, helper)
+        assert _text(edge["indexed_commit"]) == head
+        assert await _declined(repo, cfg, path) == []

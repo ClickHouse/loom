@@ -43,7 +43,11 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TITLE_CHARS,
     MIME_TYPES,
 )
-from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
+from server.knowledge.domain.source_worker_schedule import (
+    CURSOR_HOLD_PASSES,
+    FAILED_REASONS,
+    MAX_CHECKPOINT_BYTES,
+)
 from server.memory.api.models_labels import LABELS_MAX, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -334,6 +338,15 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     qualify: KnowledgeSourceWorkerQualify | None = Field(
         None, exclude_if=lambda qualify: qualify is None
     )
+    # The capability words the conformance harness proved for the turn's `profile_digest`.
+    # A reader that says `removal_needs_proof` retires a copy on its `gone` answers only
+    # under `removal_evidence`, and on what a complete listing leaves unnamed only under
+    # `complete_enumeration`.
+    proven: list[Word] = Field(default_factory=list)
+    # The turns in a row that may still keep the cursor on a page where a document failed
+    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
+    # 0 the turn moves on and the document stays counted failed.
+    cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -477,6 +490,11 @@ class KnowledgeSourceWorkerObservation(BaseModel):
         "refused the document to the connection; `absent`: a listing did not return it.",
     )
 
+
+FAILED_REASONS_MAX = 16  # not a setting: the commit op's bound on its failure reasons
+# A failed document's reason as a commit names it: checked against FAILED_REASONS by the
+# commit's handler, so a map's JSON Schema keeps its plain keys.
+_FailedReasons = dict[Annotated[str, StringConstraints(max_length=32)], Annotated[int, Field(ge=0)]]
 
 REPORT_REASON_MAX = 64  # not a setting: the commit op's bound on a report's reason
 REPORT_FIXTURE_MAX = 128  # not a setting: the commit op's bound on a fixture's name
@@ -718,6 +736,19 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, on a turn whose claim named `qualify.revision`: the "
         "contract the revision declares, sent in place of `contract`, which such a turn "
         "does not store.",
+    )
+    held: bool = Field(
+        False,
+        description="With `done`: the turn kept its cursor on a page where a document failed "
+        "with `upstream_unavailable` or `timeout`, spending one of the claim's "
+        "`cursor_hold_left`, so the next turn lists that page again.",
+    )
+    failed_reasons: _FailedReasons = Field(
+        default_factory=dict,
+        max_length=FAILED_REASONS_MAX,
+        fail_fast=True,
+        description="Why the turn's `failed` documents failed so far, documents by reason, "
+        f"each one of {', '.join(FAILED_REASONS)}; another reason refuses the commit.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

@@ -473,6 +473,11 @@ document, in front of more agents:
 | Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above, and carries the label its owner's `memory.copy_to` of the memory would.                                                                                                                                                                   |
 | Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                              |
 
+If the destination requires an admin to review your writing, **Copy live to namespace…**
+offers **Open proposal form**. Check the destination and the original key before sending.
+A private note stays private when a team requires review. To propose part of it, use
+**Add memory** on the team and enter only the text you want the team to see.
+
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
 and the value, with the type, tags, entities, confidence, sensitivity and validity of the

@@ -919,18 +919,26 @@ record.
 
 **What a turn carries.** The claim answers the source's reader, connection id,
 generation, profile digest, selection, items, whether to list everything (`full`), the
-`checkpoint` the last turn on this row version left, `remaining_documents` (the
-source's `max_documents` less its live copies) and `excluded`: the upstream ids of the
-documents on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000,
-which the turn skips, and the source's `access` with, for a mirrored source, its
+`checkpoint` the last turn on this row version left, `remaining_documents` (the source's
+`max_documents` less its live copies) and `excluded`: the upstream ids of the documents
+on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000, which the
+turn skips, and the source's `access` with, for a mirrored source, its
 `permission_lag_bound_s`. The claim also carries `page_size_floor` and `page_retries`,
 the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim, which
 a mapped listing steps a failing page down with ([page size](source-mapping.md#page-size)).
-Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
-and the turn's counts so far. A commit whose `seq` the state already holds answers
+It also answers `proven`, the capability words the stored
+[qualification](source-contract.md#qualification) proved for the spec the turn binds,
+its `profile_digest`, empty for none, and `cursor_hold_left`, the turns in a row that
+may still keep the checkpoint on a page whose document failed with
+`upstream_unavailable` or `timeout`: 3, less the turns that kept it since a commit last
+moved it. Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at
+most 4,096 bytes, the turn's counts so far and, once a document failed,
+`failed_reasons`: the failed documents by reason, each one of a closed set, at most 16,
+with any other reason refused 422. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
-commit says `done` with `listing: complete` or `partial` and, when the turn failed, one
-error code.
+commit says `done` with `listing: complete` or `partial`, `held` when the turn kept its
+checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-turn)),
+which has the next turn start a minute later, and, when the turn failed, one error code.
 
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
@@ -2612,12 +2620,14 @@ same code for any cause. The exceptions are these:
    namespace: it says whether the namespace's copies are current, and nothing about one
    person's account at the provider. An administrator here is a caller whose admin
    grant on the source's namespace is verified, on a deployment that requires sign-in
-   and on a request that can be marked; a grant that cannot be verified answers no
-   state, and a reader who is no administrator gets `""`.
+   and on a request that can be marked and is not narrowed to an audience; a grant
+   that cannot be verified answers no state, and a reader who is no administrator
+   gets `""`.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
-   `knowledge.source.inspect` and the erasure ops.
+   `knowledge.source.inspect` on a request that is not narrowed to an audience, and the
+   erasure ops.
 
 The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
 `catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
@@ -2631,10 +2641,11 @@ address names has (a chat channel): an item whose copies no address names, such 
 folder, admits no reader and shows only to the two kinds of administrator, while the
 copies a reader may read still count toward the source's total. With sign-in off, or on a
 call that carries no principal, the grant check passes any role, so there no caller is
-such an administrator. The source's counts and clocks are written in its mirror at the end
-of its sync turn and read in the request's private scope once the request is marked; an
-administrator gets the clocks a listing sets as codes, and their times go to a platform
-admin alone.
+such an administrator. A request narrowed to an audience has no administrator of either
+kind ([reading for an audience](sharing.md#reading-for-an-audience)). The source's counts
+and clocks are written in its mirror at the end of its sync turn and read in the request's
+private scope once the request is marked; an administrator gets the clocks a listing sets
+as codes, and their times go to a platform admin alone.
 
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain
@@ -4464,14 +4475,17 @@ that revision, by leg 1 or by the daily walk, leaves it out again unread; a repl
 the revision, so the thread is read and written once a person replies, and a listing at
 another revision or of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
-messages the cut would remove; without retention a hold changes nothing and the entry
-holds. An entry is kept while its thread starts at or above its channel's walk floor
-(`_walk_floor`), the lowest a listing reaches; the entries of a channel the turn did not
-resolve (a followed channel whose follow listing failed) are kept as they were. The map
-holds at most `knowledge_source_max_documents` entries, the threads that started first
-dropped first and counted in `bot_threads_forgotten`. The turn applies the rule only once
-every live process runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released
-hold keeps (`keep`) the copies it deferred under the rule.
+messages the cut would remove, unless the rule left the thread out with those messages,
+under a hold then too: that entry is stored as `{"revision": ..., "uncut": true}` and
+holds, after the hold ends as well, since the cut then leaves part of the same bots'
+messages. Without retention a hold changes nothing and the entry holds. An entry is kept
+while its thread starts at or above its channel's walk floor (`_walk_floor`), the lowest a
+listing reaches; the entries of a channel the turn did not resolve (a followed channel
+whose follow listing failed) are kept as they were. The map holds at most
+`knowledge_source_max_documents` entries, the threads that started first dropped first and
+counted in `bot_threads_forgotten`. The turn applies the rule only once every live process
+runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold keeps
+(`keep`) the copies it deferred under the rule.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

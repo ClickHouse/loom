@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import AsyncIterator
+import logging
+import uuid
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +35,7 @@ from server.live.domain.model import Limits, Operation, Param, SourceRow, Spec
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
@@ -358,6 +361,26 @@ async def test_enum_values_need_no_statement(target: list[Any]) -> None:
     assert sent["quota_key"]
 
 
+def test_an_enum_column_s_labels_leave_no_name_in_the_type_parser_or_its_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stored column type's Enum labels are a table's data. The type parser caches every
+    name it parses, an element's too, with no bound or expiry, and logs a base type it does
+    not know with the whole name. Fails when reading an Enum's values leaves such a name in
+    the parser's cache or lets that record through; a name cached before stays."""
+    from clickhouse_connect.datatypes import registry
+
+    registry.get_from_name("Int16")
+    marker = f"mark{uuid.uuid4().hex[:12]}"  # a name no earlier parse cached
+    with caplog.at_level(logging.DEBUG):
+        listed = live_cards.enum_values(f"Nullable(Enum8('{marker}' = 1, 'b' = 2))")
+        unknown = live_cards.enum_values(f"Tuple(a Object('{marker}_json'))")
+    assert listed == (marker, "b") and unknown is None
+    assert [name for name in registry.type_cache if marker in name] == []
+    assert "Int16" in registry.type_cache
+    assert marker not in " ".join(r.getMessage() for r in caplog.records)
+
+
 async def test_a_column_past_the_bound_or_too_long_is_left_out(
     target: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,16 +441,26 @@ async def test_a_failed_read_leaves_its_column_out_and_zero_reads_nothing(
 # ---- the catalogue cards
 
 
-def _keys_spec() -> tuple[Spec, dict[str, Any]]:
+def _keys_spec(audiences: Mapping[str, list[str]] | None = None) -> tuple[Spec, dict[str, Any]]:
     raw = copy.deepcopy(RAW)
     raw["cards"] = {}
     # One operation only an admin may call: its audience is read once per namespace.
     raw["operations"][1]["audience"] = ["role:admin"]
+    for op in raw["operations"]:
+        if op["id"] in (audiences or {}):
+            op["audience"] = audiences[op["id"]]
     return _parsed(raw), raw
 
 
-def _world(monkeypatch: pytest.MonkeyPatch, count: int) -> RecordingCH:
-    parsed, _ = _keys_spec()
+def _world(
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    *,
+    audiences: Mapping[str, list[str]] | None = None,
+) -> RecordingCH:
+    """`count` registrations over three namespaces, each with the approved spec of
+    `_keys_spec`, where `audiences` sets an operation's audience by its id."""
+    parsed, _ = _keys_spec(audiences)
     namespaces = ["alpha", "beta", "gamma"]
     rows, ops, headers = [], [], []
     for i in range(count):
@@ -484,6 +517,47 @@ async def test_live_cards_statement_count(monkeypatch: pytest.MonkeyPatch) -> No
     assert hidden.live is not None and "event" not in [o.id for o in hidden.live.operations]
     again = await provider.cards("acme", ["alpha", "beta", "gamma"])
     assert len(ch.calls) <= 3 and len(again) == 200
+
+
+async def test_a_card_read_narrowed_to_an_audience_lists_the_operations_of_every_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card read narrowed to an audience lists an operation whose audience
+    names a role or a subject, or reads a role to decide it, or when a read for the caller
+    alone lists no operation its role or its subject admits."""
+    caller = principal("admin", namespaces=("alpha",))
+    _world(monkeypatch, 1, audiences={"recent": [f"subject:{caller.subject}"]})
+    asked: list[tuple[str, str, Role]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        asked.append((org, namespace, role))
+        return True
+
+    # The audience reads the namespace, so a role read under it would reach the gate.
+    async def audience_reads(org: str, audience: Any) -> frozenset[str]:
+        return frozenset({"alpha"})
+
+    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
+    monkeypatch.setattr(auth_reach, "_namespaces", audience_reads)
+    group = auth_reach.Reach(
+        org="acme", audience=auth_reach.Audience("group", name="g", sent="group:g")
+    )
+    provider = live_cards.LiveCards()
+    with acting_as(caller):
+        with auth_reach.bound(group):
+            [cut] = await provider.cards("acme", ["alpha"])
+        assert cut.live is not None
+        assert [o.id for o in cut.live.operations] == ["errors_by_service", "search_events"]
+        assert asked == []
+        [alone] = await provider.cards("acme", ["alpha"])
+    assert alone.live is not None
+    assert [o.id for o in alone.live.operations] == [
+        "errors_by_service",
+        "event",
+        "recent",
+        "search_events",
+    ]
+    assert asked == [("acme", "alpha", Role.ADMIN)]
 
 
 async def test_named_cards_are_the_only_ones_built(monkeypatch: pytest.MonkeyPatch) -> None:

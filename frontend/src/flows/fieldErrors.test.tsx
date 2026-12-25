@@ -69,14 +69,23 @@ describe("a field with an error is invalid and described by it", () => {
     const key = screen.getByRole("textbox", { name: /^Key/ });
     expect(key).not.toHaveAttribute("aria-invalid");
     await userEvent.setup().type(key, "Bad Key");
-    await expectInvalid(key, /lower_snake_case, start with a letter/);
+    await expectInvalid(key, /Use underscores or hyphens in place of spaces/);
   });
 
   it("CopyToNamespaceDialog's destination key", async () => {
-    render(<CopyToNamespaceDialog open onOpenChange={noop} source={identity} memoryKey="user_coffee" searchable />);
+    render(
+      <CopyToNamespaceDialog
+        open
+        onOpenChange={noop}
+        onPropose={noop}
+        source={identity}
+        memoryKey="user_coffee"
+        searchable
+      />,
+    );
     const key = screen.getByRole("textbox", { name: /^Key in destination/ });
     await userEvent.setup().type(key, "Bad Key");
-    await expectInvalid(key, /lower_snake_case, start with a letter/);
+    await expectInvalid(key, /Use underscores or hyphens in place of spaces/);
   });
 
   it("CreateNamespaceDialog's name", async () => {

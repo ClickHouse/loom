@@ -14471,6 +14471,7 @@ type KnowledgeSourceSync struct {
 	Removed                       *int64                              `json:"removed,omitempty"`
 	Unconverted                   *int64                              `json:"unconverted,omitempty"`
 	UnconvertedReasons            *map[string]int64                   `json:"unconverted_reasons,omitempty"`
+	FailedReasons                 *map[string]int64                   `json:"failed_reasons,omitempty"`
 	TooLarge                      *int64                              `json:"too_large,omitempty"`
 	CommentsCut                   *int64                              `json:"comments_cut,omitempty"`
 	CommentsUnread                *int64                              `json:"comments_unread,omitempty"`
@@ -14959,6 +14960,8 @@ type KnowledgeSourceWorkerCommitInput struct {
 	LinkPattern      Optional[string]                                `json:"link_pattern,omitempty"`
 	LinkPatternCheck Optional[KnowledgeSourceWorkerLinkPatternCheck] `json:"link_pattern_check,omitempty"`
 	RevisionContract Optional[DeclaredContract]                      `json:"revision_contract,omitempty"`
+	Held             *bool                                           `json:"held,omitempty"`
+	FailedReasons    *map[string]int64                               `json:"failed_reasons,omitempty"`
 	BudgetWantRps    Optional[float64]                               `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer         `json:"rate_limit_answers,omitempty"`
 }
@@ -15267,6 +15270,8 @@ type KnowledgeSourceWorkerTurn struct {
 	Access              *string                                `json:"access,omitempty"`
 	PermissionLagBoundS *int64                                 `json:"permission_lag_bound_s,omitempty"`
 	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`
+	Proven              *[]string                              `json:"proven,omitempty"`
+	CursorHoldLeft      *int64                                 `json:"cursor_hold_left,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.

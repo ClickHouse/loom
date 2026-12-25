@@ -239,7 +239,7 @@ type QueueTab =
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
-    "Compare memories that disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
+    "Check whether two similar memories disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
   exceptions: "An exception keeps two memories or definitions that disagree. Remove it to check the pair again.",
   stewardship:
     "Schedule checks for information that can go stale. For example, have Support review the refund policy every 90 days. Skip one-off meeting notes.",
@@ -428,7 +428,7 @@ const GROUPS = [
 const REVIEW_TASKS: readonly [QueueTab, string][] = [
   ["curator", "Find what needs attention first"],
   ["proposals", "Decide whether to share a suggested memory"],
-  ["conflicts", "Compare memories that disagree"],
+  ["conflicts", "Check possible disagreements"],
   ["exceptions", "Revisit a pair allowed to coexist"],
   ["duplicates", "Compare copies of the same information"],
   ["auto", "See why a memory was retired"],

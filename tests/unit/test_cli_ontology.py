@@ -959,7 +959,7 @@ def test_closure_on_an_older_server_or_a_refused_relation_exits_1(
         [],
         {
             "code": "VALIDATION_FAILED",
-            "message": "relation calls is not marked transitive in namespace billing; ...",
+            "message": "relation calls is not marked transitive in namespace 'billing'; ...",
             "reason": "relation_not_transitive",
         },
     )
@@ -967,7 +967,7 @@ def test_closure_on_an_older_server_or_a_refused_relation_exits_1(
     assert (code, out) == (1, "")
     assert err == (
         "loom ontology: [VALIDATION_FAILED] relation calls is not marked transitive in "
-        "namespace billing; ...\n  reason: relation_not_transitive\n"
+        "namespace 'billing'; ...\n  reason: relation_not_transitive\n"
     )
 
 

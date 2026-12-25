@@ -171,6 +171,8 @@ def _new_row(
     rule_id: str = "",
     deletes_at: datetime | None = None,
 ) -> dict[str, Any]:
+    """A record in `state`. `removed_version` is the version of `head` on a record
+    written `removed` with a head, the head its removal read, and 0 on every other."""
     now = utc_now()
     metadata = head.metadata if head is not None else {}
     return {
@@ -198,6 +200,7 @@ def _new_row(
         "created_at": now,
         "changed_at": now,
         **decided.columns(),
+        "removed_version": head.version if state == "removed" and head is not None else 0,
     }
 
 
@@ -266,7 +269,10 @@ async def privacy_remove(
     the open record of the same cause, or a `removed` one of the same document, naming
     `rule_id` when given: the rule that removes it is the one a released deferral asks
     about. A new record names `decided`; one written over keeps how it was decided, and
-    takes `decided` only when it names nothing. Idempotent per (change or pass, address).
+    takes `decided` only when it names nothing. A record written `removed` holds the
+    version of the head this call read at its address (`removed_version`), from the read
+    that gave its `doc_id`: 0 with no row left there, and on a record left `deferred`.
+    Idempotent per (change or pass, address).
     With `expected` (address -> the doc_id the caller read at its head), an address whose
     head is now another document, or that `expected` does not name, is left alone and
     answered in `moved`: what was written there since is not what the caller decided to
@@ -322,6 +328,7 @@ async def privacy_remove(
                 hold_ids=list(holds),
                 pass_id=pass_id,
                 actor=actor,
+                removed_version=head.version if state == "removed" and head is not None else 0,
                 **({"doc_id": head.doc_id or NIL_DOC_ID} if head is not None else {}),
                 **({"rule_id": rule_id} if rule_id else {}),
                 **({} if stored_row["mechanism"] else decided.columns()),
@@ -448,7 +455,12 @@ async def _defer_refused(
         uri = by_hash.get(row["address_sha256"])
         if uri is not None and row["state"] == "removed":
             rows[i] = store.rewritten(
-                row, state="deferred", hold_ids=list(now[uri]), pass_id=pass_id, actor=actor
+                row,
+                state="deferred",
+                hold_ids=list(now[uri]),
+                pass_id=pass_id,
+                actor=actor,
+                removed_version=0,
             )
             deferred.append(rows[i])
     await store.insert(deferred)

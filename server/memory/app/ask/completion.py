@@ -539,9 +539,10 @@ async def _facet_complete_memories(
     )
     if rows is None:
         return []
+    # The facets' count, not their names: each is a suffix of memory keys.
     logger.info(
-        "memory.ask: facet completion %s → %d row(s) (%d already ranked)",
-        facets,
+        "memory.ask: facet completion of %d facet(s) → %d row(s) (%d already ranked)",
+        len(facets),
         len(rows),
         len(ranked),
     )
