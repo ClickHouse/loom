@@ -835,6 +835,8 @@ def _startup_recall_call() -> dict[str, Any]:
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
+# What the activation pack may add to a `loom_activate` reply, its gates included.
+_ACTIVATION_WAIT_S = 4.0  # not a setting: its pack's deadline_ms (3000) is sized under it
 # (org, subject, token, agent, default namespace) of the recalls this process answered
 # lately: a client that opens a session for every tool call pays one pack, not one per
 # call, while the agent of another client or a token of another read scope is another
@@ -1014,8 +1016,7 @@ async def _with_activation_context(
     # omits the whole pack, as does a refusal or a reply too small for the fence.
     with served_reads.embedded_pack(check) as served:
         try:
-            # not a setting: the pack's deadline_ms (3000) above is sized under it
-            rendered = await asyncio.wait_for(asyncio.create_task(recall()), 4.0)
+            rendered = await asyncio.wait_for(asyncio.create_task(recall()), _ACTIVATION_WAIT_S)
         except TimeoutError:
             return answer
         except Exception as e:  # noqa: BLE001 — activation works even when an optional read fails
