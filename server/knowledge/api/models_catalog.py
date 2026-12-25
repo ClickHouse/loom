@@ -23,6 +23,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Envelope, NextCall
+from server.knowledge.api.models_source_progress import KnowledgeSourceProgress
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -741,6 +742,10 @@ class CatalogCard(BaseModel):
     # spend over a window; null when no move holds now or when `fields` leaves
     # `mode_advice` out.
     mode_advice: ModeAdvice | None = None
+    # How far the source's current listing has come, as the reader may see it
+    # (`knowledge.source.list` `progress`); null unless `fields` names `progress`, and when
+    # the sync state was not read.
+    progress: KnowledgeSourceProgress | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.
@@ -769,7 +774,7 @@ class KnowledgeCatalogInput(ReplyChars, PerItemInput, AudienceInput):
     # Source kinds to keep, such as slack; [] keeps every kind.
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
     # Optional card parts to fill; [] fills every part but `contract`, which repeats the
-    # mode, capabilities and data sets, and a part left out is not read.
+    # mode, capabilities and data sets, and `progress`, and a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
     # Whether each card lists its items; true by default.
     include_items: bool = True

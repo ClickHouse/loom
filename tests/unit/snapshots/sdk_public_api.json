@@ -4780,6 +4780,7 @@
           "memory_key",
           "ttl_seconds",
           "clear_expiry",
+          "clear_expiry_at_version",
           "memory_keys",
           "on_expire",
           "expire_reason",

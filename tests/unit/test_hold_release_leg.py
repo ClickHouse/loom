@@ -37,11 +37,13 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_p
 from server.knowledge.domain.removals import TRANSITIONS, Decided, Removal, listing_digest
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.store import revocation_queue
+from server.knowledge.store.pg_documents import HeadMoved
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
 from server.workers.status import public_counts_of
 from server.workers.supervisor import next_interval_seconds
+from tests.unit.test_privacy_remove_heads import Unread, _head_read, _unread_heads
 
 ORG, NS = "acme", "eng"
 DEFERRED_AT = datetime(2026, 12, 1, 12, 0, 0, 500_000, tzinfo=UTC)
@@ -107,6 +109,7 @@ class Leg:
     audits: list[dict[str, Any]] = field(default_factory=list)
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
+    facts_reads: list[list[str]] = field(default_factory=list)  # the addresses of each
     param_reads: list[tuple[str, ...]] = field(default_factory=list)
     source_reads: list[str] = field(default_factory=list)
     versions: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -207,8 +210,9 @@ class Leg:
         return ""
 
     async def head_facts(self, org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        self.facts_reads.append(list(uris))
         return {
-            u: SimpleNamespace(deleted=h.superseded_at is not None)
+            u: SimpleNamespace(version=h.version, deleted=h.superseded_at is not None)
             for u in uris
             if (h := self.heads.get(u)) is not None
         }
@@ -267,16 +271,20 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
     return w
 
 
-def run_ns(w: Leg, *, ns: str = NS, start: str = "0" * 64) -> tuple[bool, hold_release.LegResult]:
-    result = hold_release.LegResult()
+def run_ns(
+    w: Leg, *, ns: str = NS, start: str = "0" * 64, result: hold_release.LegResult | None = None
+) -> tuple[bool, hold_release.LegResult]:
+    """One page of `ns`. A caller that reads the counts of a page that raises hands its
+    own `result`."""
+    counts = hold_release.LegResult() if result is None else result
 
     async def go() -> bool:
         held = await legal_holds.held_set(ORG, ns)
         return await hold_release.run_namespace(
-            ORG, ns, held, start=start, pass_id="p_test", result=result
+            ORG, ns, held, start=start, pass_id="p_test", result=counts
         )
 
-    return asyncio.run(go()), result
+    return asyncio.run(go()), counts
 
 
 # ---- imports and the registry ----
@@ -540,6 +548,131 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     leg.head("u1", superseded_at=DEFERRED_AT)
     run_ns(leg)
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
+
+
+# ---- a head above the row the release read (the Postgres authority) ----
+
+
+# Fails when the release marks a record removed by the record alone before it asks about
+# the head of its address, or asks about an address the removal asks about itself.
+@pytest.mark.parametrize("deleted", [False, True], ids=["no head", "a deleted head"])
+def test_a_release_is_refused_before_it_marks_a_record_removed_while_its_address_has_a_head_above_the_row_it_read(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    _removing(monkeypatch)
+    read = _head_read(monkeypatch, "u1", (ORG, NS))
+    leg.add(record("u1", "optout"), record("u2", "optout"))
+    if deleted:
+        leg.head("u1", superseded_at=DEFERRED_AT)
+    leg.head("u2")
+    with pytest.raises(HeadMoved) as refused:
+        run_ns(leg)
+    assert (refused.value.source_uri, refused.value.status_code) == ("u1", 409)
+    assert leg.state("u1") == leg.state("u2") == "deferred" and leg.privacy == []
+    assert read.reads == [{"u1": OLDER if deleted else 0}]
+
+
+# Fails when the release cancels a record before it asks about the head of its address.
+@pytest.mark.parametrize(
+    "queue", [True, False], ids=["a queue record", "a retirement whose head is absent"]
+)
+def test_a_release_is_refused_before_it_cancels_a_record_while_its_address_has_a_head_above_the_row_it_read(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, queue: bool
+) -> None:
+    monkeypatch.setattr(hold_release.pg, "enabled", lambda: True)
+    read = _head_read(monkeypatch, "u1", (ORG, NS))
+    leg.add(record("u1", "copy_expired", change_id=hold_release.QUEUE) if queue else record("u1"))
+    with pytest.raises(HeadMoved) as refused:
+        run_ns(leg)
+    assert (refused.value.source_uri, refused.value.status_code) == ("u1", 409)
+    assert leg.state("u1") == "deferred" and leg.deletes == []
+    assert (leg.facts_reads, read.reads) == ([["u1"]], [{"u1": 0}])
+
+
+# Fails when a refusal of the records the release marks removed takes back the cancels or
+# the retirements of its page, or an arm asks about an address it does not close itself.
+def test_a_release_refused_at_a_record_it_marks_removed_keeps_the_cancels_of_its_page(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hold_release.pg, "enabled", lambda: True)
+    _removing(monkeypatch)
+    read = _head_read(monkeypatch, "u2", (ORG, NS))
+    leg.add(
+        record("u1", "copy_expired", change_id=hold_release.QUEUE),
+        record("u2", "optout"),
+        record("u3"),
+    )
+    leg.head("u3")  # the sync worker's unchanged write: the page retires it
+    result = hold_release.LegResult()
+    with pytest.raises(HeadMoved) as refused:
+        run_ns(leg, result=result)
+    assert refused.value.source_uri == "u2"
+    assert (leg.state("u1"), leg.state("u2")) == ("cancelled", "deferred")
+    assert leg.state("u3") == "removed" and leg.deletes == [["u3"]]
+    assert [row["subject"]["address_sha256s"] for row in leg.audits] == [[_hash("u3")]]
+    assert (result.cancelled, result.released) == (1, 1)
+    assert read.reads == [{"u1": 0}, {"u2": 0}]
+
+
+# Fails when a page that closes no record itself pays a facts read or a head read for it.
+def test_a_release_page_that_closes_no_record_itself_asks_about_no_head(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hold_release.pg, "enabled", lambda: True)
+    _removing(monkeypatch)
+    read = _head_read(monkeypatch, "u1", (ORG, NS))
+    leg.add(record("u1", "optout"))
+    leg.head("u1")
+    _, result = run_ns(leg)
+    assert leg.state("u1") == "removed" and result.released == 1
+    # The one facts read is the removal step's own: the cancel sent none.
+    assert (leg.facts_reads, read.reads) == ([["u1"]], [])
+
+
+def test_under_the_clickhouse_authority_a_release_that_cancels_sends_no_facts_read_and_no_head_read(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hold_release.pg, "enabled", lambda: False)
+    read = _head_read(monkeypatch, "u1", (ORG, NS))
+    leg.add(record("u1", "copy_expired", change_id=hold_release.QUEUE))
+    _, result = run_ns(leg)
+    assert leg.state("u1") == "cancelled" and result.cancelled == 1
+    assert (leg.facts_reads, read.reads) == ([], [])
+
+
+def _unread_facts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`document_state.head_facts` raises `Unread`."""
+
+    async def unread(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        raise Unread
+
+    monkeypatch.setattr(hold_release.document_state, "head_facts", unread)
+
+
+# Fails when a head read that fails is taken as no head, or the facts read a cancel
+# sends that fails as no row: the release raises the read's error and closes no record.
+@pytest.mark.parametrize(
+    ("closes", "unread"),
+    [("removed", "heads"), ("cancelled", "heads"), ("cancelled", "facts")],
+    ids=["removed", "cancelled", "cancelled, its facts read fails"],
+)
+def test_a_release_raises_the_error_of_a_head_read_that_fails(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, closes: str, unread: str
+) -> None:
+    monkeypatch.setattr(hold_release.pg, "enabled", lambda: True)
+    _removing(monkeypatch)
+    if unread == "heads":
+        _unread_heads(monkeypatch)
+    else:
+        _unread_facts(monkeypatch)
+        _head_read(monkeypatch, None, (ORG, NS))  # no head above a row: only the facts read fails
+    if closes == "removed":
+        leg.add(record("u1", "optout"))
+    else:
+        leg.add(record("u1", "copy_expired", change_id=hold_release.QUEUE))
+    with pytest.raises(Unread):
+        run_ns(leg)
+    assert leg.state("u1") == "deferred"
 
 
 MIRROR = "acl-" + "a" * 24
@@ -927,8 +1060,14 @@ def test_a_busy_namespace_waits_and_the_others_are_released(
 
 @pytest.mark.parametrize(
     "error",
-    [ConnectionError("down"), OverloadedError("pool busy", retry_after_s=1)],
-    ids=["down", "overloaded"],  # an overload other than `source_busy` is a failure
+    [
+        ConnectionError("down"),
+        OverloadedError("pool busy", retry_after_s=1),
+        HeadMoved("doc://made-up/one"),
+    ],
+    # An overload other than `source_busy` is a failure, and so is a release refused
+    # over a head above the row it read.
+    ids=["down", "overloaded", "head moved"],
 )
 def test_a_failing_namespace_is_noted_and_the_others_are_released(
     leg: Leg, monkeypatch: pytest.MonkeyPatch, error: Exception

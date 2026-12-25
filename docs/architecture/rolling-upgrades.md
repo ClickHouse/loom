@@ -20844,7 +20844,53 @@ in ClickHouse as before.
      `tests/unit/test_code_result_lessons.py` and `tests/unit/test_code_search_places.py`
      check N's side; the mixed-version gate does not check this rule.
 
-861. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+861. **Every ingestion pass leaves a record once every replica runs the table**
+     (`loom.knowledge_source_passes`, migration `426_knowledge_source_passes.sql`): N
+     writes one row per sync turn, and per worker turn that ends or lapses, only once
+     every live replica runs migration 426 (`source_passes.record`,
+     `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
+     table, so a row written beside it could outlive the namespace's erasure. Reads wait
+     for the same mark, so before it `knowledge.source.list` and
+     `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
+     `progress` and the catalogue's carry no rate. The listing progress lives in the
+     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
+     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
+     rewrites a state and never advances them, so while both builds run the progress
+     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
+     last turn N claimed. A source synced before N keeps no listing, and shows none
+     until a turn on N lists it from its start: a turn that lists only what changed
+     since begins none. A Slack channel walk N-1 starts keeps the count of the walk
+     before it, which N's turns of that walk add to until the channel's next walk starts
+     on N. A native turn on N dates the end of a complete full listing in the sync
+     state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
+     source shows the last complete listing a turn on N ended, and none before one has.
+     N-1 rewrites a mirrored source's namespace row without `last_full_at` and
+     `first_full_at`, which N's next turn copies back from the mirror row. A source
+     worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
+     N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads
+     a commit without them, from an older worker, as pages and an estimate unknown and
+     the documents it listed as the ones it passed. A rollback leaves rows nothing
+     reads, which the table's 90-day TTL removes; erasing a namespace on N-1 leaves its
+     rows until then. `tests/unit/test_source_passes.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+862. **A row whose label carries per-item entries is served only once every live build
+     checks each item** (`427_label_item_sets.sql`, `169_label_item_sets.sql`;
+     `label_scope.PER_ITEM_LABEL_MIGRATION`). The migrations add `label_item_sets` and
+     `label_sets.item_set_id` and `item_count`, whose default 0 is a set that carries no
+     items, so N-1 reads every set it wrote as before. N-1 reads a label set by its
+     entries alone and would serve a row whose label carries items to every reader those
+     entries admit, so N writes no such row: only a later build that waits for every
+     live process to run this migration does. N's reads check each item of a set they
+     load, and refuse a set whose items load short or that a whole purge retired. A
+     rollback below the migration is refused by `loom doctor --rollback-to` while a shadow
+     row's label set carries items, and under the Postgres memory authority while any
+     label set carries items.
+     `tests/unit/test_label_scope_per_item.py`, `tests/unit/test_namespace_labels_items.py`
+     and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+863. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
      migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
      gains `pending`). N answers the write of a new key that `set_after_answer` takes once
      its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges

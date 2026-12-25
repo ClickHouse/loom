@@ -1995,10 +1995,14 @@ def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
 
 
 def _begin_walk(t: _Turn, cid: str, top: str) -> None:
-    """Start a channel's walk down from `top` (a ts); each of its given-up items gets one
-    more try."""
+    """Start a channel's walk down from `top` (a ts), counting its documents afresh; each
+    of its given-up items gets one more try."""
     t.entries[cid].update(
-        before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
+        before=top,
+        walk_top=top,
+        walk_started_at=slack_domain.iso_second(t.now),
+        walk_oldest="",
+        walk_documents="0",
     )
     t.result.walk_began = True
     sync.grant_retries(
@@ -2100,7 +2104,7 @@ async def _live_below(t: _Turn, cid: str) -> str:
     cutoff = t.cutoff()
     if cutoff is None:
         return "done"
-    entry = t.entries[cid]
+    entry, counted = t.entries[cid], t.result.documents_seen
     for ts, copy in _threads_below(t, cid, entry["before"], cutoff):
         if _stop_now(t):
             return "stop"
@@ -2109,7 +2113,20 @@ async def _live_below(t: _Turn, cid: str) -> str:
         if why := await _check_thread(t, cid, ts, copy):
             return why
         entry["before"] = ts
+        counted = _walked(t, cid, counted)
     return "done"
+
+
+def _walked(t: _Turn, cid: str, counted: int) -> int:
+    """Count as walked, by the turn and by channel `cid`'s walk (`walk_documents`), what the
+    turn saw since its `documents_seen` read `counted`, once the walk's position moved below
+    it: no later turn of the walk reads it again, while the next walk lists a day this one
+    was cut inside whole. The count to go on from."""
+    walked = t.result.documents_seen - counted
+    t.result.documents_walked += walked
+    raw = t.entries[cid]["walk_documents"]
+    t.entries[cid]["walk_documents"] = str((int(raw) if raw.isdecimal() else 0) + walked)
+    return t.result.documents_seen
 
 
 def _threads_below(
@@ -2186,13 +2203,17 @@ class _Range:
     # Per day, the ts of the readable thread parents listed.
     parents: dict[date, set[str]] = field(default_factory=dict)
     committed: str = ""
-    # A walk's listing: each message, readable or not, may be the oldest Slack returned.
+    # A walk's listing: each message, readable or not, may be the oldest Slack returned,
+    # and the documents of each day it completes count as walked (`_walked`).
     walk: bool = False
     # What the turn learned of the channel's history, which each listed message adds to.
     window: _Window = field(init=False)
+    # The turn's `documents_seen` when the walk last completed a day.
+    counted: int = field(init=False)
 
     def __post_init__(self) -> None:
         self.window = _window(self.t, self.cid)
+        self.counted = self.t.result.documents_seen
 
     def cut(self, why: str) -> _Listed:
         return _Listed(False, why, self.committed)
@@ -2233,6 +2254,8 @@ class _Range:
             if why:
                 return why
             self.committed = slack_domain.ts_of(max(slack_domain.day_start(d), self.lo))
+            if self.walk:
+                self.counted = _walked(self.t, self.cid, self.counted)
             self.day = d - timedelta(days=1)
         return ""
 
@@ -4070,8 +4093,9 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
 
 
 def _changes_reflected(t: _Turn) -> str:
-    """The oldest finished walk's start of the readable channels; '' while one has none."""
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    """The oldest finished walk's start of the channels the walks read
+    (`slack_domain.walks_read`); '' while one has none."""
+    ok = [e for e in t.entries.values() if slack_domain.walks_read(e)]
     times = [(at, e["walked_at"]) for e in ok if (at := parse_iso_aware(e["walked_at"]))]
     if not ok or len(times) < len(ok):
         return ""

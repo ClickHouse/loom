@@ -213,7 +213,9 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     `new.md` written at 1: their heads and deliveries stay, `gone.md`'s go, and the purge
     answers the two written since. Of `gone.md`'s jobs, those created before the removal
     go, open or finished; a re-upload created since the removal is a new write's. An
-    open job of `back.md`, written again, stays."""
+    open job of `back.md`, written again, stays. The per-item labels' references to
+    `gone.md` go from every set that holds one, each such set retired by its marker row,
+    and those to `back.md` and to another mirror's `gone.md` stay."""
     from server.knowledge.store import pg_documents
 
     await _seed(own_pg, "gone.md", 3, deleted=True, owed=[2, 3])
@@ -224,6 +226,11 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     await _job(own_pg, "gone.md", "still-open", "pending", removed - timedelta(minutes=5))
     await _job(own_pg, "gone.md", "re-upload", "failed", removed + timedelta(minutes=5))
     await _job(own_pg, "back.md", "of-the-rewritten", "pending", removed - timedelta(minutes=5))
+    await own_pg.executemany(
+        "INSERT INTO loom.label_item_sets (org, item_set_id, mirror, source_uri)"
+        " VALUES ('o', $1, $2, $3)",
+        [(1, "ns", "gone.md"), (1, "ns", "back.md"), (2, "ns", "gone.md"), (3, "other", "gone.md")],
+    )
     whole = pg_documents.WHOLE
     since = await pg_documents.delete_pg_knowledge_by_uris(
         "o",
@@ -250,6 +257,13 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     }
     assert heads == {"back.md", "new.md"}
     assert owed == {("back.md", 105), ("new.md", 101)}
+    items = {
+        (r["item_set_id"], r["mirror"], r["source_uri"])
+        for r in await own_pg.fetch(
+            "SELECT item_set_id, mirror, source_uri FROM loom.label_item_sets"
+        )
+    }
+    assert items == {(1, "ns", "back.md"), (3, "other", "gone.md"), (1, "", ""), (2, "", "")}
     left = await pg_documents.purge_residue(
         "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False], [removed, removed]
     )

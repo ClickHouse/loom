@@ -163,7 +163,7 @@ async def queue(repo: CodeRepo, paths: list[str]) -> None:
         await ingest_file(
             repo, *SCOPE, path=path, source=REPAIR_SOURCE, commit_sha=COMMIT, embedding_model=MODEL
         )
-    page = await Scan("misses", ("unbound_call",)).read(repo, *SCOPE, limit=len(paths))
+    [page] = await Scan("misses", ("unbound_call",)).read(repo, *SCOPE, limit=len(paths))
     assert page.paths == paths, page
     counts = await dependents.enqueue_pending(
         repo, *SCOPE, page.paths, head=COMMIT, pending_max=1, pages=[page]

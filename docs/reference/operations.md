@@ -803,7 +803,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.suggestions`](operations/memory.md#memorysuggestions) | Pending link and kind suggestions in the caller's read scope, newest first. | viewer | read | no |  |
 | [`memory.sweep_expired`](operations/memory.md#memorysweep_expired) | Run one expiry-sweep pass now — the same pass the `memory_expiry_sweep` worker runs on its interval, scoped to one namespace. | admin | idempotent | hidden | yes |
 | [`memory.timeline`](operations/memory.md#memorytimeline) | Return memories about an entity (or matching a tag filter) in strict temporal order — newest first, with optional since/until windows. | viewer | read | no |  |
-| [`memory.touch`](operations/memory.md#memorytouch) | Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`), without rewriting its value, entities, conflict state or… | writer | write | hidden |  |
+| [`memory.touch`](operations/memory.md#memorytouch) | Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`). | writer | write | hidden |  |
 | [`memory.unlock`](operations/memory.md#memoryunlock) | Unlock one row, refusing a changed source with retryable 503 `ADMISSION_CONTENDED` without writing a memory version; read the current row before retrying. | admin | idempotent | hidden | yes |
 | [`memory.unpin`](operations/memory.md#memoryunpin) | Remove the write-time pin from one live memory. | admin | idempotent | no | yes |
 | [`memory.update`](operations/memory.md#memoryupdate) | Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call. | writer | write | yes |  |

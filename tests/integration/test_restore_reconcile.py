@@ -2666,6 +2666,97 @@ async def test_a_privacy_removal_before_the_reconcile_is_refused_and_records_not
     )
 
 
+@pytest.mark.parametrize(
+    ("row", "closed"),
+    [("", "removed"), ("deleted", "removed"), ("live", "cancelled")],
+    ids=["no row, removed", "a deleted row, removed", "a live row, cancelled"],
+)
+async def test_a_hold_release_before_the_reconcile_is_refused_and_leaves_its_record_deferred_over_a_head_a_restored_clickhouse_lacks(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    row: str,
+    closed: str,
+) -> None:
+    """A document written after the point ClickHouse is restored to, at an address
+    ClickHouse holds no row of, a deleted row of or a live row of, under a `deferred`
+    privacy record: the head is live at a version ClickHouse lacks. Before the reconcile
+    the release step that closes the record by the record alone, marking it removed where
+    the address answers no live document or cancelling it, raises `HeadMoved` (409),
+    leaves the record `deferred`, counts nothing and leaves the head and the org's
+    document count. The reconcile then publishes the head and the same step goes on: the
+    removal removes the document under the record, which names the document the head
+    holds, and the cancel leaves the document live. Fails when the release closes the
+    record before it asks whether its address has such a head."""
+    from server.knowledge.app import document_removals, hold_release
+    from server.knowledge.domain.legal_holds import HeldSet
+    from server.knowledge.domain.removals import Decided, Removal
+    from server.knowledge.store import pg_documents
+
+    d = await _restored_before_a_write(
+        control_plane_url, mint_test_token, ch_client, "restorechrel", row_before=row
+    )
+    api, late, pass_id = d.api, d.late, f"p_{d.ns}"
+
+    async def records(state: str) -> list[Removal]:
+        return await document_removals.removals_where(
+            d.org, d.ns, state=state, cause="retention", limit=10
+        )
+
+    written = await document_removals.record_candidates(
+        d.org,
+        d.ns,
+        [late],
+        cause="retention",
+        source=None,
+        change_id=f"c_{d.ns}",
+        deletes_at=None,
+        decided=Decided("retention"),
+    )
+    assert written == 1
+    await document_removals.set_state(
+        d.org, d.ns, await records("candidate"), "deferred", hold_ids=[1]
+    )
+    result = hold_release.LegResult()
+
+    async def release() -> None:
+        (record,) = await records("deferred")
+        assert record.source_uri == late
+        if closed == "cancelled":
+            await hold_release._cancel(d.org, d.ns, [record], pass_id, result)
+        else:
+            await hold_release._remove_for_privacy(
+                d.org, d.ns, [record], {}, HeldSet({}, {}), pass_id, result
+            )
+
+    with pytest.raises(pg_documents.HeadMoved) as refused:
+        await release()
+    assert (refused.value.status_code, refused.value.source_uri) == (409, late)
+    assert [r.source_uri for r in await records("deferred")] == [late]
+    assert (result.released, result.cancelled) == (0, 0)
+    assert api.live(late) == (row == "live")
+    assert await d.unchanged()
+
+    rc = await _reconcile_clickhouse(d.point, stores, d.org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    await release()
+    assert await records("deferred") == []
+    if closed == "cancelled":
+        assert [r.source_uri for r in await records("cancelled")] == [late]
+        assert api.live(late)
+    else:
+        found = await document_removals.removed_records_of(d.org, d.ns, [late])
+        (record,) = [r for r in found[late] if r.kind == "privacy"]
+        assert (record.cause, record.state, record.doc_id) == (
+            "retention",
+            "removed",
+            d.written["doc_id"],
+        )
+        assert not api.live(late)
+    assert api.live(d.early)
+
+
 def _chunks_without_a_document(ch_sync: Any, org: str, ns: str, of: str, uri: str) -> int:
     """Chunks stored at `uri`, which holds no document: those of the source `of`, under a
     version old enough for a delete to retire them. How many."""

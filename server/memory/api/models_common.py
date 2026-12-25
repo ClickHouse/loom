@@ -50,6 +50,12 @@ def version_number(v: int | str) -> int:
     return v
 
 
+# A decision on a precise revision must not round a JSON number or coerce a boolean.
+ReviewedVersion = Annotated[
+    Annotated[int, Field(strict=True)] | str, AfterValidator(version_number)
+]
+
+
 # The repo files a row is about, as memory.set and decision.record take them.
 FileRefs = Annotated[
     list[Annotated[str, Field(max_length=MAX_FILE_CHARS)]], Field(max_length=MAX_FILES)

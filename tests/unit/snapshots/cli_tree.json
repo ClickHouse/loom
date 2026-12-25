@@ -16316,7 +16316,7 @@
     "holds": {
      "prog": "loom holds",
      "usage": null,
-     "description": "`loom holds`: a namespace's legal holds.\n\n  loom holds place --namespace eng --reason \"Matter 2026-14\" --source weekly-planning [--repository REPO]... [--document ADDRESS_OR_LINK]... [--dry-run]\n  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason \"...\"] [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]\n  loom holds list (--namespace eng | --all-namespaces) [--include-released] [--limit N] [--cursor C]\n\nA legal hold keeps a source's documents, a repository's document set, or named documents,\nfrom being deleted or moved until a namespace admin releases it. A hold on a source synced\ninto the namespace's mirror keeps its copies there too; those are not counted. Releasing\nit, or removing a target, lets deletions and erasures that waited start within 15 minutes,\nand they cannot be undone. When something waits, --dry-run prints what would run and the\nexact command that applies it, with the hold id and the preview's hash; at a terminal the\ncommand previews and asks for the hold id instead. When nothing waits, update and release\napply at once. show --waiting lists the documents whose deletion or erasure waits on a\nhold, and with --if-removed-source, --if-removed-repository or --if-removed-document,\nthose that removing these targets lets go. A repository is named by its repo:<id> tag,\nits id or its git remote.\nlist --all-namespaces lists the holds of every namespace of the org, for an org admin, and\ntakes no --namespace.\nThe sources a hold can name, and adding one, are the server CLI's `loom knowledge source`\n(`loom knowledge source list --namespace eng`).\n--json prints the operation's answer on stdout and every other line (a preview, the\nprompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a\nconfirmation, 2 on a usage error.\n",
+     "description": "`loom holds`: a namespace's legal holds.\n\n  loom holds place --namespace eng --reason \"Matter 2026-14\" --source weekly-planning [--repository REPO]... [--document ADDRESS_OR_LINK]... [--dry-run]\n  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason \"...\"] [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]\n  loom holds list (--namespace eng | --all-namespaces [--namespace eng]) [--include-released] [--limit N] [--cursor C]\n\nA legal hold keeps a source's documents, a repository's document set, or named documents,\nfrom being deleted or moved until a namespace admin releases it. A hold on a source synced\ninto the namespace's mirror keeps its copies there too; those are not counted. Releasing\nit, or removing a target, lets deletions and erasures that waited start within 15 minutes,\nand they cannot be undone. When something waits, --dry-run prints what would run and the\nexact command that applies it, with the hold id and the preview's hash; at a terminal the\ncommand previews and asks for the hold id instead. When nothing waits, update and release\napply at once. show --waiting lists the documents whose deletion or erasure waits on a\nhold, and with --if-removed-source, --if-removed-repository or --if-removed-document,\nthose that removing these targets lets go. A repository is named by its repo:<id> tag,\nits id or its git remote.\nlist --all-namespaces lists the holds of every namespace of the org, for an org admin or a\nplatform admin. The server checks the admin role on --namespace, else on the token's\ndefault namespace; for an org other than the default namespace's, pass --namespace with a\nnamespace of that org.\nThe sources a hold can name, and adding one, are the server CLI's `loom knowledge source`\n(`loom knowledge source list --namespace eng`).\n--json prints the operation's answer on stdout and every other line (a preview, the\nprompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a\nconfirmation, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17368,7 +17368,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "the namespace of the holds (--all-namespaces needs none)",
+           "help": "the namespace of the holds; with --all-namespaces, the one your admin role is checked on (default: the token's)",
            "metavar": null
           },
           {
@@ -17443,7 +17443,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "every namespace of the org (org admins)",
+           "help": "every namespace of the org (org admins, platform admins)",
            "metavar": null
           },
           {
@@ -53799,7 +53799,8 @@
                 "org",
                 "server_url",
                 "token",
-                "profile"
+                "profile",
+                "progress"
                ]
               }
              ],
@@ -53896,6 +53897,21 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--progress"
+               ],
+               "dest": "progress",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
+               "metavar": null
               }
              ]
             },

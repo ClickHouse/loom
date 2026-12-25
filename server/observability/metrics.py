@@ -132,6 +132,7 @@ _identity_turns: Any = None
 _org_identity_stale: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
+_source_pass_records: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -166,6 +167,8 @@ _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
 _labels_derivation_skipped: Any = None
+_labels_per_item_checks: Any = None
+_labels_per_item_check_capped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _op_cost: Any = None
@@ -853,7 +856,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads, its clocks and its
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
-    global _mode_advice
+    global _mode_advice, _source_pass_records
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -863,6 +866,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _catalog_requests = meter.create_counter(
         name="loom.catalog.requests",
         description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_pass_records = meter.create_counter(
+        name="loom.source.pass_records",
+        description="Records of document source passes, by result (written, waiting while "
+        "a replica runs an older build, or failed)",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -1194,7 +1203,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
-    global _labels_derivation_skipped
+    global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1309,6 +1318,21 @@ def _init_run_instruments(meter: Any) -> None:
     _labels_derivation_skipped = meter.create_counter(
         name="loom.labels.derivation_skipped",
         description="Rows a derivation left out as labelled or carrying removals, by worker",
+        unit="1",
+    )
+    # Items whose access list a read checked for a label set that carries them, by result:
+    # `admitted`, `refused`, or `unverified` when the check could not run or verify.
+    _labels_per_item_checks = meter.create_counter(
+        name="loom.labels.per_item_checks",
+        description="Items of per-item label sets checked against their lists, by result",
+        unit="1",
+    )
+    # Per-item label sets a read refused unchecked: their items no longer fit the item rows
+    # one request loads, or the shadow already lets in as many such sets as its read binds.
+    # Counted per build of a read condition, so a set refused in two builds counts twice.
+    _labels_per_item_check_capped = meter.create_counter(
+        name="loom.labels.per_item_check_capped",
+        description="Per-item label sets a read condition refused past its item or set bound",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -3512,6 +3536,17 @@ def record_catalog_request(result: str) -> None:
 
 
 @public_only
+def record_source_pass_records(result: str, count: int) -> None:
+    """Add `count` records of document source passes. `result`: written, waiting or
+    failed. No org, namespace or source. Never raises."""
+    try:
+        if _source_pass_records is not None and count > 0:
+            _source_pass_records.add(count, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_source_fields(*, dropped: int, redactions: dict[str, int], refused: int) -> None:
     """Add what a source worker's field profile did since the turn's last commit:
     `dropped` fields, `redactions` by kind (domain, mask, drop) and `refused` documents.
@@ -4034,6 +4069,28 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_checks(result: str, n: int) -> None:
+    """Count `n` items checked for a per-item label set, by result."""
+    if _labels_per_item_checks is None or n <= 0:
+        return
+    try:
+        _labels_per_item_checks.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_check_capped(n: int) -> None:
+    """Count `n` per-item label sets a read condition refused past its item or set bound."""
+    if _labels_per_item_check_capped is None or n <= 0:
+        return
+    try:
+        _labels_per_item_check_capped.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
