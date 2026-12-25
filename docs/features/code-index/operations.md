@@ -792,12 +792,15 @@ blob ID in `blob_sha`. Both IDs take 40 lowercase hexadecimal characters.
 - `retrieval_work.delivered_ranges`, `overlap_units` and `overlap_swaps` count
   distinct verified ranges, candidates with covered lines and moves. If
   verification cannot finish, `overlap_unavailable` is 1 and search skips the
-  preference. A failed read or a check past its own time bound is listed in
-  `degraded` as `code_index: overlap_unavailable`; a cut by the request's
-  `deadline_ms` is named in `partial_reason` instead. A request with ranges
-  skips the shared response memo. The event ledger excludes the ranges from
-  its argument digest. Repeat the same set with the same caller for a
-  cursor. Start a new search if visibility or the head changes.
+  preference. A failed read, a head that moves during the check or a check
+  past its own time bound is listed in `degraded` as
+  `code_index: overlap_unavailable`. The request's `deadline_ms` names its cut
+  in `partial_reason` instead: `visible ranges skipped` when no time is left to
+  start the check, `visible ranges cut at the deadline` once it started. A
+  request with ranges skips the shared response memo. The event ledger
+  excludes the ranges from its argument digest. Repeat the same set with the
+  same caller for a cursor. Start a new search if visibility or the head
+  changes.
 
 Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
 through HTTP or the SDK to favor files active in the current task. Send up to
@@ -1792,7 +1795,14 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
-Attached file lessons use `code_result_lessons_tokens`, also unlimited by default.
+Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
+`code.search` call's `token_budget` caps its lessons too: they take at most what its page
+leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its
+places leave of it, and `lessons_left_out` counts the others. The lessons an answer lists
+beside its rows take only the room the rest of the reply leaves: a reply with no room for
+all of them holds the first that fit and counts the others in `lessons_left_out` when it has
+room for that too, so they never fail a call. A task briefing's lessons are instead the
+items its cut pages, and a symbol's are fitted to its own budget.
 The internal code grounding reads for memory questions likewise default to no token cap.
 
 For search and grep matches, a file with a lesson linked to a returned definition
