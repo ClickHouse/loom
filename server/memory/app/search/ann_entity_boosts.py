@@ -122,7 +122,9 @@ async def _ann_entity_boosts(
                 )
         except Exception as e:  # noqa: BLE001 — entity boost is optional; search runs without it
             degradations.partial("memory.search", "entity_boost_dropped", e)
-            log.warning("entity boost failed for %r: %s", entity, e)
+            # The entity's length, not its name: an entity-follow search names one drawn
+            # from rows' text.
+            log.warning("entity boost failed for an entity of %d characters: %s", len(entity), e)
             return []
         return [
             (str(r["namespace"]), str(r["memory_key"]), sim)

@@ -121,16 +121,16 @@ they take thinking only with a token budget, which Loom does not send, and refus
 `adaptive`. On `anthropic`, a refusal whose message starts with the thinking field or
 with `adaptive thinking` fails its answer with `provider_refused`, and later answers to
 that model go without thinking until a restart. Any other refusal goes through the effort
-rules: one that names the effort key and no effort level is learned as a refusal of the
-effort, which leaves the effort out of that model's answers until a restart, even once the
-setting is cleared. A refusal of thinking Loom learns nothing from fails every answer to
-that model until the setting is cleared, as it does on `bedrock`, and on `anthropic` its
-log line says the request asked for thinking. The other providers ignore the setting. In a rolling upgrade,
-set it once every replica runs a build that knows it. Thinking counts toward
-`LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, and a turn whose thinking uses up
-that cap fails as `model_failed`. The cap changes only at a restart, while
-`LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a starting figure),
-restart, then turn thinking on. Each turn reserves its whole cap against
+rules: one that names the effort's field or key and quotes no effort level is learned as a
+refusal of the effort, which leaves the effort out of that model's answers until a
+restart, even once the setting is cleared. A refusal of thinking Loom learns nothing from
+fails every answer to that model until the setting is cleared, as it does on `bedrock`,
+and on `anthropic` its log line says the request asked for thinking. The other providers
+ignore the setting. In a rolling upgrade, set it once every replica runs a build that
+knows it. Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, and
+a turn whose thinking uses up that cap fails as `model_failed`. The cap changes only at a
+restart, while `LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a
+starting figure), restart, then turn thinking on. Each turn reserves its whole cap against
 `LOOM_ASSISTANT_ANSWER_CEILING_USD` and `LOOM_ASSISTANT_MAX_TOKENS`, so a larger cap needs
 a ceiling that holds it, and a long answer wraps up or ends as `token_budget` sooner.
 

@@ -227,7 +227,7 @@ server/knowledge/app/ingest.py::_queue_media::timeout::1                        
 server/knowledge/app/ingest_lane.py::_decided::1                                       answer  # one entry's failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_put_batch::1                                     answer  # one entry's failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_put_batch::2                                     fail_closed  # an unreadable keep-out list writes nothing: the first planned entry answers its error and the rest not_attempted
-server/knowledge/app/ingest_lane.py::_screened::1                                      fail_closed  # a screen that cannot run writes nothing: the first entry answers its error and the rest not_attempted
+server/knowledge/app/ingest_lane.py::_screened::1                                      fail_closed  # a screen that cannot run writes nothing: the first entry to screen answers its error and the rest not_attempted
 server/knowledge/app/ingest_lane.py::_write::1                                         answer  # the write is whole or absent: its first entry answers the error and the rest not_attempted
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
@@ -434,7 +434,7 @@ server/knowledge/app/vector_ivf_maintenance.py::_count::1                       
 server/knowledge/app/vector_ivf_maintenance.py::run_once::1                            logged_only_nonanswer  # the index worker's ivf maintenance: one namespace's failure is noted on the pass and counted, and its clusters stay as they are
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
-server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers status refused for each entry to write, as its put would; nothing is written
+server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write refused MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it

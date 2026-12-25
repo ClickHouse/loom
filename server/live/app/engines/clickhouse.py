@@ -20,7 +20,6 @@ hash of the principal set; the parameter values go to it bound, never in the tex
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import logging
 import math
@@ -35,7 +34,7 @@ from typing import Any, Final, Literal, NoReturn
 from clickhouse_connect.driver.exceptions import ProgrammingError
 
 from server.clients import upstream_draw
-from server.core import upstream_budget
+from server.core import ttl_cache, upstream_budget
 from server.core.background import create_deferred_task, retrieve_task
 from server.core.ch_errors import error_code, error_name, is_transient_network_error
 from server.core.datetimes import utc_now
@@ -487,10 +486,11 @@ def _of(t: Any) -> Decoder:
     return _loose
 
 
-@functools.lru_cache(maxsize=1024)
+@ttl_cache.memo(maxsize=1024)
 def _decoder(type_name: str) -> Decoder:
     """The decoder of one column type, parsed once by clickhouse-connect's type parser;
-    a type it cannot parse keeps its values loosely."""
+    a type it cannot parse keeps its values loosely. Timed: a caller's ad hoc CAST to an
+    Enum or a named Tuple puts request text in the type's name."""
     from clickhouse_connect.datatypes.registry import get_from_name
 
     try:
