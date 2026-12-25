@@ -340,6 +340,32 @@ async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypa
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "", "unknown"], ids=["absent", "empty", "unknown"])
+async def test_a_lesson_of_a_row_with_no_known_class_names_imported(monkeypatch, stored) -> None:
+    """A row that stores no class, or one Loom does not know, is read as copied text
+    (`provenance.fenced_class`), as every memory read reads it: its lesson on a symbol
+    card and on a file names `imported`, so its text is fenced over MCP, and an
+    `asserted` row's lesson names none."""
+    from server.memory.app import path_lessons
+
+    unclassed = _excerpt("m1", "unclassed") | ({} if stored is None else {"source_class": stored})
+    written = dict(_excerpt("m2", "written"), source_class="asserted")
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    on_symbol = await _lessons(
+        monkeypatch, [_link("m1"), _link("m2")], [unclassed, written], definitions
+    )
+    on_file = [
+        path_lessons._lesson(r | {"value": json.dumps(r["excerpt"])}, "src/a.py")
+        for r in (unclassed, written)
+    ]
+    for rows in (on_symbol, on_file):
+        assert {r["memory_key"]: r.get("source_class") for r in rows} == {
+            "unclassed": "imported",
+            "written": None,
+        }
+
+
 def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
     change = DependencyChange(path="src/b.py", symbol="src.b::f", changed_since="c" * 40)
     return lesson | dependency_fields([change], 0)

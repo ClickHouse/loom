@@ -1313,28 +1313,42 @@ def _margin(budget: ReplyBudget) -> int:
     return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
 
 
+def _fenced_cells(d: _Done, chars: int, *, fence: bool = True) -> tuple[int, Any, Any, int] | None:
+    """The rows of call `d` that a reply of `chars` can hold, and always the first, whose
+    size a refusal names: how many, the rows as its answer writes them (`_entry`), the
+    cells the transport's fence (`prompt_fence.fence_untrusted`) reads for them, fenced
+    when `fence`, and the count of strings it fenced. None, with nothing written, when
+    `fence` and those rows can hold no fenced cell (`prompt_fence.may_fence_rows`)."""
+    reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
+    names = [name for name, _ in d.table.columns]
+    if fence and not prompt_fence.may_fence_rows(names, itertools.islice(d.table.rows, reach)):
+        return None
+    rendered = formats.render(d.table, d.fmt, reach, d.constants)
+    # The cells a table's fence reads, as `_entry` writes them.
+    cells = {
+        "columns": list(d.table.columns),
+        "constants": rendered.constants,
+        "rows": rendered.rows,
+    }
+    if not fence:
+        return reach, rendered.rows, cells, 0
+    fenced, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
+    return reach, rendered.rows, fenced, count
+
+
 def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
     """Whether MCP writes the line that says what the markers mean for a call's rows that a
     reply of `chars` can hold, as its answer writes them (`lean_results.tool_text`): when
     they hold a data fence marker (`prompt_fence.has_fence`), as a cell that keeps text
     fenced earlier does, a csv text's cells included; with `fence`, also when the fence
-    fences a cell of a call that is not csv, as `_add_fences` finds for the rows it reads.
-    The rows read are those `_add_fences` reads: the first always, whose size a refusal
-    names."""
+    fences a cell of a call that is not csv, as `_add_fences` finds for the same rows
+    (`_fenced_cells`)."""
     for d in done:
-        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
-        rendered = formats.render(d.table, d.fmt, reach, d.constants)
-        cells: Any = {
-            "columns": list(d.table.columns),
-            "constants": rendered.constants,
-            "rows": rendered.rows,
-        }
-        count = 0
-        names = [name for name, _ in d.table.columns]
-        held = itertools.islice(d.table.rows, reach)
-        if fence and d.fmt != "csv" and prompt_fence.may_fence_rows(names, held):
-            cells, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
-        if units.note_chars(cells, count):
+        # A call the fence cannot change is read as written.
+        found = _fenced_cells(d, chars, fence=fence and d.fmt != "csv") or _fenced_cells(
+            d, chars, fence=False
+        )
+        if found and units.note_chars(found[2], found[3]):
             return True
     return False
 
@@ -1344,30 +1358,19 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
     it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
     `chars` is never inlined and keeps its unfenced size: only the rows before it are
-    written and fenced to be measured, and always the first, whose size a refusal names.
-    A call whose rows can hold no fenced cell (`prompt_fence.may_fence_rows`) is not
-    written at all."""
+    written and fenced to be measured, and always the first, whose size a refusal names
+    (`_fenced_cells`). A call whose rows can hold no fenced cell
+    (`prompt_fence.may_fence_rows`) is not written at all."""
     fenced = False
     for d in done:
-        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
-        names = [name for name, _ in d.table.columns]
-        held = itertools.islice(d.table.rows, reach)
-        if not d.table.rows or not prompt_fence.may_fence_rows(names, held):
+        found = _fenced_cells(d, chars) if d.table.rows else None
+        if found is None or not found[3]:
             continue
-        rendered = formats.render(d.table, d.fmt, reach, d.constants)
-        # The cells a table's fence reads, as `_entry` writes them.
-        cells = {
-            "columns": list(d.table.columns),
-            "constants": rendered.constants,
-            "rows": rendered.rows,
-        }
-        out, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
-        if not count:
-            continue
+        reach, rows, cells, _ = found
         fenced = True
         adds = (
             0 if new is row else units.reply_chars(new) - units.reply_chars(row)
-            for new, row in zip(out["rows"], rendered.rows, strict=True)
+            for new, row in zip(cells["rows"], rows, strict=True)
         )
         added = list(itertools.accumulate(adds, initial=0))
         d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]
