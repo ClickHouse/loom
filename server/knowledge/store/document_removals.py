@@ -632,7 +632,7 @@ async def due_for_purge(
     return [(str(r["org"]), str(r["namespace"]), removal(r)) for r in rows]
 
 
-PURGED_MAX: Final = 100_000  # not a setting: purged documents one list of addresses answers
+PURGED_MAX: Final = 100_000  # not a setting: purged record rows one list of addresses answers
 
 
 async def purges(

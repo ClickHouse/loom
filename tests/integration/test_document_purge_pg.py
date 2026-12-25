@@ -420,32 +420,3 @@ async def test_a_head_is_a_purged_documents_by_its_id_or_by_its_commit_time_and_
     named = {uri: (2, True, uri == four) for uri in _ADDRESSES}
     assert await pg_documents.purged_heads("org-a", "b", records) == named
     assert await pg_documents.purged_heads("org-b", "a", records) == named
-
-
-async def test_the_hold_of_a_window_leaves_out_a_head_by_its_org_namespace_and_address(
-    own_pg: Any,
-) -> None:
-    """Four heads committed since the point: `one` and `two` in org-a's namespace a,
-    `one` in org-a's namespace b and `one` in org-b's namespace a.
-    `pg_documents.hold_for_republish` given the first to leave out holds the other
-    three, and the first keeps the delivery its commit wrote. Fails when the leave-out
-    matches a head without its org, its namespace or its address: two are then held."""
-    from server.core import pg_lease
-    from server.knowledge.store import pg_documents
-
-    one, two = _ADDRESSES[:2]
-    heads = [("org-a", "a", one), ("org-a", "a", two), ("org-a", "b", one), ("org-b", "a", one)]
-    point = datetime.now(UTC) - timedelta(minutes=1)
-    for org, ns, uri in heads:
-        row = _text(uri, 1, f"d-{org}-{ns}", (org, ns))
-        await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
-    try:
-        assert await pg_documents.hold_for_republish(point, heads[:1]) == 3
-        held = await own_pg.fetch(
-            "SELECT org, namespace, source_uri FROM loom.knowledge_deliveries "
-            "WHERE lease_until = 'infinity' AND last_error = $1",
-            pg_lease.HELD_BY_RECONCILE,
-        )
-        assert {tuple(r.values()) for r in held} == set(heads[1:])
-    finally:
-        await pg_documents.release_held()

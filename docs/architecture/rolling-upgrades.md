@@ -19475,7 +19475,10 @@ in ClickHouse as before.
      that version, among the heads committed before the record entered the state: a
      head at or below it is the purged document's, one above it is kept. N's delivery
      worker and the publication of N's reconcile judge a claimed delivery the same way.
-     N-1's reconcile and publication judge every record by its time. The restore
+     N-1's reconcile and publication judge every record by its time; a delivery N-1
+     parked above the version a record holds stays parked under N, which parks again
+     whatever carries the text it was parked with
+     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)). The restore
      procedure runs `loom migrate` before `loom reconcile`
      ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)).
      A rollback leaves the column, which N-1 ignores.

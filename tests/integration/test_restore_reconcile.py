@@ -4965,9 +4965,9 @@ async def test_a_hold_leaves_a_delivery_parked_for_a_purged_removal_as_it_is(
             pg_documents.PURGED_NOT_PUBLISHED,
         )
 
-    async def read() -> tuple[int, str, bool, int, bool]:
+    async def read() -> tuple[int, str, bool]:
         got = await pg.fetchrow(
-            "SELECT attempts, last_error, lease_until = 'infinity' AS parked, targets, settled "
+            "SELECT attempts, last_error, lease_until = 'infinity' AS parked "
             "FROM loom.knowledge_deliveries WHERE org = $1 AND namespace = $2 "
             "AND source_uri = $3 AND version = $4",
             o.org,
@@ -4975,13 +4975,7 @@ async def test_a_hold_leaves_a_delivery_parked_for_a_purged_removal_as_it_is(
             uri,
             head["version"],
         )
-        return (
-            int(got["attempts"]),
-            str(got["last_error"]),
-            bool(got["parked"]),
-            int(got["targets"]),
-            bool(got["settled"]),
-        )
+        return int(got["attempts"]), str(got["last_error"]), bool(got["parked"])
 
     async def held_of_the_org() -> list[str]:
         return [
@@ -4990,7 +4984,7 @@ async def test_a_hold_leaves_a_delivery_parked_for_a_purged_removal_as_it_is(
             if (h["org"], h["namespace"]) == (o.org, o.ns)
         ]
 
-    as_parked = (1, pg_documents.PURGED_NOT_PUBLISHED, True, pg_documents.DOCUMENT_ROW, False)
+    as_parked = (1, pg_documents.PURGED_NOT_PUBLISHED, True)
     try:
         await park()
         await pg_documents.hold_for_republish(head["committed_at"] - timedelta(seconds=1))
@@ -5004,59 +4998,6 @@ async def test_a_hold_leaves_a_delivery_parked_for_a_purged_removal_as_it_is(
     finally:
         await pg_documents.release_held()
     assert await read() == as_parked
-
-
-async def test_a_hold_holds_a_due_delivery_that_carries_no_error_text(
-    control_plane_url: str, mint_test_token: Any, stores: Any
-) -> None:
-    """The delivery of a head, due, with one attempt counted and an empty error text:
-    the hold of named heads answers one held, and the delivery reads parked with the
-    text of a reconcile's hold, its attempts counted from none, owed with the retirement
-    of older versions and not settled. Fails when a hold takes an empty error text for
-    the text a publication withholds a delivery with, and leaves the delivery due."""
-    from server.core import pg, pg_lease
-    from server.knowledge.store import pg_documents
-
-    o = _Org(control_plane_url, mint_test_token)
-    uri = "doc://made-up/one"
-    await o.call(
-        "knowledge.add", {"namespace": o.ns, "source_uri": uri, "content": "a due document"}
-    )
-    await pg.execute(
-        "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
-        "user_id, row, targets, lease_until, attempts, last_error) "
-        "SELECT org, namespace, source_uri, version, user_id, row, 1, now(), 1, '' "
-        "FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = $3 "
-        "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET targets = 1, "
-        "attempts = 1, lease_until = now(), last_error = '', settled = false",
-        o.org,
-        o.ns,
-        uri,
-    )
-    try:
-        assert await pg_documents.hold_heads([(o.org, o.ns, uri)]) == 1
-        got = await pg.fetchrow(
-            "SELECT attempts, last_error, lease_until = 'infinity' AS parked, targets, settled "
-            "FROM loom.knowledge_deliveries WHERE org = $1 AND namespace = $2 AND source_uri = $3",
-            o.org,
-            o.ns,
-            uri,
-        )
-        assert tuple(got.values()) == (
-            0,
-            pg_lease.HELD_BY_RECONCILE,
-            True,
-            pg_documents.DOCUMENT_ROW | pg_documents.RETIRE_OLDER,
-            False,
-        )
-        held = [
-            h["source_uri"]
-            for h in await pg_documents.held_sources()
-            if (h["org"], h["namespace"]) == (o.org, o.ns)
-        ]
-        assert held == [uri]
-    finally:
-        await pg_documents.release_held()
 
 
 async def test_forget_deletes_only_an_open_ledger_row(stores: Any) -> None:

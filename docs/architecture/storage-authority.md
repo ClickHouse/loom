@@ -3086,9 +3086,8 @@ ClickHouse holds keeps its head, and one whose delivery ClickHouse has not taken
 deleted with the head of the purged document. The command names the first twenty heads
 its commit time alone matched, each at the address of a record that holds no version,
 and counts the rest, in the dry run too. Under a head committed before the purge that
-stays, the reconcile deletes only the
-deliveries of older versions, which the purge deleted. The retention TTL on
-`loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+stays, the reconcile deletes only the deliveries of older versions, which the purge
+deleted. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so

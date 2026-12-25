@@ -973,9 +973,6 @@ says; then:
    ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
    which that restore left as it was. The reconcile of a ClickHouse restore does not
    publish such a head.
-   A record holds the version of the head its removal read: a document written at the
-   address above that version is not the purged document's, so its head is kept, and the
-   reconcile of a ClickHouse restore publishes it.
    The delivery worker and that reconcile's publication send no delivery of such a
    document: it is parked with the `last_error`
    `not published: a purged privacy removal at its address`
@@ -983,13 +980,15 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
-   After the count the command lists the heads it matched by commit
-   time alone, each at the address of a record that holds no such version, the first
-   twenty and a count of the rest, in the dry run too: have the
-   source of a document written at such an address after the removal write it again once
-   the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
-   head out as well. With both stores restored, reconcile Postgres first, then
-   ClickHouse.
+   A record holds the version of the head its removal read: a document written at the
+   address above that version is not the purged document's, so its head is kept, its
+   delivery is sent, and the reconcile of a ClickHouse restore publishes it.
+   After the count the command lists the heads it matched by commit time alone, each at
+   the address of a record that holds no such version, the first twenty and a count of
+   the rest, in the dry run too: have the source of a document written at such an
+   address after the removal write it again once the reconcile ended; the holds of the
+   reconcile of a ClickHouse restore leave such a head out as well. With both stores
+   restored, reconcile Postgres first, then ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -1322,9 +1321,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ([content keys](../architecture/storage-authority.md#content-keys)).
   The dry run prints the count. After the count, either run prints one line for each
   head it matched by commit time alone, at the address of a record that holds no
-  version, with its org, namespace and source address: the
-  first twenty, then how many more there are. If the step fails, nothing else runs, and
-  the reconcile exits 1;
+  version, with its org, namespace and source address: the first twenty, then how many
+  more there are. If the step fails, nothing else runs, and the reconcile exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where
