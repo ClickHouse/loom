@@ -33,7 +33,7 @@ from typing import Any, Final
 
 from server.core import ch_errors, leases, org_registry
 from server.core.ch import sequential_reads
-from server.core.datetimes import utc_now
+from server.core.datetimes import to_whole_ms, utc_now
 from server.core.errors import (
     BackendUnavailableError,
     OverloadedError,
@@ -58,6 +58,7 @@ from server.memory.app.entity_records import (
     put_records,
     remove_expired,
     retire_origin,
+    retired_left,
 )
 from server.memory.domain.entity_kinds import EntitySpec
 from server.memory.domain.provenance import ENTITY_CATALOG_ACTOR, source_class_for
@@ -201,9 +202,10 @@ async def purge_removed(
     """Remove the records of each removed catalogue of an org that takes work, declared
     by no approved spec and past the history window since its removal, the oldest removal
     first: REMOVE_BATCH records of each per pass, each call within REMOVE_S and none
-    starting after `stop_at` (time.monotonic()). A call that finds nothing left marks the
-    catalogue purged, so no later pass calls again. A failure is logged and the next pass
-    resumes. Answers the records removed."""
+    starting after `stop_at` (time.monotonic()). A call that removes nothing marks the
+    catalogue purged once no retired record of it is left, in or past the window, so no
+    later pass calls again. A failure is logged and the next pass resumes. Answers the
+    records removed."""
     history_days = settings.knowledge_entity_catalog_history_days
     declared = {(r.org, r.namespace, r.key) for r in decls.refs}
     due = sorted(
@@ -220,10 +222,12 @@ async def purge_removed(
     for _, (org, ns, key) in due:
         if time.monotonic() > stop_at:
             break
-        kind = states[(org, ns, key)].entity_kind
+        kind, origin = states[(org, ns, key)].entity_kind, domain.origin_of(key)
         try:
-            n = await _remove_expired(org, ns, kind, domain.origin_of(key))
-            if n == 0:
+            n = await _remove_expired(org, ns, kind, origin)
+            # The window ends on the database's clock, which may lag this one: a record it
+            # still keeps is removed by a later pass.
+            if n == 0 and not await retired_left(org, ns, kind, origin):
                 await _rewrite(org, ns, key, _purged)
         except Exception as e:  # noqa: BLE001 — one catalogue's removal must not stop the others
             log.warning(
@@ -338,8 +342,9 @@ async def mark_removed(
 
 async def _missed(org: str, ns: str, key: str, now: datetime, refresh_s: int) -> int:
     """Note one more miss of the catalogue `key` under its state lease; on the miss that
-    removes it, retire every live record of its origin before the state says so, so a
-    failed retirement is tried again by the next pass. 1 when it was marked removed."""
+    removes it, retire every live record of its origin as of its removal time before the
+    state says so, so a failed retirement is tried again by the next pass and no record's
+    window ends after the catalogue's. 1 when it was marked removed."""
     async with _state_lease(org, ns, key) as held:
         if not held:
             return 0
@@ -349,7 +354,9 @@ async def _missed(org: str, ns: str, key: str, now: datetime, refresh_s: int) ->
         if new is None:
             return 0
         if new.state == "removed" and new.entity_kind:
-            retired = await retire_origin(org, ns, new.entity_kind, domain.origin_of(key))
+            # The time `removed_at` holds, to the millisecond both keep.
+            at = to_whole_ms(now)
+            retired = await retire_origin(org, ns, new.entity_kind, domain.origin_of(key), at)
             log.info("entity catalogue %s/%s/%s: removed, %d retired", org, ns, key, retired)
         await store.write_state(org, ns, key, new)
     return int(new.state == "removed")

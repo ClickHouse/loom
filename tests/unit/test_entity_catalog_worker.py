@@ -308,7 +308,8 @@ async def test_a_declaration_missed_twice_a_refresh_apart_is_removed(
     later = NOW + timedelta(seconds=3600)
     assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 1
     assert (states.rows[key].state, states.rows[key].rows) == ("removed", 0)
-    assert retired == [("acme", "eng", "service", "catalog:inventory/services")]
+    # The records retire at the removal time, which the purge counts the window from.
+    assert retired == [("acme", "eng", "service", "catalog:inventory/services", later)]
     assert states.rows[key].removed_at == iso_utc_ms(later)
     # Removed with its records retired: no later pass retires again.
     assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 0
@@ -329,17 +330,17 @@ async def test_a_catalogue_removed_without_retiring_its_records_retires_them(
     )
     gone = Declarations([], complete=True)
     assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 1
-    assert retired == [("acme", "eng", "service", "catalog:inventory/services")]
+    assert retired == [("acme", "eng", "service", "catalog:inventory/services", NOW)]
     assert (states.rows[key].removed_at, states.rows[key].rows) == (iso_utc_ms(NOW), 0)
 
 
-def _retiring(monkeypatch: pytest.MonkeyPatch, *, fails: bool = False) -> list[tuple[str, ...]]:
-    retired: list[tuple[str, ...]] = []
+def _retiring(monkeypatch: pytest.MonkeyPatch, *, fails: bool = False) -> list[tuple[Any, ...]]:
+    retired: list[tuple[Any, ...]] = []
 
-    async def retire_origin(org: str, ns: str, kind: str, origin: str) -> int:
+    async def retire_origin(org: str, ns: str, kind: str, origin: str, at: datetime) -> int:
         if fails:
             raise OverloadedError("busy", retry_after_s=30)
-        retired.append((org, ns, kind, origin))
+        retired.append((org, ns, kind, origin, at))
         return 3
 
     monkeypatch.setattr(app, "retire_origin", retire_origin)
@@ -406,6 +407,19 @@ def _removals(monkeypatch: pytest.MonkeyPatch, *answers: int | BaseException) ->
     return calls
 
 
+def _left(monkeypatch: pytest.MonkeyPatch, *origins: str) -> list[str]:
+    """The origins still holding a retired record, in or past the window; answers the
+    origins asked about."""
+    asked: list[str] = []
+
+    async def retired_left(org: str, ns: str, kind: str, origin: str) -> bool:
+        asked.append(origin)
+        return origin in origins
+
+    monkeypatch.setattr(app, "retired_left", retired_left)
+    return asked
+
+
 def _removed(days_ago: int, **over: Any) -> CatalogState:
     at = iso_utc_ms(NOW - timedelta(days=days_ago))
     return CatalogState(state="removed", entity_kind="service", removed_at=at, **over)
@@ -418,6 +432,7 @@ async def test_a_removed_catalogue_past_the_history_window_is_purged_oldest_firs
     again, or one still inside the window loses its records."""
     states = States(monkeypatch)
     calls = _removals(monkeypatch, 5, 0)
+    asked = _left(monkeypatch)
     monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 180)
     old, older, recent = (
         ("acme", "eng", "inventory:old"),
@@ -435,6 +450,59 @@ async def test_a_removed_catalogue_past_the_history_window_is_purged_oldest_firs
     assert calls[0][4:] == (180, "process:entity-catalog", app.REMOVE_BATCH)
     assert (states.rows[older].purged, states.rows[old].purged) == (False, True)
     assert not states.rows[recent].purged
+    # Only the call that removed nothing asks whether anything is left.
+    assert asked == ["catalog:inventory/old"]
+
+
+async def test_a_removed_catalogue_is_purged_only_once_no_retired_record_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass past the catalogue's window marks it purged while a record the
+    window still keeps on the database's clock is left, retired after the removal time:
+    no later pass would delete it."""
+    states = States(monkeypatch)
+    _removals(monkeypatch)
+    origin = "catalog:inventory/old"
+    _left(monkeypatch, origin)
+    key = ("acme", "eng", "inventory:old")
+    states.rows[key] = _removed(200)
+    gone = Declarations([], complete=True)
+    assert await app.purge_removed(gone, dict(states.rows), [], now=NOW, stop_at=1e18) == 0
+    assert not states.rows[key].purged
+    _left(monkeypatch)
+    assert await app.purge_removed(gone, dict(states.rows), [], now=NOW, stop_at=1e18) == 0
+    assert states.rows[key].purged
+
+
+async def test_a_catalogue_removed_declared_again_and_failing_is_removed_and_purged_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a catalogue declared again after its removal, whose runs then failed
+    twice, is never removed again once undeclared, so the records retired by its first
+    removal are never deleted."""
+    states = States(monkeypatch)
+    retired = _retiring(monkeypatch)
+    calls = _removals(monkeypatch)
+    _left(monkeypatch)
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 180)
+    key = ("acme", "eng", "inventory:services")
+    states.rows[key] = _removed(30)
+    for _ in range(2):
+        await app.record_failure(_ref(), "failed")
+    assert (states.rows[key].state, states.rows[key].removed_at) == (
+        "stale",
+        _removed(30).removed_at,
+    )
+    gone = Declarations([], complete=True)
+    later = NOW + timedelta(hours=1)
+    await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600)
+    assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 1
+    assert len(retired) == 1
+    assert (states.rows[key].state, states.rows[key].removed_at) == ("removed", iso_utc_ms(later))
+    due = later + timedelta(days=180)
+    await app.purge_removed(gone, dict(states.rows), [], now=due, stop_at=1e18)
+    assert [c[3] for c in calls] == ["catalog:inventory/services"]
+    assert states.rows[key].purged
 
 
 async def test_a_purge_declared_again_or_past_its_stop_removes_nothing(

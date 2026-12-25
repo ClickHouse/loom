@@ -62,6 +62,18 @@ def test_the_ratio_is_rounded_up_against_the_baseline(count: int, accepted: bool
     assert outcome.counts == {"a": count}
 
 
+@pytest.mark.parametrize(
+    ("ratio", "baseline", "share"), [(0.07, 100, 7), (0.14, 100, 14), (0.29, 100, 29)]
+)
+def test_a_count_of_exactly_the_share_is_accepted(ratio: float, baseline: int, share: int) -> None:
+    """Fails when the share is taken from the product `ratio * baseline`, which rounds above
+    the whole count (0.07 * 100 is 7.000000000000001), so a count of exactly that share is
+    held."""
+    state = _state(a=baseline)
+    assert ec.guard({"a": share}, state, ratio, 0, NOW).accepted == {"a"}
+    assert ec.guard({"a": share - 1}, state, ratio, 0, NOW).held.keys() == {"a"}
+
+
 def test_a_vanished_partition_counts_0_and_a_0_baseline_or_a_new_one_is_accepted() -> None:
     state = _state(gone=100, empty=0)
     outcome = ec.guard({"new": 5}, state, 0.5, 0, NOW)
@@ -228,6 +240,24 @@ def test_a_removal_that_retired_nothing_is_made_again() -> None:
     assert again is not None
     assert (again.state, again.removed_at, again.partitions) == ("removed", iso_utc_ms(LATER), {})
     assert ec.after_miss(again, LATER + timedelta(days=1), 3600) is None
+
+
+@pytest.mark.parametrize("state", ["stale", "fresh"], ids=["failed-twice", "run-by-an-older-build"])
+def test_a_removal_time_kept_into_another_state_is_removed_again(state: str) -> None:
+    """Fails when a catalogue declared again after its removal keeps its old `removed_at`
+    into another state, by two failed runs or a run of a build that keeps the key, and is
+    then never removed again once undeclared: its records stay live, or retired and never
+    deleted, since only a removed state is purged."""
+    kept = CatalogState(state=state, entity_kind="service", removed_at=iso_utc_ms(NOW))
+    first = ec.after_miss(kept, LATER, 3600)
+    assert first is not None and first.missing_since == iso_utc_ms(LATER)
+    removed = ec.after_miss(first, LATER + timedelta(hours=1), 3600)
+    assert removed is not None
+    assert (removed.state, removed.removed_at) == (
+        "removed",
+        iso_utc_ms(LATER + timedelta(hours=1)),
+    )
+    assert ec.purge_due(removed, LATER + timedelta(days=181), 180)
 
 
 def test_a_state_a_build_without_the_guard_rewrites_keeps_its_holds() -> None:

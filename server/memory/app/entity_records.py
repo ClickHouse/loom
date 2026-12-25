@@ -26,6 +26,7 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import batched
 from typing import Final
 
@@ -270,17 +271,17 @@ async def _live_pages(
         after = page[-1].key
 
 
-async def retire_origin(org: str, namespace: str, kind: str, origin: str) -> int:
-    """Retire every live record of `origin`'s of `kind`, under the kind's lease: a
-    catalogue no approved spec declares any more. The records keep resolving for the
-    history window. Answers the records retired; OverloadedError while another write of
-    the kind keeps the lease."""
+async def retire_origin(org: str, namespace: str, kind: str, origin: str, at: datetime) -> int:
+    """Retire every live record of `origin`'s of `kind` with `at` as its retirement time,
+    under the kind's lease: a catalogue no approved spec declares any more, which passes
+    its removal time, so the records' history window ends with the catalogue's. The records
+    keep resolving for that window. Answers the records retired; OverloadedError while
+    another write of the kind keeps the lease."""
     retired = 0
     try:
         async with leases.cluster_lease(
             lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
         ):
-            at = naive_utc_now_ms()
             async for page in _live_pages(org, namespace, kind, origin):
                 keys = [row.key for row in page]
                 retired += await store.retire(org, namespace, kind, origin, keys, at)
@@ -289,6 +290,13 @@ async def retire_origin(org: str, namespace: str, kind: str, origin: str) -> int
             "another write of these entity records is under way; retry", retry_after_s=30
         ) from None
     return retired
+
+
+async def retired_left(org: str, namespace: str, kind: str, origin: str) -> bool:
+    """Whether `origin` still holds a retired record of `kind`, inside the history window
+    or past it, read on every replica's writes."""
+    with sequential_reads():
+        return await store.retired_left(org, namespace, kind, origin)
 
 
 async def remove_expired(

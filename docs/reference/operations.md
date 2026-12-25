@@ -694,7 +694,7 @@ Fields for every `live` op: [operations/live.md](operations/live.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`live.catalogue.confirm`](operations/live.md#livecatalogueconfirm) | Confirm a held partition of a live source's entity catalogue. | admin | write | hidden | yes |
+| [`live.catalogue.confirm`](operations/live.md#livecatalogueconfirm) | Confirm a held partition of a live source's entity catalogue. | admin | write | hidden |  |
 | [`live.query`](operations/live.md#livequery) | Run approved live operations and get current rows from a namespace's live sources. | viewer | read | no |  |
 | [`live.source.add`](operations/live.md#livesourceadd) | Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a mapped source whose operations the source worker runs, for live reads, or re-add one to change it. | admin | write | hidden | yes |
 | [`live.source.approve`](operations/live.md#livesourceapprove) | Approve a live source's pending spec by its digest. | admin | write | hidden | yes |

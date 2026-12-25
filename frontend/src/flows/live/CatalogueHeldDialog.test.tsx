@@ -98,8 +98,9 @@ describe("confirming a held catalogue partition", () => {
 
   it("closes with Already confirmed when the dry run finds the partition no longer held", async () => {
     confirm.mockRejectedValueOnce(refusal("not_held"));
-    const { onClose } = dialog();
+    const { reload, onClose } = dialog();
     await waitFor(() => expect(onClose).toHaveBeenCalledWith(ALREADY_CONFIRMED));
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a catalogue of one partition is named by an empty string in the dialog.

@@ -251,8 +251,8 @@ refused by reason (`foreign_origin` included) and what was dropped.
 ### Retired records
 
 A catalogue's write names the partitions it applies. Under the kind's lease, once its rows are
-written, it reads the origin's live records in key order, 50,000 at a time (key, partition and
-digest, with decision settings), and retires each one stored in an applied partition whose key
+written, it reads the origin's live records in key order, 50,000 at a time (key and partition,
+with decision settings), and retires each one stored in an applied partition whose key
 the snapshot no longer holds in any of its partitions: a new version of its row with
 `state = 'retired'` and `retired_at`. A key that moved to another partition stays live, and a
 held partition's records are left as they are, however many the other partitions gain. A
@@ -261,14 +261,16 @@ retired record stays readable for
 resolves, and a record the snapshot returns again is written live with its first sighting.
 
 A catalogue no approved spec declares any more is marked removed and its live records retire at
-once, in pages under the kind's lease. After the run that applied, and on the worker's pass for
+once, in pages under the kind's lease, with the removal time as their `retired_at`, so no record
+outlasts the catalogue's window. After the run that applied, and on the worker's pass for
 a removed catalogue, the records of the origin retired before the history window go, in batches
 of 2,000 keys under the kind's lease: the alias rows each record owns are tombstoned up to its
 retired version by the link writer, as the catalogue actor, and a lightweight delete takes every
 version of each key up to that version. Every write of the kind holds the same lease, so no key
 is written again between the read and the delete, and a version past a key's own cut would stay
-all the same. A removed catalogue with no such record left is marked `purged` and is no longer
-read.
+all the same. A pass that removes nothing marks the removed catalogue `purged`, never read
+again, only once the origin holds no retired record at all, in the window or past it: the window
+ends on ClickHouse's clock, which may lag the worker's.
 
 ## The entity hash key
 

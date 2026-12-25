@@ -88,11 +88,14 @@ export function CatalogueHeldDialog({
       })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
-        if (refusalReason(e) === "not_held") onClose(ALREADY_CONFIRMED);
-        else setError(refusalLine(e));
+        if (refusalReason(e) === "not_held") {
+          void reload();
+          onClose(ALREADY_CONFIRMED);
+        } else setError(refusalLine(e));
       });
     return () => ctl.abort();
-    // onClose is the parent's; the dry run runs again only for another partition or Retry.
+    // onClose and reload are the parent's; the dry run runs again only for another partition
+    // or Retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [org, namespace, source, operation, partition, nonce]);
 

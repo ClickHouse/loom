@@ -100,7 +100,7 @@ _BY_MATCH_KEYS: Final = (
 # snapshot's write retires from, a range of `(org, namespace, kind, key)` read in its order.
 # Retired rows stay out: they wait out the history window, and no write retires them again.
 _LIVE_OF_ORIGIN: Final = (
-    f"SELECT key, partition, digest FROM {TABLE} FINAL "
+    f"SELECT key, partition FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND key > {after:String} AND origin = {origin:String} AND state = 'live' "
     "ORDER BY key LIMIT {limit:UInt32}"
@@ -121,6 +121,14 @@ _EXPIRED: Final = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND origin = {origin:String} AND state = 'retired' "
     f"AND NOT {LIVE_WINDOW} ORDER BY key LIMIT {{n:UInt32}}"
+)
+# Whether one origin holds any retired record of a kind, inside the history window or past
+# it: a removed catalogue is done only once none is left, whatever the window says on
+# either clock.
+_RETIRED_LEFT: Final = (
+    f"SELECT key FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND origin = {origin:String} AND state = 'retired' LIMIT 1"
 )
 # Every version of each key up to its own cut, whatever its state: an older live version
 # that has not merged cannot come back under FINAL, and a version written after the cut, by
@@ -230,7 +238,6 @@ class LiveRow(NamedTuple):
 
     key: str
     partition: str
-    digest: str
 
 
 class PersonRow(NamedTuple):
@@ -371,7 +378,7 @@ async def live_of_origin(
         },
         settings=decision_settings(),
     )
-    return [LiveRow(str(r["key"]), str(r["partition"]), str(r["digest"])) for r in rows]
+    return [LiveRow(str(r["key"]), str(r["partition"])) for r in rows]
 
 
 def retired_row(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
@@ -439,6 +446,19 @@ async def expired(
         settings=decision_settings(),
     )
     return {str(r["key"]): int(r["version"]) for r in rows}
+
+
+async def retired_left(
+    org: str, namespace: str, kind: str, origin: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether `origin` holds any retired record of `kind`, in or past the history window:
+    a decision statement, which decides that a removed catalogue is done."""
+    rows = await (ch or _default_client()).query_all(
+        _RETIRED_LEFT,
+        params={"org": org, "ns": namespace, "kind": kind, "origin": origin},
+        settings=decision_settings(),
+    )
+    return bool(rows)
 
 
 async def delete_up_to(

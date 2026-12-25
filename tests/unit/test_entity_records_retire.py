@@ -45,7 +45,7 @@ class Retiring(Records):
         ) -> list[store.LiveRow]:
             self.events.append(("live_of_origin", (after, limit)))
             live = [
-                store.LiveRow(k, r["partition"], r["digest"])
+                store.LiveRow(k, r["partition"])
                 for k, r in sorted(self.rows.items())
                 if r["origin"] == origin and r["state"] == "live" and k > after
             ]
@@ -203,13 +203,16 @@ async def test_another_origins_records_are_never_retired(records: Retiring) -> N
 
 
 async def test_a_removed_catalogue_retires_every_record_of_its_origin(records: Retiring) -> None:
+    """Fails when a record of the origin stays live, or retires at another time than the
+    catalogue's removal, which its purge counts the history window from."""
     await records.snapshot([*_in("eu", "api", "web"), *_in("us", "db")], ["eu", "us"])
     await records.snapshot(_in("eu", "cache"), ["eu"], origin=OTHER)
-    assert await app.retire_origin("acme", "eng", "service", ORIGIN) == 3
+    assert await app.retire_origin("acme", "eng", "service", ORIGIN, AT) == 3
     assert records.live() == {"cache": "eu"}
+    assert {records.rows[k]["retired_at"] for k in ("api", "web", "db")} == {AT}
     assert records.leases and records.events[-1][0] == "released"
     # Once every record is retired, another pass retires none.
-    assert await app.retire_origin("acme", "eng", "service", ORIGIN) == 0
+    assert await app.retire_origin("acme", "eng", "service", ORIGIN, AT) == 0
 
 
 async def test_retiring_a_removed_catalogue_pages_through_its_records(
@@ -218,7 +221,7 @@ async def test_retiring_a_removed_catalogue_pages_through_its_records(
     await records.snapshot(_in("eu", "a1", "a2", "a3", "a4", "a5"), ["eu"])
     monkeypatch.setattr(app, "PUT_ROWS_MAX", 2)
     records.events.clear()
-    assert await app.retire_origin("acme", "eng", "service", ORIGIN) == 5
+    assert await app.retire_origin("acme", "eng", "service", ORIGIN, AT) == 5
     assert [e[1] for e in records.events if e[0] == "retire"] == [
         ["a1", "a2"],
         ["a3", "a4"],
@@ -231,7 +234,7 @@ async def test_retiring_a_removed_catalogue_pages_through_its_records(
 async def test_a_busy_kind_lease_answers_a_retry(records: Retiring) -> None:
     records.busy = True
     with pytest.raises(OverloadedError):
-        await app.retire_origin("acme", "eng", "service", ORIGIN)
+        await app.retire_origin("acme", "eng", "service", ORIGIN, AT)
     with pytest.raises(OverloadedError):
         await app.remove_expired("acme", "eng", "service", ORIGIN, 180, actor=ACTOR)
 
@@ -303,9 +306,7 @@ def _live_row(key: str) -> dict[str, Any]:
 
 
 async def test_the_live_rows_of_an_origin_are_a_page_of_its_range_in_key_order() -> None:
-    ch = RecordingCH().on(
-        "SELECT key, partition, digest", [{"key": "api", "partition": "eu", "digest": "d"}]
-    )
+    ch = RecordingCH().on("SELECT key, partition FROM", [{"key": "api", "partition": "eu"}])
     got = await store.live_of_origin(
         "acme",
         "eng",
@@ -315,8 +316,8 @@ async def test_the_live_rows_of_an_origin_are_a_page_of_its_range_in_key_order()
         limit=5,
         ch=ch,  # type: ignore[arg-type]
     )
-    assert got == [store.LiveRow("api", "eu", "d")]
-    (stmt,) = ch.statements("SELECT key, partition, digest")
+    assert got == [store.LiveRow("api", "eu")]
+    (stmt,) = ch.statements("SELECT key, partition FROM")
     assert "FROM loom.entity_records FINAL" in stmt.sql and "state = 'live'" in stmt.sql
     assert "AND key > {after:String}" in stmt.sql
     assert stmt.sql.endswith("ORDER BY key LIMIT {limit:UInt32}")
@@ -357,6 +358,21 @@ async def test_the_expired_read_takes_retired_rows_outside_the_history_window() 
     (stmt,) = ch.statements("SELECT key, version")
     assert f"AND NOT {store.LIVE_WINDOW}" in stmt.sql and "state = 'retired'" in stmt.sql
     assert (stmt.params["history_days"], stmt.params["n"]) == (30, 9)
+
+
+@pytest.mark.parametrize("rows", [[], [{"key": "api"}]])
+async def test_a_retired_record_left_is_read_in_or_past_the_history_window(
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when the read that decides a removed catalogue is done applies the history
+    window, which may still keep a record on the database's clock."""
+    ch = RecordingCH().on("SELECT key FROM", rows)
+    left = await store.retired_left("acme", "eng", "service", ORIGIN, ch=ch)  # type: ignore[arg-type]
+    assert left is bool(rows)
+    (stmt,) = ch.statements("SELECT key FROM")
+    assert "FROM loom.entity_records FINAL" in stmt.sql and "state = 'retired'" in stmt.sql
+    assert "retired_at" not in stmt.sql and stmt.sql.endswith("LIMIT 1")
+    assert stmt.params == {"org": "acme", "ns": "eng", "kind": "service", "origin": ORIGIN}
 
 
 async def test_a_delete_takes_each_key_up_to_its_own_cut() -> None:

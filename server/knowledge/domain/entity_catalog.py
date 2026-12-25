@@ -522,7 +522,9 @@ def guard(
     judged = {p: counts.get(p, 0) for p in sorted(set(counts) | set(state.partitions))}
     for p, n in judged.items():
         base = state.partitions.get(p)
-        if base is None or n >= math.ceil(keep_ratio * base.baseline):
+        # The ratio itself: a product such as 0.07 * 100 rounds above 7, so a count of
+        # exactly the share would read short of it.
+        if base is None or not base.baseline or n / base.baseline >= keep_ratio:
             accepted.add(p)
             continue
         prev = state.held.get(p)
@@ -694,9 +696,11 @@ def after_miss(state: CatalogState, now: datetime, refresh_s: int) -> CatalogSta
     """`state` of a catalogue no approved spec declares, after one more pass that found
     it missing: the first miss is noted, and a miss `refresh_s` or more after it marks it
     removed, its records retired: no partition, count or hold is left, so a catalogue
-    declared again starts as a first run. A catalogue is removed once `removed_at` is set;
-    a removal without it retired nothing and is made again. None when nothing changes."""
-    if state.removed_at:
+    declared again starts as a first run. A catalogue is removed while its state is
+    `removed` with `removed_at` set. One removed without it retired nothing, and one
+    declared again may carry `removed_at` into another state, through failed runs or a run
+    of a build that keeps the key: each is removed again. None when nothing changes."""
+    if state.state == "removed" and state.removed_at:
         return None
     since = parse_iso_aware(state.missing_since)
     if since is None:
