@@ -1120,6 +1120,36 @@ class SymbolsMixin(CodeRepoBase):
                 found[str(r["path"])] = {str(c or "").rstrip("\0") for c in r["commits"]}
         return found
 
+    async def scip_last_commits(self, org: str, ns: str, paths: list[str]) -> dict[str, str]:
+        """Path -> the commit of the newest compiler-tier symbol or edge row at it, live or a
+        tombstone (`scip_row_commits`), for each of `paths` holding one: that of the last
+        build that wrote the file, where the row of a key an earlier build retired still
+        names that build's. The paths travel in lists that each fit one HTTP form field
+        (`chunks`)."""
+        found: dict[str, str] = {}
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT path, toString(argMax(commit, at)) AS commit FROM (
+                    SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at
+                    FROM loom.code_symbols
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)}
+                    GROUP BY path
+                    UNION ALL
+                    SELECT path, argMax(indexed_commit, version) AS commit, max(version) AS at
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)}
+                    GROUP BY path
+                )
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            found |= {str(r["path"]): str(r["commit"] or "").rstrip("\0") for r in rows}
+        return found
+
     async def scip_key_commits(
         self, org: str, ns: str, keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], str]:

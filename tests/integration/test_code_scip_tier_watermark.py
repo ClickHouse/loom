@@ -6719,111 +6719,183 @@ async def test_a_batch_a_rewrite_dropped_marks_the_files_the_build_past_it_wrote
     assert await repo.scip_stale_paths(org, ns, paths) == {other, moved}
 
 
+# Commits after `seed` (a name, the one before it and the file it changes; `=` puts back
+# `seed`'s text), then the batches that apply (commit, base and the files their build wrote),
+# and the files that read stale after the last. A build that writes `lib/imp.ts` moved its
+# rows while its bytes stayed, as those of a file that imports a changed one.
+_OTHER, _IMP, _THIRD = "pkg/b.ts", "lib/imp.ts", "lib/c.ts"
+_FOUR = [TS, _OTHER, _IMP, _THIRD]
+_TWO = [("a", "seed", _THIRD), ("b", "a", _OTHER)]
+_STRAYS: dict[str, tuple[list[tuple[str, str, str]], list[tuple[str, str, list[str]]], set[str]]]
+_STRAYS = {
+    # a push replaced `b` with `x`, both built from `a`, whose own file stays
+    "sibling": (
+        [*_TWO, ("x", "a", TS)],
+        [("a", "seed", [_THIRD]), ("b", "a", [_OTHER, _IMP]), ("x", "a", [TS])],
+        {_OTHER, _IMP},
+    ),
+    # it replaced both, and the first one's build wrote `lib/imp.ts`
+    "two-dropped": (
+        [*_TWO, ("x", "seed", TS)],
+        [("a", "seed", [_THIRD, _IMP]), ("b", "a", [_OTHER]), ("x", "seed", [TS])],
+        {_OTHER, _IMP, _THIRD},
+    ),
+    # it dropped `a`, which `b`'s build ran from; `h`'s late batch keeps `b`, `a`'s follows
+    "late-between": (
+        [("h", "seed", _THIRD), ("a", "h", TS), ("b", "h", _OTHER)],
+        [("b", "a", [_OTHER, _IMP]), ("h", "seed", [_THIRD]), ("a", "h", [TS])],
+        {_OTHER, _IMP},
+    ),
+    # as above, but `b`'s build and the last batch's ran from `h`, and `b` was dropped
+    "late-between-sibling": (
+        [("h", "seed", _THIRD), ("b", "h", _OTHER), ("x", "h", TS)],
+        [("b", "h", [_OTHER, _IMP]), ("h", "seed", [_THIRD]), ("x", "h", [TS])],
+        {_OTHER, _IMP},
+    ),
+    # the jobs of `a` and `x` both ran from `seed`, and `x` puts back what `a` changed
+    "put-back": (
+        [("a", "seed", _OTHER), ("=", "a", _OTHER), ("x", "=", TS)],
+        [("a", "seed", [_OTHER, _IMP]), ("x", "seed", [TS])],
+        {_OTHER, _IMP},
+    ),
+    # nothing was dropped: a full run at `a` landed while the job from `seed` to `x` ran
+    "none-dropped": (
+        [("a", "seed", _THIRD), ("x", "a", TS)],
+        [("a", "", _FOUR), ("x", "seed", [TS, _THIRD])],
+        set(),
+    ),
+    # `x`'s build ran from the `b` it replaced and listed what moved between them, so the rows
+    # of `b` it left hold at `x`, and past it: `q`, which puts back what `p` changed, leaves them
+    "built-from-it": (
+        [
+            ("b", "seed", _OTHER),
+            ("x", "seed", TS),
+            ("p", "x", _THIRD),
+            ("=", "p", _THIRD),
+            ("q", "=", TS),
+        ],
+        [
+            ("b", "seed", [_OTHER, _IMP]),
+            ("x", "b", [TS, _OTHER]),
+            ("p", "x", [_THIRD]),
+            ("q", "x", [TS]),
+        ],
+        {_THIRD},
+    ),
+    # so do they where `d`, built from `b` too, applied first and was dropped with it
+    "two-built-from-it": (
+        [("b", "seed", _OTHER), ("d", "seed", TS), ("x", "seed", _THIRD)],
+        [("b", "seed", [_OTHER, _IMP]), ("d", "b", [_OTHER, TS]), ("x", "b", [_OTHER, _THIRD])],
+        {TS},
+    ),
+    # so do they where `a`'s late batch lands between the two and keeps `b`; it leaves
+    # `web/app.ts`, which `b`'s build wrote, stale at `a`, as any late batch does
+    "built-from-the-kept": (
+        [("a", "seed", TS), ("b", "a", _OTHER), ("x", "a", _THIRD)],
+        [("b", "seed", [TS, _OTHER, _IMP]), ("a", "seed", [TS]), ("x", "b", [_OTHER, _THIRD])],
+        {TS},
+    ),
+    # `x` wrote again what the dropped `b` wrote; a second push then drops `w`
+    "built-since": (
+        [("b", "seed", _OTHER), ("x", "seed", TS), ("w", "x", _THIRD), ("z", "x", TS)],
+        [
+            ("b", "seed", [_OTHER, _IMP]),
+            ("x", "b", [TS, _OTHER, _IMP]),
+            ("w", "x", [_THIRD]),
+            ("z", "x", [TS]),
+        ],
+        {_THIRD},
+    ),
+    # a second batch of one commit, from the same base, leaves what the first wrote
+    "same-commit": (
+        [("x", "seed", TS)],
+        [("x", "seed", [TS, _IMP]), ("x", "seed", [_THIRD])],
+        set(),
+    ),
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("shape", "mirror", "stale"),
+    ("shape", "mirror"),
     [
-        ("sibling", "read", {"pkg/b.ts", "lib/imp.ts"}),
-        ("sibling", "unfetched", {"pkg/b.ts", "lib/imp.ts"}),
-        ("two-dropped", "read", {"pkg/b.ts", "lib/imp.ts", "lib/c.ts"}),
-        ("late-between", "read", {"pkg/b.ts", "lib/imp.ts"}),
-        ("none-dropped", "read", set()),
-        ("built-from-it", "read", set()),
+        *((shape, "read") for shape in _STRAYS),
+        ("sibling", "unfetched"),
+        ("put-back", "unfetched"),
+        ("none-dropped", "unfetched"),
     ],
 )
-async def test_a_batch_marks_the_files_a_build_of_a_dropped_commit_wrote(
-    ch_client: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    shape: str,
-    mirror: str,
-    stale: set[str],
+async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str, mirror: str
 ) -> None:
-    """A build of a commit a push dropped wrote `lib/imp.ts`, whose calls moved while its
-    bytes stayed. The next batch does not list it, and no window's diff names it: it reads
-    stale past the move, as does each other file with rows of a dropped commit.
-    - `sibling`: the push replaced `b` with `x`, both built from `a`, whose own file stays.
-      The mirror holds `x`, or has yet to fetch it.
-    - `two-dropped`: it replaced `a`, whose build wrote `lib/imp.ts`, and `b`.
-    - `late-between`: it dropped `a`, which `b`'s build ran from; `h`'s late batch keeps `b`
-      beside the watermark, and `a`'s batch follows.
-    - `none-dropped`: `x` follows `a`, whose full build wrote every file, and its batch's
-      window starts before `a`: none is marked.
-    - `built-from-it`: `x`'s build ran from the `b` it replaced and listed what moved
-      between them, so the rows of `b` it left hold at `x`, and past it: the batch after a
-      window no build covered, which changed no file, marks none."""
-    root, other, moved, third = tmp_path / "mirror", "pkg/b.ts", "lib/imp.ts", "lib/c.ts"
-    paths = [TS, other, moved, third]
-    c = _commits(root, [("seed", {p: f"// {p}\n" for p in paths})])
-
-    def commit(name: str, onto: str, path: str) -> None:
+    """No window's diff names `lib/imp.ts`, which a build of `_STRAYS` moved the rows of. It
+    reads stale once a batch that does not list it moves the watermark to a commit without
+    the change that moved it, and stays current where the commit has that change, whether
+    the mirror holds the last batch's commit or has yet to fetch it."""
+    root = tmp_path / "mirror"
+    commits, steps, stale = _STRAYS[shape]
+    c = _commits(root, [("seed", {p: f"// {p}\n" for p in _FOUR})])
+    for name, onto, path in commits:
         _git(root, "checkout", "-q", "-B", "main", c[onto])
-        (root / path).write_text(f"// {name}\n")
+        (root / path).write_text(f"// {path if name == '=' else name}\n")
         _git(root, "commit", "-qam", name)
         c[name] = _git(root, "rev-parse", "HEAD")
-
-    steps = [("seed", "", paths)]
-    if shape == "late-between":
-        commit("h", "seed", third)
-        commit("a", "h", TS)
-        commit("b", "h", other)
-        steps += [("b", "a", [other, moved]), ("h", "seed", [third]), ("a", "h", [TS])]
-    elif shape == "none-dropped":
-        commit("a", "seed", third)
-        commit("x", "a", TS)
-        steps += [("a", "", paths), ("x", "seed", [TS, third])]
-    elif shape == "built-from-it":
-        commit("b", "seed", other)
-        commit("x", "seed", TS)
-        _git(root, "commit", "-q", "--allow-empty", "-m", "y")
-        c["y"] = _git(root, "rev-parse", "HEAD")
-        commit("z", "y", third)
-        steps += [("b", "seed", [other, moved]), ("x", "b", [TS, other]), ("z", "y", [third])]
-    else:
-        commit("a", "seed", third)
-        commit("b", "a", other)
-        _git(root, "branch", "replaced")  # so a clone holds `b`
-        onto = "a" if shape == "sibling" else "seed"
-        commit("x", onto, TS)
-        by_a, by_b = ([third], [other, moved]) if onto == "a" else ([third, moved], [other])
-        steps += [("a", "seed", by_a), ("b", "a", by_b), ("x", onto, [TS])]
-    git_dir = _behind(root, c["b"]) if mirror == "unfetched" else root / ".git"
-    org, ns = unique_org("scip-ts-dropped-commit"), "code-ts-dropped-commit"
+        _git(root, "branch", f"at-{len(c)}")  # a clone then holds it, dropped or not
+    git_dir = root / ".git"
+    if mirror == "unfetched":
+        _git(root, "branch", "-q", "-D", f"at-{len(c)}")
+        git_dir = _behind(root, c[steps[-2][0]])
+    org, ns = unique_org("scip-ts-stray"), "code-ts-stray"
     _entry(monkeypatch, org, ns, str(git_dir))
     repo = await _repo()
-    _fast_tier_writes(ch_client, org, ns, paths, _ago(180))
-    for step, (name, base, files) in enumerate(steps):
-        listed = [_symbol_file(p, f"{p}@{name}") for p in files]
+    _fast_tier_writes(ch_client, org, ns, _FOUR, _ago(180))
+    for step, (name, base, files) in enumerate([("seed", "", _FOUR), *steps]):
+        listed = [_symbol_file(p, f"{p}@{step}") for p in files]
         delta = ScipDelta(commit=c[name], base=c.get(base, ""), files=listed)
         await _stage_and_apply(repo, org, ns, monkeypatch, delta, 150 - 20 * step)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c[steps[-1][0]]
-    assert await repo.scip_stale_paths(org, ns, paths) == stale
+    assert await repo.scip_stale_paths(org, ns, _FOUR) == stale
 
 
 @pytest.mark.asyncio
-async def test_a_row_whose_commit_the_mirror_cannot_tell_counts_as_a_dropped_one_s(
-    tmp_path: Path,
-) -> None:
-    """Where a push dropped the watermark's commit `b`, a row stored by an abbreviated id is
-    read as the commit it names, and as a dropped one's where the mirror holds none under
-    it. A row that names no commit, as one older than the column, is not one."""
+async def test_a_commit_the_mirror_cannot_tell_counts_as_a_dropped_one(tmp_path: Path) -> None:
+    """A commit counts as dropped where neither of the two tips contains it: an abbreviated
+    one as the commit it names, and one the mirror holds none under, by either spelling. An
+    empty one, of a row older than the column, does not."""
     root = tmp_path / "mirror"
     c = _commits(root, [("seed", {TS: "1"}), ("b", {TS: "2"})])
     _git(root, "checkout", "-q", "-B", "main", c["seed"])
-    written = {
-        "a.ts": {c["seed"][:12]},
-        "b.ts": {c["b"][:12], c["seed"]},
-        "c.ts": {"f" * 12},
-        "d.ts": {""},
-    }
-    repo = AsyncMock()
-    repo.live_scip_rowed_paths.return_value = {*written, "listed.ts", GO}
-    repo.scip_row_commits.return_value = written
-    off = await scip_delta._off_history(
-        repo, "o", "n", "typescript", str(root / ".git"), {c["b"], ""}, c["seed"], {"listed.ts"}
-    )
-    assert off == {"b.ts", "c.ts"}
-    assert repo.scip_row_commits.await_args.args[2] == sorted(written)
+    (root / TS).write_text("3")
+    _git(root, "commit", "-qam", "x")
+    asked = {c["seed"], c["seed"][:12], c["b"], c["b"][:12], "f" * 12, "f" * 40}
+    git_dir, x = str(root / ".git"), _git(root, "rev-parse", "HEAD")
+    assert await scip_delta._dropped(git_dir, {""}, (x,)) == set()
+    assert await scip_delta._dropped(git_dir, asked, (x,)) == asked - {c["seed"], c["seed"][:12]}
+    assert await scip_delta._dropped(git_dir, asked, (x, c["b"])) == {"f" * 12, "f" * 40}
+
+
+@pytest.mark.asyncio
+async def test_the_last_build_of_a_file_is_the_one_that_wrote_its_newest_row(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`b` retired the file's one edge and `c` built the file after it: the edge's row still
+    names `b`, and the last build is `c`'s. A file only `b` built is `b`'s, and one with no
+    compiler row has none."""
+    org, ns = unique_org("scip-ts-last-build"), "code-ts-last-build"
+    repo = await _repo()
+    seed, b, last = "a" * 40, "b" * 40, "c" * 40
+    called = _symbol_file(TS, "app.seed")
+    called.edges = [ScipEdge(from_qualified_name="app.seed", to_qualified_name="other")]
+    for ago, commit, files in (
+        (90, seed, [called]),
+        (70, b, [_symbol_file(TS, "app.b"), _symbol_file(_OTHER, "other")]),
+        (50, last, [_symbol_file(TS, "app.c")]),
+    ):
+        await _stage_and_apply(
+            repo, org, ns, monkeypatch, ScipDelta(commit=commit, files=files), ago
+        )
+    assert b in (await repo.scip_row_commits(org, ns, [TS]))[TS]
+    assert await repo.scip_last_commits(org, ns, [TS, _OTHER, _THIRD]) == {TS: last, _OTHER: b}
 
 
 @pytest.mark.asyncio
