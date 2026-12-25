@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person (speaker) erasure runs the `speaker.added` step and writes a keep-out entry's
+-- added addresses, form hashes and unit addresses (PERSON_ADDED_MIGRATION in
+-- server/erasure/domain/scopes.py). A confirmation whose preview record keeps a row the
+-- requester added from the identifier search is accepted only once every live process
+-- runs this version (machines.fleet_at): an older build's saga has no such step and
+-- would pass its census with the added rows left.

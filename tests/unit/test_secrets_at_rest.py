@@ -568,6 +568,18 @@ SHORT_LIVED: dict[str, str] = {
         "the ticket that starts an email alias proof, which the dashboard posts at once and "
         "which is refused after 120 seconds (TICKET_TTL_S): nothing is stored to reseal"
     ),
+    "erasure-added-list-cursor": (
+        "the position inside a person erasure preview's list of added rows, which only the "
+        "caller holds: nothing is stored to reseal, and a cursor sealed under a root no "
+        "longer configured is refused with VALIDATION_FAILED, so the list is read again "
+        "from its first page"
+    ),
+    "erasure-added-carry-cursor": (
+        "the position inside the carrying of a completed erasure's added rows into a new "
+        "preview, which the client follows at once: nothing is stored to reseal, and a "
+        "cursor sealed under a root no longer configured is refused with VALIDATION_FAILED, "
+        "so Preview again starts over"
+    ),
 }
 
 
