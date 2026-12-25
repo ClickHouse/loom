@@ -103,7 +103,7 @@ export const stateTone = (state: string) =>
 /** What stands where a report shows no item, or null when it shows one: the report has no
  *  target, or it is about a document whose address the server did not serve this caller. */
 export function noItemWords(report: Pick<ReportRow, "target_kind" | "target_key">): string | null {
-  if (!report.target_kind) return "No target";
+  if (!report.target_kind) return "No memory or document linked";
   if (report.target_kind === "document" && !report.target_key) return "A document that is not shown to you";
   return null;
 }
@@ -113,6 +113,7 @@ export function reportItem(
   report: Pick<ReportRow, "kind" | "target_kind" | "target_key" | "remove_what"> & { cited_document?: string },
 ): string {
   if (report.kind === "remove") return [removalAsk(report), report.target_key].filter(Boolean).join(" · ");
+  if (!report.target_kind) return "Read report";
   return noItemWords(report) ?? report.target_key ?? "";
 }
 

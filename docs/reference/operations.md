@@ -441,7 +441,7 @@ Fields for every `erasure` op: [operations/erasure.md](operations/erasure.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`. | admin | idempotent | yes | yes |
+| [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user, a namespace, a list of namespaces or a person from a preview, at most `section_limit` rows a section a page; a section's `next` reads its next page. | admin | idempotent, no replay | yes | yes |
 | [`erasure.list`](operations/erasure.md#erasurelist) | Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view for an org admin, the namespace sagas of the caller's own namespaces otherwise. | viewer | read | no |  |
 | [`erasure.request`](operations/erasure.md#erasurerequest) | Erase one scope's rows everywhere Loom keeps them (the audit trail is kept). | writer | idempotent | yes | yes |
 | [`erasure.speaker_preview`](operations/erasure.md#erasurespeaker_preview) | Preview one person's words and items across the sources of one or more namespaces: the meeting, chat and issue documents and turns that match, each upstream id matched with the step that found it, a… | writer | idempotent, no replay | no | yes |
@@ -1126,9 +1126,9 @@ Fields for every `tracker` op: [operations/tracker.md](operations/tracker.md).
 | [`tracker.source.inspect`](operations/tracker.md#trackersourceinspect) | Connect with a read-only credential and say what the database holds — every table the user can read, its columns and types — plus a first mapping of it onto loom's logical model. | viewer | read | hidden |  |
 | [`tracker.source.list`](operations/tracker.md#trackersourcelist) | The tracker sources of an org: every configured source with its contract verdict, breaker and freshness, and the tracker namespaces reading it — each with the directory row's effective join rule and… | viewer | read | no |  |
 | [`tracker.source.remove`](operations/tracker.md#trackersourceremove) | Retire a registered tracker source and its namespaces. | writer | idempotent | no | yes |
-| [`tracker.source.rotate`](operations/tracker.md#trackersourcerotate) | Replace a registered source's credential. | writer | write | hidden | yes |
+| [`tracker.source.rotate`](operations/tracker.md#trackersourcerotate) | Replace a registered source's credential; on a binding over Loom's store, that of the external database it keeps for switching back. | writer | write | hidden | yes |
 | [`tracker.source.set_audience`](operations/tracker.md#trackersourceset_audience) | Declare which restricted rows one restricted namespace of a registered tracker source serves. | writer | idempotent | hidden | yes |
-| [`tracker.source.set_mapping`](operations/tracker.md#trackersourceset_mapping) | Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case. | writer | idempotent | no | yes |
+| [`tracker.source.set_mapping`](operations/tracker.md#trackersourceset_mapping) | Change a registered tracker's mapping, or switch the store it reads. | writer | idempotent | no | yes |
 | [`tracker.test_signal`](operations/tracker.md#trackertest_signal) | Flaky, regression or infrastructure? | viewer | read | no |  |
 
 ### ui

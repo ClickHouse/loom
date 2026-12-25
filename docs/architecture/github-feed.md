@@ -6,6 +6,20 @@ that record through the existing [read-only tracker
 source](../features/tracker/record-contract.md). The feed does not put issue bodies,
 comments or pull requests in Loom's deployment tables.
 
+## When the feed is still needed
+
+The feed fills a team database with the contract tables, so it is needed when a tracker
+binding reads an external database: when the deployment does not sync the code host into
+Loom, when a team runs its own SQL over the record outside Loom, or when the record must
+live in the team's database.
+
+When a [GitHub source](document-sources.md#a-github-source) syncs the issues and pull
+requests into Loom, a binding on [Loom's store](../features/tracker/loom-store.md) needs
+no feed. Its edges come from the documents' strong links, while the feed's `edges` view
+stays empty until evidence exists. A binding switches between the two with
+`tracker.source.set_mapping` and `store`
+([switching stores](../features/tracker/loom-store.md#switching-stores)).
+
 ## Ownership and credentials
 
 An operator runs the feed as a bounded CLI job, scheduled by the team's job runner.

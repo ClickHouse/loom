@@ -4,19 +4,21 @@ pass through.
 `tracker_source(org, namespace)` opens a namespace's source; `nearest_items`
 is the vector read over loom's own index of the record. `_AppGate` is what the
 store's admission and bounded read need from outside the store: the
-self-service registry's refresh, the QA client (credential and read) or, for a
-binding on Loom's store, `loom_gate`, the record-contract check, the directory's
-classification of a restricted namespace and the namespace's relation registry. It
-is installed when this package is imported.
+self-service registry's refresh and the store a binding reads now, the QA client
+(credential and read) or, for a binding on Loom's store, `loom_gate`, the
+record-contract check, the directory's classification of a restricted namespace and the
+namespace's relation registry. It is installed when this package is imported.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from server.tracker.app import loom_gate
+from server.tracker.domain import store_loom
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.relation_names import RelationNames
 from server.tracker.domain.scope import ReadScope
@@ -33,6 +35,30 @@ class _AppGate:
         from server.tracker.app import registry_sources
 
         await registry_sources.refresh_db_sources()
+
+    async def active_binding(self, cfg: Any) -> Any | None:
+        """`cfg` bound to the store its registry row names now (`reconciled_store`: at most
+        a second old, and read again with the registry when it names another store or spec
+        than this process's snapshot), None for a row that is gone or retired. Any other key
+        than a registry key is the operator's, configured or not, whose JSON declares
+        external sources only, so its bindings read no row; a registry key
+        (`is_registry_key`) reads its row, one this snapshot no longer holds included.
+        Raises `TrackerUnavailable` when the row cannot be read."""
+        from server.tracker.app import registry_sources
+        from server.tracker.domain import sources
+        from server.tracker.domain.namespaces import tracker_namespace
+
+        if not sources.is_registry_key(cfg.source):
+            return cfg
+        row, refreshed = await registry_sources.reconciled_store(
+            cfg.org, sources.key_name(cfg.source), cfg.store, cfg.store_spec
+        )
+        if refreshed:
+            cfg = tracker_namespace(cfg.org, cfg.namespace)
+        if row is None or not row.active or cfg is None:
+            return None
+        spec = store_loom.parse_spec(row.store_spec_json) if row.store == "loom" else None
+        return dataclasses.replace(cfg, store=row.store, store_spec=spec)
 
     def configured(self, cfg: Any) -> bool:
         from server.tracker.domain import sources

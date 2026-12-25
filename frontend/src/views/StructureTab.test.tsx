@@ -908,6 +908,35 @@ describe("StructureTab team vocabulary", () => {
     );
   });
 
+  it("lists each entity type under its parent type, pending roots first, named with its parent type", async () => {
+    listed(
+      term("entity_type", "microservice", { parent_type: "service" }),
+      term("entity_type", "service"),
+      term("entity_type", "worker", { status: "pending", parent_type: "microservice" }),
+      term("entity_type", "draft", { status: "pending" }),
+    );
+    signIn("admin");
+    render(<StructureTab />);
+    await openButton("draft");
+    const named = screen
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? "")
+      .filter((label) => label.startsWith("Edit "));
+    expect(named).toEqual([
+      "Edit draft",
+      "Edit service",
+      "Edit microservice, a kind of service",
+      "Edit worker, a kind of microservice",
+    ]);
+    // Each subtype is indented by the parent types above it among the rows.
+    const indents = await Promise.all(
+      ["service", "microservice, a kind of service", "worker, a kind of microservice"].map(
+        async (name) => (await rowOf(name)).style.paddingInlineStart,
+      ),
+    );
+    expect(indents).toEqual(["", "1.5rem", "3rem"]);
+  });
+
   it("lists retired and rejected terms under their own filter, which the address keeps", async () => {
     listed(
       term("relation_verb", "works_at", { status: "pending" }),

@@ -3,7 +3,8 @@
  * turn ended (`worker.status` on its list entry), what a preview, a registration, the
  * accounts list, a disconnect, a read of what a server supports, a listing of an
  * account's resources, the profile list or an approval answered, and how a connection of
- * the person's own account ended. With them, the words of the modes a profile is read in.
+ * the person's own account ended. With them, the words of the modes a profile is read in,
+ * and what an enrollment, a link to a team source and an unlink answered.
  * Pure: no I/O, no React.
  */
 
@@ -51,6 +52,47 @@ const ACCOUNT_STATUS_WORDS = new Map([
 /** The sentence for an accounts op's status; any other word as `workerStatusWords` words it. */
 export function workerAccountStatusWords(status: string): string {
   return ACCOUNT_STATUS_WORDS.get(status) ?? workerStatusWords(status);
+}
+
+// What an enrollment of a connection an operator provisions answered. The server folds
+// every refusal into `denied`, so its sentence names no check.
+const ENROLL_STATUS_WORDS = new Map([
+  ["ok", "Your account is connected."],
+  ["denied", "This connection cannot be enrolled here. Check the ID and the generation with your operator."],
+  ["overloaded", "An enrollment is still running or the worker is busy: try again in a moment."],
+  ["unavailable", "This profile cannot enroll accounts now."],
+]);
+
+/** The sentence for an enrollment's status; any other word as `workerStatusWords` words it. */
+export function workerEnrollStatusWords(status: string): string {
+  return ENROLL_STATUS_WORDS.get(status) ?? workerStatusWords(status);
+}
+
+/** What a team source's row does with a member's account: `link` reads the source through
+ *  the caller's own account, `unlink` ends the caller's own link, and `unlink-reader`
+ *  ends the links of a reader a collection administrator names. */
+export type WorkerLinkVerb = "link" | "unlink" | "unlink-reader";
+
+// What a link or an unlink answered instead of `ok`, by verb and status. The server folds
+// every refusal into `denied`, so no sentence says which check refused.
+const LINK_STATUS_WORDS = new Map([
+  [
+    "link denied",
+    "This account cannot be linked to this source. Choose another of your accounts, or ask the source's owner or your operator.",
+  ],
+  ["link overloaded", "Loom was busy and changed nothing: try again."],
+  ["link unavailable", "This deployment serves no team reads."],
+  ["unlink denied", "Loom refused: you cannot unlink from this source here."],
+  ["unlink overloaded", "Another change to the link landed first: try again."],
+  ["unlink unavailable", "This deployment provisions no source workers."],
+  ["unlink-reader denied", "Loom refused: you cannot end that reader's link here, or the source is gone."],
+]);
+
+/** The sentence for a link's or an unlink's status. A reader's unlink reads as the
+ *  caller's own but for its refusal; any other word as `workerStatusWords` words it. */
+export function workerLinkStatusWords(status: string, verb: WorkerLinkVerb): string {
+  const own = verb === "unlink-reader" ? LINK_STATUS_WORDS.get(`unlink ${status}`) : undefined;
+  return LINK_STATUS_WORDS.get(`${verb} ${status}`) ?? own ?? workerStatusWords(status);
 }
 
 // What the profile list or an approval answered instead of `ok`. `denied` is Loom's own
