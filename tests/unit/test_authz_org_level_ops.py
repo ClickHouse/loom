@@ -103,6 +103,19 @@ def test_adding_a_repository_takes_a_writer_of_the_org() -> None:
     _gate("code.repos", _flat("acme", Role.VIEWER))
 
 
+def test_a_token_of_another_org_lists_no_repository_of_this_org() -> None:
+    """`code.repos` answers a token of another org nothing of this org, so none of its
+    repositories' audience grants either: the gate refuses it, whatever role it holds,
+    before the handler reads a row."""
+    for refused in (
+        _flat("other", Role.VIEWER),
+        _flat("other", Role.ADMIN, Role.ORG_ADMIN),
+        _scoped("other"),
+    ):
+        with pytest.raises(PermissionError):
+            _gate("code.repos", refused)
+
+
 def test_a_scoped_token_adds_no_repository() -> None:
     """A scoped token's authority is its namespaces, and an add names none: refused,
     whatever role it holds on them."""

@@ -34,8 +34,9 @@ import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
-import { placeTitles, PublicGrant, rowsWords } from "./PublicGrant";
+import { PublicGrant } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
+import { placeTitles, rowsWords } from "../lib/withheldWords";
 import { PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { publicGrantAllowed } from "../lib/role";
 
@@ -633,7 +634,7 @@ export function MembersDialog({
       !(await confirmAction({
         title: confirm.title,
         message: withheld === undefined ? confirm.message : confirm.message + withheldWords(withheld, name),
-        confirmLabel: toEveryone ? "Stop sharing" : "Remove",
+        confirmLabel: toEveryone || toPublic ? "Stop sharing" : "Remove",
         danger: true,
       }))
     ) {

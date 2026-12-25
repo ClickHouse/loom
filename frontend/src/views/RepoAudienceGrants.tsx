@@ -60,9 +60,7 @@ export const PUBLIC_ALREADY_LINE = "Another change already made it readable outs
  *  for the classification and join policy its access call takes, or does not know a dry
  *  run's key. */
 const releaseBehind = (e: unknown): boolean =>
-  refusedField(e, ["classification", "join_policy"]) !== null ||
-  unknownToServer(e, "dry_run") ||
-  unknownToServer(e, "preview_sha256");
+  refusedField(e, ["classification", "join_policy"]) !== null || unknownToServer(e, "dry_run", "preview_sha256");
 
 /** What a public addition's dry run counts, in words, its namespaces by name. */
 function countLines(counts: RepoAudienceCounts): string[] {
@@ -217,9 +215,9 @@ export function RepoAudienceGrants({
       const next = [...base, PUBLIC_SUBJECT];
       const answer = await send(next, { dryRun: true });
       const now = answer.audience_grants;
-      const p = answer.audience_preview;
       if (sameGrants(now, base)) {
-        if (!p?.preview_sha256) throw new Error("This server answered no dry run; nothing was changed.");
+        // The server answers every dry run of an audience grants change with its preview.
+        const p = answer.audience_preview!;
         return setPreview({ from: base, counts: p, hash: p.preview_sha256 });
       }
       show(now);

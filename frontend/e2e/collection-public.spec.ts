@@ -101,7 +101,7 @@ test("a platform admin grants a collection to the public after its dry run, and 
   await dialog.getByRole("button", { name: `Remove ${PUBLIC}` }).click();
   const confirm = page.getByRole("dialog", { name: "Stop making Engineering readable outside the org?" });
   await expect(confirm).toContainText("This server cannot count the rows this hides yet.");
-  await confirm.getByRole("button", { name: "Remove", exact: true }).click();
+  await confirm.getByRole("button", { name: "Stop sharing", exact: true }).click();
   await expect(dialog.getByText(PUBLIC, { exact: true })).toHaveCount(0);
   expect(revoked.map((b) => [b.subject, b.dry_run])).toEqual([
     ["public", true],

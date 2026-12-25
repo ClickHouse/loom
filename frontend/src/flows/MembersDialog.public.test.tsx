@@ -263,7 +263,10 @@ describe("A grant to the public in the members list", () => {
       [{ org: ORG, namespace: PLACE }, "public", { dryRun: true }],
       [{ org: ORG, namespace: PLACE }, "public"],
     ]);
-    expect(vi.mocked(confirmAction).mock.calls[0]?.[0].title).toBe("Stop making Handbook readable outside the org?");
+    expect(vi.mocked(confirmAction).mock.calls[0]?.[0]).toMatchObject({
+      title: "Stop making Handbook readable outside the org?",
+      confirmLabel: "Stop sharing",
+    });
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Stopped making Handbook readable outside the org", "ok"));
   });
 });

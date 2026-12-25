@@ -1,7 +1,6 @@
 /**
  * Grant readable outside the org… in a collection's Share dialog: a dry run of what a grant
- * to `public` opens, then its confirm with the dry run's hash. Also the words a place's
- * withheld rows take, which Remove's confirm for everyone or the public shares.
+ * to `public` opens, then its confirm with the dry run's hash.
  */
 import { useState } from "react";
 import { createGrant, type PublicGrantCounts } from "../api";
@@ -18,25 +17,8 @@ import {
   PUBLIC_SUBJECT,
 } from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON } from "../lib/role";
+import { placeTitles, rowsWords } from "../lib/withheldWords";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
-
-/** Names each of `namespaces` by its collection title, loaded on demand as the boot loads it:
- *  only when there is a place to name. */
-export async function placeTitles(org: string, namespaces: readonly string[]): Promise<(ns: string) => string> {
-  if (!namespaces.length) return (ns) => ns;
-  const places = await import("../lib/collectionPlaces");
-  const page = await places.sharedCollections(org).catch(() => null);
-  return (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
-}
-
-/** How many rows of a place the confirm names: its estimate, a lower bound while one of the
- *  place's entries is not counted yet, or none at all before any count. The noun is "row" for
- *  one row either way, and the sentence after it is singular too. */
-export function rowsWords(p: { rows: number; counted: boolean }): string {
-  const noun = p.rows === 1 ? "row" : "rows";
-  if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
-  return p.rows ? `At least ${fmtInt(p.rows)} ${noun}` : "Some rows";
-}
 
 /** Why a place's rows stay withheld from a public grant, by the removal rule they were
  *  written under: everyone in the org read the namespace they came from, by a grant to
@@ -111,14 +93,14 @@ export function PublicGrant({
   /** One create of the grant to the public, which a server a release behind refuses. */
   const send = (opts: { dryRun?: boolean; previewSha256?: string }) =>
     createGrant(id, PUBLIC_SUBJECT, "viewer", opts).catch((e: unknown) => {
-      throw unknownToServer(e, "dry_run") || unknownToServer(e, "preview_sha256")
+      throw unknownToServer(e, "dry_run", "preview_sha256")
         ? new NotAppliedError("grants.create", ["subject"], PUBLIC_NOT_APPLIED)
         : e;
     });
 
   const dryRun = async () => {
-    const p = (await send({ dryRun: true })).preview;
-    if (!p) throw new Error("This server answered no dry run; nothing was granted.");
+    // The server answers every dry run of a grant to the public with its preview.
+    const p = (await send({ dryRun: true })).preview!;
     const title = await placeTitles(
       org,
       p.lapsed_withheld.map((w) => w.namespace),
