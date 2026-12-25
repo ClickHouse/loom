@@ -830,3 +830,63 @@ async def test_local_flow_read_keeps_sequential_consistency_scoped_to_walk(graph
     assert (await run())["status"] == "found"
     assert observed and all(observed)
     assert sequential_reads_active() == before
+
+
+@pytest.mark.parametrize(
+    "change", ["tombstone", "competitor", "definition", "site", "stale", "other"]
+)
+async def test_same_head_update_after_walk_rechecks_selected_path(graph, monkeypatch, change):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink", tier="scip")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        if change == "tombstone":
+            graph.edges.pop()
+        elif change == "competitor":
+            graph.link("middle", "other", tier="scip")
+            graph.edges[-1]["to_qualified_name"] = "other::sink"
+        elif change == "definition":
+            graph.rows[0]["end_line"] += 1
+        elif change == "site":
+            graph.edges[-1]["site_ranges"] = [(60, 68)]
+        elif change == "stale":
+            graph.stale.add("src/middle.py")
+        else:
+            graph.link("unrelated", "sink")
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    result = await run(source_mode="local_read")
+    if change == "other":
+        assert result["status"] == "found"
+    else:
+        assert result == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_path_check_shares_walk_budget(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(flow, "MAX_EDGES", 2)
+    assert await run() == {"status": "limit", "stop": "edge_limit"}
+    monkeypatch.setattr(flow, "MAX_EDGES", 3)
+    assert (await run())["status"] == "found"
+
+
+async def test_flow_batches_endpoint_metadata_and_rechecks_both_ends(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    load = graph.symbols_by_ids
+    batches = []
+
+    async def load_batch(org, ns, ids, **kwargs):
+        batches.append(sorted(ids))
+        return await load(org, ns, ids, **kwargs)
+
+    monkeypatch.setattr(graph, "symbols_by_ids", load_batch)
+    assert (await run())["status"] == "found"
+    assert batches == [["sink", "start"], ["sink", "start"]]
