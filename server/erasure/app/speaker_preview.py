@@ -776,7 +776,7 @@ async def speaker_preview(
     )
     keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
     outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
-    mirrors_cut = any(f.cut for f in finders.values())
+    mirrors_cut = ctx.counts_mirrors and any(f.cut for f in finders.values())
     return _output(preview_id, answered, unchecked_ns, {**outside, **added}, mirrors_cut)
 
 
@@ -1919,7 +1919,8 @@ async def _mirrored(
     a copy's address is recorded only among a derived row's sources, which no answer or
     export serves. A line reads the same whatever its mirror holds, and only a requester
     who sees its count is told the copies were cut. A copy this search does not match goes
-    with its line all the same (`_copies_found`)."""
+    with its line all the same (`_copies_found`), and a document linked to a mirror whose
+    copies it cut is hidden (`speaker_derived.finish_blocks`)."""
     if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     keys = person.speaker_keys()
@@ -1928,7 +1929,8 @@ async def _mirrored(
         uris = await docs.candidate_uris(
             ctx.input.org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1
         )
-        finder.cut |= ctx.counts_mirrors and len(uris) > MAX_PREVIEW_DOCUMENTS
+        if len(uris) > MAX_PREVIEW_DOCUMENTS:
+            finder.cut.add(line.code)
         async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
             await finder.mirrored_documents(line.code, hashes)
             matched += [(line.code, uri) for uri in hashes]

@@ -21109,10 +21109,13 @@ in ClickHouse as before.
      document waits and counts its release in `derived_erased`; a saga it resumes
      counts per-item rows in `derived_erased`, `derived_scrubbed`,
      `derived_outside_scope` and `outside_left`, and a replay it runs after a restore
-     writes the rows it left outside again with `per_item` = 0; and its export serves the
-     rows N recorded through a copy to any admin of their namespace.
-     `tests/unit/test_speaker_derived_step.py` checks the confirmation's gate,
-     `tests/unit/test_speaker_preview.py` the preview's, and
+     writes the rows it left outside again with `per_item` = 0; its export serves the
+     rows N recorded through a copy to any admin of their namespace; and its identifier
+     search covers an added row with any recorded derived row of its key, so a key N
+     recorded `per_item` reads `covered_by_selection`, which tells the requester the
+     preview recorded a row hidden from them, and a key recorded `mirrored` is left to a
+     confirmation that keeps it. `tests/unit/test_speaker_derived_step.py` checks the
+     confirmation's gate, `tests/unit/test_speaker_preview.py` the preview's, and
      `tests/unit/test_erasure_census_speaker.py` ties the constant to the file; the
      mixed-version gate does not check this rule.
 869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no

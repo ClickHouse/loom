@@ -26,7 +26,7 @@ def _row(preview: str, kind: str, ns: str, key: str, state: str) -> str:
     return f"('{ORG}', '{preview}', '{kind}', '{ns}', '{key}', '{value}', now(), 1)"
 
 
-async def test_the_keys_a_record_holds_leave_out_a_state(tmp_path: Path) -> None:
+async def test_the_keys_a_record_holds_leave_out_the_states_asked(tmp_path: Path) -> None:
     derived = speaker_items.PREVIEW_DERIVED
     ch = KeptCH(
         tmp_path,

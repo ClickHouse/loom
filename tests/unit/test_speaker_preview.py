@@ -479,7 +479,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         # No document or memory records a derived_from link here (test_derived_preview).
         return []
 
-    for name in ("documents_from", "memory_edges", "memory_heads"):
+    for name in ("documents_from", "memory_edges", "memory_heads", "links_into"):
         monkeypatch.setattr(derived_rows, name, no_derived)
 
     async def no_sets(*_a: Any, **_kw: Any) -> dict[Any, Any]:
@@ -947,6 +947,48 @@ async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
     derived = [k for _p, kind, _ns, k in world.record if kind == speaker_items.PREVIEW_DERIVED]
     assert derived == [derived_rows.document_key(MIRROR, recap.uri)]
     assert out.namespaces[0].mirrors[0].derived == 1
+
+
+async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin_too(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document of the block's namespace built from its listed item, quoting Ana there,
+    also links to a copy of hers past the bound the search from the line reads. A
+    namespace admin, whom the answer does not tell the search was cut, is not shown it,
+    nor is a platform admin, for whom it counts on the line. Linked to no document of the
+    mirror, it is listed."""
+    _mirrored_world(world, monkeypatch)
+    listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
+    recap = Doc("eng", "wiki://acme/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
+    recap.turns = [("Ben", 1, f"Ana said {listed.turns[0][2]}")]
+    world.docs += [listed, past, recap]
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
+    links = [derived_rows.DocumentLink("eng", recap.uri, MIRROR, past.uri)]
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        built = [recap.uri] if ("eng", listed.uri) in items else []
+        return [derived_rows.DocumentLink("eng", uri, "eng", listed.uri) for uri in built]
+
+    async def links_into(org: str, documents: Any, mirrors: Any, **_: Any) -> list[Any]:
+        return [
+            link
+            for link in links
+            if (link.namespace, link.source_uri) in documents and link.item_namespace in mirrors
+        ]
+
+    async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
+        return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(derived_rows, "links_into", links_into)
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert (block.derived_rows, block.derived_more, out.truncated) == ([], 0, False)
+    admin = await _preview(world, caller=PLATFORM_ADMIN)
+    assert admin.namespaces[0].derived_rows == [] and admin.namespaces[0].mirrors[0].derived == 1
+    links.clear()
+    assert [r.key for r in (await _preview(world)).namespaces[0].derived_rows] == [recap.uri]
 
 
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(

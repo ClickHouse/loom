@@ -1061,6 +1061,35 @@ async def test_a_row_built_from_a_mirrored_copy_is_exported_only_where_the_copy_
     assert after is None and checked == ([] if check == "none_ceiling" else [[copy]])
 
 
+async def test_a_row_linked_past_the_search_bound_is_never_exported(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document recorded with a mirror with no address among its sources (linked to a
+    document of a mirror whose copies the preview read only up to its bound): no list
+    admits that item, so the row is absent, in no figure, with no check run for it, even
+    where the check admits every item."""
+    from server.auth import namespace_labels
+
+    checked: list[Any] = []
+
+    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+        checked.append(list(items))
+        return frozenset(items)
+
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    value = {
+        "kind": "document",
+        "basis": "quotes",
+        "namespace": "sales",
+        "sources": [[MIRROR, ""], ["sales", "zoom://acme/planning"]],
+    }
+    key = derived_rows.document_key("sales", "wiki://acme/notes")
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
+    assert {r["key"] for r in rows} == {"plain", "open"}
+    assert after is None and checked == []
+
+
 async def test_added_rows_in_a_mirror_or_a_shadow_are_never_exported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

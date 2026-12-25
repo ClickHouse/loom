@@ -22,9 +22,12 @@ reach, `per_item` (stored in a mirror, with a label that carries items, or built
 of the person's copies behind a mirror line, and not admitted by the request's per-item
 check: in no figure but its mirror line's), `mirrored` (built only from the person's
 copies behind a mirror line, which every confirmation keeps: in no figure) or `kept` (it
-quotes and names nobody now). Neither a `per_item` nor a `mirrored` row covers an added
-row of its key (`speaker_added`). The extractor's decisions are their own kind and never
-a derived row here.
+has a listed source and no basis on its listed sources, neither quoting the person's words
+there nor naming them now: recorded with what it quotes of their copies). A document
+linked to a mirror whose copies the search read only up to its bound, other than to a copy
+it matched, is per-item by that mirror with no address (`_past_bound`). Neither a
+`per_item` nor a `mirrored` row covers an added row of its key (`speaker_added`). The
+extractor's decisions are their own kind and never a derived row here.
 
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
 judged against the person's words in those of its sources the confirmation erases, under
@@ -98,12 +101,12 @@ BATCH: Final = 200
 # judged; a later run takes it up again
 REJUDGE_TRIES: Final = 3
 ITEM: Final = "derived"  # the saga's item kind of each judged row
-# The key a recorded or judged row's value sets true when the row is per-item, beside its
-# mirror line (`LINE`, '' for none).
-PER_ITEM: Final = "per_item"
+# The key a recorded or judged row's value sets true when the row is per-item, whatever
+# its state, beside its mirror line (`LINE`, '' for none).
+PER_ITEM_MARK: Final = "per_item"
 LINE: Final = "line"
 # The state of a recorded row the request's per-item check hides, in no figure but its
-# mirror line's.
+# mirror line's: one value of `state`, not the mark above, though it reads the same.
 HIDDEN_PER_ITEM: Final = "per_item"
 # The state of a recorded row built only from the person's copies behind a mirror line,
 # which every confirmation keeps.
@@ -260,9 +263,10 @@ class PreviewFinder:
     # one of the person's copies behind a mirror line -> the shadow rows whose label set
     # carries it (`mirrored_items`)
     carriers: dict[Source, set[MemoryKey]] = field(default_factory=dict)
-    # The person's copies behind a mirror line were read only up to the search's bound,
-    # for a requester who sees the line's count: the answer says it is cut.
-    cut: bool = False
+    # The mirrors whose copies of the person the search read only up to its bound: a
+    # document linked to one is hidden (`_past_bound`), and the answer says it is cut to a
+    # requester who sees the line's count.
+    cut: set[str] = field(default_factory=set)
 
     async def page(self, runs: Mapping[str, set[tuple[str, ...]]], listed: Iterable[str]) -> None:
         """The rows built from the page's listed items (`listed`), each judged against
@@ -521,6 +525,27 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
     return frozenset(admitted)
 
 
+async def _past_bound(org: str, finders: Sequence[PreviewFinder], rows: Iterable[_Found]) -> None:
+    """Each document of `rows` stored outside a mirror whose `derived_from` link names a
+    document of a mirror the search read only up to its bound (`PreviewFinder.cut`) that
+    the search did not match: it may be built from a copy of the person's past the bound,
+    so that mirror with no address joins its sources, an item no list admits
+    (`per_item_rows.admitted`). The row is hidden and counted on the mirror's line, and
+    the export leaves it out. One read of the documents' links into those mirrors."""
+    cut = sorted(set().union(*(f.cut for f in finders)))
+    found = {
+        (f.namespace, f.address): f
+        for f in rows
+        if f.kind == "document" and not is_mirror_name(f.namespace)
+    }
+    if not cut or not found:
+        return
+    matched = set().union(*(f.mirrored for f in finders))
+    for link in await derived_rows.links_into(org, sorted(found), cut):
+        if (link.item_namespace, link.item_uri) not in matched:
+            found[(link.namespace, link.source_uri)].sources.add((link.item_namespace, ""))
+
+
 async def finish_blocks(
     org: str,
     finders: Sequence[PreviewFinder],
@@ -535,7 +560,8 @@ async def finish_blocks(
     erased as derived, one of their copies behind a mirror line in reach goes with its
     line, and a decision any block found is left to the decision step: all are dropped.
     `own` holds the listed documents and the copies found as derived rows, and the copies
-    each block's search from its lines matched (`PreviewFinder.mirrored`) join them. A row
+    each block's search from its lines matched (`PreviewFinder.mirrored`) join them. A
+    document linked past a search's bound is per-item by its mirror (`_past_bound`). A row
     several blocks found is judged on all their sources, listed and counted in the first
     of them by namespace, and recorded in each, so a confirmation that leaves one of their
     namespaces out still judges it. A row with no basis is `kept`, or `mirrored` when it
@@ -566,6 +592,7 @@ async def finish_blocks(
                 merged[key].merge(f)
             else:
                 merged[key] = dataclasses.replace(f, sources=set(f.sources))
+    await _past_bound(org, finders, merged.values())
     ordered = sorted(merged.items())
     checked = await _per_item_admitted(org, [f for _key, f in ordered])
     codes = sorted(lines)
@@ -616,7 +643,7 @@ async def finish_blocks(
             "path": _path(f.sources),
         }
         if f.per_item:
-            recorded |= {PER_ITEM: True, LINE: line}
+            recorded |= {PER_ITEM_MARK: True, LINE: line}
         value = dumps(recorded)
         for ns in blocks_of[key]:
             out[ns].record.append((speaker_items.PREVIEW_DERIVED, ns, key, value))
@@ -649,7 +676,7 @@ async def holds_per_item(org: str, preview_id: str, namespaces: Sequence[str]) -
             speaker_items.PREVIEW_DERIVED,
             namespaces,
             sm.DERIVED_KINDS,
-            flag=PER_ITEM,
+            flag=PER_ITEM_MARK,
         )
 
 
@@ -677,7 +704,7 @@ class _Pending:
     def marks(self) -> dict[str, Any]:
         """What a judged value of the row records of it being per-item: nothing unless
         it is."""
-        return {PER_ITEM: True, LINE: self.line} if self.per_item else {}
+        return {PER_ITEM_MARK: True, LINE: self.line} if self.per_item else {}
 
 
 def _marked(
@@ -692,7 +719,7 @@ def _marked(
     """A row as a recorded value (`v`) names it, per-item or not, judged against `runs`
     (`held`: an earlier erasure recorded them)."""
     sources = {(str(n), str(u)) for n, u in v.get("sources") or ()}
-    per_item = bool(v.get(PER_ITEM))
+    per_item = bool(v.get(PER_ITEM_MARK))
     line = str(v.get(LINE) or "") if per_item else ""
     return _Pending(kind, ns, key, sources, held, runs, per_item=per_item, line=line)
 
@@ -1220,7 +1247,7 @@ async def _wait(
         decision_keys={
             str(v["uri"]): [
                 *(f"{REVISION_KEY}{r}" for r in _wait_revisions(v)),
-                *([f"{PER_ITEM_KEY}{v.get(LINE) or ''}"] if v.get(PER_ITEM) else []),
+                *([f"{PER_ITEM_KEY}{v.get(LINE) or ''}"] if v.get(PER_ITEM_MARK) else []),
             ]
             for _k, v in group
         },
@@ -1272,7 +1299,7 @@ async def _counts(run: saga.SpeakerRun) -> tuple[dict[str, int], set[str]]:
         for _k, ns, _key, value in rows:
             v = loads(value)
             action, kind = v.get("action"), str(v.get("kind") or "")
-            if v.get(PER_ITEM):
+            if v.get(PER_ITEM_MARK):
                 line = str(v.get(LINE) or "")
                 if line and action in ("erase", "scrub", "outside") and not v.get("held"):
                     out[LINE_COUNT + line] = out.get(LINE_COUNT + line, 0) + 1
@@ -1550,7 +1577,7 @@ __all__ = [
     "KEPT_KEY",
     "LINE",
     "LISTED_MAX",
-    "PER_ITEM",
+    "PER_ITEM_MARK",
     "PER_ITEM_KEY",
     "STEP",
     "WAIT_ERASE",

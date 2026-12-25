@@ -5,7 +5,8 @@ in `loom.operator_edges` points at an item's address, stored in the edge's names
 in its derived shadow (a shadow row), and a shadow row whose label set carries one of the
 person's copies behind a mirror line (`labelled_keys`: a per-item label entry is recorded
 provenance, as an edge is). Never a row's text and never a run's reads: a row that records
-only its run is not found.
+only its run is not found. Beside them, the links a found document declares into a mirror
+whose copies the preview read only up to its bound (`links_into`).
 
 Every statement binds the org; a derived row may sit in any namespace of it, and the
 caller decides which it may list. The extractor's decisions are left out: the decision
@@ -36,7 +37,8 @@ REVISIONS_PAGE: Final = 20
 
 @dataclass(frozen=True, slots=True)
 class DocumentLink:
-    """A document built from one of the person's items: its own address and the item's."""
+    """A document's `derived_from` link: its own address and its target's, one of the
+    person's items (`documents_from`) or a document of a mirror (`links_into`)."""
 
     namespace: str
     source_uri: str
@@ -172,6 +174,54 @@ async def documents_from(
         if item is not None:
             out.append(DocumentLink(str(r["namespace"]), str(r["source_uri"]), *item))
     return sorted(set(out), key=lambda d: (d.namespace, d.source_uri, d.item_uri))
+
+
+# Point ranges of the sort key's prefix, a page at a time from `after`.
+_LINKS_INTO = """
+    SELECT DISTINCT namespace, source_uri, target_namespace, target_uri
+    FROM loom.document_links FINAL
+    WHERE org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL
+      AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}
+      AND target_namespace IN {mirrors:Array(String)}
+      AND (namespace, source_uri, target_namespace, target_uri)
+          > {after:Tuple(String, String, String, String)}
+    ORDER BY namespace, source_uri, target_namespace, target_uri
+    LIMIT {lim:UInt32}
+"""
+
+
+async def links_into(
+    org: str,
+    documents: Sequence[tuple[str, str]],
+    mirrors: Sequence[str],
+    *,
+    limit: int = FOUND_PAGE,
+    ch: _CHClient | None = None,
+) -> list[DocumentLink]:
+    """Every live `derived_from` link one of `documents` ((namespace, address)) declares
+    to a document of one of `mirrors`, read `limit` a page from `loom.document_links`,
+    where the documents asked bound the read, not the mirrors' targets."""
+    if not documents or not mirrors:
+        return []
+
+    def link(r: Mapping[str, Any]) -> tuple[str, str, str, str]:
+        return (
+            str(r["namespace"]),
+            str(r["source_uri"]),
+            str(r["target_namespace"]),
+            str(r["target_uri"]),
+        )
+
+    rows = await _paged(
+        ch or _default_client(),
+        _LINKS_INTO,
+        {"org": org, "docs": sorted(set(documents)), "mirrors": sorted(set(mirrors))},
+        "docs",
+        ("", "", "", ""),
+        link,
+        limit,
+    )
+    return [DocumentLink(*link(r)) for r in rows]
 
 
 # `to_key` has a bloom index; a run reflection's edge is not a derivation of the row. In

@@ -7,9 +7,10 @@ rows whose label set carries one of the person's items.
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
 paired with another key, a later write counted as residue, a judged head that is still
-live passing the census, a wait row read through a text alias of its erasure id, or a
+live passing the census, a wait row read through a text alias of its erasure id, a
 labelled row found by a label set id another shadow holds, or found only by its head and
-so lost once a merge folds its older versions."""
+so lost once a merge folds its older versions, or a document's link into a mirror read
+past its tombstone, from another kind, document, mirror or org, or cut at a page."""
 
 from __future__ import annotations
 
@@ -241,3 +242,62 @@ async def test_the_rows_whose_label_carries_an_item_are_read_a_page_at_a_time(
     found = await derived_rows.labelled_keys(ORG, [(ops, 42), (eng, 41)], limit=2, ch=ch)  # type: ignore[arg-type]
     assert found == [(relabelled, 41), (plain, 41), (other, 42)]
     assert await derived_rows.labelled_keys(ORG, [(eng, 9)], ch=ch) == []  # type: ignore[arg-type]
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+OTHER_MIRROR = "acl-fedcba9876543210fedcba98"
+
+
+def _link(
+    org: str,
+    uri: str,
+    edge: int,
+    target: tuple[str, str],
+    *,
+    kind: str = "derived_from",
+    version: int = 1,
+    tombstoned: bool = False,
+) -> str:
+    return (
+        "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+        " declared_by, target_namespace, target_uri, state, tombstoned_at, version) VALUES"
+        f" ('{org}', 'wiki', '{uri}', '{kind}', '00000000-0000-4000-8000-0000000000{edge:02d}',"
+        f" 'field', '{target[0]}', '{target[1]}', 'live',"
+        f" {'now()' if tombstoned else 'NULL'}, {version})"
+    )
+
+
+async def test_the_links_of_found_documents_into_a_mirror_are_read_a_page_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """Each live `derived_from` link an asked document declares into an asked mirror, past
+    every page; a link ended since, of another kind, into another namespace or mirror,
+    from a document not asked or of another org is not."""
+    notes, recap = "wiki://acme/notes", "wiki://acme/recap"
+    ch = KeptCH(
+        tmp_path,
+        ddl("document_links"),
+        _link(ORG, notes, 1, (MIRROR, "drive://acme/a")),
+        _link(ORG, notes, 2, (MIRROR, "drive://acme/b")),
+        _link(ORG, notes, 3, (MIRROR, "drive://acme/ended")),
+        _link(ORG, notes, 3, (MIRROR, "drive://acme/ended"), version=2, tombstoned=True),
+        _link(ORG, notes, 4, (MIRROR, "drive://acme/replaced"), kind="replaces"),
+        _link(ORG, notes, 5, ("eng", "zoom://acme/planning")),
+        _link(ORG, notes, 6, (OTHER_MIRROR, "drive://acme/c")),
+        _link(ORG, recap, 7, (MIRROR, "drive://acme/a")),
+        _link(ORG, "wiki://acme/other", 8, (MIRROR, "drive://acme/d")),
+        _link("globex", notes, 9, (MIRROR, "drive://acme/e")),
+    )
+    found = await derived_rows.links_into(
+        ORG,
+        [("wiki", notes), ("wiki", recap)],
+        [MIRROR],
+        limit=2,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [(d.source_uri, d.item_namespace, d.item_uri) for d in found] == [
+        (notes, MIRROR, "drive://acme/a"),
+        (notes, MIRROR, "drive://acme/b"),
+        (recap, MIRROR, "drive://acme/a"),
+    ]
+    assert await derived_rows.links_into(ORG, [("wiki", notes)], [], ch=ch) == []  # type: ignore[arg-type]
