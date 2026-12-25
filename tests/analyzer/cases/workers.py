@@ -491,10 +491,22 @@ async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
-    class it was stored with."""
+    class it was stored with, and of the classes of the facts extracted from a turn
+    stored with none."""
     from server.memory.app.reextract import load_sessions
 
     await load_sessions(ch, org=ORG, namespace=NS)
+
+
+# A turn stored with no class, so the read of its facts' classes follows.
+_REEXTRACT_ROWS = rows_by_substring(
+    {
+        "memory_belief_sources": [],
+        "loom.memory_evidence": [
+            {"session_id": "s", "agent": "a", "user_id": "-", "content": "x", "source_class": ""}
+        ],
+    }
+)
 
 
 async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1236,7 +1248,13 @@ def cases() -> list[Case]:
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
-        Case("cli.reextract_sessions", "server.memory.app.reextract", _reextract_sessions, {}),
+        Case(
+            "cli.reextract_sessions",
+            "server.memory.app.reextract",
+            _reextract_sessions,
+            {},
+            rows=_REEXTRACT_ROWS,
+        ),
         Case(
             "workers.conflict_resolver",
             "server.memory.store.conflict_resolver",

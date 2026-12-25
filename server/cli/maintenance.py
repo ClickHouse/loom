@@ -287,8 +287,8 @@ def _cmd_reextract(args: argparse.Namespace) -> int:
                 print(
                     render_report(rep, source=args.namespace, into=args.into, dry_run=args.dry_run)
                 )
-                # 1 when no session was replayed: each failed or was skipped.
-                return 0 if rep.sessions > rep.failed else 1
+                # 1 when every session failed.
+                return 0 if rep.sessions > rep.failed_sessions else 1
         finally:
             first = sys.exception()
             try:
