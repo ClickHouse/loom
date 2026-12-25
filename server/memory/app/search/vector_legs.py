@@ -273,7 +273,8 @@ def _wire_hit(
     later stages read (`created_at` for the fresh-hit reread, `derived_from`, the provenance
     pair), the row's tags kept privately for the belt, and on the wire only when asked. A
     memory row's hit (plane `fact`) names the class the fence reads its text by
-    (`provenance.fenced_class`); a chunk or a record keeps no class and names none."""
+    (`provenance.fenced_class`); a chunk names the copied class of its text
+    (`provenance.chunk_class`); a record names none."""
     tags = getattr(h, "tags", None)
     stored = str(getattr(h, "source_class", "") or "")
     plane = _plane_fields(h)

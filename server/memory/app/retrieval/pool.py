@@ -143,7 +143,8 @@ def _is_set_chunk(h: Any) -> bool:
 def _folded_fields(row: SearchHit, chunk: SearchHit, *, shared: bool) -> dict[str, Any]:
     """The fields a row takes when a chunk of its value folds onto it: one more folded
     chunk and, when the chunk out-scored it, the chunk's score, distance and passage, and
-    under shared scope its class and probation flag (`_fold`)."""
+    under shared scope, when the passage was copied, the stricter class of the two and the
+    probation flag (`_fold`)."""
     components = dict(row.score_components or {})
     components["folded_chunks"] = float(components.get("folded_chunks", 0.0)) + 1.0
     if float(chunk.rank_score or 0.0) <= float(row.rank_score or 0.0):
