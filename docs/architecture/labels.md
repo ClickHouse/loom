@@ -19,8 +19,11 @@ that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store (`cr
 names are: no request, token, grant or registration may name one
 (`naming.RESERVED_REFUSED`), and the default namespace setting refuses one. The gate
 refuses a request that names one with that refusal before any grant is read, and an
-org-wide read or export leaves shadows out (`naming.reserved_name_sql`). A model endpoint
-treats a shadow as restricted, whatever the directory says
+org-wide read or export leaves shadows out (`naming.reserved_name_sql`). An instance
+export, which carries no label, refuses a namespace whose shadow holds a live memory or
+document, or a deletion refusal, instead
+([every rewrite carries them](#every-rewrite-carries-them)). A model endpoint treats a
+shadow as restricted, whatever the directory says
 (`server/llm/endpoint_posture.py`).
 
 A shadow sorts apart from its target by its namespace, so no label column joins a sort key
@@ -116,16 +119,26 @@ takes the label of the document it replaces, which is in the same org and namesp
 build that knows the columns therefore keeps a label a later build wrote through its own
 appends, replacements and deletes.
 
-The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
-memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
-(`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
-back without its label. An instance export refuses the same way for a memory or a document
-that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
-carries no label either. Nor does it carry label settings: an export that selects a
-namespace whose settings differ from the defaults refuses before it writes anything
-(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
-default label to every reader. The head-state hash leaves the columns out, so it reads the
-same on builds with and without them.
+The memory snapshot carries no label. `namespace.snapshot` refuses with 409
+`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing when the
+namespace, or its shadow where the caller may read a row, holds a memory with a label, a
+removal or a cited run (`derived_from_run`), under either memory authority, so no restore
+writes such a row back without its label.
+
+The instance export's bundle carries no label either, and the export reads each namespace
+it carries by name. It would leave the namespace's shadow behind: the labelled writes
+stored in it, and the deletion refusals that `memory.delete` or an erasure records under
+its name for such a memory, which keep a deleted value from being written to it again.
+So when the shadow of a namespace whose content the export carries holds a live memory
+or document, or such a refusal, the export refuses before it writes anything and names
+each such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres
+tables under the Postgres memory authority). A memory or a document of the namespace
+itself that carries a label, a removal or a cited run refuses it too
+(`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
+carry label settings: an export that selects a namespace whose settings differ from the
+defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
+the target would serve a namespace with a default label to every reader. The head-state
+hash leaves the columns out, so it reads the same on builds with and without them.
 
 ## Label state
 
@@ -223,13 +236,13 @@ for one namespace, `namespace IN [...]` for several, every name but the reserved
 an org-wide read), so a read in an org with no removal entry tests no label column, and a
 read that selects the label columns only to test them selects none
 (`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
-column and tests none: a namespace snapshot copies each row whole, so a restore keeps a
-hidden row hidden; the report queue reads every column of a report but its search
-reference; and a keyed read selects the row it then judges with `admits`. One read selects
-a label column to decide what it derives: the rows a hypothesis's status is derived from
-(`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
-experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
-the status is the same whoever reads it.
+column: a namespace snapshot selects them so that `snapshot_fields` refuses a row that
+carries one, which its payload cannot hold; the report queue reads every column of a
+report but its search reference; and a keyed read selects the row it then judges with
+`admits`. One read selects a label column to decide what it derives: the rows a
+hypothesis's status is derived from (`reads.kind_heads`, `kind_heads_for_write`) carry
+their `reach_removed`, since whether an experiment counts for a row compares the entries
+both carry (`record_kinds.assesses`), so the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
