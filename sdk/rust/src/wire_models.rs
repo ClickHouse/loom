@@ -120406,6 +120406,12 @@ pub struct OrgClaimed {
     pub deleting_at: Option<String>,
     #[serde(default = "default_org_claimed_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_claimed_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_claimed_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_claimed_delete_reason")]
+    pub delete_reason: String,
     pub owner_claim: String,
     pub claim_url: String,
     #[serde(default = "default_org_claimed_emailed")]
@@ -120456,7 +120462,14 @@ impl OrgCreateInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct Org {
+pub struct OrgLegalHold {
+    pub namespace: String,
+    pub hold_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDeleted {
     pub name: String,
     pub state: String,
     pub display_name: String,
@@ -120471,12 +120484,24 @@ pub struct Org {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
-    #[serde(default = "default_org_suspended_at")]
+    #[serde(default = "default_org_deleted_suspended_at")]
     pub suspended_at: Option<String>,
-    #[serde(default = "default_org_deleting_at")]
+    #[serde(default = "default_org_deleted_deleting_at")]
     pub deleting_at: Option<String>,
-    #[serde(default = "default_org_deleted_at")]
+    #[serde(default = "default_org_deleted_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_deleted_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_deleted_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_deleted_delete_reason")]
+    pub delete_reason: String,
+    pub receipt: String,
+    pub receipt_url: String,
+    #[serde(default = "default_org_deleted_emailed")]
+    pub emailed: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub legal_holds: Option<Vec<OrgLegalHold>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120516,7 +120541,7 @@ impl OrgDeleteInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgDeleted>, crate::CallFailure> {
         client.call("org.delete", &self, options).await
     }
 }
@@ -120687,6 +120712,62 @@ impl OrgDomainVerifyInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgDeletion {
+    pub org: String,
+    pub state: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub delete_after: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deleting_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deleted_at: Option<String>,
+    pub step: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub wait_ends_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub counts: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub final_sums:
+        Option<std::collections::HashMap<String, std::collections::HashMap<String, Integer>>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgWithDeletion {
+    pub name: String,
+    pub state: String,
+    pub display_name: String,
+    pub legacy_name: bool,
+    pub origin: String,
+    pub cell: String,
+    pub version: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    pub owner_claim_version: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub owner_claim_expires_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub claimed_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_suspended_at")]
+    pub suspended_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_deleting_at")]
+    pub deleting_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_deleted_at")]
+    pub deleted_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_with_deletion_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_with_deletion_delete_reason")]
+    pub delete_reason: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deletion: Option<OrgDeletion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgGetInput {
     pub name: String,
 }
@@ -120698,7 +120779,7 @@ impl OrgGetInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgWithDeletion>, crate::CallFailure> {
         client.call("org.get", &self, options).await
     }
 }
@@ -120889,7 +120970,7 @@ impl OrgIssuersSetInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct OrgListOutputOrg {
+pub struct Org {
     pub name: String,
     pub state: String,
     pub display_name: String,
@@ -120904,18 +120985,24 @@ pub struct OrgListOutputOrg {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_suspended_at")]
+    #[serde(default = "default_org_suspended_at")]
     pub suspended_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_deleting_at")]
+    #[serde(default = "default_org_deleting_at")]
     pub deleting_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_deleted_at")]
+    #[serde(default = "default_org_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_delete_reason")]
+    pub delete_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgListOutput {
-    pub orgs: Vec<OrgListOutputOrg>,
+    pub orgs: Vec<Org>,
     pub next_cursor: String,
     #[serde(default = "default_org_list_output_unregistered")]
     pub unregistered: Vec<String>,
@@ -163179,8 +163266,59 @@ fn default_org_claimed_deleting_at() -> Option<String> {
 fn default_org_claimed_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_claimed_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_claimed_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_claimed_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_org_claimed_emailed() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_org_deleted_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_deleting_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_deleted_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_deleted_emailed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_with_deletion_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_deleting_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_with_deletion_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_issuer_required_claims() -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_org_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -163191,17 +163329,14 @@ fn default_org_deleting_at() -> Option<String> {
 fn default_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_org_issuer_required_claims() -> Option<std::collections::HashMap<String, String>> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_org_list_output_org_suspended_at() -> Option<String> {
+fn default_org_delete_after() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_org_list_output_org_deleting_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_org_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_org_list_output_org_deleted_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_org_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_org_list_output_unregistered() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

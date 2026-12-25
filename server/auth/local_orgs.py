@@ -3,9 +3,10 @@ authority (`org_admins.local`; docs/architecture/cells.md, "With no router"). It
 the router's directory holds for a cell, in ClickHouse's `loom.org_directory`, and answers
 its rows as the router does, with no cell: the orgs org.create or a verified sign-up made,
 each with its owner claim, its owner address and its state. An org with no row serves as the
-claim its tokens carry, as before; one a platform admin suspended or deleted is refused by
-every process's gate and worker pass (`org_registry.gates_locally`). A deleted org's row
-stays, as its tombstone, so its name is never used again.
+claim its tokens carry, as before; one a platform admin suspended, or whose deletion
+org.delete scheduled or started, is refused by every process's gate and worker pass
+(`org_registry.gates_locally`). A deleted org's row stays, as its tombstone, so its name is
+never used again.
 
 With auth on, each process gives every org its configuration names a row with no owner claim
 when it starts (`configure`), and the host's `loom org admin add` gives one to an org in use
@@ -30,10 +31,8 @@ from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
-    OrgDeleteGraceError,
     OrgExistsError,
     OrgNameRetiredError,
-    OrgNotSuspendedError,
     OverloadedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -73,6 +72,10 @@ COLUMNS = (
     "deleted_at",
     "owner_email",
     "owner_claim_opens_at",
+    "delete_after",
+    "delete_requested_by",
+    "delete_reason",
+    "delete_receipt_sha256",
 )
 _SELECTED = ", ".join(COLUMNS)
 _ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
@@ -82,6 +85,7 @@ _LIST = (
     "AND ({state:String} = '' OR state = {state:String}) "
     "AND ({unclaimed:UInt8} = 0 OR (origin IN ('admin', 'self_service') "
     "AND claimed_at IS NULL AND owner_claim_expires_at < {before:DateTime64(3)})) "
+    "AND ({due:UInt8} = 0 OR (state = 'suspended' AND delete_after <= now64(3))) "
     "ORDER BY org LIMIT {limit:UInt32}"
 )
 # The orgs holding a namespace registry row, live or not, with no row here: an org with no
@@ -90,6 +94,16 @@ _UNREGISTERED = (
     f"SELECT DISTINCT org FROM loom.namespaces WHERE org NOT IN (SELECT org FROM {TABLE}) "
     "ORDER BY org LIMIT {limit:UInt32}"
 )
+
+
+# A row's deletion columns while no deletion is scheduled: a reactivation, and a suspension
+# of an active org, write them back.
+_NO_DELETION = {
+    "delete_after": None,
+    "delete_requested_by": "",
+    "delete_reason": "",
+    "delete_receipt_sha256": "",
+}
 
 
 def _now() -> datetime:
@@ -126,6 +140,10 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
         "owner_claim_sha256": row["owner_claim_sha256"] or None,
         "owner_email": row["owner_email"],
         "owner_claim_opens_at": _iso(row["owner_claim_opens_at"]),
+        "delete_after": _iso(row["delete_after"]),
+        "delete_requested_by": row["delete_requested_by"],
+        "delete_reason": row["delete_reason"],
+        "delete_receipt_sha256": row["delete_receipt_sha256"] or None,
     }
 
 
@@ -285,6 +303,7 @@ def _first_row(
         "deleted_at": None,
         "owner_email": owner_email,
         "owner_claim_opens_at": None,
+        **_NO_DELETION,
     }
 
 
@@ -346,8 +365,10 @@ async def update(
     claim at the next claim version, which leaves the org unclaimed and, with `opens`, opens
     the org whatever it holds (`owner_claim_opens_at`, the host's claim), or with `state` a
     suspension or a reactivation, which sets or clears `suspended_at` (a repeated suspension
-    keeps the first time). A suspension waits (503) while a live replica runs a build before
-    STATE_MIGRATION, which would serve the org. The row at the next version."""
+    keeps the first time). A reactivation cancels a scheduled deletion, and a suspension of
+    an active org leaves it with none, as the router's directory does. A suspension waits
+    (503) while a live replica runs a build before STATE_MIGRATION, which would serve the
+    org. The row at the next version."""
     if state == "suspended" and not instances.every_live_replica_at(STATE_MIGRATION):
         raise BackendUnavailableError(
             "a live replica runs a build that does not refuse a suspended org: suspend the "
@@ -392,19 +413,32 @@ async def update(
             return await _write(new, actor, "update", **detail)
         new["state"] = state
         new["suspended_at"] = (row["suspended_at"] or now) if state == "suspended" else None
+        if state == "active" or row["state"] == "active":
+            new.update(_NO_DELETION)
         written = await _write(new, actor, "update", **detail, state=state)
         org_registry.note_local_change()
         return written
 
 
 async def delete(
-    name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+    name: str,
+    actor: str,
+    *,
+    grace_s: int,
+    immediate: bool = False,
+    reason: str = "",
+    receipt_sha256: str = "",
+    due: bool = False,
 ) -> dict[str, Any]:
-    """Move org `name` from `suspended` to `deleting`, as the router's directory does
-    (`server.router.orgs.delete`): an org already deleting or deleted answers its row, any
-    other state 409 `ORG_NOT_SUSPENDED`, and one suspended less than `grace_s` ago 409
-    `ORG_DELETE_GRACE` unless `immediate`. It waits (503) while a live replica runs a build
-    before DELETE_MIGRATION. The org_delete job erases its rows and moves it to
+    """Delete org `name` as the router's directory does (`server.router.orgs.delete`): an
+    active or suspended org is suspended, keeping its suspension time, and its deletion
+    scheduled `grace_s` from now, with who asked (`actor`), the `reason` and the hex sha256
+    of the receipt's secret. `immediate` moves it to `deleting` at once instead, from
+    active too, as does any call once its `delete_after` has passed. A scheduled org in its
+    grace, and one deleting or deleted, answer their row as it is, and the first request's
+    facts stay. `due`, the org_delete job's call, moves only an org past its
+    `delete_after`. It waits (503) while a live replica runs a build before
+    DELETE_MIGRATION. The org_delete job erases a deleting org's rows and moves it to
     `deleted`."""
     if not instances.every_live_replica_at(DELETE_MIGRATION):
         raise BackendUnavailableError(
@@ -418,37 +452,48 @@ async def delete(
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
         if row["state"] in org_names.RETIRED:
             return answer(row)
-        if row["state"] != "suspended":
-            raise OrgNotSuspendedError(
-                f"org {quoted_name(name)} is {row['state']}: "
-                "suspend it with org.update before deleting it",
-                name,
-            )
         now = _now()
-        deletable_at = (row["suspended_at"] or now) + timedelta(seconds=grace_s)
-        if deletable_at > now and not immediate:
-            raise OrgDeleteGraceError(
-                f"org {quoted_name(name)} was suspended less than its grace ago: delete it after "
-                f"{_iso(deletable_at)}, or now with immediate and a reason",
-                name,
-                _iso(deletable_at) or "",
+        after = row["delete_after"]
+        past = row["state"] == "suspended" and after is not None and after <= now
+        if not past and (due or (after is not None and not immediate)):
+            return answer(row)
+        new = {**row, "version": row["version"] + 1, "updated_at": now}
+        if after is None:
+            new.update(
+                delete_requested_by=actor,
+                delete_reason=reason,
+                delete_receipt_sha256=receipt_sha256,
             )
-        new = {
-            **row,
-            "state": org_names.DELETING,
-            "deleting_at": now,
-            "version": row["version"] + 1,
-            "updated_at": now,
-        }
-        written = await _write(new, actor, "delete", immediate=immediate, reason=reason)
+        if past:
+            new.update(state=org_names.DELETING, deleting_at=now)
+            written = await _write(new, actor, "deleting")
+        elif immediate:
+            new.update(state=org_names.DELETING, deleting_at=now)
+            written = await _write(new, actor, "delete", immediate=True, reason=reason)
+        else:
+            new.update(
+                state="suspended",
+                suspended_at=row["suspended_at"] or now,
+                delete_after=now + timedelta(seconds=grace_s),
+            )
+            written = await _write(
+                new,
+                actor,
+                "delete",
+                immediate=False,
+                reason=reason,
+                delete_after=_iso(new["delete_after"]),
+            )
         org_registry.note_local_change()
         return written
 
 
 async def mark_deleted(name: str) -> dict[str, Any]:
     """The org_delete job's close of org `name`, whose rows it erased: a `deleting` row
-    becomes `deleted`, with no display name, request hash, owner claim or owner address.
-    The row stays as the org's tombstone. A row already deleted answers as it is."""
+    becomes `deleted`, with no display name, request hash, owner claim, owner address, or
+    who asked for the deletion and why. The row stays as the org's tombstone, with its
+    receipt's hash, so the receipt answers the deletion's end. A row already deleted
+    answers as it is."""
     async with _changing(name) as row:
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
@@ -469,6 +514,8 @@ async def mark_deleted(name: str) -> dict[str, Any]:
             "owner_claim_expires_at": None,
             "owner_claim_opens_at": None,
             "owner_email": "",
+            "delete_requested_by": "",
+            "delete_reason": "",
             "version": row["version"] + 1,
             "updated_at": now,
         }
@@ -549,9 +596,11 @@ async def list_rows(
     on_cell: str | None = None,
     origin: str | None = None,
     unclaimed_before: datetime | None = None,
+    due: bool = False,
 ) -> list[dict[str, Any]]:
-    """Rows after org `after`, in name order, matching every filter given. Every row here
-    is on no cell."""
+    """Rows after org `after`, in name order, matching every filter given; `due` keeps the
+    suspended orgs whose scheduled deletion's `delete_after` has passed. Every row here is
+    on no cell."""
     if on_cell not in (None, ""):
         return []
     params = {
@@ -559,6 +608,7 @@ async def list_rows(
         "origin": origin or "",
         "state": state or "",
         "unclaimed": int(unclaimed_before is not None),
+        "due": int(due),
         "before": (unclaimed_before or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None),
         "limit": min(limit, _LIST_MAX),
     }

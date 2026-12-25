@@ -180,6 +180,18 @@ async def _active_holds(org: str, namespace: str) -> list[Hold]:
     return _holds_of(rows)
 
 
+# not a setting: an org.delete answer's bound on the holds it names
+ORG_HOLDS_LISTED = 1000
+
+
+async def active_in_org(org: str) -> list[tuple[str, str]]:
+    """The org's active holds, as (namespace, hold id), by namespace and number, at most
+    ORG_HOLDS_LISTED: what org.delete names, since an org's deletion takes them with it."""
+    with sequential_reads():
+        rows = await store.active_in_org(org, ORG_HOLDS_LISTED)
+    return [(str(r["namespace"]), hold_label(int(r["hold_no"]))) for r in rows]
+
+
 def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
     """One namespace's active hold rows, parsed. HoldsUnreadable on more active holds
     than this build takes, or a row it cannot parse."""

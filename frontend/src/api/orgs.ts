@@ -1,8 +1,8 @@
 /**
  * The org directory (`org.*`, a platform admin's, on a server with auth on): the
  * deployment's orgs, each created, changed at its row's version (its display name edited, a
- * new owner claim, a suspension or a reactivation) and deleted once suspended, with a
- * router or without one (docs/architecture/cells.md, "The org directory"); and each org's
+ * new owner claim, a suspension or a reactivation) and deleted, with a router or without
+ * one (docs/architecture/cells.md, "The org directory"); and each org's
  * limits beside its usage (`/v1/admin/tenant_quota.*`, docs/architecture/org-quotas.md).
  */
 import { post } from "../api";
@@ -31,6 +31,42 @@ export interface Org {
   suspended_at?: string | null;
   deleting_at?: string | null;
   deleted_at?: string | null;
+  /** When a scheduled deletion starts: set by org.delete, cleared by a reactivation. */
+  delete_after?: string | null;
+  delete_requested_by?: string;
+  delete_reason?: string;
+}
+
+/** What org.get answers: the row with its deletion's schedule, progress and receipt. */
+export interface OrgWithDeletion extends Org {
+  deletion: OrgDeletion | null;
+}
+
+/** A deletion's schedule, then its progress, then its receipt. */
+export interface OrgDeletion {
+  org: string;
+  state: string;
+  delete_after: string | null;
+  deleting_at: string | null;
+  deleted_at: string | null;
+  /** The job's step, once the deletion started on the org's own cell. */
+  step: string | null;
+  /** When the wait for the org's in-flight work ends. */
+  wait_ends_at: string | null;
+  /** Once the count found nothing left: each store it counted, each 0. */
+  counts: Record<string, number> | null;
+  final_sums: Record<string, Record<string, number>> | null;
+  verified_at: string | null;
+}
+
+/** What org.delete answers: the row and the one-time receipt that reads its deletion. */
+export interface OrgDeleted extends Org {
+  /** Empty when an earlier call already scheduled the deletion. */
+  receipt: string;
+  receipt_url: string;
+  emailed: boolean;
+  /** Null where the org's rows are on another cell. */
+  legal_holds: { namespace: string; hold_id: string }[] | null;
 }
 
 /** A row with the one-time owner claim a create or a reissue answered. */
@@ -60,8 +96,8 @@ export function listOrgs(filters: OrgFilters, cursor = "", signal?: AbortSignal)
   return post<OrgPage>("/v1/org.list", { ...filters, cursor }, signal);
 }
 
-export function getOrg(name: string): Promise<Org> {
-  return post<Org>("/v1/org.get", { name });
+export function getOrg(name: string): Promise<OrgWithDeletion> {
+  return post<OrgWithDeletion>("/v1/org.get", { name });
 }
 
 /** With `ownerEmail` the server mails the claim there and answers none. */
@@ -74,10 +110,10 @@ export function updateOrg(org: Org, change: OrgChange): Promise<OrgClaimed> {
   return post<OrgClaimed>("/v1/org.update", { name: org.name, version: org.version, ...change });
 }
 
-/** Start the deletion of a suspended org; `immediate` skips the grace after its suspension
- *  and needs a reason. */
-export function deleteOrg(name: string, immediate: boolean, reason: string): Promise<Org> {
-  return post<Org>("/v1/org.delete", { name, immediate, reason });
+/** Suspend the org and schedule its deletion after the deployment's grace; `immediate`, a
+ *  platform admin's alone, starts it now and needs a reason. */
+export function deleteOrg(name: string, immediate: boolean, reason: string): Promise<OrgDeleted> {
+  return post<OrgDeleted>("/v1/org.delete", { name, immediate, reason });
 }
 
 export type QuotaUnit = "memories" | "documents" | "code_repos";

@@ -212,11 +212,17 @@ def render_operations() -> str:
             out.append(
                 f"| [`{op.name}`](operations/{group}.md#{_op_anchor(op.name)}) | "
                 f"{_cell(_op_summary(op, _TOOL_DESCRIPTIONS))} | "
-                f"{op.required_role.name.lower()} | {_kind(op)} | {listed} | "
+                f"{_role_words(op)} | {_kind(op)} | {listed} | "
                 f"{'yes' if op.audit else ''} |"
             )
         out.append("")
     return "\n".join(out)
+
+
+def _role_words(op: Operation) -> str:
+    """The role an op takes, and who else calls it (`Operation.own_org_admin`)."""
+    role = op.required_role.name.lower()
+    return f"{role}, or org_admin of its own org" if op.own_org_admin else role
 
 
 # --- settings -----------------------------------------------------------------
@@ -465,13 +471,15 @@ def render_group(group: str, ops: list[Operation]) -> str:
         summary = _op_summary(op, _TOOL_DESCRIPTIONS)
         if summary:
             out.append(prose(summary) + "\n")
-        role = op.required_role.name.lower()
+        role = f"`{op.required_role.name.lower()}`"
+        if op.own_org_admin:
+            role += ", or `org_admin` of its own org"
         audited = " · audited" if op.audit else ""
         # A hidden op's MCP part already says where it is served, or that it is not.
         listed = _mcp_hidden(op) or _listed_under_all(op)
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
         out.append(
-            f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
+            f"`POST /v1/{op.name}` · {_mcp_address(op)} · role {role} · "
             f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
         )
         out.append("| Input field | Type | Default | Meaning |")

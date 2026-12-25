@@ -763,7 +763,7 @@ async def test_a_deleted_org_is_erased_by_one_pass_and_its_name_stays_retired(
     with pytest.raises(OrgSuspendedError):
         await tenancy.ensure_held(org, None)
 
-    async def _no_deadline() -> float:
+    async def _no_deadline(org: str) -> float:
         return 0.0
 
     monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)

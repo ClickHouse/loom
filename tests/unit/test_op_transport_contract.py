@@ -292,6 +292,12 @@ def _below(role: Role) -> Role:
     return max(r for r in Role if r < role)
 
 
+def _floor(op: Operation) -> Role:
+    """The lowest role the gate admits for `op`: an op an org admin also calls for its own
+    org (`own_org_admin`) admits that role there."""
+    return min(op.required_role, Role.ORG_ADMIN) if op.own_org_admin else op.required_role
+
+
 def _principal(role: Role) -> AuthInfo:
     return AuthInfo(
         subject=f"probe-{role.name.lower()}",
@@ -311,6 +317,10 @@ _TOKENS = {f"tok-{r.name.lower()}": _principal(r) for r in Role} | {"tok-rival":
 _ORG_CHECKED_IN_HANDLER = {
     "delegation.grant": "test_consent::test_delegation_grant_refuses_a_person_of_another_org",
     "erasure.status": "test_transport_security::test_erasure_status_foreign_org_token_is_not_found",
+    # The gate admits an org admin in its own org; the handler refuses any other org.
+    "org.delete": (
+        "test_org_delete_schedule::test_org_delete_refuses_an_org_admin_of_another_org_and_its_immediate"
+    ),
     "memory.cross_promote": (
         "test_cross_promote_source_scope::test_another_orgs_admin_cannot_cross_promote"
     ),
@@ -528,7 +538,7 @@ def test_the_role_matrix_has_ops_at_every_gated_role() -> None:
 def test_every_gated_op_refuses_the_role_below_its_floor_over_http(env: _Env) -> None:
     failures = []
     for op in _GATED:
-        below = _below(op.required_role)
+        below = _below(_floor(op))
         r = _post(env, op, _body(op), f"Bearer {_token(below)}")
         if (r.status_code, _code(r)) != (403, "AUTH_INSUFFICIENT"):
             failures.append(f"{op.name} as {below.name}: {r.status_code} {_code(r)}")
@@ -539,7 +549,7 @@ def test_every_gated_op_refuses_the_role_below_its_floor_over_http(env: _Env) ->
 def test_every_gated_op_refuses_the_role_below_its_floor_over_mcp(env: _Env) -> None:
     failures = []
     for op in (op for op in _GATED if op in _ON_MCP):
-        below = _below(op.required_role)
+        below = _below(_floor(op))
         out = _mcp(op, _body(op), below).get("result") or {}
         code = (out.get("structuredContent") or {}).get("code")
         if not (out.get("isError") and code == "AUTH_INSUFFICIENT"):

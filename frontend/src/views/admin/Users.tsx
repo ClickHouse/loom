@@ -36,6 +36,7 @@ import { usePageTab } from "../../lib/usePageTab";
 import { Bots } from "./Bots";
 import { OperatorAccess } from "./OperatorAccess";
 import { OwnerAddress } from "./OwnerAddress";
+import { DeleteOrg } from "./DeleteOrg";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -283,11 +284,13 @@ export function Users() {
           )}
         </Tabs.TriggersList>
         <Tabs.Content value="operators">
-          {/* org.platform_grants answers the org's own tokens alone, and org.owner.set takes them alone. */}
+          {/* org.platform_grants answers the org's own tokens alone, and org.owner.set and an org
+          admin's org.delete take them alone. */}
           {whoami?.org === identity.org ? (
             <div className="space-y-6">
               <OwnerAddress org={identity.org} />
               <OperatorAccess org={identity.org} />
+              <DeleteOrg org={identity.org} />
             </div>
           ) : (
             <p className="text-sm text-text-muted">

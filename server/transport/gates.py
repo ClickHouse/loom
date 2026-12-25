@@ -629,7 +629,7 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
-    if _admits_other_org(op, auth, target):
+    if _admits_other_org(op, auth, target) or _admits_own_org_admin(op, auth, target):
         _note_admitted(target)
         return
     # A handler that splits the call's namespaces by the audience checks each one itself.
@@ -674,6 +674,20 @@ def _admits_other_org(op: Operation, auth: AuthInfo, target: Target) -> bool:
         and target.namespace is None
         and target.org not in (None, auth.org)
         and not auth.impersonated_by
+    )
+
+
+def _admits_own_org_admin(op: Operation, auth: AuthInfo, target: Target) -> bool:
+    """Whether the op gate admits an org admin of its own org, on a token its principal
+    uses itself (`authz.org_reach`), to an op that declares platform_admin and
+    `own_org_admin` and names no namespace. Its handler refuses any org but the token's."""
+    from server.auth.authz import org_reach
+
+    return (
+        op.own_org_admin
+        and target.namespace is None
+        and target.org == auth.org
+        and org_reach(auth, auth.org)
     )
 
 

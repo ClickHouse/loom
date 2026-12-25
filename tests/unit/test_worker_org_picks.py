@@ -1,8 +1,8 @@
 """Every worker takes an org's work only while the org is active on its cell (the rule in
 server/workers/registry.py): each worker is in `ORG_PICKS` or `ORG_FREE_WORKERS`, each
-pick read leaves out the refused orgs, each check calls `org_registry.takes_work`, and
-every Postgres claim (a statement holding SKIP LOCKED) is a listed read or a listed
-deletion."""
+pick read leaves out the refused orgs, each check calls `org_registry.takes_work`, each
+repository worker picks from the configured entries alone, and every Postgres claim (a
+statement holding SKIP LOCKED) is a listed read or a listed deletion."""
 
 from __future__ import annotations
 
@@ -57,6 +57,16 @@ def test_every_check_calls_takes_work() -> None:
         for check in picks.checks:
             source = _source(check)
             assert any(f"org_registry.{c}" in source for c in calls), f"{worker}: {check}"
+
+
+def test_every_repository_worker_picks_only_configured_entries() -> None:
+    """An org's stop wait leaves these out for an org with no repository entry: each pick
+    read must go over the configured entries alone."""
+    for worker in registry.REPOSITORY_WORKERS:
+        reads = registry.ORG_PICKS[worker].reads
+        assert reads, worker
+        for read in reads:
+            assert "configured_repos()" in _source(read), f"{worker}: {read}"
 
 
 def _skip_locked_holders() -> set[str]:

@@ -1941,8 +1941,12 @@ directory's `claimed_at` and claim version and drops a live claim, since the res
 have rewound its redeem, and a platform admin reissues it. The carry posts the cell's state
 too, so a suspension or a reactivation the restore rewound comes back; it goes only to a
 router whose feed answers `suspended_at`, since one of the build before suspension refuses
-it, and the directory's state stays on an org a later build moved past suspended. At the
-feed's end the cell posts
+it, and the directory's state stays on an org a later build moved past suspended. The
+cell's copy holds no scheduled deletion, so a carried `active` or `suspended` state clears
+the directory's: the carry cannot tell a schedule still asked for from one a rewound
+reactivation cancelled, and never leaves one for the worker to start. A schedule lost this
+way leaves the org suspended for a platform admin to delete or reactivate, and its receipt
+answers 404. At the feed's end the cell posts
 `reconciled` with the generation it read under, and the router sets the cell's
 `reconciled_generation` to it only while it is still the cell's `mutation_generation`: a
 claim that commits meanwhile costs one more reload. Until they are equal, `org.update` and
@@ -2214,30 +2218,60 @@ would then refuse its reactivation too.
 
 ### Deleting an org
 
-A platform admin deletes a suspended org with `org.delete`. The org moves to `deleting`
-at once, which every process refuses as it refuses a suspended org, and the `org_delete`
-worker then erases its rows and moves it to `deleted`. Both states are final: no op makes
-the org active again, and its name is never given to another org.
+`org.delete` suspends an org and schedules its deletion `LOOM_ORG_DELETE_GRACE_DAYS`
+from the call, in one write. A platform admin calls it for any org, and an org admin for
+its own org on a token its principal uses itself (`Operation.own_org_admin`): no role
+admits both, since a platform admin's role counts only where it is the one asked for. When
+the grace has passed the `org_delete` worker moves the org to `deleting`, which every
+process refuses as it refuses a suspended org, erases its rows and moves it to `deleted`.
+Both states are final: no op makes the org active again, and its name is never given to
+another org.
 
-- **The grace.** `org.delete` refuses an active org with 409 `ORG_NOT_SUSPENDED`, and an
-  org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago with 409 `ORG_DELETE_GRACE`,
-  whose `deletable_at` says when it may be deleted. `immediate` with a `reason` skips the
-  grace, and the audit row records both. A resend answers the org as it is.
-- **The write.** On a cell, the first cell asks the router, which writes `deleting` and
-  `deleting_at` in the directory row's transaction with an `org_delete` audit row (router
-  migration `009_org_deletion.sql`). The first cell refuses `org.delete` with 409
+- **The schedule.** The call writes `suspended`, `delete_after`, the requester, the reason
+  and the sha256 of a receipt to the directory row, with an `org_delete` audit row. A
+  resend, or a call on an org already deleting, answers the org as it is and keeps the
+  first call's requester, reason and receipt hash, except that a call once `delete_after`
+  has passed moves the org to `deleting`, as the start below does. A platform admin's
+  `immediate` with a `reason` moves the org to `deleting` at once, from `active` too; an org
+  admin's is refused with 422, and its grace is at least a day whatever
+  `LOOM_ORG_DELETE_GRACE_DAYS` says, so the operator can always cancel its deletion. A
+  platform admin's call naming the org its own token acts in is refused with 422, as its
+  suspension is, since that token could not cancel it, unless the token is also an org
+  admin of the org: then it is that org admin's call.
+- **The cancel.** During the grace, `org.update state=active` reactivates the org and
+  clears `delete_after`, the requester, the reason and the receipt hash; the org's tokens
+  work again. A `deleting` org refuses it. A schedule is in force only on a suspended org,
+  so `org.update state=suspended` of an active org writes none. A cell's copy of the row
+  holds no schedule, so a carry after a directory restore that posts `active` or
+  `suspended` clears it too ([reconciling](#reconciling-after-a-restore-or-a-claim)).
+- **The write.** On a cell, the cell that serves the call asks the router: the first cell
+  for a platform admin, and the org's own cell for an org admin, as for its other org
+  admin changes. The router accepts `POST /cells/v1/cells/<cell>/orgs/delete` from the
+  first cell, and from the org's own cell without `immediate`, and writes the row in one
+  transaction with its audit row (router migrations `009_org_deletion.sql` and
+  `013_org_delete_schedule.sql`). A cell refuses `org.delete` with 409
   `ORG_REGISTRY_REQUIRED` until its registry is required, since a deleted org has no live
   row and only a required registry refuses an org with none ([backfill and the required
   registry](#backfill-and-the-required-registry)). The feed carries the row to the org's
   cell like any other change.
+- **The start.** Each pass of the worker first lists, from the directory, the suspended
+  orgs placed on its cell whose `delete_after` has passed (with no router, every such org):
+  the router lists a later cell the orgs placed on it, with the `due=true` filter, and the
+  first cell every org. Each goes to `deleting` through the same delete write, which moves
+  only an org still suspended past its `delete_after`, so one reactivated between the list
+  and the write stays active.
 - **The stop wait.** The worker runs on each cell, and with no router on the deployment.
   It finds the orgs deleting or deleted in the deployment's own record of them (a cell's
   `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before
   `stop_from + S + D`: `stop_from` is the store's clock after the read that found the
   org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
-  org, and D is the largest pass deadline of the enabled workers and of their last passes,
-  which ends any pass that took an item of the org before. A larger D read when the wait
-  ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
+  org, and D is the largest pass deadline, now and in their last passes, of the enabled
+  workers that can still write the org's rows, which ends any pass that took an item of the
+  org before. D leaves out the workers that write no org's rows, the compiler tiers, which
+  write only for a configured repository (`registry.REPOSITORY_WORKERS`), for an org with no
+  repository registry row (active or removed) and no operator entry, and
+  `instance_transfers` while no unexpired transfer names the org. A larger D read when the
+  wait ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
   writes the deletion's restrictive record to the governance outbox before the org's first
   erase step, so a restore to a point after it erases the org again ([governance
   journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
@@ -2275,21 +2309,32 @@ the org active again, and its name is never given to another org.
   its cause, or end it with `KILL MUTATION` on the table's mutation whose command names
   `loom.org_delete`. One org's failed erase step holds up no other org. The calls a deleting
   or deleted org's clients still send are refused, and their request rows name no org, so
-  the count does not find them.
+  the count does not find them. A count that found nothing keeps in the record each store
+  it counted, at 0, and when: the receipt answers them.
 - **The close.** The org's cell posts `POST /cells/v1/cells/<cell>/orgs/deleted` to the
-  router, which moves the row to `deleted`, clears its display name and claim, frees its
-  placement slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
+  router, which moves the row to `deleted`, clears its display name, claim, requester and
+  reason (the receipt hash stays, so the receipt answers to the end), frees its placement
+  slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
   so `org.create` of the name answers 409 `ORG_NAME_RETIRED`, a configuration update that
   names it is refused, and an instance import naming it is refused. The worker writes one
   `org.deleted` audit row.
-- **With no router**, `org.delete` writes `deleting` to the deployment's own directory
-  (ClickHouse migration `215_org_deletion.sql`), and the record is ClickHouse
-  `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's removal and count above,
-  and the close writes `deleted` to the directory row. The worker runs only where every
-  process refuses what that directory holds not active (auth on). A build before migration
-  215 has no worker and does not keep the new columns when it rewrites the row, so
-  `org.delete` answers 503 while a live replica runs one. A Postgres deployment with no
-  router has no directory, and its `org.delete` answers 503 `ORG_REGISTRY_UNAVAILABLE`.
+- **The receipt.** `org.delete` answers a one-time receipt and `receipt_url`, and mails the
+  receipt to the caller's own sign-in address where the server sends mail; the directory
+  keeps only its sha256. Posting the org's name and the receipt to `/org/deletion`, with
+  no token, answers the schedule, then the worker's step and when its stop wait ends, then
+  each store counted at 0, the org's final usage sums and when it counted. The org's own
+  cell serves it (with no router, every process), and an unknown org or receipt answers
+  with 404. `org.get` answers the same as its `deletion`. The call's answer also names the
+  org's active legal holds, which go with it, where the answering cell holds its rows.
+- **With no router**, `org.delete` writes the schedule to the deployment's own directory
+  (ClickHouse migrations `215_org_deletion.sql` and `424_org_delete_schedule.sql`), and the
+  record is ClickHouse `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's
+  removal and count above, and the close writes `deleted` to the directory row. The worker
+  runs only where every process refuses what that directory holds not active (auth on). A
+  build before migration 215 has no worker and does not keep the deletion columns when it
+  rewrites the row, so `org.delete` answers 503 while a live replica runs one. A Postgres
+  deployment with no router has no directory, and its `org.delete` answers 503
+  `ORG_REGISTRY_UNAVAILABLE`.
 
 ### With no router
 

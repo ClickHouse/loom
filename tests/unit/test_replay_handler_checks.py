@@ -1043,6 +1043,7 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/delegation.py", "_revoker"): _OWN_ROLE,
     ("server/identity/app/delegation.py", "handle_delegation_list"): _OWN_ROLE,
     ("server/identity/app/org_owner.py", "_setter"): _OWN_ROLE,
+    ("server/identity/app/orgs.py", "_deleter"): _OWN_ROLE,
     ("server/insights/app/cost.py", "_org_admin"): _OWN_ROLE,
     ("server/knowledge/app/legal_holds.py", "_org_wide_scope"): _OWN_ROLE,
     ("server/knowledge/app/source_health.py", "handle_knowledge_source_list_org"): _OWN_ROLE,
