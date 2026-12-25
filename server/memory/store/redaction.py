@@ -120,7 +120,7 @@ they copy from the head are re-emitted empty when the head's are cleared.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -580,6 +580,7 @@ async def keep_history_tombstone(
     trace: str,
     below: int | None = None,
     removed: int | None = None,
+    label: Mapping[str, Any] | None = None,
     apply: bool = True,
     ch: _CHClient | None = None,
 ) -> bool:
@@ -597,7 +598,9 @@ async def keep_history_tombstone(
     `removed`, the newest version the delete removed, whose trace names its own: a
     memory.delete_version's head can lie between the version it checked and its
     tombstone. A head in loom.memory would serve nothing either, and its key's next write
-    lands above it. Returns whether the history holds it, or with `apply` false would:
+    lands above it. `label` is what the label columns of the row the delete removed hold,
+    which the tombstone keeps. Returns whether the history holds it, or with `apply` false
+    would:
     False when no such version is free, and nothing is written."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
@@ -623,6 +626,7 @@ async def keep_history_tombstone(
             tombstoned_at=at,
             expire_reason=expire_reason,
             source_trace=trace,
+            **(label or {}),
         )
         await ch.insert("loom.memory_versions", [row])
     return True
@@ -652,6 +656,7 @@ async def keep_history_redaction(
     at: datetime,
     reason: str,
     trace: str,
+    label: Mapping[str, Any] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Write the history row of `key`'s version `(memory_id, version)` as a redaction at
@@ -659,7 +664,9 @@ async def keep_history_redaction(
     marker for a value, with `trace`, into loom.memory_versions alone, when it holds no
     row of that version: `loom restore-carry apply` writes it for a redaction of a version
     a restored copy lacks, before it scrubs what the copy holds of the version's text, so
-    a later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`)."""
+    a later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`).
+    `label` is what the label columns of the store's row of the version hold, which this
+    row keeps, so it is served to that row's readers."""
     ch = ch or _default_client()
     params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)
@@ -675,6 +682,7 @@ async def keep_history_redaction(
         redacted_at=at,
         redaction_reason=reason,
         source_trace=trace,
+        **(label or {}),
     )
     await ch.insert("loom.memory_versions", [row])
 

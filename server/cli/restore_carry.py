@@ -12,11 +12,12 @@ values, of the value the head of a redacted version's key, or the live head a mo
 that key leads to, serves when the version's row or the head has no hash, and of the
 evidence, rejection reason, set-aside note and terms that head holds when it may serve
 the version's value, which give away a short or guessable one to enumeration, and in
-clear the keys, the ids of the typed records the store holds of a redacted version's key
-whose head may serve its value, user ids, erasure scopes with the namespaces a namespace
-erasure's plan reaches, the references requests named, blacklist patterns, grant
-subjects, the actors and requesters of the removals and the reasons given for redactions
-and patterns, because issuing them again needs them: it is written owner-only.
+clear the keys, the label entries and removals the removed rows carry, the ids of the
+typed records the store holds of a redacted version's key whose head may serve its value,
+user ids, erasure scopes with the namespaces a namespace erasure's plan reaches, the
+references requests named, blacklist patterns, grant subjects, the actors and requesters
+of the removals and the reasons given for redactions and patterns, because issuing them
+again needs them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -99,9 +100,10 @@ _UNKEPT = (
 _SUMMARY_ROWS = (
     "only the search rows of the summaries built from the key: the copy holds them deleted"
 )
-# The apply's exit code when nothing failed and it names an erasure it does not carry or a
-# key it leaves that the record does not prove a delete of, or the point is older than the
-# session erasures the record holds.
+# The apply's exit code when nothing failed and it names an erasure it does not carry, a
+# key it leaves that the record does not prove a delete of, a delete whose tombstone the
+# copy's history keeps no version free for, or a grant the copy holds live that the store
+# ended by its expiry, or the point is older than the session erasures the record holds.
 UNCARRIED_EXIT = 3
 
 # Every org with a refusal or a memory version: a sweep's tombstone records no refusal.
@@ -117,6 +119,11 @@ _REFUSALS = (
     "GROUP BY namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
     "source_class, created_at ORDER BY created_at"
 )
+# The columns a reader's label scope judges a memory row by (`audit_label`): the entries of
+# its label, their set and the removals it carries. The record keeps those a removed row
+# holds, so the history and audit rows an apply writes of a version the copy lacks are
+# served to the readers the store's row was (`_label`).
+_LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed")
 # A delete or clear the writer asked for, a tombstone whose value a point refusal of its
 # own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
@@ -132,7 +139,8 @@ _REFUSALS = (
 _DELETE_COLUMNS = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
-    "tombstoned_at, source_trace, memory_type"
+    "tombstoned_at, source_trace, memory_type, "
+    f"{', '.join(_LABEL_COLUMNS)}"
 )
 _DELETE_MATCH = (
     " FROM loom.memory_versions WHERE org = {org:String} "
@@ -229,7 +237,9 @@ _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # by `_DELETES`, and a withdrawal's by neither.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "'' AS swept, tombstoned_at, source_trace, memory_type, {served} AS served, "
+    "'' AS swept, tombstoned_at, source_trace, memory_type, "
+    f"{', '.join(_LABEL_COLUMNS)}, "
+    "{served} AS served, "
     "isNotNull(redacted_at) AND content_sha256 IN ('', '0') AS scrubbed, "
     "isNotNull(redacted_at) AND content_sha256 NOT IN ('', '0') AS hidden, "
     "duplicate_of AS moved_to FROM loom.memory_versions "
@@ -366,6 +376,7 @@ _REDACTIONS = (
     "v.agent AS agent, v.user_id AS user_id, v.session_id AS session_id, "
     "v.memory_key AS memory_key, v.memory_type AS memory_type, v.tags AS tags, "
     "v.source_trace AS source_trace, "
+    f"{', '.join(f'v.{c} AS {c}' for c in _LABEL_COLUMNS)}, "
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
@@ -445,6 +456,7 @@ _KEPT_HEADS = (
     "h.memory_key AS memory_key, "
     "concat({{reason:String}}, '|', a.redactor) AS redaction_reason, a.at AS redacted_at, "
     "a.asked AS asked_through, a.redactor AS redacted_by, "
+    f"{', '.join(f'h.{c} AS {c}' for c in _LABEL_COLUMNS)}, "
     "h.sha AS sha, h.served AS head_served, h.quotes AS head_quotes, h.terms AS head_terms "
     f"FROM (SELECT {_STORED_UNDER} AS namespace, "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
@@ -453,8 +465,9 @@ _KEPT_HEADS = (
     "argMax(JSONExtractString(subject, 'asked_through'), ts) AS asked FROM loom.audit_log AS a "
     "WHERE org = {{org:String}} AND event_type = 'memory.redact' "
     "AND JSONExtractBool(subject, 'restore_carry') GROUP BY namespace, mid, v) AS a "
-    "INNER JOIN (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
-    "version, toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
+    "INNER JOIN (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
+    f"{', '.join(_LABEL_COLUMNS)}, "
+    "toStringCutToZero(content_sha256) AS sha, {served} AS served, {quotes} AS quotes, "
     "{terms} AS terms FROM loom.memory_versions FINAL WHERE org = {{org:String}} "
     "AND memory_id IN (SELECT toUUIDOrNull(JSONExtractString(subject, 'memory_id')) "
     "FROM loom.audit_log WHERE org = {{org:String}} AND event_type = 'memory.redact' "
@@ -541,7 +554,7 @@ _APPLY_REDACTED = (
 # (`_keep_redaction`).
 _COPY_VERSIONS = (
     "SELECT toString(memory_id) AS mid, version, any(redacted_at) AS redacted_at, "
-    "any(label_set_id) AS label_set_id, any(reach_removed) AS reach_removed, "
+    f"{', '.join(f'any({c}) AS {c}' for c in _LABEL_COLUMNS)}, "
     "min(startsWith(source_trace, {carried:String}) "
     "AND position(source_trace, {kept:String}) > 0) AS kept "
     "FROM loom.memory_versions FINAL WHERE org = {org:String} "
@@ -552,7 +565,7 @@ _COPY_VERSIONS = (
 # own mark: a backup copies its tables one after another, so the copy can hold a head
 # whose history row it lacks.
 _COPY_HEADS = (
-    "SELECT toString(memory_id) AS mid, version, redacted_at, label_set_id, reach_removed, "
+    f"SELECT toString(memory_id) AS mid, version, redacted_at, {', '.join(_LABEL_COLUMNS)}, "
     "{served} AS served, "
     "{holds_quotes} AS holds_quotes, {holds_terms} AS holds_terms, {quotes} AS quotes, "
     "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
@@ -877,11 +890,12 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "key leads to, serves when the version's row or the head has no hash, and of the "
         "evidence, rejection reason, set-aside note and terms that head holds when it may "
         "serve the version's value, which give away a short or guessable one to "
-        "enumeration, and in clear the keys, the ids of the typed records the store holds of "
-        "such a key, user ids, erasure scopes with the namespaces a namespace erasure's plan "
-        "reaches, the references requests named, blacklist patterns, grant subjects, the "
-        "actors and requesters of the removals and the reasons given for redactions and "
-        "patterns. Stop every server and worker first. Reads only.",
+        "enumeration, and in clear the keys, the label entries and removals the removed rows "
+        "carry, the ids of the typed records the store holds of such a key, user ids, erasure "
+        "scopes with the namespaces a namespace erasure's plan reaches, the references "
+        "requests named, blacklist patterns, grant subjects, the actors and requesters of the "
+        "removals and the reasons given for redactions and patterns. Stop every server and "
+        "worker first. Reads only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
     e.add_argument(
@@ -1411,15 +1425,28 @@ def _redaction_entry(
     typed = str(r.pop("memory_type")), [str(t) for t in r.pop("tags")]
     carried = restore_carry_redaction(str(r.pop("source_trace")))
     schemas = list(schemas_of(*typed) if carried is None else carried.schemas)
-    key = _record_key(r)
+    key, label = _record_key(r), _label(r)
     entry = (
         {"kind": "redaction", "at": _when(at), "org": org, **r}
+        | label
         | _head_keeps(r["sha"], head_sha, head_served, beside)
         | {"ended_at": _when(ended_at) if ended else "", "head_records": []}
         | {"record_schemas": schemas}
         | ({"redacted_by": str(by)} if ended else {})
     )
     return entry, key
+
+
+def _label(r: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The `_LABEL_COLUMNS` taken off a removed version's row `r`, as its entry's `label`:
+    those that hold something, and no `label` when none does."""
+    from server.core import label_scope
+
+    columns = {c: label_scope.HEAD_COLUMNS[c] for c in _LABEL_COLUMNS}
+    held = {c: v for c, v in label_scope.carried(r, columns).items() if v}
+    for c in _LABEL_COLUMNS:
+        r.pop(c, None)
+    return {"label": held} if held else {}
 
 
 def _delete_entry(
@@ -1467,7 +1494,8 @@ def _delete_entry(
             r["swept_types"] = [[t, d.version, _when(d.at)] for t, d in sorted(swept.items())]
     elif cleared:
         r["removed_types"] = []  # a clear removes no type's derived rows (`_removed_types`)
-    entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+    label = _label(r)
+    entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r, **label}
     return entry if proven else entry | {"unproven": True}
 
 
@@ -1684,7 +1712,8 @@ def _kept_head_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
     at, sha = _when(r.pop("redacted_at")), r.pop("sha")
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
     keeps = _head_keeps(sha, sha, r.pop("head_served"), beside)
-    entry = {"kind": "redaction", "at": at, "org": org, **r, "memory_id": str(r["memory_id"])}
+    label, r["memory_id"] = _label(r), str(r["memory_id"])
+    entry = {"kind": "redaction", "at": at, "org": org, **r, **label}
     return entry | {"sha": sha} | keeps | {"ended_at": at, "head_records": []}
 
 
@@ -2989,7 +3018,7 @@ class _Apply:
     # version under the other name too (`_whole_deletes`).
     whole: dict[tuple[str, ...], tuple[int, datetime]] = field(default_factory=dict)
     # And the memory id and type of the row it removed, and its sweep's marker.
-    newest_rows: dict[tuple[str, ...], tuple[str, str, str]] = field(default_factory=dict)
+    newest_rows: dict[tuple[str, ...], _RemovedRow] = field(default_factory=dict)
     # How the record's deletes of each key retired its chunks, a clear's none
     # (`_chunk_rules`).
     chunk_rules: dict[tuple[str, ...], ChunkRule] = field(default_factory=dict)
@@ -3110,7 +3139,7 @@ def _removing(
     if not run.apply:
         return nullcontext()
     key = identity_key(e)
-    memory_id, checked = run.newest_rows[key][0], run.newest[key][1]
+    memory_id, checked = run.newest_rows[key].memory_id, run.newest[key][1]
     body: dict[str, Any] = {"ids": list(dict.fromkeys(i for i in (memory_id, also) if i))}
     path = "memory.delete"
     if checked is not None:
@@ -3544,12 +3573,16 @@ def _row_since_tombstone(last: datetime | None, head: Any) -> bool:
 
 
 def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
-    """The (org, namespace, pattern id) of a sweep's tombstone, or None for a delete's."""
+    """The (org, namespace, pattern id) of a sweep's tombstone, or None for a delete's. The
+    op names the target and sweeps its derived shadow too: a tombstone under either name
+    is the target's sweep's."""
+    from server.core.naming import target_of
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     if not (swept := str(e["swept"])):
         return None
-    return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
+    namespace = target_of(str(e["namespace"]))
+    return (str(e["org"]), namespace, swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
 def _removed_types(e: dict[str, Any]) -> dict[str, Removed]:
@@ -3590,17 +3623,25 @@ def _removed(e: dict[str, Any]) -> int:
     return int(e["version"]) - 1 if e["checked"] is None else int(e["checked"])
 
 
+class _RemovedRow(NamedTuple):
+    """The row a delete removed, as its entry holds it: its memory id and type, the marker
+    of the sweep that removed it ('' for a delete's), and what its label columns hold
+    (`_label`)."""
+
+    memory_id: str
+    memory_type: str
+    swept: str
+    label: dict[str, Any]
+
+
 def _newest_deletes(
     path: Path,
-) -> tuple[
-    dict[tuple[str, ...], tuple[int, int | None]], dict[tuple[str, ...], tuple[str, str, str]]
-]:
+) -> tuple[dict[tuple[str, ...], tuple[int, int | None]], dict[tuple[str, ...], _RemovedRow]]:
     """The version, and the version checked, of the record's delete of each key that
     removed the newest version: the one tombstone the apply writes for the key stands for
-    that delete (`_trace`), which removed every version through it. And the memory id and
-    type of the row it removed and its sweep's marker ('' for a delete's), which the
-    tombstone the apply writes for it in a copy that holds no row of the key keeps
-    (`_keep_delete`)."""
+    that delete (`_trace`), which removed every version through it. And the row it removed,
+    which the tombstone the apply writes for it in a copy that holds no row of the key
+    keeps (`_keep_delete`)."""
     from server.memory.store.rows import identity_key
 
     newest: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -3615,7 +3656,10 @@ def _newest_deletes(
             newest[key] = e
     versions = {k: (int(e["version"]), e["checked"]) for k, e in newest.items()}
     rows = {
-        k: (str(e["memory_id"]), str(e["memory_type"]), str(e["swept"])) for k, e in newest.items()
+        k: _RemovedRow(
+            str(e["memory_id"]), str(e["memory_type"]), str(e["swept"]), e.get("label") or {}
+        )
+        for k, e in newest.items()
     }
     return versions, rows
 
@@ -4173,17 +4217,18 @@ async def _keep_delete(
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
-    memory_id, memory_type, swept = run.newest_rows[key]
+    row = run.newest_rows[key]
     return await memory_repo.keep_history_tombstone(
         key,
-        memory_id,
+        row.memory_id,
         run.newest[key][0],
-        memory_type=memory_type,
-        expire_reason=swept,
+        memory_type=row.memory_type,
+        expire_reason=row.swept,
         at=run.deleted[key][0],
         trace=_trace(run, e, 0),
         below=below,
         removed=_removed(_as_entry(run.newest[key])),
+        label=row.label,
         apply=run.apply and write,
         ch=run.ch,
     )
@@ -4382,8 +4427,8 @@ def _delete_failed(run: _Apply, e: dict[str, Any]) -> None:
 
 async def _sweeps_audited(run: _Apply) -> int:
     """One `blacklist.sweep` row for each sweep whose tombstones this run wrote or finished
-    with none failed, as the op writes one a call: it says they finished. Returns how many
-    rows failed."""
+    with none failed, those of the namespace's derived shadow included, as the op writes
+    one a call: it says they finished. Returns how many rows failed."""
     from server.core.error_summary import error_with_code
     from server.memory.api.models_blacklist import BlacklistSweepInput
 
@@ -4447,8 +4492,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
                 ended[(org, str(r["mid"]), int(r["version"]))] = as_aware_utc(r["last"])
     for at, r in labelled.items():
-        label = {c: r[c] for c in ("label_set_id", "reach_removed") if r.get(c)}
-        if label:
+        if label := {c: r[c] for c in _LABEL_COLUMNS if r.get(c)}:
             run.labels[at] = label
     for at, row in held.items():
         last, marked = ended.get(at), as_aware_utc(row["redacted_at"])
@@ -4746,6 +4790,7 @@ async def _keep_redaction(run: _Apply, e: dict[str, Any]) -> None:
         at=_naive(e["at"]),
         reason=str(e["redaction_reason"]),
         trace=restore_carry_redaction_trace(run.record, carried),
+        label=e.get("label"),
         ch=run.ch,
     )
 
@@ -4961,8 +5006,9 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
     holds no row of them, and the version's own history row names none. And when the
     record's last redaction of the key ended (`asked_through`), which bounds the change
     requests the apply deleted: an export of the copy dates the entry by the row, and
-    reads that time from it (`_REDACTION_ENDS`, `_KEPT_HEADS`). The audit log keeps the
-    row for its retention, forever by default."""
+    reads that time from it (`_REDACTION_ENDS`, `_KEPT_HEADS`). Labelled as the copy's row
+    of the version, or as the store's when the copy lacks it or holds it with no label. The
+    audit log keeps the row for its retention, forever by default."""
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.domain.promotion_source import promotion_source
 
@@ -4977,7 +5023,8 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
             "shared": [[str(k), int(v), int(n)] for k, v, n in shared],
         }
     org, namespace = str(e["org"]), str(e["namespace"])
-    row = run.labels.get((org, str(e["memory_id"]), int(e["version"])), {})
+    at = (org, str(e["memory_id"]), int(e["version"]))
+    row = run.labels.get(at) or e.get("label") or {}
     await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more, row=row)
 
 
@@ -5682,8 +5729,8 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     except PreconditionFailedError:  # its only refusal: the namespace's last lasting admin
         return (
             "failed: the copy holds no other admin of the namespace whose grant does not "
-            "expire; grant one there (grants.create role=admin, with no expires_at), then "
-            "run again"
+            "expire; grant one there (grants.create role=admin replace=true, with no "
+            "expires_at), then run again"
         )
     if not revoked:
         (now,) = await _grant_heads(run, [e])

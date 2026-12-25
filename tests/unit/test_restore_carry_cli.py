@@ -704,6 +704,8 @@ class _Copy:
         self.tombstones: list[tuple[Any, ...]] = []
         self.swept: list[str] = []
         self.redacted: list[tuple[Any, ...]] = []
+        # The label each of those rows was asked for with, in their order.
+        self.kept_labels: list[Any] = []
         # When each change request the copy holds was asked, by the (agent, user_id,
         # session_id, memory_key) it is on.
         self.requests: dict[tuple[str, ...], list[datetime]] = {}
@@ -820,12 +822,14 @@ class _Copy:
                 return False
             self.tombstones.append((key, memory_id, version, memory_type, trace))
             self.swept.append(expire_reason)
+            self.kept_labels.append(_["label"])
             return True
 
         async def keep_history_redaction(
             key: Any, memory_id: str, version: int, *, trace: str, **_: Any
         ) -> None:
             self.redacted.append((key, memory_id, version, trace))
+            self.kept_labels.append(_["label"])
 
         async def scrub_absent(
             key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
@@ -2576,6 +2580,162 @@ def test_the_audit_row_of_a_carried_delete_or_redaction_takes_the_label_of_its_r
         assert row["subject"][audit_label.FIELD] == expected
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["lacked", "held with no label"])
+def test_the_rows_of_a_labelled_version_the_copy_lacks_take_the_record_s_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool
+) -> None:
+    """The store's row of a redacted version, and of a deleted one, carries a removal. The
+    copy lacks both: the history rows the apply keeps of them, and the redaction's audit
+    row, carry the removal, so no reader it hides the store's row from is served them.
+    Where the copy holds the version with no label, the audit row carries it too."""
+    import server.memory.store as memory_repo
+    from server.core import audit_label
+    from server.memory.app import handlers
+
+    label = {"reach_removed": ["group:eng"]}
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = RecordingCH().on("AS lowest FROM loom.memory_embeddings", [key | {"lowest": 3}])
+    if not held:
+        ch.on("AND (memory_id, version) IN", [])
+    copy = _Copy(monkeypatch, _copy(ch))
+
+    async def one(*_: Any, **__: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(handlers, "retire_headless", one)
+    for cache in ("llm_response_cache", "code_answers", "ask_precedents"):
+        monkeypatch.setattr(memory_repo, f"delete_{cache}_by_key", one)
+    record = _record(
+        tmp_path, _delete(AFTER) | {"label": label}, _redaction(AFTER) | {"label": label}
+    )
+    assert _run(record, apply=True, ch=copy.ch) == 0
+    assert copy.kept_labels == ([label] if held else [label, label])
+    assert len(copy.tombstones) == 1 and len(copy.redacted) == (0 if held else 1)
+    ((op, row),) = copy.audits
+    assert op == "memory.redact"
+    whole = {"input_namespaces": [], "label_set_id": 0, **label}
+    assert row["subject"][audit_label.FIELD] == [{"namespace": "n", **whole}]
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local. The store holds a redacted version and two tombstones, a
+    refused delete's and one of a value stored with no hash, each labelled: the export's
+    reads name each label, the rows an apply keeps of the first two hold it, and an export
+    of the copy names it again. An unlabelled version's entry has none."""
+    from server.core.hashing import sha256_value
+    from server.memory.domain.delete_marks import (
+        RESTORE_CARRY_TRACE,
+        WITHDRAW_VERSION_TRACE,
+        Removed,
+        restore_carry_trace,
+    )
+    from server.memory.domain.expire_reasons import (
+        ANONYMIZED_REASON,
+        ANONYMIZED_SHA,
+        ANONYMIZED_VALUE,
+        SWEEP_REASON_PREFIX,
+    )
+    from server.memory.store import redaction
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    shadow, at = "ns1~derived", datetime(2026, 1, 2)
+    label = {
+        "input_namespaces": ["other", "user:erin"],
+        "label_set_id": 7,
+        "reach_removed": ["other#1:holders"],
+    }
+    gone = {"tombstoned_at": "2026-01-02 00:00:00"}
+    mark = {"redacted_at": "2026-01-02 00:00:00", "redaction_reason": "leak|human:erin"}
+    rows = [
+        _version_row(shadow, "k1", _M, 4, "a" * 64, **mark, **label),
+        _version_row("ns1", "k2", _N, 1, "a" * 64, **mark),
+        _version_row(shadow, "k3", _N, 6, sha256_value("text b"), **gone, **label),
+        _version_row(shadow, "k4", _N, 2, "0", **gone, **label),
+    ]
+    who = {"agent": "a", "user_id": "u", "session_id": "-"}
+    refusal = {"org": "o", "namespace": shadow, "scope_kind": "identity", "scope_value": shadow}
+    refusal |= {**who, "kind": "value", "units": 1, "digest": sha256_value("text b"), "actor": "x"}
+    redactions = restore_carry._REDACTIONS.format(
+        served=SERVED_VALUE,
+        quotes=redaction.QUOTES_DIGEST,
+        terms=redaction.TERMS_DIGEST,
+        ends=restore_carry._REDACTION_ENDS,
+    )
+    params: dict[str, Any] = {
+        "org": "o",
+        "anonymized": ANONYMIZED_REASON,
+        "anonymized_sha": ANONYMIZED_SHA,
+        "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+        "sweep": SWEEP_REASON_PREFIX,
+        "carried": RESTORE_CARRY_TRACE,
+        "withdrawn": WITHDRAW_VERSION_TRACE,
+    }
+    tables = [clickhouse_local.ddl(t) for t in (*_TABLES, "memory_refusals")]
+
+    async def labels(ch: Any) -> dict[str, Any]:
+        found = {}
+        for r in await ch.query_all(redactions, params):
+            entry, _ = restore_carry._redaction_entry("o", dict(r))
+            found[entry["memory_key"]] = entry.get("label")
+            assert not set(restore_carry._LABEL_COLUMNS) & set(entry)
+        unhashed = restore_carry._UNHASHED.format(served=SERVED_VALUE)
+        page = {"after": ("", "", "", "", "", 0), "page": 10}
+        for sql, more in ((restore_carry._DELETES, {}), (unhashed, page)):
+            for r in await ch.query_all(sql, params | more):
+                entry = restore_carry._delete_entry("o", dict(r), True)
+                found[entry["memory_key"]] = entry.get("label")
+                assert not set(restore_carry._LABEL_COLUMNS) & set(entry)
+        return found
+
+    async def carried() -> tuple[dict[str, Any], dict[str, Any]]:
+        (tmp_path / "store").mkdir()
+        (tmp_path / "copy").mkdir()
+        store = clickhouse_local.KeptCH(tmp_path / "store", *tables)
+        store.create(
+            *(_insert("memory_versions", r) for r in rows),
+            _insert("memory_refusals", json.dumps(refusal)),
+        )
+        exported = await labels(store)
+        copy = clickhouse_local.KeptCH(tmp_path / "copy", *tables)
+        await redaction.keep_history_redaction(
+            ("o", shadow, "a", "u", "-", "k1"),
+            _M,
+            4,
+            content_sha256="a" * 64,
+            at=at,
+            reason="leak|human:erin",
+            trace=f"{RESTORE_CARRY_TRACE}2026-01-03T00:00:00+00:00@redaction//",
+            label=exported["k1"],
+            ch=copy,
+        )
+        trace = restore_carry_trace(
+            "2026-01-03T00:00:00+00:00", 6, None, 0, {"semantic": Removed(6, at)}
+        )
+        assert await redaction.keep_history_tombstone(
+            ("o", shadow, "a", "u", "-", "k3"),
+            _N,
+            6,
+            memory_type="semantic",
+            expire_reason="",
+            at=at,
+            trace=trace,
+            label=exported["k3"],
+            ch=copy,
+        )
+        return exported, await labels(copy)
+
+    exported, again = asyncio.run(carried())
+    assert exported == {"k1": label, "k2": None, "k3": label, "k4": label}
+    assert again == {"k1": label, "k3": label}
+
+
 @pytest.mark.skipif(
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
@@ -3206,6 +3366,58 @@ def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
     retired.clear()
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert retired == [] and len(copy.audits) == 1
+
+
+def test_a_sweep_that_reached_a_namespace_s_derived_shadow_has_one_audit_row_of_the_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`blacklist.sweep` names the target and sweeps its shadow with it: an apply files the
+    sweep's row there once, for the tombstones under either name, where `audit.list` of
+    the namespace reads it, and one that failed under the shadow leaves it for the apply
+    that finishes it, whose own row a later one finds."""
+    from server.core import naming
+    from server.memory.app import handlers
+
+    carried: list[dict[str, str]] = []
+    copy = _Copy(monkeypatch, _carry_log(carried))
+    failing = [True]
+
+    async def carry_tombstone(head: Any, **_: Any) -> int:
+        if head.where == "shadow" and failing:
+            raise RuntimeError("refused")
+        return 11
+
+    async def retire_tombstoned(tombstone: Any, **_: Any) -> None:
+        finished.append(tombstone.where)
+
+    finished: list[str] = []
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
+    copy.heads = {"k1": SimpleNamespace(**vars(_head(1)), where="target")}
+    copy.shadowed = {"k2": SimpleNamespace(**vars(_head(1)), where="shadow")}
+    sweep = {"swept": "blacklist.sweep:p-1"}
+    path = _record(
+        tmp_path,
+        _delete(AFTER, "k1") | sweep,
+        _delete(AFTER, "k2") | sweep | {"namespace": naming.shadow_of("n")},
+    )
+    assert _run(path, apply=True, ch=copy.ch) == 1
+    assert copy.audits == []
+    failing.clear()
+    marked = vars(
+        _head(11, tombstoned=True, source_trace=SWEPT, expire_reason="blacklist.sweep:p-1")
+    )
+    copy.heads = {"k1": SimpleNamespace(**marked, where="target")}
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert finished == ["target"]
+    ((op, audit),) = copy.audits
+    assert op == "blacklist.sweep" and audit["namespace"] == "n"
+    assert audit["subject"]["namespace"] == "n" and audit["subject"]["pattern_id"] == "p-1"
+    # The row is in: a later apply leaves the tombstones under both names.
+    carried.append({"event_type": "blacklist.sweep", "namespace": "n", "pattern_id": "p-1"})
+    copy.shadowed = {"k2": SimpleNamespace(**marked, where="shadow")}
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert finished == ["target"] and len(copy.audits) == 1
 
 
 def test_a_key_the_record_holds_a_sweep_and_a_delete_of_is_finished_by_its_own_entry(

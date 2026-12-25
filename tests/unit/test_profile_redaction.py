@@ -500,7 +500,7 @@ async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatc
     monkeypatch.setattr(change_requests, "purge_keys", no_requests)
     outbox = RecordingCH()
     monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
-    hooks = {("o", "n"): (("wh1", frozenset({"memory.redacted"})),)}
+    hooks = {("o", "n"): (webhooks.Subscription("wh1", frozenset({"memory.redacted"})),)}
     webhooks._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=float("inf"))
     try:
         target = await memory_repo.find_history_target("o", _SECRET, 1)

@@ -718,8 +718,8 @@ loom restore-carry apply --file <file> --point <the time the backup started> --b
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
 as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
-sent again and each key it leaves deleted where its writer deleted it
-([below](#a-backup-from-before-a-delete)).
+sent again, each key it leaves deleted where its writer deleted it, and each grant it
+names ended or given an expiry ([below](#a-backup-from-before-a-delete)).
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
 Postgres under the Postgres authority, beside the sessions' refresh grants and owed
@@ -1865,8 +1865,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   move of that key leads to, serves when the version's row or the head has no hash, and of
   the evidence, rejection reason, set-aside note and extracted terms that head holds when
   it may serve the version's value, which give away a short or guessable value to anyone
-  who hashes the candidates, and in clear the keys, the ids of the typed records the store
-  holds of such a key or of a redacted version's key that a typed record may copy, with
+  who hashes the candidates, and in clear the keys, the label entries and removals the
+  removed rows carry, the ids of the typed records the store holds of such a key or of a redacted version's key that a typed record may copy, with
   that key's versions and their content hashes, the keys and versions of the shared copies
   promoted from a redacted key, user ids, erasure scopes with the namespaces a namespace
   erasure's plan reaches, the reference (ticket id) a request named, blacklist patterns,
@@ -1951,9 +1951,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   label sets: a row whose set the backup copied too early to hold stays, served at most to
   its writer and to a reader of every namespace its label names. A line whose `label_reach` is null deletes none of them, as its saga did: one
   of an older build, or a repository's removal, which plans none. After an older build's,
-  send `erasure.request` again for the namespace to delete them. A run in the copy tells no
+  send `erasure.request` again for the namespace to delete them. The apply's run tells no
   owner of a table or push source: the store's run did, and its receipt in the copy lists
-  no notice.
+  no notice. An `erasure.request` sent again and a saga the recovery worker resumes tell
+  them, as any run of a server does.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
@@ -2078,7 +2079,8 @@ key after it and before a later delete of another type, and that run stays), eac
 second, a later write's in that second too, and the live search rows of a summary built
 from the key that the copy holds tombstoned; the dry run counts them; before it retires
 any, it writes the tombstone of the file's newest delete of the key into the copy's
-history alone, with no value, with a sweep's marker for a sweep's and with the bound its
+history alone, with no value, with the label entries and removals the removed row
+carried, with a sweep's marker for a sweep's and with the bound its
 trace names, at the delete's version, or the one above where the history holds the
 store's tombstone, which no call in a copy's audit log may prove, so a later export of
 the copy carries the delete and a restore of the same backup again retires them again),
@@ -2147,7 +2149,8 @@ on the profile keys built from the memory as well: a later ask of the same chang
 same requester replaces its row. An apply's own `memory.redact` row names that end, so a file
 exported from the copy bounds them by it, not by the apply's time. Before it scrubs them,
 the apply writes the version's history row as the redaction leaves it, with the version's
-hash and the redaction's time and the store's mark as it is (its `memory.redact` row names
+hash, the label entries and removals the store's row carries, which its `memory.redact` row
+takes too, the redaction's time and the store's mark as it is (its `memory.redact` row names
 the reason and the actor, split by the actor the store's row names, the row of the same
 call for a profile version the call marked; a mark whose call the audit log no longer holds
 is split at its one separator, or kept whole as the reason when it
@@ -2244,14 +2247,16 @@ labelled version.
 A revocation that would leave a namespace no admin whose grant does not expire is refused
 when its other lasting admin was granted after the backup: start the server with its
 workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant
-one again with `grants.create` and no `expires_at`, stop it, and run the apply again. A
+one again with `grants.create`, `replace` true and no `expires_at` (without `replace` a
+live grant keeps its expiry), stop it, and run the apply again. A
 grant the store ended by its expiry is not revoked: the expiry ended that grant alone, and
 a revoke takes the account's grants under every spelling. Where the copy holds it live,
 from before the expiry was set, the apply names it and exits 3: on such a server, end it
 with `grants.revoke`, or grant it again with an `expires_at`. The apply writes an audit row with
 `restore_carry: true` for what it issues: one `memory.delete` row for each key it
 tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for each
-namespace a pattern's sweep reached once each of its tombstones stands, and the row of
+namespace a pattern's sweep reached, its derived shadow included, once each of its
+tombstones stands, and the row of
 `memory.redact`, `blacklist.add`, `erasure.request` or `grants.revoke` for each of those.
 A later apply of the file trusts a tombstone by its row written since. A failed write of
 the rows derived from a deleted value (its vectors, chunks, run ledger, decision record or
@@ -2906,7 +2911,7 @@ removed since. The restore ends both before any client reaches it:
    terms (a minute by default): run it again. A directory that ever ran a build before
    the erasure receipts' migration also needs `--older-commands-stopped <time>`
    ([above](#a-backup-from-before-a-delete)). The record holds no memory value, but it
-   holds digests of the deleted and redacted values and, in clear, keys, user ids,
+   holds digests of the deleted and redacted values and, in clear, keys, labels, user ids,
    erasure scopes, blacklist patterns, grant subjects, actors and reasons
    ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing
    records what was removed since the backup.
