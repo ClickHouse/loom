@@ -21,8 +21,9 @@ class NamespaceExportOntologyInput(ReplyResume, PerItemInput, AudienceInput):
 
     org: str
     namespace: str
-    # The document's format, yaml by default: yaml comments each seed term it follows or
-    # copies with the seed's fields at export; json has no comments.
+    # The document's format, yaml by default: yaml writes comments above a term (the seed's
+    # fields at export for a seed term it follows or copies, and the count of its code refs
+    # left out); json has none.
     format: DocumentFormat = "yaml"
     # Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it,
     # which changes with every write to the term in Loom; off by default.
@@ -30,8 +31,7 @@ class NamespaceExportOntologyInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class ExportPartial(BaseModel):
-    # Code refs left out of the document: in repositories you cannot read, or all of a
-    # term's when the repository registry could not be read.
+    # Code refs left out of the document, in repositories you cannot read.
     code_refs_hidden: int = 0
     # Terms this server cannot read, as kind/name, left out of the document.
     unreadable: list[str] = Field(default_factory=list)

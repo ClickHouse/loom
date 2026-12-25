@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 
 from server.identity.app.namespace_ontology import entry_sha256
 from server.identity.domain import ontology_doc as doc
-from server.identity.domain import ontology_hash
+from server.identity.domain import ontology_hash, ontology_layers
 from server.identity.domain.ontology_doc import Document, TermEntry
 from tests.unit._ontology_rows import stored_row
 
@@ -65,6 +65,19 @@ def test_each_stored_status_is_one_entry_that_stores_it_again(
     assert entry is not None
     assert (entry.layer, entry.status, entry.memory_facts) == (layer, served, memory_facts)
     assert entry.layer_of == ("" if layer == "own" else "seed")
+    assert entry.stored_status() == status
+
+
+# Read from `ontology_layers`, which owns the statuses: one added there fails the test below
+# until `ontology_doc` writes it, instead of moving its terms to `partial.unreadable`.
+@pytest.mark.parametrize(
+    "status", sorted(ontology_layers.RESERVED | {"accepted", "pending", "tombstoned"})
+)
+def test_every_status_a_seed_relation_row_stores_is_an_entry_that_stores_it_again(
+    status: str,
+) -> None:
+    entry = doc.entry_of(stored_row("relation_verb", "caused_by", status), [])
+    assert entry is not None
     assert entry.stored_status() == status
 
 

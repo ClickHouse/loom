@@ -61,7 +61,7 @@ A document is one tree: `format`, the `scope` it was exported from, and `terms`,
 - The fields are the ones a term stores, in this order: `parent_type`, `aliases`, `description`, `usage_notes`, `cardinality`, `transitive`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types`, `attributes`, `derived` and `entity`, then `code_refs`. `aliases`, `from_types`, `to_types` and `code_refs` are sorted, so the file does not carry their stored order: the order `namespace.list_ontology` serves aliases and endpoint types in, and the delivered line prints aliases in.
 - Code refs are in display form, `<owner>/<name>:<path>#<Symbol>`, so a file reads the same on every deployment that indexes the repository.
 
-Every namespace inherits Loom's [seed relations](team-vocabulary.md#seed-relations). A document lists only the ones the namespace sets something of, each with one of three keys. The relation fields are `aliases`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types` and `attributes`: a row that sets any of them is a copy.
+Every namespace inherits Loom's [seed relations](team-vocabulary.md#seed-relations). A document lists only the ones the namespace sets something of, each with one of three keys. The relation fields are `aliases`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types` and `attributes`: a row that sets any of them is a copy. A pending row of a seed relation is a pending copy, `copy_of: seed` with `status: pending`, whether or not it sets a relation field; hidden, it is `hide: seed` with `status: pending`.
 
 | Key             | Means                                                    | The entry holds                                                                                               |
 | --------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -91,8 +91,10 @@ YAML carries two comments above an entry, which a reader of the file sees and no
 
 The answer holds `document`, its `format`, `terms` (how many it holds) and `partial`:
 
-- `code_refs_hidden`: the code refs left out, in repositories the caller cannot read, or all of a term's when the repository registry could not be read. They are counted, never named.
+- `code_refs_hidden`: the code refs left out, in repositories the caller cannot read. They are counted, never named.
 - `unreadable`: terms this server cannot read, such as a row a later build wrote, as `kind/name`, left out of the document.
+
+When the repository registry, or a grant that decides whether the caller reads a code ref's repository, could not be read and the export would leave that ref out, the op answers 503 `BACKEND_UNAVAILABLE` with `reason` `ref_access_unread` and no document, since the caller may read that repository and the file would say they cannot. Resend the call.
 
 The same vocabulary, read by the same caller, exports to the same bytes.
 
@@ -138,7 +140,7 @@ Loom writes the YAML itself, so that a diff of two exports shows each changed fi
 - Each term is a block mapping, one key per line.
 - A list or mapping is in flow style (`[a, b]`) when it fits in 60 characters, else a block with one item per line.
 - Text with a line break is a literal block (`|-`) when it reads back unchanged: its first character is no space, it does not end with a line break, and no line holds trailing whitespace or a character YAML does not print. Editing one word of a usage note changes one line.
-- Other text is written plain only when the YAML 1.1 loaders read it back as the same text: it starts with a letter or `_`, holds only letters, digits, spaces and `_ . , / : # @ ( ) ' -`, is not a word YAML reads as a boolean or null (`yes`, `off`, `null`), holds no `: ` or ` #`, and does not end with `:` or a space; in flow style it holds no `,`. Anything else is JSON-quoted, with the characters YAML does not take raw written as `\uXXXX`.
+- Other text is written plain only when the YAML 1.1 loaders read it back as the same text: it starts with an ASCII letter or `_`, holds only ASCII letters, digits, spaces and `_ . , / : # @ ( ) ' -`, is not a word YAML reads as a boolean or null (`yes`, `off`, `null`), holds no `: ` or ` #`, and does not end with `:` or a space; in flow style it holds no `,`. Anything else is JSON-quoted, with the characters YAML does not take raw written as `\uXXXX`.
 
 Every document loads back as the tree it was written from under both PyYAML's loader and libyaml's.
 

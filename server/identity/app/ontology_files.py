@@ -7,6 +7,10 @@ the caller can read; the others are counted, never named, and a row this build c
 is named, as kind/name, and left out. With `with_meta` each term carries Loom's version of
 it: the digest the list serves as its `sha256`, when it last changed, by whom, and from
 which file or starter.
+
+A ref left out while the repository registry or a grant could not be read may be one the
+caller reads, so the export refuses (503 `ref_access_unread`) rather than write a file that
+says it is in a repository the caller cannot read.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.datetimes import iso_utc_ms
+from server.core.errors import BackendUnavailableError
 from server.identity.api.models_ontology_files import (
     ExportPartial,
     NamespaceExportOntologyInput,
@@ -23,6 +28,11 @@ from server.identity.app.namespace_ontology import ref_view, shown_refs
 from server.identity.domain import ontology_doc, ontology_hash, ontology_layers
 from server.identity.domain.ontology_doc import Document, Key, TermEntry
 from server.identity.store import ontology as store
+
+_REF_ACCESS_UNREAD = (
+    "Not exported: whether you can read the repositories of some code refs could not be "
+    "checked; try again."
+)
 
 
 async def handle_namespace_export_ontology(
@@ -52,6 +62,9 @@ async def handle_namespace_export_ontology(
                 "changed_by": str(row.get("created_by") or ""),
                 "source": str(row.get("source") or ""),
             }
+    hidden = sum(e.code_refs_hidden for e in terms.values())
+    if hidden and view.unread:
+        raise BackendUnavailableError(_REF_ACCESS_UNREAD, reason="ref_access_unread")
     doc = Document((org, namespace), terms)
     if input.format == "json":
         text = ontology_doc.render_json(doc, refs=shown, meta=meta)
@@ -62,7 +75,7 @@ async def handle_namespace_export_ontology(
         format=input.format,
         terms=len(terms),
         partial=ExportPartial(
-            code_refs_hidden=sum(e.code_refs_hidden for e in terms.values()),
+            code_refs_hidden=hidden,
             unreadable=unreadable,
         ),
     )

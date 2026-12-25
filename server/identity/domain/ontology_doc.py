@@ -251,8 +251,8 @@ def _comment_lines(entry: TermEntry, inherited: str | None) -> Iterator[str]:
 
 # ─── The YAML writer ──────────────────────────────────────────────────────────
 
-# A scalar both loaders read back as this string when plain: a letter or `_` first, so
-# no number, date or indicator, then these characters alone.
+# A scalar both loaders read back as this string when plain: an ASCII letter or `_` first,
+# so no number, date or indicator, then these ASCII characters alone.
 _PLAIN: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_ .,/:#@()'-]*")
 # Words YAML 1.1 reads as a boolean or null, in any case.
 _RESOLVED: Final = frozenset({"y", "yes", "n", "no", "true", "false", "on", "off", "null"})

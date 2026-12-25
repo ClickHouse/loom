@@ -1,8 +1,8 @@
 """`namespace.export_ontology` over a fake store and repository view: every row of the
 namespace read in the list's statement, code refs in display form for the repositories the
 caller reads and counted for the others, a row this build cannot read named and left out,
-the seed's fields in a comment above each follow, and each term's meta with the digest the
-list serves."""
+the seed's fields in a comment above each follow, each term's meta with the digest the
+list serves, and a refusal when a ref would be left out while its access was not checked."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 import yaml
 
+from server.core.errors import BackendUnavailableError
 from server.identity.api.models_ontology_files import NamespaceExportOntologyInput
 from server.identity.app import ontology_files
 from server.identity.app.namespace_ontology import RefView, entry_sha256
@@ -120,3 +121,48 @@ async def test_an_export_without_meta_hashes_no_term(
     )
     assert hashed == []
     assert [t.get("meta") for t in json.loads(out.document)["terms"]] == [None, None]
+
+
+def _view_is(monkeypatch: pytest.MonkeyPatch, view: RefView) -> None:
+    async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> RefView:
+        return view
+
+    monkeypatch.setattr(ontology_files, "ref_view", ref_view)
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        RefView(unread=True),
+        RefView(frozenset({READ}), {READ: "acme/billing", HIDDEN: "acme/secret"}, unread=True),
+    ],
+    ids=["registry-unread", "grant-unverified"],
+)
+async def test_an_export_that_would_leave_out_a_ref_it_could_not_check_writes_no_file(
+    read: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, view: RefView
+) -> None:
+    _view_is(monkeypatch, view)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await ontology_files.handle_namespace_export_ontology(
+            NamespaceExportOntologyInput(org="acme", namespace="billing")
+        )
+    assert (refused.value.status_code, refused.value.extra["reason"]) == (
+        503,
+        "ref_access_unread",
+    )
+    assert refused.value.message == (
+        "Not exported: whether you can read the repositories of some code refs could not be "
+        "checked; try again."
+    )
+
+
+async def test_an_unchecked_grant_that_leaves_out_no_ref_still_exports(
+    read: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = {READ: "acme/billing", HIDDEN: "acme/secret"}
+    _view_is(monkeypatch, RefView(frozenset(names), names, unread=True))
+    out = await ontology_files.handle_namespace_export_ontology(
+        NamespaceExportOntologyInput(org="acme", namespace="billing")
+    )
+    assert (out.terms, out.partial.code_refs_hidden) == (2, 0)
+    assert "acme/secret:secret.py" in out.document
