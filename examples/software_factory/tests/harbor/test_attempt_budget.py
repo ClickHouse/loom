@@ -66,7 +66,6 @@ class AttemptBudget(TestCase):
                 mock.patch.object(one_shot, "Spending") as spending,
                 mock.patch.object(one_shot, "Provisioner") as provisioner,
                 mock.patch.object(one_shot, "profile_for", return_value=profile),
-                mock.patch.object(one_shot, "preserve_ledger"),
                 mock.patch.object(one_shot, "spending_summary", return_value={}),
                 redirect_stdout(io.StringIO()),
             ):

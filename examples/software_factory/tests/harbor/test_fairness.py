@@ -195,7 +195,7 @@ class NativeTreatment(TestCase):
 
 
 class PublicPromptBytes(TestCase):
-    def test_auditor_preserves_crlf_and_rejects_normalized_or_modified_prompts(self):
+    def test_auditor_keeps_crlf_and_rejects_changed_prompts_and_solver_options(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             task = root / "tasks/slot-00"

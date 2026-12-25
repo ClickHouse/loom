@@ -260,9 +260,7 @@ class PublicLauncher(unittest.TestCase):
         for invalid in ("0", "-1", "NaN", "Infinity"):
             with self.assertRaises(launch.argparse.ArgumentTypeError):
                 launch.budget(invalid)
-        with self.assertRaisesRegex(
-            launch.LaunchError, "gateway allowance, which native runs refuse"
-        ):
+        with self.assertRaisesRegex(launch.LaunchError, "--budget-usd is a gateway allowance"):
             launch.execute("run", self.output, "10", root=self.root, docker=docker)
         self.output.mkdir()
         docker.key = "fixture-key"
@@ -288,7 +286,9 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(described["native_solver"]["options"]["max_budget_usd"], "0.6")
         self.assertNotIn("max_budget_usd", launch.plan()["native_solver"]["options"])
         docker = FakeDocker()
-        with self.assertRaisesRegex(launch.LaunchError, "does not apply to --study corrections"):
+        with self.assertRaisesRegex(
+            launch.LaunchError, "--attempt-budget-usd does not apply to --study corrections"
+        ):
             launch.execute(
                 "run",
                 self.output,
@@ -298,6 +298,13 @@ class PublicLauncher(unittest.TestCase):
                 attempt_budget_usd="0.6",
             )
         self.assertEqual(docker.calls, [])
+        stderr = io.StringIO()
+        run = ["run", "--output", str(self.output), "--study", "corrections"]
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(launch.main([*run, "--attempt-budget-usd", "0.6"]), 2)
+        self.assertIn(
+            "--attempt-budget-usd does not apply to --study corrections", stderr.getvalue()
+        )
         self.assertEqual(
             launch.execute(
                 "run", self.output, root=self.root, docker=docker, attempt_budget_usd="0.6"
