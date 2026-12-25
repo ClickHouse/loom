@@ -17,8 +17,9 @@ Before the ring, the review leg (`decision_review.review_records_leg`) brings ea
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
 pass. Once the ring's cursor and counts are stored, the pass counts the open decisions whose
-owner left past the alert days over the orgs in its ring, within the same share of the
-deadline, for their gauge (`decision_owners.aged_open`)."""
+owner left past the alert days over the orgs in its ring, for their gauge and a log line
+that names where they wait (`decision_owners.aged_open`), until OWNERS_STOP_SHARE of the
+deadline, so a ring cut at STOP_SHARE still counts them."""
 
 from __future__ import annotations
 
@@ -92,6 +93,9 @@ DISCOVERY_EVERY: Final = timedelta(hours=6)
 DISCOVERY_RETRY: Final = timedelta(minutes=30)  # after a failed discovery
 FORCED_SWEEP_EVERY: Final = timedelta(hours=6)
 STOP_SHARE: Final = 0.8  # no namespace starts past 80% of the deadline
+OWNERS_STOP_SHARE: Final = 0.95  # no org's owners count starts past 95% of the deadline
+# not a setting: the namespaces the owners count's log line names, the most decisions first
+OWNERS_LOGGED: Final = 20
 NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's pass holds
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 CASCADE_BATCH: Final = 500  # not a setting: the keys one cascade batch reads and decides
@@ -242,7 +246,9 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         _record_lags(lags, ring, reached)
         pass_context.set_cursor(json.dumps(cursor))
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
-        await _owners_gauge(sorted({org for org, _ in ring}), started + STOP_SHARE * deadline)
+        await _owners_gauge(
+            sorted({org for org, _ in ring}), started + OWNERS_STOP_SHARE * deadline
+        )
         rec.outcome = dict(counts)
         return rec.outcome
 
@@ -338,21 +344,33 @@ def _record_lags(
 
 async def _owners_gauge(orgs: Sequence[str], stop_at: float) -> None:
     """Publish `loom.decision.owners_inactive`: the open decisions of `orgs` whose owner left
-    past the alert days, one org at a time until `stop_at` (monotonic). An org left unread
-    once time runs out, or a read that fails, which is noted, publishes nothing: the gauge
-    goes quiet an hour after the last whole count rather than report a smaller one."""
+    past the alert days, one org at a time until `stop_at` (monotonic), and log the org and
+    namespace each waits in, the OWNERS_LOGGED with the most first. An org left unread once
+    time runs out, or a read that fails or would be a floor
+    (`decision_owners.DirectoryCapped`), which is noted, publishes nothing: the gauge goes
+    quiet an hour after the last whole count rather than report a smaller one."""
     now = utc_now()
-    total = 0
+    found: dict[tuple[str, str], int] = {}
     try:
         for org in orgs:
             pass_context.check_stop()
             if time.monotonic() > stop_at:
                 return
-            total += await decision_owners.aged_open(org, now)
+            for namespace, n in (await decision_owners.aged_open(org, now)).items():
+                found[(org, namespace)] = n
     except Exception as e:  # noqa: BLE001 — the owners gauge must not fail the cascade's pass
         pass_context.note_failure(e, "owners_inactive")
         return
-    metrics_gauges.set_pass_count(metrics_gauges.DECISION_OWNERS_INACTIVE, total)
+    metrics_gauges.set_pass_count(metrics_gauges.DECISION_OWNERS_INACTIVE, sum(found.values()))
+    if found:
+        places = sorted(found.items(), key=lambda place: (-place[1], place[0]))
+        more = len(places) - OWNERS_LOGGED
+        log.info(
+            "%s: open decisions whose owner left past the alert days, by org/namespace: %s%s",
+            WORKER,
+            ", ".join(f"{org}/{ns} {n}" for (org, ns), n in places[:OWNERS_LOGGED]),
+            f" and {more} more" if more > 0 else "",
+        )
 
 
 async def _namespaces(

@@ -19,17 +19,21 @@ from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.domain.temporal_sql import served_status_sql
 
-# Each open row's owner tags joined to the bound (tag, person) pairs: a row counts once per
-# person (`uniqExact` over its sort key), however many of the person's keys it holds, and
-# the oldest by said time names the person's entry, ties broken by key then id. FINAL keeps
-# each row's newest version, so a tag a later write replaced matches nothing.
+# Each open row's owner tags joined to the bound (tag, person) pairs, by namespace: a row
+# counts once per person (`uniqExact` over its sort key), however many of the person's keys
+# it holds, and the oldest by said time names the person's entry, ties broken by key then
+# id, with its whole writer, since rows of one key from other writers may name other
+# owners. FINAL keeps each row's newest version, so a tag a later write replaced matches
+# nothing.
 _COUNT: Final = f"""
-SELECT o.person AS person,
-       uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open,
+SELECT m.namespace AS namespace, o.person AS person,
+       uniqExact(m.agent, m.user_id, m.session_id, m.memory_key) AS open,
        min(m.said) AS oldest_at,
        argMin(m.memory_key, (m.said, m.memory_key, m.memory_id)) AS oldest_key,
        argMin(m.memory_id, (m.said, m.memory_key, m.memory_id)) AS oldest_id,
-       argMin(m.agent, (m.said, m.memory_key, m.memory_id)) AS oldest_agent
+       argMin(m.agent, (m.said, m.memory_key, m.memory_id)) AS oldest_agent,
+       argMin(m.user_id, (m.said, m.memory_key, m.memory_id)) AS oldest_user,
+       argMin(m.session_id, (m.said, m.memory_key, m.memory_id)) AS oldest_session
 FROM (
   SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
          ifNull(valid_at, created_at) AS said,
@@ -38,8 +42,8 @@ FROM (
   WHERE org = {{org:String}} AND /*names*/ AND /*open*/
 ) AS m
 INNER JOIN (/*owners*/) AS o ON o.tag = m.tag
-GROUP BY person
-ORDER BY oldest_at, person"""
+GROUP BY namespace, person
+ORDER BY oldest_at, person, namespace"""
 
 
 def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
@@ -58,12 +62,13 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
 
 
 class OwnerCount(NamedTuple):
+    namespace: str
     person: int  # the number `owners` gives the person's tags
     open: int
     oldest_at: datetime  # the oldest counted decision's said time, else its write time
-    oldest_key: str  # that decision's key, id and writer agent
+    oldest_key: str  # that decision's key and id
     oldest_id: str
-    oldest_agent: str
+    oldest_writer: tuple[str, str, str]  # and its writer's (agent, user_id, session_id)
 
 
 async def count_by_owner(
@@ -74,9 +79,9 @@ async def count_by_owner(
     ch: _CHClient | None = None,
 ) -> list[OwnerCount]:
     """The open decisions of each person among `owners` (an owner tag to the number of the
-    person it names, each above 0), oldest first: in `namespace`, or with None in every
-    namespace of `org`, under the request's label condition. One statement; none for no
-    owners."""
+    person it names, each above 0) in each namespace, oldest first: in `namespace`, or with
+    None in every namespace of `org`, under the request's label condition. One statement;
+    none for no owners."""
     if not owners:
         return []
     params: dict[str, Any] = {"org": org}
@@ -93,12 +98,13 @@ async def count_by_owner(
     rows = await (ch or _default_client()).query_all(sql, params)
     return [
         OwnerCount(
+            str(r["namespace"]),
             int(r["person"]),
             int(r["open"]),
             r["oldest_at"],
             str(r["oldest_key"]),
             str(r["oldest_id"]),
-            str(r["oldest_agent"]),
+            (str(r["oldest_agent"]), str(r["oldest_user"]), str(r["oldest_session"])),
         )
         for r in rows
     ]

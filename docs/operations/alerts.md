@@ -355,16 +355,24 @@ them over the orgs in its ring, those holding a mined decision: an org whose dec
 all recorded through `decision.record` raises no alert, and its worklist still lists them.
 The server compares each owner's departure with the live setting, so the rule reads no
 setting. The departure is when the identity provider's SCIM row for the person last
-changed, which a deactivation or a removal does. Nothing is lost while the alert fires:
-the decisions keep being served, with their old owner.
+changed, which a deactivation or a removal does. A repeated deactivation, or a later
+change of a departed person's SCIM user such as a new userName or email list, starts the
+count again. With more than 10,000 deactivated users the pass counts nothing, since one
+read leaves out those who left longest ago: the gauge goes quiet, the alert cannot fire,
+and each pass notes `owners_inactive` (`/v1/admin/workers.status`). Nothing is lost while
+the alert fires: the decisions keep being served, with their old owner.
 
 First steps:
 
-- `namespace.worklist` with `kinds: ["decision_owner_inactive"]` in each namespace lists
-  one entry per person who left, with the person's name as a decision quotes it in
-  `label`, the open decisions in `open_count`, and the oldest one's said time in
-  `waiting_since` and its id in `ref` (`loom worklist --kind decision_owner_inactive`). A
-  writer of the namespace lists the kind.
+- The `decision_cascade` worker's log line "open decisions whose owner left past the
+  alert days, by org/namespace", written at each pass that counts any, names each org
+  and namespace that holds them with its count, the 20 with the most first.
+- `namespace.worklist` with `kinds: ["decision_owner_inactive"]` in each namespace the
+  log line names lists one entry per person who left, with the person's name as a
+  decision quotes it in `label`, the open decisions in `open_count`, and the oldest one's
+  said time in `waiting_since` and its id in `ref`
+  (`loom worklist --kind decision_owner_inactive`). A writer of the namespace lists the
+  kind.
 - Read the oldest decision with `loom review show REF --namespace NS`, REF the entry's
   `ref`, and review it with `decision.review`. A decision stops counting once its own row
   names another owner, as when the writer that recorded it records it again with its new

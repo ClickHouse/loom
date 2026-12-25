@@ -701,14 +701,20 @@ class _OwnersWhoLeft:
         assert (org, namespace) == ("o", "n")
         return self.counts
 
-    async def quoted(self, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
-        return {k: self.names[k] for k in keys if k in self.names}
+    async def quoted(
+        self, org: str, namespace: str, counts: list[decision_owners_store.OwnerCount]
+    ) -> dict[tuple[str, tuple[str, str, str]], str]:
+        return {
+            (c.oldest_key, c.oldest_writer): self.names[c.oldest_key]
+            for c in counts
+            if c.oldest_key in self.names
+        }
 
 
 def _left(person: int, open_count: int) -> decision_owners_store.OwnerCount:
     """The open decisions of the `person`th owner who left, the oldest said at `AT`."""
     return decision_owners_store.OwnerCount(
-        person, open_count, AT, f"decision:topic-{person}", f"id-{person}", "bot"
+        "n", person, open_count, AT, f"decision:topic-{person}", f"id-{person}", ("bot", "-", "-")
     )
 
 

@@ -296,10 +296,11 @@ async def deleted_subjects(subjects: Sequence[str], *, org: str) -> set[str]:
 
 async def inactive(org: str, limit: int) -> list[tuple[str, datetime]]:
     """The users SCIM has deactivated for `org`, deleted ones included, each email with
-    the time its row last changed, which a deactivation does: the most recently changed
-    first, at most `limit`. The cell's users count in every org, and under the Postgres
-    authority `org`'s own users count in it too (`revocation.scim_org`). Raises when the
-    users cannot be read."""
+    the time its row last changed, which a deactivation does, and a repeated deactivation
+    or a later change of the user does again: the most recently changed first, at most
+    `limit`. The cell's users count in every org, and under the Postgres authority `org`'s
+    own users count in it too (`revocation.scim_org`), so every org `revocation.scim_org`
+    maps to one value has the same answer. Raises when the users cannot be read."""
     if pg.enabled():
         return await pg_scim.inactive(revocation.scim_org(org), limit)
     rows = await get_client().query_all(

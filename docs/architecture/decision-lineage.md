@@ -330,11 +330,13 @@ raise their not-applied error.
 An open decision whose owner's account was deactivated or removed waits for a new owner
 (`server/memory/app/decision_owners.py`). The people who left are the users the
 identity provider deactivated or removed over SCIM (`scim.inactive`: the cell's users,
-and under the Postgres authority the org's own too), read once per org at a time and
-kept for `runtime_overrides_refresh_seconds` from when the read started; a read that
-fails is never kept. Each one's person keys come from the one place a person resolves
-(`decision_filters.person_keys`), 16 people at a time, so an owner is matched by the keys
-its `decision:owner:<key>` tags hold, never by a name. A decision is open while its row
+and under the Postgres authority the org's own too). They are read once per SCIM scope at
+a time, a read every org of the scope shares (under ClickHouse alone, every org), and kept
+for `runtime_overrides_refresh_seconds` from when the read started; a read that fails is
+never kept. Each one's person keys in an org come from the one place a person resolves
+(`decision_filters.person_keys`), 16 people at a time, and are kept for an hour, so a
+refresh resolves only the people who left since. An owner is matched by the keys its
+`decision:owner:<key>` tags hold, never by a name. A decision is open while its row
 is served (not deleted, superseded, rejected or expired) and carries no
 `decision:outcome-known` tag, whatever its date and whether a person confirmed it:
 `decision_owners.open_owned_sql()`, the one predicate of an open decision an owner
@@ -344,11 +346,12 @@ holds.
   one entry per person and namespace: the count in `open_count`, the oldest decision's
   said time in `waiting_since` (its `valid_at`, else its write time), that decision's
   key, writer agent and id in `target_key`, `agent` and `ref`, and in `label` the
-  owner's name as its active record quotes it. One statement per namespace counts the
-  decisions by person: each row's owner tags are joined to the bound (tag, person) pairs,
-  each list bound in as many parameters as one form field takes, so a decision tagged
-  with two of a person's keys counts once and a directory of many people who left fails
-  no read. The decisions are read under the caller's label condition, so each caller's
+  owner's name as that decision's own active record quotes it, the record of its writer,
+  since a record of the same key from another writer may name another owner. One
+  statement per namespace counts the decisions by person: each row's owner tags are
+  joined to the bound (tag, person) pairs, each list bound in as many parameters as one
+  form field takes, so a decision tagged with two of a person's keys counts once and a
+  directory of many people who left fails no read. The decisions are read under the caller's label condition, so each caller's
   call reads the kind on its own. The kind's `total` is the number of entries, a floor
   (`capped`) when the directory holds more deactivated people than one read takes
   (10,000). A directory read that fails makes the kind unavailable: no answer claims that
@@ -356,14 +359,20 @@ holds.
 - **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
   pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
-  live), which a deactivation or a removal does. It counts the orgs in the pass's ring,
-  those holding a mined decision: an org whose decisions are all recorded through
-  `decision.record` is not counted, and its worklist still lists them. Only the tags of
-  the people who left that long ago are bound. It carries no namespace or org label, by
-  the metrics' cardinality rule: the worklist names the namespaces. A read that fails,
-  or a pass past its share of the deadline before every org is read, publishes nothing,
-  so the gauge goes quiet an hour after its last whole count.
-  `LoomDecisionOwnersInactive` fires when it stays above 0 for an hour.
+  live), which a deactivation or a removal does. A repeated deactivation, or a later
+  change of a departed person's SCIM user such as a new userName or email list, starts
+  the count again. It counts the orgs in the pass's ring, those holding a mined
+  decision: an org whose decisions are all recorded through `decision.record` is not
+  counted, and its worklist still lists them. Only the tags of the people who left that
+  long ago are bound. It carries no namespace or org label, by the metrics' cardinality
+  rule: the pass logs each org and namespace that holds such decisions with its count,
+  the 20 with the most first, and the worklist names them too. No org's count starts
+  past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share still
+  counts them. A read that fails, or one past the 10,000 people a directory read takes,
+  which keeps the most recent departures and so leaves out those who left longest ago,
+  is noted on the pass. Either one, or a pass past 95% of its deadline before every org
+  is read, publishes nothing, so the gauge goes quiet an hour after its last whole
+  count. `LoomDecisionOwnersInactive` fires when it stays above 0 for an hour.
 
 A writer reviews each decision with `decision.review`, which reads it by the entry's
 `ref` (`loom review show`). A decision stops counting once its own row's newest version
