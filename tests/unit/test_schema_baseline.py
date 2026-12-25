@@ -514,6 +514,7 @@ def test_the_journal_files() -> None:
         "414_capture_demote_days.sql",
         "415_bot_thread_controls.sql",
         "416_grant_expiry.sql",
+        "417_code_invocation_ranges.sql",
     ]
 
 

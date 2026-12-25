@@ -441,7 +441,12 @@ async def write_edge_diff(
         ekey = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
         new_edge_keys.add(ekey)
         held = existing_edge_keys.get(ekey)
-        if held is not None and (not snapshot or _edge_as_shipped(held, e)):
+        ranges = list(getattr(e, "site_ranges", ()))
+        if (
+            held is not None
+            and ranges == held.get("site_ranges", [])
+            and (not snapshot or _edge_as_shipped(held, e))
+        ):
             continue
         edge_rows.append(
             build_row(
@@ -457,6 +462,7 @@ async def write_edge_diff(
                 from_qualified_name=e.from_qualified_name,
                 to_qualified_name=e.to_qualified_name,
                 confidence=e.confidence,
+                site_ranges=ranges,
                 indexed_commit=_commit(e, commit_sha, snapshot),
             )
         )
@@ -516,6 +522,7 @@ async def write_miss_diff(
     for m in misses:
         mkey = (m.callee_name, m.path, m.line, m.from_symbol_id)
         new_miss_keys.add(mkey)
+        ranges = list(getattr(m, "site_ranges", ()))
         live = existing_miss_keys.get(mkey)
         if live is not None:
             # The key is the site; the verdict is not. A definition that appeared or
@@ -527,6 +534,7 @@ async def write_miss_diff(
             if (
                 str(live.get("disposition") or "") != m.disposition
                 or int(live.get("candidates") or 0) != cands
+                or ranges != live.get("site_ranges", [])
                 or (snapshot and not _miss_as_shipped(live, m))
             ):
                 names = {"from_qualified_name": m.from_qualified_name, "call_text": m.call_text}
@@ -536,6 +544,7 @@ async def write_miss_diff(
                         live,
                         disposition=m.disposition,
                         candidates=cands,
+                        site_ranges=ranges,
                         indexed_commit=_commit(m, commit_sha, snapshot),
                         **(names if snapshot else {}),
                     )
@@ -555,6 +564,7 @@ async def write_miss_diff(
                 call_text=m.call_text,
                 disposition=m.disposition,
                 candidates=min(m.candidates, 65535),
+                site_ranges=ranges,
                 indexed_commit=_commit(m, commit_sha, snapshot),
             )
         )

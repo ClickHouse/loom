@@ -602,6 +602,7 @@ async def run_for_commit(
                     from_qualified_name=str(m.get("from_qualified_name") or ""),
                     to_qualified_name=t["qualified_name"],
                     confidence=REPO_WIDE_CONFIDENCE,
+                    site_ranges=m.get("site_ranges", []),
                     indexed_commit=commit_sha,
                 )
             )

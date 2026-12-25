@@ -55,7 +55,7 @@ from __future__ import annotations
 import bisect
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from server.code.domain.extract.spans import last_span_at
@@ -1284,6 +1284,8 @@ class Edge:
     path: str
     line: int  # 1-indexed call-site line
     confidence: float
+    # Half-open byte ranges of call expressions in the parsed buffer. Empty means unknown.
+    site_ranges: tuple[tuple[int, int], ...] = ()
 
 
 def _call_name(node: Any, source: bytes) -> str:
@@ -1715,6 +1717,7 @@ class CallMiss:
     line: int
     disposition: str  # unresolved | ambiguous
     candidates: int = 0
+    site_ranges: tuple[tuple[int, int], ...] = ()
 
 
 REPO_WIDE_CONFIDENCE = 0.6  # grade of a unique repo-wide name match (rule 3)
@@ -3682,8 +3685,9 @@ def extract_edges_and_misses(
                         and bool(resolver.go_packages.get(receiver)))
                 ):
                     edge = _resolve_call(caller, name, bare, line, receiver)
+                    ranges = ((child.start_byte, child.end_byte),)
                     if edge is not None:
-                        edges.append(edge)
+                        edges.append(replace(edge, site_ranges=ranges))
                     elif not (
                         # `Widget(5)` / `DB::Widget(5)`, the temporary form: a
                         # name the ladder could not bind as a function but
@@ -3691,7 +3695,9 @@ def extract_edges_and_misses(
                         cpp and factory is None and "." not in name and _names_a_class(bare)
                         and _ctor_site(line, name, _argc(child.child_by_field_name("arguments")))
                     ):
-                        misses.append(resolver.miss(caller, name, bare, line))
+                        miss = resolver.miss(caller, name, bare, line)
+                        miss.site_ranges = ranges
+                        misses.append(miss)
             elif cpp and child.type in _CTOR_NODE_TYPES:
                 for line, written, argc in _ctor_sites_of_node(child, source):
                     _ctor_site(line, written, argc)
@@ -3755,20 +3761,32 @@ def _registration_edges(
 def _dedupe(edges: list[Edge], misses: list[CallMiss]) -> tuple[list[Edge], list[CallMiss]]:
     """Identical (kind, from, to, path, line) edges and (callee, path, line,
     from) misses collapse — macro expansion repeats a site."""
-    seen: set[tuple[str, str, str, str, int]] = set()
+    seen: dict[tuple[str, str, str, str, int], int] = {}
     out: list[Edge] = []
+    more: dict[int, set[tuple[int, int]]] = {}
     for e in edges:
         k = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
         if k in seen:
+            if e.site_ranges:
+                more.setdefault(seen[k], set()).update(e.site_ranges)
             continue
-        seen.add(k)
+        seen[k] = len(out)
         out.append(e)
-    seen_m: set[tuple[str, str, int, str]] = set()
+    for i, spans in more.items():
+        spans.update(out[i].site_ranges)
+        out[i] = replace(out[i], site_ranges=tuple(sorted(spans)))
+    seen_m: dict[tuple[str, str, int, str], int] = {}
     out_m: list[CallMiss] = []
+    more.clear()
     for m in misses:
         km = (m.callee_name, m.path, m.line, m.from_symbol_id)
         if km in seen_m:
+            if m.site_ranges:
+                more.setdefault(seen_m[km], set()).update(m.site_ranges)
             continue
-        seen_m.add(km)
+        seen_m[km] = len(out_m)
         out_m.append(m)
+    for i, spans in more.items():
+        spans.update(out_m[i].site_ranges)
+        out_m[i] = replace(out_m[i], site_ranges=tuple(sorted(spans)))
     return out, out_m
