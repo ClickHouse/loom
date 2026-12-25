@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
 import re
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from loom import Agent, LoomKeptWriteWarning, per_item
 from loom.integrations import langgraph as lg
 from loom.integrations.strands import LoomMemoryStore
 
-from tests.unit._sdk_scan import Function, methods_of, read_wrappers
+from tests.unit._sdk_scan import Function, Read, class_ops, methods_of, read_wrappers, reads
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = [
@@ -91,30 +92,17 @@ TYPED_READS = {
     for client in ("memory", "knowledge", "conversation")
     for method in ("get", "list", "search", "bulk_get", "keys", "threads")
 }
-# A call that posts the op it names as it is.
-PLAIN_CALLS = {"call", "_call", "_capture_call", "call_with_meta", "post", "post_with_meta"}
 
 
-def _reads(fns: list[Function], wrappers: set[str]) -> Iterator[tuple[str, str | None, int]]:
-    """(kind, op, line) for each read the functions make: `automatic`, `typed` or `plain`."""
-    for fn in fns:
-        for node in ast.walk(fn):
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Attribute)
-                and (node.value.attr, node.attr) in TYPED_READS
-            ):
-                yield "typed", None, node.lineno
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-                continue
-            first = node.args[0] if node.args else None
-            op = first.value if isinstance(first, ast.Constant) else None
-            if node.func.attr == "automatic_read" or node.func.attr in wrappers:
-                yield "automatic", op, node.lineno
-            elif node.func.attr == "recall":
-                yield "typed", None, node.lineno
-            elif node.func.attr in PLAIN_CALLS and op in OWN_SCOPE_READS:
-                yield "plain", op, node.lineno
+def _reader(tree: ast.Module) -> Callable[[list[Function]], Iterator[Read]]:
+    """What reads of their own scope functions of `tree` make: (kind, ops, line) each."""
+    return functools.partial(
+        reads,
+        typed=TYPED_READS,
+        content=OWN_SCOPE_READS,
+        wrappers=read_wrappers(tree),
+        ops=class_ops(tree),
+    )
 
 
 def _functions(tree: ast.Module) -> Iterator[tuple[str, Function]]:
@@ -132,17 +120,17 @@ def _functions(tree: ast.Module) -> Iterator[tuple[str, Function]]:
 def _unmarked(path: Path) -> Iterator[tuple[str, str]]:
     """(module, function) for each function of `path` that reads its own scope unmarked."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    wrappers = read_wrappers(tree)
+    read = _reader(tree)
     for name, fn in _functions(tree):
-        if any(kind != "automatic" for kind, _, _ in _reads([fn], wrappers)):
+        if any(kind != "automatic" for kind, _, _ in read([fn])):
             yield path.name, name
 
 
-def _class(path: str, cls: str) -> tuple[list[Function], set[str]]:
+def _class(path: str, cls: str) -> tuple[list[Function], ast.Module]:
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     methods = methods_of(tree, cls)
     assert methods, f"{path}: class {cls} is gone: update STORES"
-    return [fn for fns in methods.values() for fn in fns], read_wrappers(tree)
+    return [fn for fns in methods.values() for fn in fns], tree
 
 
 def test_only_deliberate_reads_read_their_own_scope_unmarked() -> None:
@@ -157,11 +145,11 @@ def test_only_deliberate_reads_read_their_own_scope_unmarked() -> None:
 def test_every_store_reads_its_own_scope_through_automatic_read(
     path: str, cls: str, ops: frozenset[str]
 ) -> None:
-    fns, wrappers = _class(path, cls)
-    reads = list(_reads(fns, wrappers))
-    wrong = [(kind, line) for kind, _, line in reads if kind != "automatic"]
+    fns, tree = _class(path, cls)
+    found = list(_reader(tree)(fns))
+    wrong = [(kind, line) for kind, _, line in found if kind != "automatic"]
     assert not wrong, f"{cls} reads its own scope without the automatic mark at lines {wrong}"
-    sent = {op for _, op, _ in reads if op is not None}
+    sent = set().union(*(named for _, named, _ in found if named))
     assert sent == ops, f"{cls} reads {sorted(sent)}, not {sorted(ops)}"
 
 
@@ -194,6 +182,7 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         "        self._capture_call('conversation.get', {})\n"
         "        self.agent.call('memory.set', {})\n"
         "        self._read('memory.bulk_get', keys=[])\n"
+        "        self._run(self.agent.automatic_read, 'memory.search', {})\n"
         "    def b(self):\n"
         "        return self._read('memory.get', key='k')\n"
         "    def _read(self, op, **body):\n"
@@ -202,15 +191,16 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
     tree = ast.parse(source.read_text())
     methods = methods_of(tree, "S")
     fns = [fn for found in methods.values() for fn in found]
-    reads = sorted((kind, op or "") for kind, op, _ in _reads(fns, read_wrappers(tree)))
-    assert reads == [
-        ("automatic", ""),
-        ("automatic", "memory.bulk_get"),
-        ("automatic", "memory.get"),
-        ("plain", "conversation.get"),
-        ("plain", "memory.list"),
-        ("typed", ""),
-        ("typed", ""),
+    found = _reader(tree)(fns)
+    assert sorted((kind, sorted(named or ())) for kind, named, _ in found) == [
+        ("automatic", []),
+        ("automatic", ["memory.bulk_get"]),
+        ("automatic", ["memory.get"]),
+        ("automatic", ["memory.search"]),
+        ("plain", ["conversation.get"]),
+        ("plain", ["memory.list"]),
+        ("typed", []),
+        ("typed", []),
     ]
     assert set(_unmarked(source)) == {("store.py", "helper"), ("store.py", "S.a")}
 
@@ -499,7 +489,7 @@ def test_kept_elsewhere_names_each_row_kept_where_the_store_does_not_read(
 
 
 def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -> None:
-    kept = [
+    kept: list[Mapping[str, Any]] = [
         _withheld(
             ways_forward=[
                 {"route": "label_person_writes", "change": "label the person's writes"},

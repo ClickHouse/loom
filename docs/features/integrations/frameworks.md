@@ -251,8 +251,10 @@ and user they were kept under, and the ways forward the answer offers. Python is
 `loom.LoomKeptWriteWarning`, a `UserWarning`, which the default `warnings` filter shows
 once for each message and call site. TypeScript emits a process warning of type
 `LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The
-n8n node writes it to the execution's memory log and the n8n log. A row kept where the
-store reads is read back and not warned of.
+Java conversation window logs a `WARNING` on the `System.Logger` named
+`com.clickhouse.loom.ConversationWindow` for each such turn. The n8n node writes it to
+the execution's memory log and the n8n log. A row kept where the store reads is read back
+and not warned of.
 
 Once an answer carries `mirrored`, which Loom sets for per-item content the token did
 not write, a session's later automatic writes stop with `AutomaticCaptureSuppressed`
@@ -1470,6 +1472,9 @@ goes on.
 `make test-sdk-mastra-memory` runs the native tests with a fake Loom SDK transport.
 `make test-sdk-mastra-memory-live` uses `LOOM_BASE_URL` and `LOOM_API_KEY`, with optional
 `LOOM_ORG` and `LOOM_NAMESPACE`, to run the native memory lifecycle on a test deployment.
+`make test-sdk-stores-live` takes the same variables, with a token that administers the
+namespace, and checks that the TypeScript stores read back their own rows marked at each
+`automaticPerItem` setting.
 
 ## AI SDK
 

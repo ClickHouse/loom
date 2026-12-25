@@ -21,8 +21,8 @@ tail. The blocking twin is `SyncAgent.session(...)`.
 
 `history()` reads the transcript as the client's `automatic_per_item` says
 (`loom.per_item`), so it holds the turns this token kept or labelled. A turn or a
-flush kept outside the namespace, where `history()` does not read it back, warns
-with `loom.LoomKeptWriteWarning`.
+flush kept outside the namespace, where `history()` and `resume()` do not read it
+back, warns with `loom.LoomKeptWriteWarning`.
 """
 
 from __future__ import annotations

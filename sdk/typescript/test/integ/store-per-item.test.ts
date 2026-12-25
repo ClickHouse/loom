@@ -1,0 +1,155 @@
+/**
+ * The TypeScript framework stores and `Session` against a running Loom: each reads back its own
+ * rows as reads the client makes on its own. At each `automaticPerItem` setting every read a
+ * store makes of its rows carries `X-Loom-Read: automatic` and the setting as
+ * `include_per_item`, which the server reads (no answer names it in `ignored_args`); no write
+ * carries either; and the store reads back what it wrote, which holds no per-item content, so
+ * every setting serves it. The Python stores run the same cases in
+ * tests/integration/test_framework_stores_per_item.py.
+ *
+ * Run with a Loom you started and a token that administers the namespace (a session turns
+ * conversation recording on): `LOOM_BASE_URL=... LOOM_API_KEY=... npm run test:integ -- test/integ/store-per-item.test.ts`.
+ */
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { Agent } from "../../src/agent.js";
+import { LoomStore } from "../../src/integrations/langgraph.js";
+import { LoomMemoryStorage } from "../../src/integrations/mastra-memory.js";
+import { LoomSession } from "../../src/integrations/openai-agents.js";
+import { LoomMemoryStore } from "../../src/integrations/strands.js";
+import type { AutomaticPerItem } from "../../src/per-item.js";
+
+const baseUrl = process.env.LOOM_BASE_URL ?? "";
+const apiKey = process.env.LOOM_API_KEY ?? "";
+const org = process.env.LOOM_ORG ?? "dev";
+const namespace = process.env.LOOM_NAMESPACE ?? "store-per-item-test";
+
+const SETTINGS: AutomaticPerItem[] = ["own", false, true];
+
+// One op request: its op, its read mark, the include_per_item it sent ("-" for none) and the
+// answer's ignored_args.
+type Sent = { op: string; read: string | null; perItem: unknown; ignored: string[] };
+
+/** An Agent at `setting` whose op requests are recorded in `sent` as each answer arrives. */
+function recorded(name: string, setting: AutomaticPerItem) {
+  const sent: Sent[] = [];
+  const fetch = async (url: string, init: RequestInit) => {
+    const response = await globalThis.fetch(url, init);
+    const op = new URL(url).pathname.split("/v1/").pop() ?? "";
+    if (init.method === "POST" && /^[a-z_]+(\.[a-z_]+)+$/.test(op)) {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const answer = response.ok ? ((await response.clone().json()) as { ignored_args?: string[] }) : {};
+      sent.push({
+        op,
+        read: new Headers(init.headers).get("X-Loom-Read"),
+        perItem: body.include_per_item ?? "-",
+        ignored: answer.ignored_args ?? [],
+      });
+    }
+    return response;
+  };
+  const agent = new Agent(org, namespace, name, {
+    baseUrl,
+    apiKey,
+    consumer: "ts-sdk-integ",
+    automaticPerItem: setting,
+    fetch,
+  });
+  return { agent, sent };
+}
+
+/**
+ * Each op of `reads` was sent, and each request of one carried the mark and `setting`, which
+ * the server read; no other request carried either.
+ */
+function expectMarked(sent: Sent[], setting: AutomaticPerItem, reads: string[]) {
+  expect(sent.map((s) => s.op)).toEqual(expect.arrayContaining(reads));
+  for (const s of sent) {
+    if (reads.includes(s.op)) {
+      expect([s.op, s.read, s.perItem]).toEqual([s.op, "automatic", setting]);
+      expect(s.ignored).not.toContain("include_per_item");
+    } else {
+      expect([s.op, s.read, s.perItem]).toEqual([s.op, null, "-"]);
+    }
+  }
+}
+
+describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows on live Loom", () => {
+  it.for(SETTINGS)("the LangGraph.js store reads back its items (%s)", async (setting) => {
+    const { agent, sent } = recorded("store-per-item-langgraph", setting);
+    const store = new LoomStore(agent);
+    const ns = [`lgjs-${randomUUID()}`, "alice"];
+    await store.put(ns, "prefs", { seat: "aisle", meal: "vegetarian" });
+    expect((await store.get(ns, "prefs"))?.value).toEqual({ seat: "aisle", meal: "vegetarian" });
+    expect((await store.search(ns)).map((i) => i.key)).toEqual(["prefs"]);
+    expect(await store.listNamespaces({ prefix: ns })).toEqual([ns]);
+    // A write is ranked once its search document lands.
+    await expect
+      .poll(async () => (await store.search(ns, { query: "aisle seat vegetarian meal" })).map((i) => i.key), {
+        timeout: 15_000,
+      })
+      .toEqual(["prefs"]);
+    expectMarked(sent, setting, ["memory.get", "memory.list", "memory.bulk_get", "memory.search"]);
+  });
+
+  it.for(SETTINGS)("the Strands store finds what it added (%s)", async (setting) => {
+    const { agent, sent } = recorded("store-per-item-strands", setting);
+    // The case's own tag, which the store writes and searches under.
+    const store = new LoomMemoryStore(agent, { honourAbstain: false, tags: [`case:${randomUUID()}`] });
+    const fact = `Alice prefers aisle seats on the ${randomUUID().slice(0, 8)} flight`;
+    await store.add(fact);
+    await expect
+      .poll(async () => (await store.search("Alice aisle seats flight")).map((e) => e.content), { timeout: 15_000 })
+      .toContain(fact);
+    expectMarked(sent, setting, ["memory.search"]);
+  });
+
+  it.for(SETTINGS)("the Mastra storage reads back its threads (%s)", async (setting) => {
+    const { agent, sent } = recorded("store-per-item-mastra", setting);
+    const resourceId = `mastra-${randomUUID()}`;
+    const storage = new LoomMemoryStorage(agent, { resourceId, storeId: "per-item" });
+    const createdAt = new Date("2025-01-01T00:00:00Z");
+    const thread = { id: "t1", resourceId, title: "First", createdAt, updatedAt: createdAt, metadata: {} };
+    try {
+      await storage.saveThread({ thread });
+      expect((await storage.getThreadById({ threadId: "t1" }))?.title).toBe("First");
+      const listed = await storage.listThreads({ filter: { resourceId } });
+      expect(listed.threads.map((t) => t.id)).toEqual(["t1"]);
+    } finally {
+      await storage.dangerouslyClearAll();
+    }
+    expectMarked(sent, setting, ["memory.get", "memory.list"]);
+  });
+
+  it.for(SETTINGS)("the OpenAI Agents session reads back its items (%s)", async (setting, ctx) => {
+    const { agent, sent } = recorded("store-per-item-openai-agents", setting);
+    if (!(await agent.client.capabilities()).has("memory.append_batch")) {
+      ctx.skip("the session appends through memory.append_batch, which this server does not serve");
+    }
+    // The second item is past the list's preview, so the session reads it whole by key.
+    const items = [
+      { role: "user" as const, content: "I prefer aisle seats" },
+      { role: "user" as const, content: "x".repeat(5000) },
+    ];
+    const session = new LoomSession(agent, `trip-${randomUUID()}`, { userId: "alice" });
+    await session.addItems(items);
+    expect(await session.getItems()).toEqual(items);
+    expect(await session.popItem()).toEqual(items[1]);
+    await session.clearSession();
+    expect(await session.getItems()).toEqual([]);
+    expectMarked(sent, setting, ["memory.list", "memory.get"]);
+  });
+
+  it.for(SETTINGS)("a session reads back its transcript (%s)", async (setting) => {
+    const { agent, sent } = recorded("store-per-item-session", setting);
+    // Recording conversations is a namespace admin's switch.
+    await agent.call("conversation.set_logging", { enabled: true });
+    const session = agent.session(`thread-${randomUUID()}`, { userId: "alice", flushEvery: 0 });
+    await session.append({ role: "user", content: "I prefer aisle seats" });
+    expect(session.transcriptStored).toBe(true);
+    await expect
+      .poll(async () => (await session.history()).map((m) => [m.role, m.content]), { timeout: 15_000 })
+      .toEqual([["user", "I prefer aisle seats"]]);
+    expectMarked(sent, setting, ["conversation.get"]);
+  });
+});

@@ -21,8 +21,8 @@
  *
  * `history()` reads the transcript as the client's `automaticPerItem` says
  * (`per-item.ts`), so it holds the turns this token kept or labelled. A turn or a
- * flush kept outside the namespace, where `history()` does not read it back, warns
- * with a `LoomKeptWriteWarning`.
+ * flush kept outside the namespace, where `history()` and `resume()` do not read it
+ * back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";

@@ -13,7 +13,6 @@ import ast
 import asyncio
 import json
 import warnings
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +20,7 @@ import httpx
 import pytest
 from loom import Agent, Datapack, LoomError, LoomPerItemWarning, SyncAgent, per_item
 
-from tests.unit._sdk_scan import classes_of, methods_of, read_wrappers
+from tests.unit._sdk_scan import class_ops, methods_of, read_wrappers, reads
 
 ROOT = Path(__file__).resolve().parents[2]
 INTEGRATIONS = ROOT / "sdk/python/loom/integrations"
@@ -72,26 +71,11 @@ WARNS: list[tuple[str, str]] = [
 
 # A typed client read sends no mark: `<agent>.memory.search`, `<agent>.recall(...)`.
 TYPED_READS = {("memory", "search"), ("knowledge", "search"), ("knowledge", "get")}
-# A call that posts the op it names as it is.
-PLAIN_CALLS = {"call", "_call", "call_with_meta", "post", "post_with_meta"}
 CONTENT_READS = {"memory.search", "memory.list", "memory.get", "knowledge.search", "knowledge.get"}
 
 
 def _tree(module: str) -> ast.Module:
     return ast.parse((INTEGRATIONS / f"{module}.py").read_text(encoding="utf-8"))
-
-
-def _class_ops(tree: ast.Module) -> set[str]:
-    """Every class-level `op = "<op>"` of the module."""
-    return {
-        node.value.value
-        for cls in classes_of(tree).values()
-        for node in cls.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "op" for t in node.targets)
-        and isinstance(node.value, ast.Constant)
-        and isinstance(node.value.value, str)
-    }
 
 
 def _closure(
@@ -117,55 +101,6 @@ def _closure(
     return seen
 
 
-def _op_of(node: ast.expr, class_ops: set[str]) -> set[str] | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return {node.value}
-    is_self_op = (
-        isinstance(node, ast.Attribute)
-        and node.attr == "op"
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "self"
-    )
-    return set(class_ops) if is_self_op else None
-
-
-def _reads(
-    fns: list[ast.FunctionDef | ast.AsyncFunctionDef], class_ops: set[str], wrappers: set[str]
-) -> Iterator[tuple[str, set[str] | None, int]]:
-    """(kind, ops, line) for each read the functions make: `automatic`, `typed` or `plain`."""
-    for fn in fns:
-        for node in ast.walk(fn):
-            # A typed client read, called or handed on (`self._run(agent.memory.search, ...)`).
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Attribute)
-                and (node.value.attr, node.attr) in TYPED_READS
-            ):
-                yield "typed", None, node.lineno
-        for call in ast.walk(fn):
-            if not isinstance(call, ast.Call):
-                continue
-            func = call.func
-            attr = func.attr if isinstance(func, ast.Attribute) else None
-            # `self._run(self.agent.automatic_read, "memory.search", ...)` hands it on.
-            handed = [
-                i
-                for i, arg in enumerate(call.args)
-                if isinstance(arg, ast.Attribute) and arg.attr == "automatic_read"
-            ]
-            if attr == "automatic_read" or attr in wrappers:
-                op = call.args[0] if call.args else None
-                yield "automatic", (_op_of(op, class_ops) if op else None), call.lineno
-            elif handed and len(call.args) > handed[0] + 1:
-                yield "automatic", _op_of(call.args[handed[0] + 1], class_ops), call.lineno
-            elif attr == "recall":
-                yield "typed", None, call.lineno
-            elif attr in PLAIN_CALLS and call.args:
-                op = _op_of(call.args[0], class_ops)
-                if op and op & CONTENT_READS:
-                    yield "plain", op, call.lineno
-
-
 @pytest.mark.parametrize(
     ("module", "cls", "names", "ops"),
     CALLBACKS,
@@ -179,12 +114,20 @@ def test_every_recall_callback_reads_through_automatic_read(
     for name in names:
         assert name in methods, f"{module}.{cls}.{name} is gone: update CALLBACKS"
         fns = _closure(methods[name], methods)
-        reads = list(_reads(fns, _class_ops(tree), read_wrappers(tree)))
+        found = list(
+            reads(
+                fns,
+                typed=TYPED_READS,
+                content=CONTENT_READS,
+                wrappers=read_wrappers(tree),
+                ops=class_ops(tree),
+            )
+        )
         where = f"{module}.{cls}.{name}"
-        wrong = [(kind, line) for kind, _, line in reads if kind != "automatic"]
+        wrong = [(kind, line) for kind, _, line in found if kind != "automatic"]
         assert not wrong, f"{where} reads without the automatic mark at lines {wrong}"
         sent: set[str] = set()
-        for _, op, line in reads:
+        for _, op, line in found:
             assert op is not None, f"{where}: the op of the read at line {line} is not named"
             sent |= op
         assert sent == ops, f"{where} reads {sorted(sent)}, not {sorted(ops)}"
@@ -216,7 +159,10 @@ def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
         "        self.agent.automatic_read('memory.search', {})\n"
     )
     methods = methods_of(tree, "R")
-    kinds = [kind for kind, _, _ in _reads(_closure(methods["a"], methods), set(), set())]
+    fns = _closure(methods["a"], methods)
+    kinds = [
+        kind for kind, _, _ in reads(fns, typed=TYPED_READS, content=CONTENT_READS, wrappers=set())
+    ]
     assert sorted(kinds) == ["automatic", "plain", "typed"]
 
 

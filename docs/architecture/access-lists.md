@@ -316,9 +316,10 @@ Two request headers change how a call resolves:
   recall callback and knowledge reader reads through it, which
   `tests/unit/test_sdk_automatic_reads.py` checks in the adapters' sources. So does every
   read a framework store, session or chat memory makes of its own rows, which
-  `tests/unit/test_store_own_scope_reads.py` checks: with `"own"` it reads back the rows
-  its token kept or labelled in the namespace and under the user it reads, and it warns
-  of a save the answer kept in another namespace, or under another user.
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP: with `"own"` it reads
+  back the rows its token kept or labelled in the namespace and under the user it reads,
+  and it warns of a save the answer kept in another namespace, or under another user.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

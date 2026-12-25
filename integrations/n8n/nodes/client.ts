@@ -29,7 +29,7 @@ function trimUserId(value: string): string {
   return value.slice(start, end);
 }
 
-export async function client(context: IExecuteFunctions | ISupplyDataFunctions, item: number) {
+async function identity(context: IExecuteFunctions | ISupplyDataFunctions, item: number) {
   const credentials = await context.getCredentials("loomApi");
   const text = (name: string) => String(context.getNodeParameter(name, item)).trim();
   const userId = trimUserId(text("userId"));
@@ -45,10 +45,21 @@ export async function client(context: IExecuteFunctions | ISupplyDataFunctions, 
     apiKey: String(credentials.apiKey),
     logLevel: "off" as const,
   };
+  return { org, namespace, name, options, userId: userId || undefined };
+}
+
+export async function client(context: IExecuteFunctions, item: number) {
+  const { org, namespace, name, options, userId } = await identity(context, item);
+  return { agent: new Agent(org, namespace, name, options), userId };
+}
+
+/** `client` and a second client of the same identity, which the chat memory reads its history through. */
+export async function memoryClient(context: ISupplyDataFunctions, item: number) {
+  const { org, namespace, name, options, userId } = await identity(context, item);
   return {
     agent: new Agent(org, namespace, name, options),
-    // The same identity, each request marked as a read the client makes on its own.
+    // Each request marked as a read the client makes on its own.
     reader: new Agent(org, namespace, name, { ...options, headers: { [READ_HEADER]: "automatic" } }),
-    userId: userId || undefined,
+    userId,
   };
 }

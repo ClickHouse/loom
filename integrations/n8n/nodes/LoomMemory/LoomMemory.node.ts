@@ -7,7 +7,7 @@ import {
   type ISupplyDataFunctions,
   type SupplyData,
 } from "n8n-workflow";
-import { client, identityProperties } from "../client";
+import { identityProperties, memoryClient } from "../client";
 import { LoomChatHistory } from "./LoomChatHistory";
 
 export class LoomMemory implements INodeType {
@@ -60,7 +60,7 @@ export class LoomMemory implements INodeType {
   };
 
   async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
-    const { agent, reader, userId } = await client(this, itemIndex);
+    const { agent, reader, userId } = await memoryClient(this, itemIndex);
     const setting = this.getNodeParameter("perItem", itemIndex, "own");
     const perItem = setting === "all" ? true : setting === "none" ? false : "own";
     const rawSessionId = this.getNodeParameter("sessionId", itemIndex);
