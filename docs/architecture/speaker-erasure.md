@@ -928,18 +928,21 @@ A later `erasure.speaker_preview` of the same person reads the rows no confirmat
 yet, by the person's hashes a record keeps (their emails', chat member ids' and upstream
 ids', or their names' when the request names them by no other), through the bloom index on
 `person_sha256`: over the namespaces it names, or every namespace of the org for an
-org-wide caller. The upstream ids are those a request built from the answer names (each
-item id given or found by the person's stored identity, each code-host login as the
-histories searched write it) and those the request gives: an erasure of either form
-recorded its rows by them. A row left by an erasure that named the person by name alone
-is found only by a request that does too, never by a request for someone else of that
-name. It lists in `outside_rows`, each once with its kind, namespace, key, basis and, for a
-decision, memory or shadow row, the agent, user and session its row key holds, those in
-namespaces the caller administers, a row stored in a derived shadow only where the caller
-reads every namespace of each label set it was left under (as the preview lists a shadow
-row it finds), at most 500, read a page at a time until the list is full so a row the
-caller may not list takes none of its places, and counts the rest in `outside_rows_more`. Its
-`decisions_reach` says what its confirmation reaches of the rows counted outside: `org`
+org-wide caller. The upstream ids are those an answered block matches
+(`speaker_preview._matched_uids`): the ids a request built from the answer names, so the
+preview lists the rows its confirmation judges. An upstream id hash keeps the id as the
+source writes it, a login as the histories write it, so a given id no block matches, or a
+login spelled otherwise, finds no row: a row recorded under a login is found by a preview
+that searches a repository namespace whose history holds the login, as an org-wide
+admin's over every namespace does. A row left by an erasure that named the person by name
+alone is found only by a request that does too, never by a request for someone else of
+that name. It lists in `outside_rows`, each once with its kind, namespace, key, basis and,
+for a decision, memory or shadow row, the agent, user and session its row key holds, those
+in namespaces the caller administers, a row stored in a derived shadow only where the
+caller reads every namespace of each label set it was left under (as the preview lists a
+shadow row it finds), at most 500, read a page at a time until the list is full so a row
+the caller may not list takes none of its places, and counts the rest in
+`outside_rows_more`. Its `decisions_reach` says what its confirmation reaches of the rows counted outside: `org`
 for an org-wide admin's, which reaches every namespace, those it cannot read included;
 `scope` for another's, which reaches the namespaces it names and records the rest.
 

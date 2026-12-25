@@ -407,13 +407,6 @@ class _Ids:
             return keyed
         return keyed.with_uids(_uid(sm.CODE_HOST_KIND, login) for login in self.logins)
 
-    def everywhere(self, person: sm.ClearPerson) -> sm.ClearPerson:
-        """`person` keyed by every chat member id, every item id, given or found by S10,
-        and every login as the histories searched write it, whichever block answers each:
-        the ids a request built from the answer names."""
-        logins = (_uid(sm.CODE_HOST_KIND, login) for login in self.logins)
-        return person.with_slack(m.id for m in self.chat).with_uids([*self.item_uids, *logins])
-
 
 def _given(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v.strip() for v in values))
@@ -770,11 +763,20 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
-    # By every id the erasure of a request built from the answer, or of one naming the ids
-    # as given, records the copies it leaves by.
-    keyed = ids.everywhere(person).with_uids(input.identifiers.upstream_ids)
+    keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
     outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
     return _output(preview_id, answered, unchecked_ns, {**outside, **added})
+
+
+def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> list[str]:
+    """Each id other than a chat member id that an answered block matches, as
+    `<kind>:<id>`: the upstream ids a request built from the answer names, which the
+    confirmation of it judges the copies earlier erasures left by. A given id no block
+    matches, or a login spelled other than the histories searched write it, is not among
+    them."""
+    return sorted(
+        {_uid(m.kind, m.id) for b in answered for m in b.matched_ids if m.kind != sm.CHAT_KIND}
+    )
 
 
 def _output(

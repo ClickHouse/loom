@@ -30,6 +30,7 @@ from tests.unit.test_speaker_preview import (
     _ids,
     _input,
     _preview,
+    built_uid_hashes,
     install_world,
 )
 
@@ -549,25 +550,35 @@ async def test_a_user_id_given_and_found_by_identity_keeps_supplied_and_is_recor
     assert _identified(world, out.preview_id) == {("eng", found): "uid"}
 
 
-async def test_the_copies_earlier_erasures_left_are_looked_up_by_every_user_id(
+async def test_the_copies_earlier_erasures_left_are_looked_up_by_the_ids_a_request_names(
     world: World,
 ) -> None:
     """Fails when the preview looks up the copies earlier erasures left outside their
-    reach by no upstream id: one that names the person by user ids alone looks them up
-    by no hash and lists none an erasure of those ids recorded, and one by email misses
-    those recorded by the user id S10 finds, which the stored scope of a confirmation
-    adds to the person's."""
+    reach by other upstream ids than a request built from its answer names, which its
+    confirmation judges them by: by none, so a preview by user ids alone lists no copy an
+    erasure of those ids recorded; without the user id S10 finds, which the confirmation
+    adds to the person's; or by a given id no block matches, which no built request
+    names, so it lists a copy its confirmation never judges."""
     item = f"linear:{ANA_UID}"
     world.docs = [_tracker_issue()]
-    await _preview(world, identifiers=_ids(upstream_ids=[item, "github:id:4242"]))
-    assert world.outside_asked == [
-        (["eng"], sorted(person_hash(ORG, "uid", u) for u in (item, "github:id:4242")))
-    ]
+    given = _ids(upstream_ids=[item])
+    out = await _preview(world, identifiers=given)
+    assert built_uid_hashes(given, out) == [person_hash(ORG, "uid", item)]
+    assert world.outside_asked == [(["eng"], [person_hash(ORG, "uid", item)])]
     world.outside_asked.clear()
     world.identified_upstream = [docs.IdentifiedId("eng", "linear", ANA_UID, ("k",))]
-    await _preview(world, identifiers=_ids(emails=["ana@acme.com"]))
+    by_email = _ids(emails=["ana@acme.com"])
+    out = await _preview(world, identifiers=by_email)
     [(_nss, hashes)] = world.outside_asked
+    assert built_uid_hashes(by_email, out) == [person_hash(ORG, "uid", item)]
     assert {person_hash(ORG, "email", "ana@acme.com"), person_hash(ORG, "uid", item)} <= set(hashes)
+    # A user id of a kind no source of the namespace keys, with no document to read in
+    # full: no block matches it, and no request built from the answer names it.
+    world.outside_asked.clear()
+    world.docs, world.identified_upstream = [], []
+    out = await _preview(world, identifiers=_ids(upstream_ids=[item]))
+    assert out.namespaces[0].matched_ids == []
+    assert world.outside_asked == [(["eng"], [])]
 
 
 async def test_user_ids_found_by_identity_count_toward_what_one_erasure_takes(

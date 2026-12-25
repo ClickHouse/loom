@@ -15,8 +15,9 @@ erases them, whether B's admin took that preview before A's confirmation or afte
 Once judged, no later preview lists them. A's meeting deleted between A's admin's preview
 and its confirmation still decides the decision and the memory quoting it, which the
 confirmation erases. Ana named by her tracker user id alone: B's decision quoting her
-comment on an issue of A, which A's admin's erasure leaves, is listed by B's admin's
-preview by that id and erased by its confirmation.
+comment on an issue of A, which A's admin's erasure leaves, is listed by a later preview by
+that id whose blocks match it (B's admin's where B holds a tracker source, the org admin's
+over every namespace where B holds none) and erased by its confirmation.
 
 A defect these fail on: a decision in an unreadable namespace kept by an org admin's
 erasure, or named on its receipt; a copy left outside unrecorded, so no later preview
@@ -311,17 +312,20 @@ def test_a_decision_as_admin_leaves_in_b_is_listed_and_erased_by_bs_admin(
         assert (later["outside_rows"], later["outside_rows_more"]) == ([], 0), later
 
 
+@pytest.mark.parametrize("b_holds_tracker", [True, False], ids=["b-admin", "org-admin"])
 def test_a_copy_left_by_an_erasure_naming_the_person_by_a_user_id_alone_is_erased_later(
-    control_plane_url: str, mint_test_token: Callable[..., str]
+    control_plane_url: str, mint_test_token: Callable[..., str], b_holds_tracker: bool
 ) -> None:
     """A's admin erases Ana by her tracker user id alone, with no email or name: the
     decision in B quoting her comment on A's issue stays, recorded with that id's hash.
-    B's admin's preview by the same id lists it, and its confirmation erases it."""
+    Where B holds a tracker source, B's admin's preview by the same id matches it in B,
+    lists the copy, and its confirmation erases it. Where B holds none, the org admin's
+    preview over every namespace matches it in A, lists the copy, and its confirmation,
+    which reaches every namespace, erases it."""
     org, tag = unique_org("speaker-outside-uid"), uuid.uuid4().hex[:6]
     a, b = f"so-a-{tag}", f"so-b-{tag}"
-    keys = _seed_issue(org, [a, b], [a, b])
+    keys = _seed_issue(org, [a, b] if b_holds_tracker else [a], [a, b])
     a_admin = mint_test_token(org=org, namespaces=[a], roles=["admin"], subject="ada")
-    b_admin = mint_test_token(org=org, namespaces=[b], roles=["admin"], subject="bea")
     url, by_id = control_plane_url, {"upstream_ids": [f"linear:{ANA_UID}"]}
 
     a_request, a_answer = _preview(url, a_admin, org, [a], by_id)
@@ -333,14 +337,20 @@ def test_a_copy_left_by_an_erasure_naming_the_person_by_a_user_id_alone_is_erase
     assert _decisions(org, a) == set()
     assert _decisions(org, b) == {keys[b]}
 
-    b_request, b_answer = _preview(url, b_admin, org, [b], by_id)
-    assert [
-        (r["kind"], r["namespace"], r["key"], r["basis"]) for r in b_answer["outside_rows"]
-    ] == [("decision", b, keys[b], "quotes")]
-    b_status = _confirm(url, b_admin, org, b_request, b_answer)
-    assert (b_status["decisions_purged"], b_status["outside_left"]) == (1, 0)
+    if b_holds_tracker:
+        token = mint_test_token(org=org, namespaces=[b], roles=["admin"], subject="bea")
+        reach = [b]
+    else:
+        token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+        reach = ["*"]
+    request, answer = _preview(url, token, org, reach, by_id)
+    assert [(r["kind"], r["namespace"], r["key"], r["basis"]) for r in answer["outside_rows"]] == [
+        ("decision", b, keys[b], "quotes")
+    ]
+    status = _confirm(url, token, org, request, answer)
+    assert (status["decisions_purged"], status["outside_left"]) == (1, 0), status
     assert _decisions(org, b) == set()
-    _, later = _preview(url, b_admin, org, [b], by_id)
+    _, later = _preview(url, token, org, reach, by_id)
     assert (later["outside_rows"], later["outside_rows_more"]) == ([], 0), later
 
 
