@@ -1116,10 +1116,13 @@ def test_a_digest_drawn_from_a_copied_memory_is_fenced_on_digests_outline_and_ba
     document's class. What names no copied class is served as it is. An outline's hub
     names and community labels are names the entity graph holds, which keeps no class of
     them, so they are fenced whatever the outline's class, as are the community labels,
-    community members and most frequent entities of `namespace.taxonomy`; its tags and
-    memory types are not."""
+    community members and most frequent entities of `namespace.taxonomy`, and the
+    entities `namespace.summary` ranks by graph degree; the taxonomy's tags and memory
+    types are not."""
     from server.identity.api.models_namespace_catalog import (
+        NamespaceSummaryOutput,
         NamespaceTaxonomyOutput,
+        _NamespaceTopEntity,
         _TaxonomyCommunity,
         _TaxonomyEntry,
     )
@@ -1188,6 +1191,24 @@ def test_a_digest_drawn_from_a_copied_memory_is_fenced_on_digests_outline_and_ba
         },
         4,
     )
+    summary = NamespaceSummaryOutput(
+        org="o",
+        namespace="n",
+        total_memories=2,
+        type_counts=[],
+        top_entities=[_NamespaceTopEntity(entity=_SAID, degree=3)],
+        recent_writes=0,
+        recent_recalls=0,
+        distinct_agents=0,
+        last_activity_at=None,
+    ).model_dump(mode="json")
+    assert fence_untrusted(summary, NONCE) == (
+        summary | {"top_entities": [{"entity": _fenced("entity", _SAID), "degree": 3}]},
+        1,
+    )
+    # The holder acts on records alone: names held as strings under the key are left.
+    names = {"top_entities": ["acme", _SAID]}
+    assert fence_untrusted(names, NONCE) == (names, 0)
 
     backlinks = MemoryBacklinksOutput(
         memory_key="decision:deploy",

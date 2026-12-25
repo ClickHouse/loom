@@ -146,9 +146,9 @@ class _BacklinkEdge(BaseModel):
 class _BacklinkRelated(BaseModel):
     memory_key: str
     shared_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
-    # `imported` or `external` when a row under the key was copied from outside Loom, or
-    # none is left: the shared names are its rows' names, so over MCP they are fenced as
-    # data; '' otherwise.
+    # `imported` or `external` when any version under the key, a replaced or deleted one
+    # included, was copied from outside Loom, or no version is left: the shared names are
+    # its versions' names, so over MCP they are fenced as data; '' otherwise.
     source_class: str = ""
 
 

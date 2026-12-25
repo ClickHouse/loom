@@ -16,7 +16,7 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
-`DERIVED_STORES`, with why it needs no step.
+`DERIVED_STORES`, with why it needs no step, or that it keeps such text to its own TTL.
 """
 
 from __future__ import annotations
@@ -80,7 +80,8 @@ DECISIONS_AFTER_KEY: Final = "rolling_decisions_after"
 REMOVED_DONE_KEY: Final = "rolling_removed_done"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
-# purge's tables) needs no step to keep text derived from a rolling copy within the window.
+# purge's tables) needs no step to keep text derived from a rolling copy within the window,
+# or that it keeps such text to its own TTL.
 NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
 NO_COPY_TEXT: Final = "holds no text of a copy"
 # A log whose text a copy can reach, kept to the log's own TTL: no step removes it within
@@ -106,9 +107,9 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.search_misses": (NO_COPY_TEXT, "the asker and the normalized query"),
     "loom.search_trace_log": (
         KEPT_TO_TTL,
-        "the query, the returned keys and their scores; a query Loom composed from records "
-        "(an entity memory.ask follows, the restatement check of a mined decision) can hold "
-        "a rolling copy's words, kept to the log's TTL",
+        "the query, the returned keys and their scores; a query Loom composed from records, "
+        "such as an entity memory.ask follows, can hold a rolling copy's words, kept to the "
+        "log's TTL",
     ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
@@ -344,6 +345,7 @@ __all__ = [
     "DERIVED_STORES",
     "EXPIRED_KEY",
     "EXPIRY_SWEPT_KEY",
+    "KEPT_TO_TTL",
     "MAX_AGE_KEY",
     "MAX_ATTESTED_DAYS",
     "MIN_DAYS",

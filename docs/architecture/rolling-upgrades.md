@@ -19358,16 +19358,16 @@ in ClickHouse as before.
      fences that record's excerpt, type, entity names, digest text, key facts, headline,
      trace, source pointer, import note, peer excerpt, document title or query, and it
      fences whatever their class the hub names and community labels of `memory.outline`,
-     and the community labels, community members and most frequent entities of
-     `namespace.taxonomy` ([provenance](../features/provenance.md)): in an MCP answer's
-     text block, in its `structuredContent` for a client whose model reads it, and in the
-     assistant's tool results. N-1 serves them unfenced, so while both builds serve, the
-     same call reads them fenced from N and unfenced from N-1; over HTTP both serve them
-     as stored. N's reply budget counts the markers for a client whose model reads
-     `structuredContent`, so a reply near its budget can be cut sooner on N than on N-1. A
-     rollback leaves the column, which N-1 neither reads nor writes.
-     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     the community labels, community members and most frequent entities of
+     `namespace.taxonomy`, and the top entities of `namespace.summary`
+     ([provenance](../features/provenance.md)): in an MCP answer's text block, in its
+     `structuredContent` for a client whose model reads it, and in the assistant's tool
+     results. N-1 serves them unfenced, so while both builds serve, the same call reads
+     them fenced from N and unfenced from N-1; over HTTP both serve them as stored. N's
+     reply budget counts the markers for a client whose model reads `structuredContent`,
+     so a reply near its budget can be cut sooner on N than on N-1. A rollback leaves the
+     column, which N-1 neither reads nor writes. `tests/unit/test_untrusted_fence.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

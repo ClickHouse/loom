@@ -52,10 +52,11 @@ def test_a_store_that_holds_no_copy_text_has_no_text_column() -> None:
             assert not found, (table, found)
 
 
-def test_a_store_that_keeps_copy_text_to_its_ttl_has_one() -> None:
-    for table, (cls, _) in rolling.DERIVED_STORES.items():
-        if cls == rolling.KEPT_TO_TTL:
-            assert schema_ddl.ttl(table.removeprefix("loom.")), table
+def test_only_the_trace_log_keeps_copy_text_to_its_ttl_and_it_has_one() -> None:
+    kept = {t for t, (c, _) in rolling.DERIVED_STORES.items() if c == rolling.KEPT_TO_TTL}
+    assert kept == {"loom.search_trace_log"}
+    for table in kept:
+        assert schema_ddl.ttl(table.removeprefix("loom.")), table
 
 
 def test_only_the_known_writers_build_a_summary_row() -> None:
