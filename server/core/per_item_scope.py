@@ -52,7 +52,7 @@ from __future__ import annotations
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Literal
 
@@ -197,8 +197,7 @@ def primer_scope(sent: Sent, facts: RequestFacts) -> PerItemScope:
     `include_per_item` as `sent`: a recall read the server makes on its own, so `true` is
     bounded by `recall_per_item`, and one whose connection names nothing serves the
     caller's own rows, as `"own"` does."""
-    asked: Sent = "own" if sent is None else sent
-    return resolve(CensusClass.RECALL, asked, replace(facts, automatic=True))
+    return resolve(CensusClass.RECALL, "own" if sent is None else sent, facts)
 
 
 def _earlier_client(facts: RequestFacts) -> bool:

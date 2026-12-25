@@ -2,8 +2,9 @@
 
 The result's `_meta.loom` carries the toolset the listing resolved to, in its canonical
 spelling (an unknown `?toolset=` gets the deployment's), and the connection's
-`?reply_chars=`, null when the URL sends none or one the server cannot read. A client
-compares them with what it asked for rather than trusting its URL.
+`?reply_chars=` and `?include_per_item=`, each null when the URL sends none or one the
+server cannot read. A client compares them with what it asked for rather than trusting
+its URL.
 
 Hermetic: the primer render is stubbed; the endpoint runs in-process.
 """
@@ -55,7 +56,11 @@ def _echo(client: TestClient, query: str) -> dict[str, Any]:
 def test_the_echo_names_the_toolset_the_listing_resolved_to(
     client: TestClient, query: str, toolset: str
 ) -> None:
-    assert _echo(client, query) == {"toolset": toolset, "reply_chars": None}
+    assert _echo(client, query) == {
+        "toolset": toolset,
+        "reply_chars": None,
+        "include_per_item": None,
+    }
 
 
 def test_the_echo_names_the_deployment_default_for_an_unknown_toolset(
@@ -69,6 +74,23 @@ def test_the_echo_carries_the_connection_reply_ceiling(client: TestClient) -> No
     assert _echo(client, "?toolset=context&reply_chars=20000") == {
         "toolset": "context",
         "reply_chars": 20000,
+        "include_per_item": None,
     }
     # A value the server cannot read binds no ceiling, so none is echoed.
     assert _echo(client, "?toolset=context&reply_chars=many")["reply_chars"] is None
+
+
+@pytest.mark.parametrize(
+    ("query", "echoed"),
+    [
+        ("?include_per_item=false", False),
+        ("?include_per_item=OWN", "own"),
+        ("?include_per_item=on", True),
+        # A misspelt value reads as none named, and says so.
+        ("?include_per_item=fasle", None),
+    ],
+)
+def test_the_echo_carries_the_per_item_value_as_read(
+    client: TestClient, query: str, echoed: object
+) -> None:
+    assert _echo(client, query)["include_per_item"] == echoed

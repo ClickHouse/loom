@@ -11,9 +11,9 @@ never in a wider one.
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
 catalogue, the guide and the facet fields once and send the same prompt prefix, and an
 edit of any of them shows in answers within that time. A catalogue is kept per reader
-(`read`), since the cards are what the answer's token may see, and the kept ones weigh
-`_KEPT_BYTES` at most; a failed read, or one that left a part unread for a cause that
-passes, is never kept."""
+and per the answer's `include_per_item` (`read`), since the cards are what the answer's
+token may see as it asked, and the kept ones weigh `_KEPT_BYTES` at most; a failed read,
+or one that left a part unread for a cause that passes, is never kept."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from server.assistant.app.tools import Tools
 from server.assistant.domain import corpus
+from server.core import per_item_scope
 from server.core.ch import query_tag
 from server.core.error_summary import error_summary
 from server.core.ttl_cache import TtlCache
@@ -72,9 +73,12 @@ class CatalogueRead:
     size: int
 
 
-# The catalogues read, by (org, namespaces, reader digest, mirrored); the guides read, by
-# (org, namespace); the facet fields declared, by (org, namespaces).
-_cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCache(
+# A kept catalogue's key: (org, namespaces, reader digest, mirrored, the answer's
+# `include_per_item`).
+_CardsKey = tuple[str, tuple[str, ...], str, bool, per_item_scope.Sent]
+# The catalogues read, by `_CardsKey`; the guides read, by (org, namespace); the facet
+# fields declared, by (org, namespaces).
+_cards: TtlCache[_CardsKey, CatalogueRead] = TtlCache(
     _CONTEXT_TTL_S,
     name="assistant.catalogue",
     maxsize=256,
@@ -93,12 +97,13 @@ async def read(
     tools: Tools, namespaces: Sequence[str], *, reader_digest: str, mirrored: bool
 ) -> CatalogueRead:
     """The catalogue of `namespaces` as `_read` reads it, kept for `_CONTEXT_TTL_S` by the
-    org, the namespaces, `reader_digest` (who the answer reads as) and `mirrored` (whether
-    its token reads mirrored documents), so two readers, or one reader whose answers read
-    other namespaces or another mirror admission, never share one. A failed or partial
-    read is not kept, so an outage, or a count the catalogue has only started, hides
-    cards no longer than it lasts."""
-    key = (tools.org, tuple(namespaces), reader_digest, mirrored)
+    org, the namespaces, `reader_digest` (who the answer reads as), `mirrored` (whether
+    its token reads mirrored documents) and the answer's `include_per_item`, which the
+    read sends, so two readers, or one reader whose answers read other namespaces, another
+    mirror admission or other per-item content, never share one. A failed or partial read
+    is not kept, so an outage, or a count the catalogue has only started, hides cards no
+    longer than it lasts."""
+    key = (tools.org, tuple(namespaces), reader_digest, mirrored, tools.include_per_item)
     if (kept := _cards.get(key)) is not None:
         return kept
     started = time.monotonic()

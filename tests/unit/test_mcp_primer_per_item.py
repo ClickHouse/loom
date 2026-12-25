@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from server.core import per_item_scope
 from server.core.per_item_scope import RECALL_LIMIT, Items, Rows
@@ -26,13 +28,14 @@ from tests.unit.principals import acting_as, principal
 DEFAULTS = {"org": "o", "namespace": "ns", "agent": "bot"}
 CALLER = principal(org="o", namespaces=("ns",), subject="sa:reader")
 SECTION = '<section label="persona">answer in English</section>'
+PRIMER = "loom://primer"
 
 # Each surface's request.
 SURFACES: dict[str, tuple[str, dict[str, Any]]] = {
     "initialize": ("initialize", {}),
     "server/discover": ("server/discover", {}),
     "the loom prompt": ("prompts/get", {"name": "loom"}),
-    "loom://primer": ("resources/read", {"uri": "loom://primer"}),
+    "loom://primer": ("resources/read", {"uri": PRIMER}),
     "loom_activate": ("tools/call", {"name": "loom_activate", "arguments": {}}),
 }
 # What the connection names, and the (items, rows, clamp) the render reads under.
@@ -73,10 +76,8 @@ def renders(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[per_item_scope.Per
     monkeypatch.setattr("server.memory.app.profile.handle_profile_render", render)
     RecordingCH(strict=False).install(monkeypatch)
     per_item_scope.clear()
-    per_item_scope.bind_connection(None)
     yield seen
     per_item_scope.clear()
-    per_item_scope.bind_connection(None)
 
 
 @pytest.mark.parametrize("asked", ASKED)
@@ -110,6 +111,41 @@ def test_every_message_binds_the_value_its_url_names(raw: str | None, sent: Any)
     per_item_scope.bind_connection("own")
     assert mcp._bound_connection(request, {"id": 1}, "initialize") is None  # type: ignore[arg-type]
     assert per_item_scope.connection() == sent
+
+
+def test_each_post_renders_under_the_value_its_own_url_names(
+    renders: list[per_item_scope.PerItemScope], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two connections of one caller that name different values, whose messages are sent
+    in turn: each render reads as its own URL says, never as the other's."""
+    import server.auth.bearer as bearer_mod
+    from server.settings import settings
+
+    async def verify(_token: str) -> Any:
+        return CALLER
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(bearer_mod, "authenticate_token", verify)
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", verify)
+    app = FastAPI()
+    mcp.attach(app)
+    client = TestClient(app)
+    primer = {"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": PRIMER}}
+    for asked in ("false", "true", "false"):
+        response = client.post(
+            f"/mcp?toolset=core&include_per_item={asked}",
+            json=primer,
+            headers={"Authorization": "Bearer reader"},
+        )
+        assert response.status_code == 200, response.text
+        (served,) = response.json()["result"]["contents"]
+        assert SECTION in served["text"]
+    assert [(s.items, s.rows, s.requested) for s in renders] == [
+        (Items.NONE, Rows.NONE, False),
+        (Items.ADMITTED, Rows.ADMITTED, True),
+        (Items.NONE, Rows.NONE, False),
+    ]
 
 
 def _render_noting(note: Callable[[], None], *, sections: int = 1) -> Any:

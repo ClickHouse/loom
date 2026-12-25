@@ -162,10 +162,10 @@ from server.transport.mcp_tools import (
 from server.transport.reply_budget import (
     CONNECTION_REFUSAL,
     InvalidConnectionParam,
-    bind_connection,
     connection_chars,
     connection_reply_chars,
 )
+from server.transport.reply_budget import bind_connection as bind_reply_chars
 
 log = logging.getLogger(__name__)
 
@@ -377,12 +377,13 @@ async def _dispatch_request(
             "capabilities": _capabilities(params, toolset, schema_profile),
             # The listing the connection's URL resolved to (an unknown `?toolset=` gets the
             # deployment's), as the request's ledger rows name it (`_gate_and_observe`),
-            # and the reply ceiling it read, so a client learns what was applied instead of
-            # trusting its URL.
+            # and the reply ceiling and `include_per_item` it read, so a client learns what
+            # was applied instead of trusting its URL.
             "_meta": {
                 "loom": {
                     "toolset": invocation.declared("toolset"),
                     "reply_chars": connection_chars(),
+                    "include_per_item": per_item_scope.connection(),
                 }
             },
         }
@@ -943,7 +944,7 @@ def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dic
         if method == "tools/call":
             return _err(req.get("id"), INVALID_PARAMS, CONNECTION_REFUSAL)
         chars = None
-    bind_connection(chars)
+    bind_reply_chars(chars)
     return None
 
 

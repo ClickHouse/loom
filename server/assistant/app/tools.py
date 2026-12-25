@@ -200,8 +200,10 @@ class Tools:
         include_per_item: per_item_scope.Sent = None,
     ) -> None:
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
-        # The connection every tool call is sent on. The answer's `include_per_item`, when
-        # its request sent one, rides its URL, which every call reads in place of its own.
+        # The answer's `include_per_item`, None when its request sent none. Each read the
+        # host makes for itself sends it (`read_op`), and every tool call reads it from the
+        # URL of the connection the calls are sent on, in place of its own.
+        self.include_per_item = include_per_item
         self.mcp_path = _ASSISTANT_PATH + (
             "" if include_per_item is None else f"&include_per_item={str(include_per_item).lower()}"
         )
@@ -466,8 +468,11 @@ class Tools:
     ) -> tuple[dict[str, Any], int]:
         """`op`'s answer to `body` and its size in bytes, posted to `/v1/<op>` under the
         answer's token and run: a read the host makes for itself, which the model is never
-        offered and which leaves no receipt. A refusal, an answer over `max_bytes` or one
-        that is no object raises."""
+        offered and which leaves no receipt. It reads per-item content as the answer asked:
+        `body` gains the answer's `include_per_item` when its request sent one. A refusal,
+        an answer over `max_bytes` or one that is no object raises."""
+        if self.include_per_item is not None:
+            body = {**body, per_item_scope.FIELD: self.include_per_item}
 
         async def requested() -> httpx.Response:
             async with self._client() as client:

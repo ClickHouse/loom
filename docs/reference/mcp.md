@@ -26,7 +26,7 @@ and others) with `loom install` or by hand is in
 The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
 Query parameters on the URL select what `tools/list` shows for that connection, one
-bounds its replies, and one says what the server's own reads for the connection ask of
+bounds its replies, and one says what the profile the session primer inlines reads of
 per-item content:
 
 - `?toolset=` picks the roster that is listed ([Toolsets](#toolsets)). Default:
@@ -235,8 +235,10 @@ instructions.
 the connection lists (`toolset`), in canonical form: lower-cased, its parts joined with
 `+` and each named once, or the deployment's default when `?toolset=` names none it
 serves. `reply_chars` is the connection's `?reply_chars=` ceiling, or `null` when the URL
-sends none or one the server cannot read. A client that asked for a toolset reads here
-whether it got it: the SDKs' toolset helper refuses a connection whose echo differs.
+sends none or one the server cannot read, and `include_per_item` is its
+`?include_per_item=` as read (`"own"`, `true` or `false`), or `null` likewise. A client
+that asked for a toolset reads here whether it got it: the SDKs' toolset helper refuses a
+connection whose echo differs.
 
 ## Authentication
 
@@ -1403,7 +1405,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   URL's value in place of its own `include_per_item`, since each serves the one answer the
   connection was opened for, and with none named a call reads its own field. An
   `assistant.ask` that sends `include_per_item` sends it on the URL of the connection its
-  tool calls use, so an answer asked with `false` reads no per-item content.
+  tool calls use, and in the body of each read it makes for itself, such as the
+  catalogue a corpus answer lists, so an answer asked with `false` reads no per-item
+  content.
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
   with `explain: false`, so its hits carry no per-hit score breakdown. A

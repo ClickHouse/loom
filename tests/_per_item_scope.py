@@ -4,7 +4,8 @@ integration suites, which import the fixture into their conftests.
 The op endpoint binds each request's own scope (`server.core.per_item_scope`), and
 nothing outside one serves per-item content. A test that calls a handler directly
 serves mirrored copies as a read op's request does; a test of another scope, or of a
-path no request binds, binds its own.
+path no request binds, binds its own. No MCP connection's `?include_per_item=` is bound
+before or after a test, so a message one test binds never reaches the next.
 """
 
 from __future__ import annotations
@@ -21,5 +22,7 @@ def handlers_run_as_a_read() -> Iterator[None]:
     per_item_scope.bind(
         per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED)
     )
+    per_item_scope.bind_connection(None)
     yield
     per_item_scope.clear()
+    per_item_scope.bind_connection(None)

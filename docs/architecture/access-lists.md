@@ -325,17 +325,6 @@ Two request headers change how a call resolves:
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
 
-The profile the MCP session primer inlines is a read the server makes on its own, in
-every surface that serves the primer (`initialize` and `server/discover` instructions, the
-`loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
-(`per_item_scope.primer_scope`): a `recall` read marked automatic, which sends the
-connection's `?include_per_item=` (`per_item_scope.connection`), or `"own"` when the URL
-names none. So `true` takes the `recall_per_item` limit, and a counted section the scope
-left out is named in one line that ends the profile, which points at `profile.render`. On
-the assistant's connection the URL's value is the answer's: `assistant.ask` sends the
-value its scope was resolved from on the URL of the in-process connection its tool calls
-use, and each call there reads it in place of its own field.
-
 Each entry is the first version of its client past every release tag: the next minor
 above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
 written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
@@ -344,6 +333,18 @@ TypeScript SDKs carry the server's version, which only the release pull request 
 `scripts/release/prepare.py` refuses a release below their entry, in its `bump` and in
 the tag run's `check`; until that release a build from `main` names the release already
 out and is served as an earlier client, which serves less.
+
+The profile the MCP session primer inlines is a read the server makes on its own, in
+every surface that serves the primer (`initialize` and `server/discover` instructions, the
+`loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
+(`per_item_scope.primer_scope`): a `recall` read under the connection's
+`?include_per_item=` (`per_item_scope.connection`), or under `"own"` when the URL names
+none. So `true` takes the `recall_per_item` limit, and the sections the scope left out
+are counted in one line that ends the profile, which points at `profile.render`. On the
+assistant's connection the URL's value is the answer's: `assistant.ask` sends the value
+its scope was resolved from on the URL of the in-process connection its tool calls use,
+where each call reads it in place of its own field, and in the body of each read the
+answer makes for itself, such as its catalogue.
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

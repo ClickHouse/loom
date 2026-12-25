@@ -409,17 +409,18 @@ async def _profile_section(
     toolset: str | None = None,
     schema_profile: str | None = None,
 ) -> str:
-    """The caller's authored profile sections, fenced, for the end of the primer; ""
-    when the default workspace has none or the render fails. Inlined because a "call
-    profile.render at conversation start" nudge does not fire reliably. The render runs
-    as the token `mcp._dispatch_request` bound, `auth`, under its read scope: a token
-    pinned to one user gets that user's sections and the namespace's own, and one whose
-    scope needs a user or a session the handshake cannot name gets none, and nor does a
-    caller whose profile the primer withholds (`profile_withheld`). It is a recall read the
-    server makes on its own, so it serves per-item rows as the connection's
-    `?include_per_item=` asks (`per_item_scope.primer_scope`): the caller's own when the
-    URL names none. The profile then ends with a line counting the sections it left out
-    (`_left_out_line`), named for ``toolset`` and ``schema_profile``."""
+    """The caller's authored profile sections, fenced, for the end of the primer: "" when
+    the default workspace has none, the render fails, or it served no section and left
+    none out, and the line counting the sections it left out (`_left_out_line`) alone when
+    it served none but left some out. Inlined because a "call profile.render at
+    conversation start" nudge does not fire reliably. The render runs as the token
+    `mcp._dispatch_request` bound, `auth`, under its read scope: a token pinned to one user
+    gets that user's sections and the namespace's own, and one whose scope needs a user or
+    a session the handshake cannot name gets none, and nor does a caller whose profile the
+    primer withholds (`profile_withheld`). It is a recall read the server makes on its
+    own, so it serves per-item rows as the connection's `?include_per_item=` asks
+    (`per_item_scope.primer_scope`): the caller's own when the URL names none. The profile
+    then ends with the left-out line, named for ``toolset`` and ``schema_profile``."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
     try:

@@ -843,8 +843,9 @@ async def run(
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
-    # The answer's tool calls read per-item content as its request asked: an `assistant.ask`
-    # that sent `include_per_item` binds it in the scope its gate resolved.
+    # The answer's tool calls, and the reads it makes for itself, read per-item content as
+    # its request asked: an `assistant.ask` that sent `include_per_item` binds it in the
+    # scope its gate resolved.
     tools = Tools(
         org,
         namespace,

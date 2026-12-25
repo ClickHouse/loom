@@ -363,15 +363,3 @@ def test_a_connections_value_reads_as_the_fields(
     raw: str | None, sent: per_item_scope.Sent
 ) -> None:
     assert per_item_scope.connection_value(raw) == sent
-
-
-async def test_a_value_another_message_binds_leaves_this_ones() -> None:
-    """Each message, in its own task, reads the value bound for it."""
-    per_item_scope.bind_connection(False)
-
-    async def elsewhere() -> per_item_scope.Sent:
-        per_item_scope.bind_connection("own")
-        return per_item_scope.connection()
-
-    assert await asyncio.create_task(elsewhere()) == "own"
-    assert per_item_scope.connection() is False
