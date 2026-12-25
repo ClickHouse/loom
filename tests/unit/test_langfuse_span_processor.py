@@ -146,7 +146,7 @@ def test_a_live_leg_stays_out_of_langfuse(monkeypatch: pytest.MonkeyPatch) -> No
     leg = _FakeSpan("live.leg", parent=None)
     leg.attributes = {"loom.root": "live_leg", "loom.live.kind": "search"}
     upstream = _FakeSpan("live search docs", parent="leg")
-    upstream.attributes = {"loom.live.engine": "mcp"}
+    upstream.attributes = {"loom.live.engine": "native"}
     call = _FakeSpan("loom.http", parent=None)
     call.attributes = {"loom.root": "http"}
     for span in (upstream, leg, call):

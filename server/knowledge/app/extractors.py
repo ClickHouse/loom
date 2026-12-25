@@ -20,6 +20,7 @@ text is kept in a snapshot a background loop refreshes, which health and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -465,20 +466,22 @@ async def refresh_hidden_text_routes() -> None:
         for url in _endpoints(fmt):
             candidates.setdefault(url, []).append(fmt)
 
+    # Read once: the root below is decided on it, and a service it holds is not read.
+    held = {url: _cached(url) for url in candidates}
+
     async def read(url: str, formats: list[str]) -> HiddenTextRoute | None:
         try:
             async with asyncio.timeout(CAPABILITIES_READ_S):
-                caps = await capabilities(url)
+                caps = held[url] or await capabilities(url)
         except (ExtractorUnavailable, TimeoutError):
             return HiddenTextRoute(named.get(url, ""), tuple(formats), None)
         declared = tuple(f for f in formats if f in caps.formats)
         return HiddenTextRoute(named.get(url, ""), declared, caps.hidden_text) if declared else None
 
-    # A root only around a read that goes out. With no service configured, or each one
-    # read within the minute (by an ingest, say), none does: a root would be an empty trace
-    # each tick, and a span that would start a trace is dropped instead.
-    goes_out = any(_cached(url) is None for url in candidates)
-    with roots.background("extractor_capabilities") if goes_out else roots.declared_only():
+    # A root only around a read that goes out: a tick that reads nothing would export an
+    # empty trace.
+    goes_out = None in held.values()
+    with roots.background("extractor_capabilities") if goes_out else contextlib.nullcontext():
         read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
     _hidden_routes = tuple(r for r in read_all if r is not None)
 

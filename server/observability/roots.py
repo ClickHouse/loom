@@ -96,12 +96,6 @@ class OrphanRootCounter(SpanProcessor):
         except Exception:  # noqa: BLE001 — the census must never fail a span end
             pass
 
-    def shutdown(self) -> None:
-        return None
-
-    def force_flush(self, timeout_millis: int = 30_000) -> bool:
-        return True
-
 
 def _record(scope: str) -> None:
     minute = int(_now() // 60)
@@ -254,3 +248,6 @@ def register(meter: Any) -> None:
         unit="{span}",
         description="Exported trace roots no entry point or registered origin opened, by scope",
     )
+    # A zero for every scope, so the first orphan after a start moves increase().
+    for scope in (*sorted(KNOWN_SCOPES), "other"):
+        _counter.add(0, attributes={"scope": scope})

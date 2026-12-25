@@ -648,6 +648,17 @@ def test_a_stray_root_is_marked_counted_and_named_by_its_scope(
     assert counter.added == [(1, {"scope": "loom.handlers"}), (1, {"scope": "other"})]
 
 
+def test_every_scope_starts_at_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each scope's series is exported from the start, so a process's first orphan moves
+    increase(): the alert rule's test series starts at 0 too."""
+    counter = _Counter()
+    monkeypatch.setattr(roots, "_counter", None)  # restored after register() sets it
+    roots.register(SimpleNamespace(create_counter=lambda **_: counter))
+    scopes = sorted(attributes["scope"] for _, attributes in counter.added)
+    assert scopes == sorted({*roots.KNOWN_SCOPES, "other"})
+    assert {n for n, _ in counter.added} == {0}
+
+
 def test_a_remote_parent_makes_a_root_and_the_envelope_is_registered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -15,6 +15,9 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple, cast
 
+from opentelemetry import context, trace
+from opentelemetry.trace import StatusCode
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from starlette.requests import ClientDisconnect
 
 from server.core.diagnostics import codes_only
@@ -155,8 +158,6 @@ def mark_batch_request(auth: Any) -> None:
     """Mark the current span as an MCP batch's request span: Langfuse drops it,
     and it carries the token's org and subject. Its calls may name different
     namespaces, so it names none."""
-    from opentelemetry import trace
-
     span = trace.get_current_span()
     if not span.is_recording():
         return
@@ -181,8 +182,6 @@ def classify(code: Any, status: Any, category: Any = None) -> str:
 def record_outcome(span: Any, value: str) -> None:
     if span is None:
         return
-    from opentelemetry.trace import StatusCode
-
     span.set_attribute("loom.call.outcome", value)
     span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
     # A refusal is a request Loom declined, not a failure to serve it.
@@ -260,8 +259,6 @@ class OpenCall:
                 if self.span is None:
                     yield None
                 else:
-                    from opentelemetry import context, trace
-
                     token = context.attach(trace.set_span_in_context(self.span))
                     try:
                         yield self.span
@@ -385,9 +382,6 @@ def _start(name: str, carrier: Mapping[str, str], attributes: _Attributes) -> tu
     census reads when the span starts. Returns the span and the span it runs under;
     both None when tracing is unavailable."""
     try:
-        from opentelemetry import context, trace
-        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-
         remote = TraceContextTextMapPropagator().extract(carrier)
         upstream = trace.get_current_span(remote).get_span_context()
         outer = trace.get_current_span()
@@ -420,8 +414,6 @@ def _as_current(span: Any) -> Iterator[None]:
     if span is None:
         yield
         return
-    from opentelemetry import context, trace
-
     token = context.attach(trace.set_span_in_context(span))
     try:
         yield
