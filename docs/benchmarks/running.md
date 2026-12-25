@@ -1639,7 +1639,8 @@ starts each of them. Without it the leg is withheld and the others run:
 both actions.) `kind` is `shared` (at least two replicas), `three_zone` (three replicas in
 three zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper
 nodes, one in a zone that holds no replica); `authority` is the memory authority the
-deployment runs. An unknown or missing key refuses the file, naming it.
+deployment runs, and a file naming another one than the first server's `/v1/health`
+withholds the leg. An unknown or missing key refuses the file, naming it.
 `PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_governance.py shape.json` checks
 a file offline. Each action runs as its argv with no shell and a 600-second timeout; the
 action of a replica whose host holds a Keeper node stops both, and a start that fails
@@ -1658,11 +1659,10 @@ asynchronous shapes the leg races a token revocation and a confirmed grant to `p
 on a fresh collection against a zone loss three times, reading the stored grant and its
 journal record where the deployment's memory authority keeps them; these trials need
 `grants.create` with `dry_run` and `preview_sha256`, and without them they alone are
-withheld. It then sets
-`audit_reads_required` to `all` with a replica stopped, and on two replicas makes a
-revocation, a legal hold and a memory deletion and waits for their governance journal
-records. A class is admitted on both memory authorities, so run the leg once against a
-deployment of each.
+withheld. It then sets `audit_reads_required` to `all` with a replica stopped, and on
+two replicas makes a revocation, a legal hold and a memory deletion and waits for their
+governance journal records. A class is admitted on both memory authorities, so run the
+leg once against a deployment of each.
 
 `labelled` writes the bench org's derived shadows straight into ClickHouse, copies of
 each target's own rows at 10% and then 50% of target and shadow, and their label sets
@@ -1671,9 +1671,9 @@ names), so it needs the label sets table and free disk for 1.2 times the corpus.
 grants everyone on an input namespace, has a bot write behind the grant, revokes it with
 the 100 largest targets on a graph and again on the compressed scan, and puts each
 target's documents method back as it found it, while searches for the public audience
-read a fresh
-collection granted to `public`, and reads `system.query_log` for the holder's statements
-on every replica of the Loom cluster (the connected server alone when there is none).
+read a fresh collection granted to `public`, and reads `system.query_log` for the
+holder's statements on every replica of the Loom cluster (the connected server alone
+when there is none).
 Beside each part the mix's bot, answer app and peak readers read under tokens minted
 again for their own subjects, each holding a fixed random half of the label inputs, so a
 shadow's label sets admit part of what each reads. The run's paired reads go under a
@@ -1689,18 +1689,21 @@ is withheld when the chain has sealed a window, when `compliance_export_max_byte
 not its default, or when the bench org holds fewer namespaces than the class. It runs
 last because it erases the largest collection, which the next run loads again. Its
 identifier search runs the shell script `loom erasure speaker preview` prints, so the
-host needs `sh` and `jq`. It also seeds five namespaces of the person's meetings and
-derived rows that a person granted admin there then restricts: the requester, the bench's
-admin token, names none of them and holds no grant there, so its org-wide view leaves
-them out, and the receipts must count their rows in `derived_outside_scope` and
-`decisions_outside_scope`. It spends on top of the load mix's `assistant.ask` answers:
-seeding the person uploads 13,045 meetings and makes about 40,000 embedded derived-row
-writes (the extractor's decisions among them) and 20,000 links, about 8 million
-embedding tokens at about 200 tokens a row, besides the extractor's model calls over the
-seeded meetings; the report holds the spend against `--spend-cap-usd`. Every row it
-writes is in the bench org, and every setting a leg changes is set back with `expected`
-when the leg ends, so a crashed run leaves at most one stale override, which the next
-run's `expected` refuses.
+host needs `sh` and `jq`. It also seeds five namespaces of derived memories and documents
+built from the person's items, which a person granted admin there then restricts: the
+requester, the bench's admin token, names none of them and holds no grant there, so its
+org-wide view leaves them out, and the receipts must count their rows in
+`derived_outside_scope`. A confirmation counts a decision outside its reach only when the
+decision cites a document it searched, and the extractor writes an imported meeting's
+decisions beside the meeting, so the leg can seed none for `decisions_outside_scope`:
+that part is withheld, and the leg cannot pass. It spends on top of the load mix's
+`assistant.ask` answers: seeding the person uploads 13,020 meetings and makes about
+40,000 embedded derived-row writes (the extractor's decisions among them) and 20,000
+links, about 8 million embedding tokens at about 200 tokens a row, besides the
+extractor's model calls over the seeded meetings; the report holds the spend against
+`--spend-cap-usd`. Every row it writes is in the bench org, and every setting a leg
+changes is set back with `expected` when the leg ends, so a crashed run leaves at most
+one stale override, which the next run's `expected` refuses.
 
 ### Web CPU a call
 

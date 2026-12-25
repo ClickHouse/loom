@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import itertools
 import json
 import subprocess
@@ -16,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from bench import documents_scale_class as dsc
@@ -30,6 +32,8 @@ from server.knowledge.api.models_vector_search import (
     ScopeStatus,
     VectorSearchStatusOutput,
 )
+from server.memory.domain import run_reads
+from server.memory.store import label_sets_pg
 from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -372,6 +376,58 @@ def test_catch_up_needs_every_replica_at_zero_delay_and_queue() -> None:
     assert not gov.caught_up([[0, 1]])
 
 
+SECRET_URL = "https://bench:s3cret@ch-1.example.com:8443"
+
+
+def test_a_failed_replica_read_names_the_replica_never_its_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replica = replace(gov.parse_shape(_shape("shared")).replicas[0], http=SECRET_URL)
+    request = httpx.Request("POST", SECRET_URL)
+    answers: list[Any] = [
+        httpx.Response(500, text="Code: 516. Authentication failed", request=request),
+        httpx.ConnectError("[Errno 111] Connection refused", request=request),
+    ]
+
+    def post(*_a: Any, **_k: Any) -> httpx.Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(gov.httpx, "post", post)
+    leg = _leg()
+    with gov.recorded(leg):
+        gov.replica_query(replica, "SELECT 1")
+    with gov.recorded(leg):
+        gov.replica_query(replica, "SELECT 1")
+    assert leg.misses == [
+        "replica ch-1 answered 500: Code: 516. Authentication failed",
+        "replica ch-1: ConnectError: [Errno 111] Connection refused",
+    ]
+    assert "s3cret" not in json.dumps(leg.row())
+
+
+def test_catch_up_polls_again_past_a_replica_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unread = gov.ReplicaUnread("replica ch-1 answered 503: starting")
+    readings: list[Any] = [unread, [0, 0], [0, 0]]
+
+    def query(_replica: Any, _sql: str) -> list[Any]:
+        reading = readings.pop(0)
+        if isinstance(reading, Exception):
+            raise reading
+        return [reading]
+
+    clock = ManualClock(t=1_000.0)
+    monkeypatch.setattr(gov, "replica_query", query)
+    monkeypatch.setattr(gov.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(gov.time, "sleep", clock.sleep)
+    assert gov.wait_caught_up(gov.parse_shape(_shape("shared"))) == gov.CATCH_UP_POLL_S
+    assert readings == []
+
+
 # --- the failover leg ---------------------------------------------------------------------
 
 
@@ -457,6 +513,29 @@ def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
     shared = _leg()
     gov.zone_loss(shared, gov.parse_shape(_shape("shared")))
     assert shared.parts_withheld == []
+
+
+def test_a_shape_file_naming_another_memory_authority_withholds_the_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(gov, "storage_authority", lambda url: asked.append(url) or "postgres")
+    monkeypatch.setattr(gov, "wait_caught_up", lambda _shape: pytest.fail("no part runs"))
+    leg = _leg()
+    gov.failover_parts(leg, gov.parse_shape(_shape("shared")))
+    assert asked == ["https://a.example.com"]
+    assert (
+        leg.withheld == "the shape file names the clickhouse memory authority; srv-a runs postgres"
+    )
+    assert leg.row()["verdict"] == "withheld"
+    parts = ["stops", "zone_loss", "required_receipts", "restrictive_changes"]
+    ran: list[str] = []
+    monkeypatch.setattr(gov, "wait_caught_up", lambda _shape: 0.0)
+    for name in parts:
+        monkeypatch.setattr(gov, name, lambda _leg, _shape, n=name: ran.append(n))
+    same = _leg()
+    gov.failover_parts(same, gov.parse_shape(_shape("shared", authority="postgres")))
+    assert same.withheld == "" and ran == parts
 
 
 def test_a_trial_misses_a_revoked_token_that_still_reads_or_a_public_search_that_fails() -> None:
@@ -583,6 +662,38 @@ def test_a_stop_that_loses_a_write_or_a_receipt_misses() -> None:
     assert "1 served bot reads have no read receipt" in misses
 
 
+class _RunReads:
+    """`loom.run_reads` of one run in either store, counted by the kind a statement binds:
+    `run.begin` writes the run's `begin` row under the run's key."""
+
+    def __init__(self) -> None:
+        self.kinds = [run_reads.BEGIN]
+
+    def query(self, sql: str, *, parameters: dict[str, Any], **_kw: Any) -> Any:
+        assert "kind = {kind:String}" in sql
+        return type("Result", (), {"result_rows": [(self.kinds.count(parameters["kind"]),)]})()
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        assert "kind = $3" in sql
+        return self.kinds.count(args[2])
+
+
+def test_a_run_holding_only_its_begin_row_recorded_no_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _RunReads()
+    monkeypatch.setattr(gov, "_pg_run", lambda _env, fn: asyncio.run(fn(store)))
+    run = type("Run", (), {"env": {}, "ch": store})()
+    for authority in ("clickhouse", "postgres"):
+        assert gov.run_read_rows(run, authority, "run-1") == 0  # type: ignore[arg-type]
+    stream = gov.Stream(probes=_probes(1000.0, 1010.0), stop_at=1000.0)
+    assert gov.kill_misses(stream, {}, {}, run_reads=0) == ["the run's reads were not recorded"]
+    store.kinds += [run_reads.READ, run_reads.READ]
+    for authority in ("clickhouse", "postgres"):
+        assert gov.run_read_rows(run, authority, "run-1") == 2  # type: ignore[arg-type]
+    assert gov.kill_misses(stream, {}, {}, run_reads=2) == []
+
+
 def test_a_served_read_with_no_receipt_row_is_unrecorded() -> None:
     assert gov.unrecorded(dict.fromkeys(["r1", "r2"], 0) | {"r1": 2}) == ["r2"]
 
@@ -604,32 +715,52 @@ def test_only_the_sources_a_worker_syncs_have_a_watermark() -> None:
     }
 
 
-def test_sync_must_resume_from_its_watermark() -> None:
-    before = {"last_synced_at": "t1", "last_full_at": "f1"}
-    assert gov.sync_miss(before, {"last_synced_at": "t2", "last_full_at": "f1"}) == ""
-    assert "full pass" in gov.sync_miss(before, {"last_synced_at": "t2", "last_full_at": "f2"})
-    assert "did not resume" in gov.sync_miss(before, before)
+# Seconds since the epoch of the times below: the worker came back at RESTART.
+RESTART = 1_767_225_600.0  # 2026-01-01T00:00:00Z
+EARLIER, LATER = "2025-12-31T23:59:30Z", "2026-01-01T00:05:00+00:00"
 
 
-def test_a_source_is_judged_once_it_synced_again_or_its_interval_passed(
+def test_sync_must_resume_from_its_watermark_after_the_restart() -> None:
+    before = {"last_synced_at": EARLIER, "last_full_at": "2025-12-01T00:00:00Z"}
+    resumed = {**before, "last_synced_at": LATER}
+    assert gov.sync_miss(before, resumed, RESTART) == ""
+    full = {"last_synced_at": LATER, "last_full_at": LATER}
+    assert "full pass" in gov.sync_miss(before, full, RESTART)
+    assert "full pass" in gov.sync_miss(before, {**resumed, "last_full_at": ""}, RESTART)
+    # A full listing completed before the stop is not one since the restart.
+    assert gov.sync_miss(before, {**resumed, "last_full_at": EARLIER}, RESTART) == ""
+    assert "did not resume" in gov.sync_miss(before, before, RESTART)
+    # A pass that ended between the first read and the stop is no resumption.
+    ended_before = {**before, "last_synced_at": "2025-12-31T23:59:59"}
+    assert "did not resume" in gov.sync_miss(before, ended_before, RESTART)
+    assert "did not resume" in gov.sync_miss(before, {**before, "last_synced_at": "soon"}, RESTART)
+
+
+def test_a_source_is_judged_once_it_synced_after_the_restart_or_its_interval_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    before = {"a/wiki": {"last_synced_at": "t1", "last_full_at": "f1"}}
-    assert not gov.synced_again(before, before)
-    assert not gov.synced_again(before, {})
-    assert gov.synced_again(before, {"a/wiki": {"last_synced_at": "t2", "last_full_at": "f1"}})
-    assert gov.synced_again({}, {})
-    clock = ManualClock(t=1_000.0)
-    states = iter([before, before, {"a/wiki": {"last_synced_at": "t2", "last_full_at": "f1"}}])
+    before = {"a/wiki": {"last_synced_at": EARLIER, "last_full_at": ""}}
+    moved = {"a/wiki": {"last_synced_at": "2025-12-31T23:59:50Z", "last_full_at": ""}}
+    synced = {"a/wiki": {"last_synced_at": LATER, "last_full_at": ""}}
+    assert gov.iso_epoch(LATER) == RESTART + 300 == gov.iso_epoch("2026-01-01T00:05:00")
+    assert gov.iso_epoch("") == gov.iso_epoch(None) == 0.0
+    assert not gov.synced_again(before, before, RESTART)
+    assert not gov.synced_again(before, moved, RESTART)
+    assert not gov.synced_again(before, {}, RESTART)
+    assert gov.synced_again(before, synced, RESTART)
+    assert gov.synced_again({}, {}, RESTART)
+    clock = ManualClock(t=RESTART)
+    states = iter([before, moved, synced])
     monkeypatch.setattr(gov.time, "time", clock.time)
     monkeypatch.setattr(gov.time, "sleep", clock.sleep)
     monkeypatch.setattr(gov, "source_states", lambda _api: next(states))
-    after = gov.wait_synced(None, before, until=2_000.0)  # type: ignore[arg-type]
-    assert after["a/wiki"]["last_synced_at"] == "t2"
+    after = gov.wait_synced(None, before, RESTART, until=RESTART + 1_000)  # type: ignore[arg-type]
+    assert after == synced
     assert clock.sleeps == [gov.SYNC_POLL_S] * 2
-    monkeypatch.setattr(gov, "source_states", lambda _api: before)
-    assert gov.wait_synced(None, before, until=1_100.0) == before  # type: ignore[arg-type]
-    assert 1_100.0 <= clock.t < 1_100.0 + gov.SYNC_POLL_S
+    monkeypatch.setattr(gov, "source_states", lambda _api: moved)
+    until = clock.t + 100
+    assert gov.wait_synced(None, before, RESTART, until=until) == moved  # type: ignore[arg-type]
+    assert until <= clock.t < until + gov.SYNC_POLL_S
 
 
 # --- the labelled leg ---------------------------------------------------------------------
@@ -661,13 +792,19 @@ class _Pg:
     def __init__(self, value: Any = 0) -> None:
         self.value = value
         self.sent: list[tuple[str, Any]] = []
+        self.transactions = 0
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.sent.append((sql, args))
         return self.value
 
-    async def executemany(self, sql: str, rows: list[tuple[Any, ...]]) -> None:
-        self.sent.append((sql, rows))
+    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        self.sent.append((sql, args))
+        return [1]
+
+    def transaction(self) -> contextlib.nullcontext[None]:
+        self.transactions += 1
+        return contextlib.nullcontext()
 
 
 class _Ch:
@@ -698,13 +835,12 @@ def test_the_label_sets_go_where_the_memory_authority_reads_them(
     _on_pg(monkeypatch, pg)
     run = type("Run", (), {"env": {}, "ch": ch})()
     gov.write_label_sets(run, "postgres", ["a"], sets)  # type: ignore[arg-type]
-    assert ch.inserted == []
-    sql, rows = pg.sent[0]
-    assert sql == gov.LABEL_SETS_PG and "INSERT INTO loom.label_sets" in sql
+    assert ch.inserted == [] and pg.transactions == 1
+    assert {sql for sql, _args in pg.sent} == {label_sets_pg._SET}
+    rows = [args for _sql, args in pg.sent]
     assert [r[2] for r in rows] == [-(2**63) + 5, 7]
     assert set_ids.u64(rows[0][2]) == 2**63 + 5
-    assert rows[0][:2] == (gov.ds.ORG, "a~derived")
-    assert rows[0][3] == ["lab-in-0#0", "lab-in-1#0"] and rows[0][5] is False
+    assert rows[0] == (gov.ds.ORG, "a~derived", -(2**63) + 5, ["lab-in-0#0", "lab-in-1#0"], "bench")
     assert gov.has_label_sets(run, "postgres")  # type: ignore[arg-type]
     assert "to_regclass('loom.label_sets')" in pg.sent[-1][0]
     gov.write_label_sets(run, "clickhouse", ["a"], sets)  # type: ignore[arg-type]
@@ -725,7 +861,7 @@ def test_shadow_memories_are_counted_where_live_memory_is_kept(
     assert gov.shadow_memories(gov.Gov(leg, None, {}, Path("."), "postgres")) == 12  # type: ignore[arg-type]
     assert "FROM loom.memory_current" in pg.sent[0][0]
     assert pg.sent[0][1] == (gov.ds.ORG, gov.SHADOW_RE)
-    assert gov.shadow_memories(gov.Gov(leg, None, {}, Path("."))) == 34  # type: ignore[arg-type]
+    assert gov.shadow_memories(gov.Gov(leg, None, {}, Path("."), "clickhouse")) == 34  # type: ignore[arg-type]
     assert "FROM loom.memory FINAL" in ch.queried[0][0]
 
 
@@ -928,6 +1064,42 @@ def test_every_namespace_is_searched_exactly_once_over_the_previews() -> None:
     assert "the last preview still leaves namespaces unchecked" in left
 
 
+def _previewing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listed: list[str], discussions: set[str]
+) -> gov.Gov:
+    """The previews run over a listing that names `listed`, `discussions` holding
+    discussions, and one preview that searches `a` and `b`."""
+    run = type(
+        "Run",
+        (),
+        {"env": {}, "result": {}, "out": "", "cls": "10m", "setting": lambda self, n: 10_000},
+    )()
+    leg = gov.Leg("governance", run)  # type: ignore[arg-type]
+    g = gov.Gov(leg, None, {}, tmp_path, "clickhouse")  # type: ignore[arg-type]
+
+    def cli(self: gov.Gov, *args: str, **_kw: Any) -> subprocess.CompletedProcess[str]:
+        saved = tmp_path / args[args.index("--save") + 1]
+        saved.write_text(json.dumps({"answer": _preview(["a", "b"])}), encoding="utf-8")
+        return subprocess.CompletedProcess(list(args), 0, "", "")
+
+    monkeypatch.setattr(gov.Gov, "cli", cli)
+    monkeypatch.setattr(gov, "org_namespaces", lambda _g: listed)
+    monkeypatch.setattr(gov, "discussion_namespaces", lambda _g: discussions)
+    gov.previews(g)
+    return g
+
+
+def test_preview_coverage_is_judged_over_the_namespaces_the_requester_lists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A restricted namespace hidden from the requester, this run's or an earlier one's,
+    # holds discussions that no org-wide preview searches.
+    hidden = {"a", "b", "gov-restricted-0a1b2c-0"}
+    assert _previewing(monkeypatch, tmp_path, ["a", "b", "c"], hidden).leg.misses == []
+    listed = _previewing(monkeypatch, tmp_path, ["a", "b", "c"], {"a", "b", "c"})
+    assert listed.leg.misses == ["previews: 1 namespaces never searched (first c)"]
+
+
 def test_a_page_past_the_shipped_caps_misses() -> None:
     docs = [{"source_uri": f"d{i}"} for i in range(gov.DOCS_LISTED_CAP + 1)]
     derived = [{"kind": "memory"}] * (MAX_DECISIONS_LISTED + 1)
@@ -1071,14 +1243,37 @@ def test_the_receipt_counts_each_derived_and_added_row() -> None:
 
 
 def test_the_receipts_must_count_the_rows_outside_the_requesters_view() -> None:
-    seeded = {"derived": 200, "decisions": 7}
-    counted = {"derived_outside_scope": 200, "decisions_outside_scope": 9}
-    assert gov.outside_misses(counted, seeded) == []
-    short = {"derived_outside_scope": 150, "decisions_outside_scope": None}
-    assert gov.outside_misses(short, seeded) == [
-        "derived_outside_scope 150, under the 200 derived rows outside the view",
-        "decisions_outside_scope 0, under the 7 decisions rows outside the view",
+    assert gov.outside_misses({"derived_outside_scope": 200}, 200) == []
+    assert gov.outside_misses({"derived_outside_scope": 150}, 200) == [
+        "derived_outside_scope 150, under the 200 derived rows outside the view"
     ]
+    assert gov.outside_misses({"derived_outside_scope": None}, 0) == []
+
+
+def _closing(monkeypatch: pytest.MonkeyPatch, why: str) -> gov.Gov:
+    """A governance state whose `restrict` answers `why`, closed with 200 derived rows."""
+    monkeypatch.setattr(gov, "restrict", lambda _g: why)
+    run = type("Run", (), {"env": {}, "result": {}, "out": ""})()
+    leg = gov.Leg("governance", run)  # type: ignore[arg-type]
+    g = gov.Gov(leg, None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
+    gov.close_outside(g, 200)
+    return g
+
+
+def test_the_rows_outside_the_view_are_expected_once_closed_and_decisions_are_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _closing(monkeypatch, "")
+    assert closed.outside == 200
+    assert closed.leg.parts_withheld == [gov.OUTSIDE_DECISIONS_WITHHELD]
+    assert closed.leg.row()["verdict"] == "withheld"
+    refused = _closing(monkeypatch, "grants.create on gov-restricted-a-0 answered 403: no")
+    assert refused.outside == 0
+    assert refused.leg.parts_withheld == [
+        gov.OUTSIDE_DECISIONS_WITHHELD,
+        "rows outside the requester's view: grants.create on gov-restricted-a-0 answered 403: no",
+    ]
+    assert refused.leg.misses == []
 
 
 def test_the_restricted_namespaces_are_closed_by_a_person_granted_admin(
@@ -1095,7 +1290,7 @@ def test_the_restricted_namespaces_are_closed_by_a_person_granted_admin(
     monkeypatch.setattr(gov, "mint_token", lambda *a, **k: minted.append((*a, k)) or "tok")
     run = type("Run", (), {"base_url": "https://loom.example.com", "result": {}, "out": ""})()
     leg = gov.Leg("governance", run)  # type: ignore[arg-type]
-    g = gov.Gov(leg, _FakeApi(), {}, Path("."))  # type: ignore[arg-type]
+    g = gov.Gov(leg, _FakeApi(), {}, Path("."), "clickhouse")  # type: ignore[arg-type]
     assert len(g.restricted) == gov.RESTRICTED_NAMESPACES
     assert gov.restrict(g) == ""
     grants = [b for op, b in g.api.sent if op == "grants.create"]
@@ -1185,7 +1380,7 @@ def test_the_verdict_ladder_puts_withheld_before_unresolved_before_fail() -> Non
 def test_the_verify_chain_time_is_advisory(monkeypatch: pytest.MonkeyPatch) -> None:
     run = type("Run", (), {"env": {}, "result": {}, "out": ""})()
     leg = gov.Leg("governance", run)  # type: ignore[arg-type]
-    g = gov.Gov(leg, None, {}, Path("."))  # type: ignore[arg-type]
+    g = gov.Gov(leg, None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
     clock = ManualClock(t=1_000.0)
     exits = iter([0, 1])
 

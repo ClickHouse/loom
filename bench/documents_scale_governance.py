@@ -20,13 +20,13 @@ report reads.
   moves and no write fails.
 - `governance` (`--plan-rates`; runs last, since it erases the largest collection):
   92 days of audit and receipt history at the planned rates, a user, a person with items
-  in hundreds of namespaces and derived rows of every kind, some in restricted
-  namespaces the requester cannot read, then a user erasure, the person's erasure
-  (identifier search, org-wide previews under the shipped caps, changes between preview
-  and confirmation, exports), a second person's erasure past a refused confirmation, and
-  the largest collection's export and erasure; every one reaches residue 0 within
-  `ERASURE_DEADLINE_S`. Then a user export, the compliance pack, the audit verifier's lag
-  and the chain verification.
+  in hundreds of namespaces and derived rows of every kind, derived memories and
+  documents also in restricted namespaces the requester cannot read, then a user
+  erasure, the person's erasure (identifier search, org-wide previews under the shipped
+  caps, changes between preview and confirmation, exports), a second person's erasure
+  past a refused confirmation, and the largest collection's export and erasure; every
+  one reaches residue 0 within `ERASURE_DEADLINE_S`. Then a user export, the compliance
+  pack, the audit verifier's lag and the chain verification.
 
 Verdicts. A leg is `withheld` when a precondition or its shape file refuses it,
 `unresolved` when the load mix beside one of its parts was withheld or could not bound a
@@ -89,12 +89,14 @@ from bench.scale_load import (
 from server.core import governance_journal_store as journal_store
 from server.core.naming import shadow_of
 from server.core.replicas import CLUSTER_SQL
-from server.core.set_ids import pg_int64, set_id
+from server.core.set_ids import set_id
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
 from server.erasure.domain.speaker_match import QUOTE_RUN
 from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
 from server.knowledge.domain.legal_holds import parse_hold_label
 from server.memory.domain.labels import run_key
+from server.memory.domain.run_reads import READ as RUN_READ
+from server.memory.store import label_sets_pg
 from server.observability.audit import audit_row
 from server.observability.otel_probes import AUDIT_CHECKPOINT_LAG_SQL, AUDIT_VERIFY_OPEN_SINCE_SQL
 
@@ -122,6 +124,14 @@ DERIVED_LISTED_CAP: Final = MAX_DECISIONS_LISTED  # imported, so the bench follo
 ADDED_ROWS_ONE_NS: Final = 1_000  # memories naming the person that only the search finds
 RESTRICTED_NAMESPACES: Final = 5  # restricted, so the requester reads none of their rows
 RESTRICTED_ROWS: Final = 100  # derived memories and as many documents across them
+# A confirmation counts a decision outside its reach only when the decision's edges cite a
+# document it searched, and the extractor writes an imported meeting's decisions beside
+# the meeting: the bench can seed no decision outside the view that cites the person's
+# items, so that part is withheld and the leg cannot pass on it.
+OUTSIDE_DECISIONS_WITHHELD: Final = (
+    "decisions outside the requester's view: the extractor writes an imported meeting's "
+    "decisions beside the meeting, so none outside the view cites the person's items"
+)
 PREVIEW_DEADLINE_S: Final = 3_600  # a passing earlier run's lower time is the bound instead
 SEARCH_DEADLINE_S: Final = 3_600
 EDITED_DESCRIPTIONS: Final = 20  # the second person's items a bot edits between the calls
@@ -192,6 +202,10 @@ class ShapeRefused(ValueError):
 
 class Halt(Exception):
     """A part that cannot go on: its message is the leg's miss and the leg stops."""
+
+
+class ReplicaUnread(Halt):
+    """A read of one replica that failed, named by the replica alone."""
 
 
 # --- verdicts -----------------------------------------------------------------------------
@@ -506,11 +520,16 @@ def replica_query(
     *,
     settings: Mapping[str, Any] | None = None,
 ) -> list[list[Any]]:
-    """`sql` on `replica` alone, through its own URL: its rows."""
+    """`sql` on `replica` alone, through its own URL: its rows. A failure is a
+    `ReplicaUnread` naming the replica, never its URL, which may hold a password."""
     query = {"database": DATABASE, "default_format": "JSONCompact", **replica_params(params or {})}
     query.update({k: str(v) for k, v in (settings or {}).items()})
-    r = httpx.post(replica.http, params=query, content=sql.encode(), timeout=120)
-    r.raise_for_status()
+    try:
+        r = httpx.post(replica.http, params=query, content=sql.encode(), timeout=120)
+    except httpx.HTTPError as e:
+        raise ReplicaUnread(f"replica {replica.name}: {type(e).__name__}: {e}") from None
+    if r.status_code != 200:
+        raise ReplicaUnread(f"replica {replica.name} answered {r.status_code}: {r.text[:200]}")
     return list(r.json()["data"])
 
 
@@ -536,7 +555,7 @@ def wait_caught_up(shape: Shape) -> float:
     while True:
         try:
             readings = [replica_query(r, CATCH_UP_SQL)[0] for r in shape.replicas]
-        except httpx.HTTPError:
+        except ReplicaUnread:
             readings = [[1, 1]]
         if caught_up(readings):
             return round(time.monotonic() - t0, 1)
@@ -877,23 +896,32 @@ def lost_writes(acknowledged: Sequence[str], read_back: Mapping[str, bool]) -> l
     return [m for m in acknowledged if not read_back.get(m)]
 
 
+def iso_epoch(text: str | None) -> float:
+    """An ISO time in seconds since the epoch, one with no zone read as UTC; 0.0 for text
+    that holds none."""
+    try:
+        at = datetime.fromisoformat(text or "")
+    except ValueError:
+        return 0.0
+    return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
+
+
 def synced_again(
-    before: Mapping[str, Mapping[str, str]], after: Mapping[str, Mapping[str, str]]
+    before: Mapping[str, Mapping[str, str]], after: Mapping[str, Mapping[str, str]], since: float
 ) -> bool:
-    """Whether every source of `before` (`worker_sources`) has ended a sync pass since."""
-    return all(
-        after.get(sid, {}).get("last_synced_at") not in ("", None, state.get("last_synced_at"))
-        for sid, state in before.items()
-    )
+    """Whether every source of `before` (`worker_sources`) has ended a sync pass after
+    `since`, the worker's restart in seconds since the epoch."""
+    return all(iso_epoch(after.get(sid, {}).get("last_synced_at")) > since for sid in before)
 
 
-def sync_miss(before: Mapping[str, str], after: Mapping[str, str]) -> str:
-    """'' when sync resumed from its watermark: progress moved, no full pass ran."""
-    if after.get("last_full_at") != before.get("last_full_at"):
+def sync_miss(before: Mapping[str, str], after: Mapping[str, str], since: float) -> str:
+    """'' when sync resumed from its watermark: a pass ended after the worker's restart at
+    `since` (seconds since the epoch), and no full listing has completed since or is under
+    way (`last_full_at` empty) where one had completed."""
+    full = after.get("last_full_at") or ""
+    if full != (before.get("last_full_at") or "") and (not full or iso_epoch(full) > since):
         return "sync started over with a full pass instead of resuming from its watermark"
-    if not after.get("last_synced_at") or after.get("last_synced_at") == before.get(
-        "last_synced_at"
-    ):
+    if iso_epoch(after.get("last_synced_at")) <= since:
         return "sync did not resume after the worker came back"
     return ""
 
@@ -1001,24 +1029,28 @@ def receipt_counts(
 
 
 def run_read_rows(run: dsc.ClassRun, authority: Authority, run_id: str) -> int:
-    """The rows recording a run's reads, in the store the memory authority keeps them."""
+    """The rows recording a run's reads, in the store the memory authority keeps them:
+    `read` rows only, since `run.begin` writes the run's `begin` row under the same key."""
     key = run_key(run_id)
     if authority == "postgres":
 
         async def count(pg: Any) -> int:
             return int(
                 await pg.fetchval(
-                    "SELECT count(*) FROM loom.run_reads WHERE org = $1 AND run_key = $2",
+                    "SELECT count(*) FROM loom.run_reads "
+                    "WHERE org = $1 AND run_key = $2 AND kind = $3",
                     ds.ORG,
                     key,
+                    RUN_READ,
                 )
             )
 
         return _pg_run(run.env, count)
     return int(
         run.ch.query(
-            "SELECT count() FROM loom.run_reads WHERE org = {org:String} AND run_key = {k:String}",
-            parameters={"org": ds.ORG, "k": key},
+            "SELECT count() FROM loom.run_reads "
+            "WHERE org = {org:String} AND run_key = {k:String} AND kind = {kind:String}",
+            parameters={"org": ds.ORG, "k": key, "kind": RUN_READ},
             settings=comment("failover", "run-reads"),
         ).result_rows[0][0]
     )
@@ -1069,14 +1101,15 @@ def source_states(api: Api) -> dict[str, dict[str, str]]:
 
 
 def wait_synced(
-    api: Api, before: Mapping[str, Mapping[str, str]], until: float
+    api: Api, before: Mapping[str, Mapping[str, str]], since: float, until: float
 ) -> dict[str, dict[str, str]]:
-    """The worker sources' states once each of `before` has synced again, or at `until`
-    (seconds since the epoch): the worker came back no later than a sync interval before
-    it, so a source still unsynced then did not resume."""
+    """The worker sources' states once each of `before` has synced since the worker's
+    restart at `since`, or at `until` (both seconds since the epoch): the worker came back
+    no later than a sync interval before it, so a source still unsynced then did not
+    resume."""
     while True:
         after = source_states(api)
-        if synced_again(before, after) or time.time() >= until:
+        if synced_again(before, after, since) or time.time() >= until:
             return after
         time.sleep(SYNC_POLL_S)
 
@@ -1144,7 +1177,8 @@ def stops(leg: Leg, shape: Shape) -> None:
             )
             if component in workers:
                 interval = float(run.setting(SYNC_SETTING))
-                after = wait_synced(api, before, got.start_at + interval + SYNC_SLACK_S)
+                until = got.start_at + interval + SYNC_SLACK_S
+                after = wait_synced(api, before, got.start_at, until)
                 if not before:
                     leg.unresolved.append(
                         f"{step}: no source of the bench org is synced by a source worker"
@@ -1152,7 +1186,7 @@ def stops(leg: Leg, shape: Shape) -> None:
                 misses += [
                     f"source {sid}: {why}"
                     for sid, state in before.items()
-                    if (why := sync_miss(state, after.get(sid, {})))
+                    if (why := sync_miss(state, after.get(sid, {}), got.start_at))
                 ]
             leg.keep(
                 f"stops.{component}",
@@ -1709,10 +1743,23 @@ def failover(run: dsc.ClassRun, put: dsc.Put) -> None:
     leg.keep("shape", {"name": shape.name, "kind": shape.kind, "authority": shape.authority})
     leg.keep("servers", {s.name: server_version(s.url) for s in shape.servers})
     with recorded(leg):
-        leg.keep("catch_up_s", wait_caught_up(shape))
-        for part in (stops, zone_loss, required_receipts, restrictive_changes):
-            part(leg, shape)
+        failover_parts(leg, shape)
     put("leg", leg.row())
+
+
+def failover_parts(leg: Leg, shape: Shape) -> None:
+    """The leg's parts in turn, once the shape file names the memory authority its first
+    server runs: every store read follows the file's `authority`."""
+    server = shape.servers[0]
+    if (served := storage_authority(server.url)) != shape.authority:
+        leg.withheld = (
+            f"the shape file names the {shape.authority} memory authority; "
+            f"{server.name} runs {served}"
+        )
+        return
+    leg.keep("catch_up_s", wait_caught_up(shape))
+    for part in (stops, zone_loss, required_receipts, restrictive_changes):
+        part(leg, shape)
 
 
 # --- the labelled leg ---------------------------------------------------------------------
@@ -1812,7 +1859,8 @@ def labelled_withheld(run: dsc.ClassRun, targets: Mapping[str, int], authority: 
         return "the bench org holds no documents"
     row_bytes = run.ch.query(
         "SELECT sum(bytes_on_disk) / greatest(sum(rows), 1) FROM system.parts "
-        "WHERE database = 'loom' AND table = 'chunks' AND active",
+        "WHERE database = {db:String} AND table = 'chunks' AND active",
+        parameters={"db": DATABASE},
         settings=comment("labelled", "preconditions"),
     ).result_rows[0][0]
     need_gb = DISK_SLACK * corpus * float(row_bytes or 0) / 1e9
@@ -1862,15 +1910,6 @@ def label_set_rows(
     ]
 
 
-# A shadow's label set, live, under the Postgres memory authority, where the sets are
-# read from; `label_set_id` is the unsigned id as the bigint of the same 64 bits.
-LABEL_SETS_PG: Final = (
-    "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, actor, "
-    "removed) VALUES ($1, $2, $3, $4, $5, $6) "
-    "ON CONFLICT (org, namespace, label_set_id) DO UPDATE SET removed = false"
-)
-
-
 def write_label_sets(
     run: dsc.ClassRun,
     authority: Authority,
@@ -1883,13 +1922,9 @@ def write_label_sets(
     if authority == "postgres":
 
         async def write(pg: Any) -> None:
-            await pg.executemany(
-                LABEL_SETS_PG,
-                [
-                    (o, ns, pg_int64(sid), keys, actor, bool(gone))
-                    for o, ns, sid, keys, actor, gone in rows
-                ],
-            )
+            async with pg.transaction():
+                for org, shadow, sid, keys, actor, _removed in rows:
+                    await label_sets_pg.insert_set(org, shadow, sid, keys, actor=actor, conn=pg)
 
         _pg_run(run.env, write)
         return
@@ -2823,19 +2858,13 @@ def receipt_misses(
     return misses
 
 
-def outside_misses(total: Mapping[str, Any], seeded: Mapping[str, int]) -> list[str]:
-    """The receipts must count every row seeded where the requester cannot read, left in
-    place: the derived rows in `derived_outside_scope` and the decisions quoting the
-    person in `decisions_outside_scope`."""
-    misses = []
-    for name, kind in (
-        ("derived_outside_scope", "derived"),
-        ("decisions_outside_scope", "decisions"),
-    ):
-        got, want = int(total.get(name) or 0), int(seeded.get(kind) or 0)
-        if got < want:
-            misses.append(f"{name} {got}, under the {want} {kind} rows outside the view")
-    return misses
+def outside_misses(total: Mapping[str, Any], derived: int) -> list[str]:
+    """The receipts must count, in `derived_outside_scope`, every derived row seeded
+    where the requester cannot read, left in place."""
+    got = int(total.get("derived_outside_scope") or 0)
+    if got < derived:
+        return [f"derived_outside_scope {got}, under the {derived} derived rows outside the view"]
+    return []
 
 
 def history_misses(histories: Mapping[str, Any], canary: str) -> list[str]:
@@ -2994,7 +3023,7 @@ class Gov:
     api: Api
     plan: dict[str, Any]
     tmp: Path
-    authority: Authority = "clickhouse"  # where live memory is kept
+    authority: Authority  # where live memory is kept
     canary: str = field(default_factory=lambda: f"cy{uuid.uuid4().hex[:12]}")
     canary2: str = field(default_factory=lambda: f"cz{uuid.uuid4().hex[:12]}")
     canary_user: str = field(default_factory=lambda: f"cu{uuid.uuid4().hex[:12]}")
@@ -3006,7 +3035,7 @@ class Gov:
             RESTRICTED_NS.format(uuid.uuid4().hex[:6], i) for i in range(RESTRICTED_NAMESPACES)
         ]
     )
-    outside: dict[str, int] = field(default_factory=dict)  # rows seeded outside the view
+    outside: int = 0  # derived rows seeded in the namespaces closed to the requester
     items: dict[str, list[str]] = field(default_factory=dict)  # namespace -> item uris
     shared: set[str] = field(default_factory=set)  # items with another author
     added: list[str] = field(default_factory=list)  # <namespace>/<memory id>
@@ -3419,12 +3448,6 @@ def seed_person(g: Gov) -> dict[str, Any]:
             if shared:
                 g.shared.add(f"{ns}/{uri}")
             n += 1
-    for ns in g.restricted:
-        for _j in range(PERSON_ITEMS_EACH_NS):
-            person = (PERSON_NAME, PERSON_EMAIL)
-            meeting = transcript(n, f"Item {n} review", person, g.canary_outside, shared=False)
-            files.append((ns, f"meetings/item-{n}", meeting))
-            n += 1
     for k in range(EDITED_DESCRIPTIONS):
         uri = f"changes/request-{k}"
         files.append(
@@ -3560,15 +3583,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
         lambda: decision_rows(g, [u for _ns, u, _i in flat]), PERSON_DERIVED_ROWS, DECISIONS_STALL_S
     )
     g.removed = [(ns, uri, person_turn(idx, g.canary, "b")) for ns, uri, idx in removed_items]
-    g.outside = {"derived": outside_rows, "decisions": outside_decisions(g)}
-    if why := restrict(g):
-        g.leg.parts_withheld.append(f"rows outside the requester's view: {why}")
-        g.restricted, g.outside = [], {}
-    elif not g.outside["decisions"]:
-        g.leg.parts_withheld.append(
-            "decisions outside the requester's view: the extractor wrote none in the "
-            "restricted namespaces"
-        )
+    close_outside(g, outside_rows)
     return {
         "items": len(flat),
         "namespaces": len(names),
@@ -3578,7 +3593,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
         "decisions": decisions,
         "added": len(g.added),
         "refused_ingests": refused,
-        "outside": {"namespaces": len(g.restricted), **g.outside},
+        "outside": {"namespaces": len(g.restricted), "derived": g.outside},
     }
 
 
@@ -3637,18 +3652,16 @@ def seed_outside(g: Gov, flat: Sequence[tuple[str, str, int]]) -> int:
     return sum(1 for answer in stored if answer)
 
 
-def outside_decisions(g: Gov) -> int:
-    """The extractor's decisions in the namespaces `restrict` closes, from the person's
-    meetings there."""
-    return int(
-        g.scalar(
-            "SELECT uniqExact(namespace, memory_key) FROM loom.decision_sources FINAL "
-            "WHERE org = {org:String} AND state IN ('live', 'kept') "
-            "AND namespace IN {ns:Array(String)}",
-            {"org": ds.ORG, "ns": g.restricted},
-            step="decisions",
-        )
-    )
+def close_outside(g: Gov, derived: int) -> None:
+    """The namespaces of `g.restricted` closed (`restrict`), after which the receipts
+    must count their `derived` rows in `derived_outside_scope` (`g.outside`); when they
+    cannot be closed, that part is withheld. The part for decisions outside the view is
+    withheld on every run (`OUTSIDE_DECISIONS_WITHHELD`)."""
+    g.leg.parts_withheld.append(OUTSIDE_DECISIONS_WITHHELD)
+    if why := restrict(g):
+        g.leg.parts_withheld.append(f"rows outside the requester's view: {why}")
+    else:
+        g.outside = derived
 
 
 def restrict(g: Gov) -> str:
@@ -3885,8 +3898,8 @@ def org_namespaces(g: Gov) -> list[str]:
 
 
 def discussion_namespaces(g: Gov) -> set[str]:
-    """The namespaces whose documents an org-wide preview searches, where the requester
-    reads them."""
+    """The namespaces holding the documents an org-wide preview searches, those the
+    requester cannot read included."""
     return {
         str(r[0])
         for r in g.sql(
@@ -3969,7 +3982,9 @@ def previews(g: Gov) -> list[Path]:
         before, flags = unchecked, ["--unchecked-from", path.name]
     preview_s = time.time() - t0
     answers = [json.loads(p.read_text(encoding="utf-8"))["answer"] for p in saved]
-    in_view = discussion_namespaces(g) - set(g.restricted)
+    # The listing leaves out each restricted namespace hidden from the requester, which
+    # an org-wide preview does not search either.
+    in_view = discussion_namespaces(g) & set(namespaces)
     g.leg.check("previews", coverage_misses(answers, in_view))
     g.leg.check("previews", cap_misses(answers))
     g.leg.check("previews", added_misses(answers, g.added))
