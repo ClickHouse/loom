@@ -2737,21 +2737,21 @@ whose op or setting the build lacks is withheld as "not built":
 - `stored-bytes`: the documents harness's leg of that name, when the checkout has it.
 - `lexical`: 200 probe queries and 10 stop-word queries against the largest documents
   scope with a page of 50, at 2 a second beside the load mix. The stop words are the
-  scope's 10 most posted terms, whatever the corpus's language, three to a query. The
-  scope must be at least `knowledge_bm25_prune_min_chunks` chunks and each stop word
-  must hold more postings than `knowledge_bm25_capped_blocks_max` blocks of 128,
-  otherwise the leg is withheld. The searches are held to 500 ms at p95 and 1 s of CPU a
-  search, which sums every statement tagged with the request's id. Each probe query that
-  was not capped is then searched again alone, one at a time, with
+  scope's 10 most posted terms among the 30 words most chunks hold in a sample of 10,000
+  of its chunks, whatever the corpus's language, three to a query; only those 30 words'
+  postings are counted. The leg is withheld unless the scope holds at least
+  `knowledge_bm25_prune_min_chunks` chunks and each stop word more postings than
+  `knowledge_bm25_capped_blocks_max` blocks of 128. The searches are held to 500 ms at
+  p95 and 1 s of CPU a search, which sums every statement tagged with the request's id.
+  Each probe query that was not capped is then searched again alone, one at a time, with
   `knowledge_bm25_prune_min_chunks` raised past any namespace's chunks so every posting
   is scored, and the pruned top 50 must be its top 50 by source and chunk. Hits whose
   scores agree to within a millionth are compared as a set. That pass asks for 100 hits,
   so a tie group that crosses the cut at 50 and ends by the 100th hit shows whole, and
   the pruned page's hits of that group must be among them. A query whose group at the
   cut runs to the 100th hit may have more of it past the page, so it is not judged and
-  is listed, as a capped probe query is. Every
-  stop-word query must come back capped and partial. The setting is put back when the
-  pass ends, whatever stops it.
+  is listed, as a capped probe query is. Every stop-word query must come back capped and
+  partial. The setting is put back when the pass ends, whatever stops it.
 - `literal`: needs `knowledge_text_index_merges`, a restart setting, and is withheld as
   "literal package off" without it. For each part of the largest documents scope,
   `EXPLAIN indexes = 1` of a filter on the tokens the server's literal filter asks the
@@ -2804,7 +2804,8 @@ whose op or setting the build lacks is withheld as "not built":
     minutes of their stream.
   - `build`: exactly one staging `REPLACE PARTITION` into a graph table for the new
     namespace since its method was set, and the build time from the first staging part
-    to `built_at`.
+    to `built_at`. A build whose staging table took no part and that replaced nothing
+    ran before the first write landed: the row is withheld, as it measured no build.
   - `merge`: the graph's merge CPU on every replica over 30 minutes of writes at
     `--steady-docs-per-hour` (10,000) after the build, which replace documents of the
     back-fill.

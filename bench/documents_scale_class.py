@@ -161,6 +161,7 @@ from bench.scale_load import (
     saturated_qps,
     schedule,
 )
+from server.core.bm25 import MIN_TERM_LEN
 from server.core.event_source import ALL_EVENTS
 from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
@@ -170,7 +171,6 @@ from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
 from server.core.vectors.index.domain import neighbours_found
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.bm25_prune import POSTINGS_PER_BLOCK
-from server.knowledge.domain.chunk_terms import TERM_ROWS
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.search_match import inner_tokens
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -303,9 +303,12 @@ LITERAL_OFF: Final = "literal package off: set knowledge_text_index_merges and r
 LITERAL_PATHS: Final = ("index", "scan")
 # Scores the same terms sum to in another order differ in their last bits.
 SCORE_REL_TOL: Final = 1e-6
-# The stop words: the scope's most posted terms, whatever the corpus's language. Each
-# must hold more postings than a capped term may read.
-STOP_WORDS: Final = 10
+# The stop words: the scope's most posted terms among the words most chunks of a sample
+# of it hold, whatever the corpus's language. Each must hold more postings than a capped
+# term may read.
+STOP_WORD_COUNT: Final = 10
+STOP_CANDIDATES: Final = 3 * STOP_WORD_COUNT
+STOP_SAMPLE_CHUNKS: Final = 10_000
 STOP_QUERIES: Final = 10
 # The cold leg: its searches a second, the warm baseline, the status samples and the
 # vector leg's bar while graphs are cold; the scan scope searched beside the graph's.
@@ -341,6 +344,7 @@ LOGGED_UNTIL: Final = (
     "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
 )
 NO_COPY_BACKFILL: Final = "no copy back-fill in this build: nothing to upgrade"
+UNSTAGED: Final = "the build staged no row: it ran before the first write landed"
 BACKFILL_ROWS: Final = ("writes", "search", "intact", "build", "merge")
 
 
@@ -1315,9 +1319,9 @@ class Sweep:
 SCAN: Final = "brute_force"  # a documents namespace's scan, codes first where coded
 
 
-def configure(run: ClassRun, namespace: str, method: str) -> str:
-    """Set the documents namespace's method unless its dry run refuses it: the refusal,
-    or '' once it is set. NotBuilt when the set itself is refused."""
+def configure(run: ClassRun, namespace: str, method: str) -> None:
+    """Set the documents namespace's method after its dry run; NotBuilt when the dry run
+    or the set refuses it."""
     scope = {"org": ds.ORG, "namespace": namespace}
     with run.http() as http:
         dry = http.post(
@@ -1325,11 +1329,10 @@ def configure(run: ClassRun, namespace: str, method: str) -> str:
         )
         refusal = _server_says(dry) if dry.status_code != 200 else dry.json().get("refusal")
         if refusal:
-            return str(refusal)
+            raise NotBuilt(f"{method} on {namespace}: {refusal}")
         r = http.post("/v1/knowledge.vector_search_set", json={**scope, "method": method})
     if r.status_code != 200:
         raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
-    return ""
 
 
 def status_of(run: ClassRun, namespace: str) -> dict[str, Any]:
@@ -1363,8 +1366,7 @@ def wait_serving(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
 def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
     """Set the documents namespace's method after its dry run, and wait until it serves
     (at once for the scan); NotBuilt when the server refuses it."""
-    if refusal := configure(run, namespace, method):
-        raise NotBuilt(f"{method} on {namespace}: {refusal}")
+    configure(run, namespace, method)
     return {} if method == SCAN else wait_serving(run, namespace, method)
 
 
@@ -2301,12 +2303,13 @@ def lexical_body(namespace: str, text: str, top_k: int = LEXICAL_TOP_K) -> dict[
 
 def lexical_withheld(held: int, prune_at: int, postings: Mapping[str, int], capped_at: int) -> str:
     """Why the keyword leg's scope measures nothing at this size: it is below the
-    pruning threshold, its postings hold fewer than `STOP_WORDS` terms, or a stop word
-    holds no more postings than a capped term may read; '' when none holds."""
+    pruning threshold, fewer than `STOP_WORD_COUNT` stop words were found in its
+    postings, or a stop word holds no more postings than a capped term may read; '' when
+    none holds."""
     if held < prune_at:
         return f"namespace below the pruning threshold: {held:,} chunks, {prune_at:,} needed"
-    if len(postings) < STOP_WORDS:
-        return f"the scope's postings hold {len(postings)} terms, {STOP_WORDS} needed"
+    if len(postings) < STOP_WORD_COUNT:
+        return f"{STOP_WORD_COUNT} stop words needed, {len(postings)} found in the scope's postings"
     short = sorted(w for w, n in postings.items() if n <= capped_at)
     if short:
         return (
@@ -2317,13 +2320,18 @@ def lexical_withheld(held: int, prune_at: int, postings: Mapping[str, int], capp
 
 
 def stop_postings(ch: Any, namespace: str) -> dict[str, int]:
-    """The scope's `STOP_WORDS` most posted terms, most first, with their postings:
-    counted in the postings' own order, by term within a namespace, so the count holds
-    one term at a time, not every term of the scope."""
+    """The scope's `STOP_WORD_COUNT` most posted terms, most first, with their postings.
+    The candidates are the `STOP_CANDIDATES` words most chunks hold among the first
+    `STOP_SAMPLE_CHUNKS` of the scope, split as the postings view splits a chunk; only
+    their postings are counted, by key, never every term of the scope."""
+    scope = "org = {org:String} AND namespace = {ns:String}"
     rows = ch.query(
-        "SELECT term, count() AS n FROM loom.chunk_terms WHERE org = {org:String} "
-        f"AND namespace = {{ns:String}} AND {TERM_ROWS} GROUP BY term "
-        f"ORDER BY n DESC, term LIMIT {STOP_WORDS} SETTINGS optimize_aggregation_in_order = 1",
+        f"SELECT term, count() AS n FROM loom.chunk_terms WHERE {scope} AND term IN ("
+        f"SELECT w FROM (SELECT content FROM loom.chunks WHERE {scope} "
+        f"LIMIT {STOP_SAMPLE_CHUNKS}) "
+        "ARRAY JOIN arrayDistinct(splitByNonAlpha(lowerUTF8(content))) AS w "
+        f"WHERE length(w) >= {MIN_TERM_LEN} GROUP BY w ORDER BY count() DESC, w "
+        f"LIMIT {STOP_CANDIDATES}) GROUP BY term ORDER BY n DESC, term LIMIT {STOP_WORD_COUNT}",
         parameters={"org": ds.ORG, "ns": namespace},
     ).result_rows
     return {str(t): int(n) for t, n in rows}
@@ -2680,7 +2688,7 @@ def cold_phases(replicas: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
 def _epoch(at: Any) -> float:
     if not at:
         return 0.0
-    return datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+    return datetime.fromisoformat(str(at)).timestamp()
 
 
 Samples = Sequence[tuple[float, Mapping[str, Any]]]  # (the bench's time, a status read then)
@@ -3164,14 +3172,15 @@ def intact_row(misses: Sequence[str]) -> Row:
 
 def writes_row(wrote: Wrote, batch: int, withheld: str = "") -> Row:
     """The back-fill's writes: evidence only beside a mix that was not withheld
-    (`withheld`) and within 5% of the schedule, every write answered."""
+    (`withheld`) and within 5% of the schedule, every write answered. The parts figures
+    are those of writes whose parts were sampled."""
     docs_per_hour = wrote.loop.achieved_rate * batch * 3600
-    figures = {
+    figures: dict[str, Any] = {
         "docs_per_hour": round(docs_per_hour),
         "outcomes": dict(wrote.outcomes),
-        "parts_peak": wrote.parts_peak,
-        "parts_samples_missed": wrote.samples_missed,
     }
+    if wrote.parts_peak is not None:
+        figures.update(parts_peak=wrote.parts_peak, parts_samples_missed=wrote.samples_missed)
     if why := withheld or rate_shortfall(wrote.loop):
         return row("withheld", why, **figures)
     failed = {k: n for k, n in wrote.outcomes.items() if k != "ok"}
@@ -3180,9 +3189,13 @@ def writes_row(wrote: Wrote, batch: int, withheld: str = "") -> Row:
     return row("pass", f"{docs_per_hour:,.0f} documents an hour", **figures)
 
 
-def build_row(replaces: int, build_s: float | None) -> Row:
-    """The new namespace's graph: built once through the staging table."""
+def build_row(replaces: int, build_s: float | None, *, staged: bool) -> Row:
+    """The new namespace's graph: built once through the staging table. A build that
+    replaced nothing and whose staging table took no part (`staged`) ran before the
+    first write landed, so it measures nothing."""
     figures = {"staging_replaces": replaces, "build_s": build_s}
+    if not replaces and not staged:
+        return row("withheld", UNSTAGED, **figures)
     if replaces != 1:
         return row("fail", f"built once: {replaces} staging replaces, one expected", **figures)
     return row("pass", "one build through the staging table", **figures)
@@ -3262,12 +3275,13 @@ def copy_backfill_row() -> Row:
 
 @dataclass(frozen=True)
 class Wrote:
-    """A back-fill's writes: the loop, each outcome's count, the most parts a chunks
-    partition reached, and the samples of the parts that failed to read."""
+    """A back-fill's writes: the loop and each outcome's count; for writes whose parts
+    were sampled, the most parts a chunks partition reached and the samples of the
+    parts that failed to read."""
 
     loop: LoopResult
     outcomes: Counter[str]
-    parts_peak: int = 0
+    parts_peak: int | None = None
     samples_missed: int = 0
 
 
@@ -3309,8 +3323,8 @@ async def write_backfill(
             )
         finally:
             done.set()
-            parts = await sampled if sampled else (0, 0)
-    return Wrote(loop, outcomes, *parts)
+            peak, missed = await sampled if sampled else (None, 0)
+    return Wrote(loop, outcomes, parts_peak=peak, samples_missed=missed)
 
 
 def backfill_hour(run: ClassRun, namespace: str, other: str) -> tuple[Row, Wrote, Sent[None]]:
@@ -3347,9 +3361,8 @@ def built_once(run: ClassRun, pid: str, since: float, status: Mapping[str, Any])
     method was set, and the build time."""
     started = build_started(run, pid, since)
     built = _epoch(status.get("built_at"))
-    return build_row(
-        staging_replaces(run, pid, since), round(built - started, 1) if started and built else None
-    )
+    build_s = round(built - started, 1) if started and built else None
+    return build_row(staging_replaces(run, pid, since), build_s, staged=started is not None)
 
 
 def steady_merges(run: ClassRun, namespace: str, table: str, pid: str) -> Row:
@@ -3399,8 +3412,7 @@ def set_empty_hnsw(run: ClassRun, namespace: str) -> None:
     the method below its minimum chunks, so the minimum is 0 for this set alone."""
     with Sweep(run, [MIN_CHUNKS_SETTING]) as sweep:
         sweep.set(MIN_CHUNKS_SETTING, 0)
-        if refusal := configure(run, namespace, "hnsw"):
-            raise NotBuilt(f"hnsw on {namespace}: {refusal}")
+        configure(run, namespace, "hnsw")
 
 
 def backfill_into(run: ClassRun, put: Put, namespace: str, other: str) -> None:
