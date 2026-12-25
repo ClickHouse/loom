@@ -27,8 +27,8 @@ from server.knowledge.app import document_reads, suite_stores
 from server.knowledge.domain import suite_pins, suites
 from server.knowledge.domain.suite_pins import Current, PinRef
 
-# Items one document or memory read names: each binds its list in one parameter.
-_BATCH = 200  # not a setting: a list one parameter of those reads binds
+# Items one document or memory read names.
+_BATCH = 200  # not a setting: a statement's bound
 # Items by the name their store knows them by, each with the digest its pins stored at
 # each revision they pinned: empty for a publish's resolution, which stores them.
 Stored = Mapping[str, Mapping[str, str]]
