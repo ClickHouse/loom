@@ -2254,12 +2254,15 @@ def _without_text(
     """What the answer takes without its text, as `budget` sends it (`_sent_chars`): with
     every passage of the span at its offset in the text, and the longest `range`, count of
     controls and `cut` the read can name, none of them empty; a document copied from
-    outside Loom with the fence its text sits in. The `cut` names a `reply_chars` at the
-    widest a call may send, whether or not the call sent one, so the least budget a
-    refusal names serves the call when it is sent back as `reply_chars`."""
+    outside Loom with the fence its text sits in; and the line that says what the markers
+    mean when the span's text holds a marker, as a Loom-written text can, which the
+    stand-in does not. The `cut` names a `reply_chars` at the widest a call may send,
+    whether or not the call sent one, so the least budget a refusal names serves the call
+    when it is sent back as `reply_chars`."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
+    marked = served is not None and prompt_fence.has_fence(served.text[req.start : req.end])
     passages = served.passages if served is not None else ()
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = output.model_copy(
@@ -2281,20 +2284,20 @@ def _without_text(
             ),
         }
     )
-    return _sent_chars(skeleton, budget) - len(_TEXT_STAND_IN)
+    return _sent_chars(skeleton, budget, noted=marked) - len(_TEXT_STAND_IN)
 
 
-def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget) -> int:
+def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
     """`output` as `units.reply_chars` measures a reply written as `budget` sends it
     (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
     the reply adds from the request; knowledge.get's own trims there only leave more out),
     with the lines MCP's text block writes before the JSON (`units.text_block_chars`): a
     document copied from outside Loom measured fenced, with the line that says what the
-    markers mean, and any read at another time with its coverage sentence's line. The
-    room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`) holds the mentor's hint and a
-    note or `include_per_item` count taken after the page is planned."""
+    markers mean, as with `noted`, and any read at another time with its coverage
+    sentence's line. The room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`) holds the
+    mentor's hint and a note or `include_per_item` count taken after the page is planned."""
     sent = budget.as_sent(output.model_dump(mode="json"))
-    return units.text_block_chars(sent, budget, output.history_coverage)
+    return units.text_block_chars(sent, budget, output.history_coverage, noted=noted)
 
 
 def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
@@ -2408,18 +2411,20 @@ def _passage_chars(
     `budget` sends it, with the separator before it, as `units.reply_chars` measures it:
     its dump, of which MCP's lean only leaves more out. When the transport fences copied
     text (`ReplyBudget.fences_copied_text`, MCP), a passage of a document copied from
-    outside Loom is measured as the reply fences it, and the first one fenced brings the
-    line that says what the markers mean."""
-    note = len(prompt_fence.UNTRUSTED_NOTE) + 1
+    outside Loom is measured as the reply fences it, and the first passage the reply fences
+    or whose text holds a marker brings the line that says what the markers mean
+    (`units.note_chars`)."""
+    noted = False
     for passage in passages:
         sent: Any = passage.model_dump(mode="json")
-        count = 0
+        note = 0
         if budget.fences_copied_text:
             held = {"source_class": source_class or "", "passages": [sent]}
             fenced, count = prompt_fence.fence_untrusted(held, prompt_fence.new_nonce())
             sent = fenced["passages"][0]
-        yield units.reply_chars(sent) + 2 + (note if count else 0)
-        note = 0 if count else note
+            note = 0 if noted else units.note_chars(sent, count)
+            noted = noted or bool(note)
+        yield units.reply_chars(sent) + 2 + note
 
 
 def _passages_digest(passages: Sequence[DocumentPassage]) -> str:
