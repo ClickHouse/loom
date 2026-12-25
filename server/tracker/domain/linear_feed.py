@@ -199,6 +199,13 @@ def window(state: Any) -> tuple[datetime, datetime]:
     return timestamp(state["since"]), until
 
 
+def caught_up(state: Any, *, complete: bool) -> bool:
+    """Whether a scan of `window(state)` read every update up to now: a complete scan of
+    a window with no `until`. A backfill stops at its `until`, so even a complete one
+    leaves unread what changed after the turn that started it."""
+    return complete and window(state)[1] == FAR_FUTURE
+
+
 def next_window(
     state: Any, items: list[dict[str, Any]], *, complete: bool
 ) -> dict[str, str] | None:

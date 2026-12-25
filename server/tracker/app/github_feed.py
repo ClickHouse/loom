@@ -380,7 +380,13 @@ async def _github_fetch(
         records.setdefault(table, []).append(record)
     cursor = domain.next_cursor(batch.items, complete=batch.complete, previous=since)
     return domain.Scan(
-        len(batch.items), records, [], cursor.isoformat() if cursor is not None else None
+        len(batch.items),
+        records,
+        [],
+        cursor.isoformat() if cursor is not None else None,
+        # Oldest first from the cursor: a scan that ends before its page budget is spent
+        # read every update up to now.
+        caught_up=batch.complete,
     )
 
 
@@ -625,9 +631,9 @@ async def sync(
 ) -> dict[str, int]:
     """Scan every stream of the repository and publish it. A repository that follows a
     source's retention (`follow`) scans a stream with no cursor from its floor
-    (`FeedRetention.floor_of`), writes no row past the retention (`_scan`), then retires the stored
-    items past it, which takes the writer's `ALTER DELETE` (`deletes`); its counts add
-    `retired`."""
+    (`FeedRetention.floor_of`), writes no row past the retention (`_scan`), then, once
+    every stream read up to now (`domain.Scan.caught_up`), retires the stored items past
+    it, which takes the writer's `ALTER DELETE` (`deletes`); its counts add `retired`."""
     if repo.lower() not in {name.lower() for name in allowed_repos}:
         raise domain.FeedInputError("repository is outside the registered source allowlist")
     await require_owner(ch, org, owner_uuid)
@@ -646,6 +652,9 @@ async def sync(
     retention = await _retention(ch, org, first["repository"], version, deletes=deletes)
     target = await store.database_uuid(ch)
     counts: dict[str, int] = {}
+    # Retirement judges an item by its stored time, so it runs only once every stream
+    # read up to now: after a cut scan, it would retire an item updated since.
+    caught_up = True
     deadline = time.monotonic() + TURN_TIMEOUT_S
     async with asyncio.timeout(TURN_TIMEOUT_S):
         access = _Access("")
@@ -683,12 +692,24 @@ async def sync(
             if not published:
                 raise domain.FeedInputError("feed changed while fetching; retry the turn")
             counts[stream] = scan.rows_read
+            caught_up = caught_up and scan.caught_up
     row = await store.repository(ch, org, repo)
     if retention and row:
-        # Before the rebuild, which then composes no document of a retired issue.
-        retired = await _retire(
-            ch, spec, org, row["repository"], owner_uuid, target, retention, resume_until=deadline
-        )
+        retired = 0
+        if caught_up:
+            # Before the rebuild, which then composes no document of a retired issue.
+            retired = await _retire(
+                ch,
+                spec,
+                org,
+                row["repository"],
+                owner_uuid,
+                target,
+                retention,
+                resume_until=deadline,
+            )
+        elif retention.cutoff is not None and say:
+            say("retirement waits for a run that reads every stream up to now")
         counts["retired"] = retired
         if retired and say:
             say(f"retired {retired} items past retention")

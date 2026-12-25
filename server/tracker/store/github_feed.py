@@ -438,7 +438,7 @@ async def document_sources(
 async def _next_version(ch: _CHClient, table: str, org: str) -> int:
     """The next version of the organization's rows of `table` in milliseconds: the later
     of the record clock and one millisecond beyond every stored row of it."""
-    if table not in {"feed_documents", "feed_retention"}:
+    if table not in {"feed_documents", "feed_filters", "feed_retention"}:
         raise ValueError("unknown feed table")
     clock_row = await ch.query_one(
         f"""SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
@@ -567,16 +567,7 @@ async def filters(ch: _CHClient, org: str) -> list[dict[str, Any]]:
 async def put_filters(ch: _CHClient, rows: list[dict[str, Any]]) -> None:
     """Write list rows under the record writer's lease, each above its key's stored
     version, so a value taken off a list and put back reads as the last write."""
-    clock_row = await ch.query_one(
-        """SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
-       toUnixTimestamp64Milli(max(version)) AS prior_ms
-FROM feed_filters WHERE org = {org:String}
-LIMIT 1 SETTINGS select_sequential_consistency = 1""",
-        {"org": rows[0]["org"]},
-    )
-    if not clock_row:
-        raise ValueError("filter publication clock is unavailable")
-    published_ms = max(int(clock_row["now_ms"]), int(clock_row["prior_ms"]) + 1)
+    published_ms = await _next_version(ch, "feed_filters", rows[0]["org"])
     version = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=published_ms)
     await ch.insert(
         "feed_filters",

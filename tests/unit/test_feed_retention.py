@@ -137,6 +137,8 @@ async def world(local, monkeypatch):
         events=[],
         since={},
         pages=dict.fromkeys(STREAMS, []),
+        # The streams whose scan stops at its page budget.
+        cut=set(),
         said=[],
     )
 
@@ -178,7 +180,7 @@ async def world(local, monkeypatch):
         state.since[stream] = since
         if isinstance(state.pages[stream], Exception):
             raise state.pages[stream]
-        return app.provider.Batch(state.pages[stream], True)
+        return app.provider.Batch(state.pages[stream], stream not in state.cut)
 
     async def pull_request(repo, token, number):
         return next(i for i in state.pages["items"] if i["number"] == number)
@@ -425,6 +427,39 @@ async def test_a_stream_with_a_cursor_writes_what_it_reads_but_rows_past_the_cut
     assert await _numbers(world.record, "feed_issues") == [7]
     assert await _numbers(world.record, "feed_comments", "comment_id") == [70]
     await _closed_at_mid(world)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_run_whose_scan_stopped_at_its_page_budget_retires_nothing(world):
+    """A scan cut at its page budget leaves later updates unread: issue 7, stored past
+    retention, was updated since, beyond the cut page, so the run retires nothing and
+    writes no audit row. The run that reads every stream up to now reads the update and
+    retires only the change request that is past retention."""
+    cursor = NOW - timedelta(days=500)
+    await _stored_past_retention(
+        world.record, cursors=json.dumps(dict.fromkeys(STREAMS, cursor.isoformat()))
+    )
+    await world.record.insert("feed_prs", [_pull(3, OLD) | IDENTITY])
+    await _follow(world)
+    world.pages = {"items": [_raw(8, MID)], "comments": [], "review_comments": []}
+    world.cut = {"items"}
+    counts = await _sync(world)
+    assert counts == dict(items=1, comments=0, review_comments=0, retired=0)
+    assert world.said == ["retirement waits for a run that reads every stream up to now"]
+    assert world.events == [] and world.audits == []
+    assert await _numbers(world.record, "feed_issues") == [7, 8]
+    assert await _numbers(world.record, "feed_prs") == [3]
+    documents = await world.record.query_all(DOCUMENTS)
+    assert [row["deleted"] for row in documents] == [0, 0]
+
+    world.pages["items"], world.cut = [_raw(7, NEW)], set()
+    counts = await _sync(world)
+    assert counts == dict(items=1, comments=0, review_comments=0, retired=1)
+    assert world.since["items"] == MID
+    assert await _numbers(world.record, "feed_issues") == [7, 8]
+    assert await _numbers(world.record, "feed_prs") == []
+    assert [fields["subject"]["items"] for _, fields in world.audits] == [1]
 
 
 @needs_clickhouse

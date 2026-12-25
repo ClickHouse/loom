@@ -241,6 +241,17 @@ def test_completed_backfill_resumes_even_when_its_window_is_empty():
     assert feed.next_window(state, [], complete=True) == {"since": stamp(9)}
 
 
+def test_only_a_complete_scan_of_a_window_with_no_until_reads_up_to_now():
+    """A backfill stops at its `until`: even a complete one leaves unread what changed
+    after the turn that started it, which the next turn reads."""
+    backfill = {"since": NOW.isoformat(), "until": stamp(5), "next": stamp(9)}
+    assert feed.caught_up(None, complete=True)
+    assert feed.caught_up(feed.start_at(NOW), complete=True)
+    assert not feed.caught_up(feed.start_at(NOW), complete=False)
+    assert not feed.caught_up(backfill, complete=True)
+    assert feed.caught_up(feed.next_window(backfill, [], complete=True), complete=True)
+
+
 def test_one_timestamp_filling_the_budget_is_a_capacity_error():
     state = {"since": NOW.isoformat(), "until": stamp(5), "next": stamp(9)}
     with pytest.raises(feed.FeedCapacityError, match="max-pages"):

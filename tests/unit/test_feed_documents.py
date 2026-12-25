@@ -510,7 +510,7 @@ async def _publish(stream, records, *, private=False, observed=NOW, row=None):
         OWNER,
         TARGET,
         stream,
-        domain.Scan(1, records, [], NOW.isoformat()),
+        domain.Scan(1, records, [], NOW.isoformat(), True),
         app._Observation(7, private, observed, ""),
     )
 

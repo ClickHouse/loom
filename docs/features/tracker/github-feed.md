@@ -304,9 +304,13 @@ A knowledge table source can read the `documents` view into Loom, one source for
 repository when its profile maps the view's `repository` to `container`. When that source
 has a [retention or a first-run window](../../architecture/source-governance.md#retention-and-its-scope),
 the repository can follow them, so the team's copy of it keeps no more than the source
-does. Map the profile's `date` to the view's `updated_at`, as the
-[example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does,
-so the copies and the record's rows share one cut-off.
+does. Map the profile's `date` to the view's `updated_at` and its `id` to the view's
+`item_id`, as the
+[example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does:
+the copies and the record's rows then share one cut-off, and the record finds a legal
+hold on an issue's copy at the address of its `item_id`. With another column as `id`,
+no hold on a copy keeps its issue's rows; a hold on the whole source still stops
+retirement.
 
 Following a source needs a record server of ClickHouse 25.3 or later: the reads that
 decide a bound repository's scans and deletes send the `use_query_condition_cache`
@@ -356,11 +360,15 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
   would for an issue deleted upstream, whatever its own retention: a source of the
   whole table in another namespace, with a longer retention or none, loses the copies
   that the source a repository follows retires.
-- Retirement runs in a `sync` of the repository, once every stream succeeded, since an
-  issue is judged only after a complete scan. A repository no longer synced, because
-  it left the allowlist or its job stopped, or whose runs fail before the streams
-  finish, as with a revoked token or a repository deleted or renamed upstream, keeps
-  its rows until a run completes or the team erases them.
+- Retirement runs in a `sync` of the repository once every stream of that run read up
+  to now, since an issue is judged only after a complete scan. A scan that spends its
+  `--max-pages` budget leaves later updates unread, as does the next Linear scan, which
+  reads only the older rows the cut one left. Such a run retires nothing and prints
+  `retirement waits for a run that reads every stream up to now`; a later run that
+  catches up retires. A repository no longer synced, because it left the allowlist or
+  its job stopped, or whose runs fail before the streams finish, as with a revoked
+  token or a repository deleted or renamed upstream, keeps its rows until a run
+  completes or the team erases them.
 - The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of
   a bound repository refuse with
   `a bound repository needs ALTER DELETE on the feed database; grant it to the writer`.

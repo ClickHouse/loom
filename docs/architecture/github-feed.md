@@ -531,23 +531,32 @@ source of the whole table in another namespace, with a longer retention or none,
 its copy of an issue retired for the source the repository follows.
 
 An issue whose document's copy a legal hold covers stays with its comments, and the
-pages go on past it. A hold on the whole source stops retirement. A pull request has
-no document, so no copy of its own to hold. The checks and the reads of each page take
-no body and run as decision reads, with the query condition cache off. That setting
-exists from ClickHouse 25.3, and an earlier server refuses it as unknown, so following
-a source needs a record server of 25.3 or later. `follow`, and each run of a bound
-repository before its first request, read the server's version and refuse an earlier
-one with `following a source needs ClickHouse 25.3 or later on the record`, with
-nothing read upstream or written. The binding a run reads first is a plain read: no
-statement with a JOIN reads `feed_retention`, so the condition cache holds no wrong
-entry for its condition, and a record none of whose repositories follows a source
-sends no such setting.
+pages go on past it. The record finds that copy at the address of the document's
+`item_id`, which is the copy's address only when the profile maps `id` to the view's
+`item_id`, as the example profile does. Loom sees only the profile's digest, so it
+cannot check the mapping. A hold on the whole source stops retirement. A pull request
+has no document, so no copy of its own to hold. The checks and the reads of each page
+take no body and run as decision reads, with the query condition cache off. That setting
+exists from ClickHouse 25.3, and an earlier server refuses it as unknown, so following a
+source needs a record server of 25.3 or later. `follow`, and each run of a bound
+repository before its first request, read the server's version and refuse an earlier one
+with `following a source needs ClickHouse 25.3 or later on the record`, with nothing
+read upstream or written. The binding a run reads first is a plain read: no statement
+with a JOIN reads `feed_retention`, so the condition cache holds no wrong entry for its
+condition, and a record none of whose repositories follows a source sends no such
+setting.
 
-Retirement runs in a `sync` of the repository, after every stream succeeds, since an
-item is judged only after a complete scan. A bound repository that is no longer
-synced, because it left the source allowlist or its job stopped, or whose runs fail
-before the streams finish, as with a revoked token or a repository deleted or renamed
-upstream, keeps its rows past retention until a run completes or the team erases them.
+Retirement runs in a `sync` of the repository once every stream of that run read up to
+now, since an item is judged only after a complete scan. A GitHub scan that spends its
+page budget stops partway through its stream, and a Linear backfill stops at its
+`until`, so an update made since, to an item stored past the cut-off, may be unread.
+Such a run retires nothing, prints
+`retirement waits for a run that reads every stream up to now` and counts `retired` as
+0; a later run that reads every stream up to now retires. A bound repository that is
+no longer synced, because it left the source allowlist or its job stopped, or whose
+runs fail before the streams finish, as with a revoked token or a repository deleted or
+renamed upstream, keeps its rows past retention until a run completes or the team
+erases them.
 
 Deletes take `ALTER DELETE` on the record. The CLI reads it from the writer's grants:
 `retention --follow` and every `sync` of a bound repository refuse a writer without it.
@@ -613,12 +622,13 @@ keeps the issue, and a repository that follows a table source's retention: its s
 retires the record past the cut-off but for a held issue, the source's next turn
 removes the tombstoned copies with the mechanism `retention`, and a new repository's
 first scan starts at the window. clickhouse-local runs the retirement page by page past
-a held issue, the item time its comments set, a retention lengthened during a run, the
-scan start of a repository that holds rows, and two repositories that each follow the
-source of their own container. A read-only token, when available,
-checks a bounded public-repository slice; a write-capable CLI token is never substituted.
-The feed adds no Loom wire operation or automatic worker. Existing deployments and
-registered trackers are unchanged until an operator initializes and schedules a feed.
+a held issue, the item time its comments set, a retention lengthened during a run, a
+run whose scan stopped at its page budget, the scan start of a repository that holds
+rows, and two repositories that each follow the source of their own container. A
+read-only token, when available, checks a bounded public-repository slice; a
+write-capable CLI token is never substituted. The feed adds no Loom wire operation or
+automatic worker. Existing deployments and registered trackers are unchanged until an
+operator initializes and schedules a feed.
 
 ## Source entry points
 
