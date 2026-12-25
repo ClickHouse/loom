@@ -137,7 +137,9 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
             source_class=source_class_for(default="imported"),
         )
         kept = domain.accepted(projected, set(put.refused_rows))
-        new = domain.after_success(state, kept, put.refused, outcome, now, ref.spec_digest, ref.decl)
+        new = domain.after_success(
+            state, kept, put.refused, outcome, now, ref.spec_digest, ref.decl
+        )
         await store.write_state(ref.org, ref.namespace, ref.key, new)
     if outcome.held:
         log.info(

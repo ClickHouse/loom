@@ -397,9 +397,7 @@ async def test_a_declaration_found_again_clears_its_miss(monkeypatch: pytest.Mon
     states.rows[key] = CatalogState(state="fresh", missing_since=iso_utc_ms(NOW))
     states.rows[removed] = CatalogState(state="removed", missing_since=iso_utc_ms(NOW), rows=3)
     back = Declarations([_ref(), _ref(op="hosts")], complete=True)
-    await app.mark_removed(
-        back, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18
-    )
+    await app.mark_removed(back, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
     assert (states.rows[key].state, states.rows[key].missing_since) == ("fresh", "")
     # A catalogue declared again reads as waiting for its first run, not removed.
     assert (states.rows[removed].state, states.rows[removed].rows) == ("first_run", 3)

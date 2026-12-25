@@ -73,7 +73,14 @@ def _extracted(detail: str) -> dict[str, Any]:
     except ValueError:
         doc = {}
     doc = doc if isinstance(doc, dict) else {}
-    texts = ("spec_digest", "state", "last_attempt_at", "missing_since", "entity_kind", "removed_at")
+    texts = (
+        "spec_digest",
+        "state",
+        "last_attempt_at",
+        "missing_since",
+        "entity_kind",
+        "removed_at",
+    )
     out: dict[str, Any] = {f: doc[f] if isinstance(doc.get(f), str) else "" for f in texts}
     return out | {f: int(doc.get(f) is True) for f in ("requested", "purged")}
 
