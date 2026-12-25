@@ -19916,7 +19916,22 @@ in ClickHouse as before.
      `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-825. **A GitHub entry's pull request history comes from the repository its remote names**
+825. **An audit row names a labelled row only to its readers** (no migration; a stored
+     form: the audit subject key `row_labels`). N's audit row of a write, removal or read
+     of a row stored in a derived shadow, or carrying a removal, holds the row's
+     namespace and label columns under `row_labels`, and N's `audit.list`, namespace
+     snapshot audit tail and `erasure.export` serve such a row only to a caller whose
+     label scope admits each entry, without the key
+     ([labels](labels.md#audit-rows-of-labelled-rows)). A row without the key is served
+     as stored, to every reader of its namespace. No release before N stores a labelled
+     write: 1.4 ends at migration 119 and computes no label, and N is the first release
+     after 1.4, whose upgrade is a full stop, so no 1.4 process reads or writes an audit
+     row while N serves and none lists N's rows with the key. A rollback is the full
+     stop's restore. `tests/unit/test_audit_label.py` and
+     `tests/integration/test_labelled_audit_rows.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+826. **A GitHub entry's pull request history comes from the repository its remote names**
      (`412_pr_history_source_gate.sql`, no statement;
      `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
      issues and review comments from the repository the entry is named after, so an entry

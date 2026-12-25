@@ -95,7 +95,7 @@ until every server runs the new version, and neither the entry's history nor a d
 from its pull requests is read meanwhile. A review brief is then built for its caller and
 not stored, no backport verdict is written, and `code.catch_up`, `code.blame_range` and the
 bisect candidates link a pull request at the repository its row was read from
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 825).
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 826).
 
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one
