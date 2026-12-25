@@ -19499,12 +19499,13 @@ in ClickHouse as before.
      MCP N's `live.query` previews hold fewer rows than N-1's and the least budget it
      names for a call's first row is larger, where an N-1 reply sent whole (`explain`,
      the assistant toolset) can pass its budget and the transport drops a call with no
-     `next`. Over HTTP both builds measure alike. A catalogue cursor names the last entry
-     served and a `live.query` page reads its handle by offset, which both builds read
-     alike, so the pages N and N-1 serve in turn join. Nothing is stored, so a rollback
-     needs no step. `tests/unit/test_catalog_cards.py` and
-     `tests/unit/test_live_query_budget.py` check N's side; the mixed-version gate does
-     not check this rule.
+     `next`. Over HTTP both builds measure a reply alike, except that N's share for a
+     routed call also leaves room for the clamp of the call's `reply_chars` and the
+     request's `degraded` notes. A catalogue cursor names the last entry served and a
+     `live.query` page reads its handle by offset, which both builds read alike, so the
+     pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
