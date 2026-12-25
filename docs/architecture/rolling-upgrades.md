@@ -20398,7 +20398,22 @@ in ClickHouse as before.
      and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
      mixed-version gate does not check this rule.
 
-844. **Under an audience that narrows the read, a live source's card lists only the
+844. **`context.pack` fences a section that prints a check line** (no migration; no
+     stored form, wire field or setting differs). A decision's `Check …` line quotes a
+     meeting's words and may suggest a glossary term that was copied, and its flag keeps
+     no class for either. N's `context.pack` fences, in `rendered`, a `decisions`,
+     `memories`, `taken_up_memories` or `private_notes` section that prints such a line,
+     whatever the decision's class, and sets `section_meta.<section>.copied`; N-1 prints
+     the section as written and sets `copied` only when a line of it names a copied
+     class. N keeps the fence's room in the section's budget (`fence_room`) whenever a
+     line it may print has a check line, so its section can end a line earlier than
+     N-1's. `sections` and `blocks` carry the body unfenced on both builds. Each process
+     renders its own packs, so while both builds serve, the same call reads the section
+     fenced from N and as written from N-1. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_context_pack_decisions.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+845. **Under an audience that narrows the read, a live source's card lists only the
      operations the audience may call, an operation's catalogue hit reads its namespace's
      label, and a catalogue page's `next` names the audience** (no migration; no wire
      field added or removed; no stored form). Under such an audience, N lists no

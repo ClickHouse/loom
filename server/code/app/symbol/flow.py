@@ -53,9 +53,10 @@ from server.observability.budgets import effective_budget_ms
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
 # Bound source reads independently of the graph. Each caller is parsed at most once.
-_MAX_BODIES = 24
-_MAX_SOURCE_CHARS = 64 * 1024
-_MAX_SOURCE_LINES = 4000
+# Past a bound the trace answers with what it read, so none is a capacity to raise.
+_MAX_BODIES = 24  # not a setting: a bound on one trace's source reads, the same everywhere
+_MAX_SOURCE_CHARS = 64 * 1024  # not a setting: the same bound, in characters of one body
+_MAX_SOURCE_LINES = 4000  # not a setting: the same bound, in lines of one body
 
 
 def _pairs(rows: list[Row]) -> dict[str, str]:
