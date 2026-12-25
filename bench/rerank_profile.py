@@ -3,15 +3,16 @@ a knowledge search's head, at fixed head sizes, as the rows of the measured CPU 
 in `docs/operations/reranker.md`.
 
 The protocol: each query of `--queries` is searched once through `knowledge.search` in a
-namespace the token reads, unreranked (`rerank: "none"`, so a deployment default reranker
-does not run during the fetch), before sections collapse (the reranker reads chunks) and
-with the literal pass a `search.query` section runs (`literal: "auto"`). The head is read
-from the served order, less the literal matches, which lead the page and which a search
-never sends its reranker (unless every hit is one); the fetch asks for twice the largest
-head, within the default `search_top_k_max`, so they leave the head room. That order
-moves noise sections below the last close hit, which a search's head does not, so a head
-can differ from a search's by those sections. Each hit becomes an excerpt by the
-search's own function (`rerank_excerpt`), from what the hit serves: the title and section
+namespace the token reads, at the largest head: unreranked (`rerank: "none"`, so a
+deployment default reranker does not run during the fetch), before sections collapse (the
+reranker reads chunks) and with no literal pass (`literal: "off"`). A page of the head
+asks the legs for the rows a search reranking that head asks for (`page_rows`), so the
+fetch reads the vector index wherever that search does. The head is the served order,
+which can differ from a search's by two kinds of hit: it moves noise sections below the
+last close hit, which a search's head does not, and it keeps the identifier matches that
+a `search.query` section's literal pass pins ahead of its head and never sends. Either is
+a passage of the namespace, cut as any other. Each hit becomes an excerpt by the search's
+own function (`rerank_excerpt`), from what the hit serves: the title and section
 breadcrumb as its context, then its text, cut at `--excerpt-chars`; a hit serves no
 document description, so the excerpt leaves that out. Then, per head, every query with
 at least that many hits sends its first `head` excerpts straight to the endpoint in the
@@ -96,9 +97,6 @@ HEAD_MAX: Final = upper_bound(Settings, "knowledge_search_rerank_top")
 _EXCERPT = "knowledge_search_rerank_excerpt_chars"
 EXCERPT_MIN: Final = lower_bound(Settings, _EXCERPT)
 EXCERPT_MAX: Final = upper_bound(Settings, _EXCERPT)
-# The hits a search serves at most by default: the fetch asks for twice the largest head
-# within it, so a page that leads with literal matches still fills the head
-FETCH_MAX: Final = Settings.model_fields["search_top_k_max"].default
 Placement = Literal["dedicated", "shared"]
 PLACEMENTS: Final[tuple[Placement, ...]] = get_args(Placement)
 URL_ENV: Final = "LOOM_RERANK_PROFILE_URL"
@@ -165,13 +163,6 @@ def read_queries(path: Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-def unpinned(hits: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The served hits a search's reranker reads, in order: the literal matches lead the
-    page and are never sent, unless every hit is one (`_literal_split`)."""
-    rest = [h for h in hits if "literal" not in h.get("matched_by", ())]
-    return rest or list(hits)
-
-
 def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
     """What a search sends its reranker of each hit (`rerank_excerpt`), from what the hit
     serves: its title and breadcrumb, then its text."""
@@ -188,10 +179,11 @@ def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
 def fetch_heads(
     post: SyncPost, org: str, namespace: str, queries: Sequence[str], head: int, chars: int
 ) -> list[list[str]]:
-    """Each query's first `head` served hits after its literal matches (`unpinned`) as
-    rerank excerpts, from a page of twice `head` within `FETCH_MAX`, so the literal
-    matches leave the head room: unreranked, before sections collapse and with the literal
-    pass. SystemExit when a server ignored a field, so the fetch did not run as sent."""
+    """Each query's first `head` served hits as rerank excerpts: unreranked, before
+    sections collapse and with no literal pass, so no literal match leads the page. A page
+    of `head` asks the legs for the rows a search reranking that head asks for, so the
+    vector leg stays on the index read wherever that search's does. SystemExit when a
+    server ignored a field, so the fetch did not run as sent."""
     out = []
     for query in queries:
         answer = post(
@@ -201,15 +193,15 @@ def fetch_heads(
                 "namespace": namespace,
                 "namespace_scope": "this",
                 "query": query,
-                "top_k": min(2 * head, FETCH_MAX),
+                "top_k": head,
                 "rerank": "none",
                 "collapse_sections": False,
-                "literal": "auto",
+                "literal": "off",
             },
         )
         if ignored := answer.get("ignored_args"):
             raise SystemExit(f"knowledge.search ignored {ignored}: the fetch did not run as sent")
-        out.append(excerpts(unpinned(answer["results"])[:head], chars))
+        out.append(excerpts(answer["results"], chars))
     return out
 
 
@@ -410,11 +402,12 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{len(queries)} queries: a row needs at least {args.min_queries}")
 
     base = args.base_url.rstrip("/")
-    loom_headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
-    with httpx.Client(headers=loom_headers) as client:
+    with httpx.Client() as client:
 
         def post(path: str, body: dict[str, Any]) -> Any:
-            return post_json(client, f"{base}{path}", body, attempts=3, timeout_s=120.0)
+            return post_json(
+                client, f"{base}{path}", body, token=args.token, attempts=3, timeout_s=120.0
+            )
 
         found = fetch_heads(
             post, args.org, args.namespace, queries, max(args.heads), args.excerpt_chars

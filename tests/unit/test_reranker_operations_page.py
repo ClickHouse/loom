@@ -4,18 +4,20 @@ computes, the timeout rule at the setting's default, an example entry the settin
 accept, and the gate a default reranker waits for.
 
 A defect these fail on: a table edited by hand past what a run gives (a timeout that is
-not 1.5 × its p95, a row under the harness's query floor), a head rule whose bound no
-longer matches the vector leg's candidate chain, a default timeout or excerpt length the
-page states that the settings changed, an example the settings refuse or whose timeout is
-not its row's, a gate margin the page quotes that the gate changed, a default reranker
-set without a paired run, and a page the site does not reach."""
+not 1.5 × its p95, a row under the harness's query floor), a head rule whose bound or
+figures no longer match the vector leg's candidate chain, a default timeout or excerpt
+length the page states that the settings changed, an example the settings refuse or whose
+timeout is not its row's, a gate margin the page quotes that the gate changed, a default
+reranker set without a paired run, and a page the site does not reach."""
 
 from __future__ import annotations
 
 import re
 
 from bench import rerank_profile, retrieval_gate
+from server.core.vectors.index import domain as vi
 from server.knowledge.app.knowledge_search import index_head_max
+from server.knowledge.app.search_legs import fused_rows
 from server.settings import Settings, rerank_endpoints, rerank_unmatched
 from tests.unit._docs_tables import ROOT, section, table
 
@@ -99,6 +101,10 @@ def test_head_rule() -> None:
     bound = index_head_max()
     assert "head ≤ budget × pairs per second" in text
     assert f"head ≤ {bound}" in text and "LOOM_KNOWLEDGE_SEARCH_RERANK_TOP" in text
+    # the candidate chain the bound comes from, as the page states it
+    assert f"fetch {fused_rows(100) // 100} rows for each head row" in text
+    assert f"asks for {vi.CANDIDATES_PER_ROW} candidates for each" in text
+    assert f"at most {vi.CANDIDATE_CEILING:,}" in text
     assert f"LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` is {HEAD}" in text
     assert HEAD <= bound, "the shipped head takes the vector leg off its index read"
 

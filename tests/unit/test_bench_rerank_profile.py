@@ -4,12 +4,12 @@ records, with no server, endpoint or network.
 
 A defect these fail on: an interpolated or maximum p95, a timeout rounded down, warm-up
 calls counted, a body built apart from the search's (unsorted, or a `top_n` other than
-the head), a literal match the search never sends kept in a head or leaving it short, a
-failed call timed as a latency, a fetch a deployment default reranker or a section
-collapse changes, a run on too few queries, a head too few queries fill found only after
-the smaller heads were timed, an out-of-range option, an endpoint URL that carries a
-credential, a token or URL printed, a report that holds query or excerpt text, and a
-table line the page's docs test cannot read."""
+the head), a failed call timed as a latency, a fetch a deployment default reranker, a
+section collapse or a literal pass changes, a fetch that asks the vector leg for more
+candidates than its index read takes, a run on too few queries, a head too few queries
+fill found only after the smaller heads were timed, an out-of-range option, an endpoint
+URL that carries a credential, a token or URL printed, a report that holds query or
+excerpt text, and a table line the page's docs test cannot read."""
 
 from __future__ import annotations
 
@@ -23,6 +23,10 @@ import httpx
 import pytest
 
 from bench import rerank_profile as rp
+from server.core.vectors.index import domain as vi
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.app.knowledge_search import page_rows
+from server.knowledge.app.search_legs import fused_rows
 from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
 from server.memory.app.rerank import common_shape_body
 from tests.unit._docs_tables import table
@@ -31,6 +35,7 @@ from tests.unit.clock_fake import ManualClock
 LOOM = "http://loom.example.com"
 ENDPOINT = "http://reranker.example.com/rerank"
 TOKEN = "profile-bearer-secret"
+LOOM_KEY = "loom-api-key"
 QUERY = "how long do refunds take"
 # The clients a run builds, which a test hands its scripted server to.
 _CLIENTS = {"Client": httpx.Client, "AsyncClient": httpx.AsyncClient}
@@ -68,12 +73,6 @@ def test_a_hit_becomes_the_excerpt_the_search_sends() -> None:
     context = chunk_context("Acme handbook", "", "Billing > Refunds")
     assert rp.excerpts([hit], 800) == [rerank_excerpt(context, hit["content"], 800)]
     assert len(rp.excerpts([hit], 800)[0]) == 800
-
-
-def test_the_literal_matches_a_search_never_sends_are_dropped() -> None:
-    literal, fused = [{"matched_by": ["literal"], "n": 0}], [{"matched_by": ["meaning"], "n": 1}]
-    assert rp.unpinned(literal + fused + [{"n": 2}]) == fused + [{"n": 2}]
-    assert rp.unpinned(literal * 2) == literal * 2  # every hit literal: none leads another
 
 
 def test_queries_are_read_from_lines_or_a_beir_file(tmp_path: Path) -> None:
@@ -158,22 +157,18 @@ class _Wires:
     """Loom's search and the endpoint, each answering from what the test set, and the
     calls each received with their headers."""
 
-    def __init__(
-        self, hits: int = 45, search: dict[str, Any] | None = None, literal: int = 0
-    ) -> None:
-        self.hits, self.search, self.literal = hits, search or {}, literal
+    def __init__(self, hits: int = 45, search: dict[str, Any] | None = None) -> None:
+        self.hits, self.search = hits, search or {}
         self.searches: list[dict[str, Any]] = []
+        self.search_auth: set[str | None] = set()
         self.ranked: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if str(request.url).startswith(LOOM):
             assert request.url.path == "/v1/knowledge.search"
-            sent = json.loads(request.content)
-            self.searches.append(sent)
-            pinned = [
-                {**h, "title": "Pinned", "matched_by": ["literal"]} for h in _hits(self.literal)
-            ]
-            results = (pinned + _hits(self.hits))[: sent["top_k"]]
+            self.searches.append(sent := json.loads(request.content))
+            self.search_auth.add(request.headers.get("authorization"))
+            results = _hits(self.hits)[: sent["top_k"]]
             return httpx.Response(200, json={"results": results, **self.search})
         assert str(request.url) == ENDPOINT
         self.ranked.append(request)
@@ -209,18 +204,18 @@ def _run(
 def test_a_run_fetches_unreranked_heads_and_records_timings_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # ten literal matches lead each page: a page of the largest head alone would leave
-    # 30 hits for head 40
-    wires, out = _Wires(literal=10), tmp_path / "profile.json"
-    assert _run(monkeypatch, tmp_path, wires, "--out", str(out), "--markdown") == 0
-    assert len(wires.searches) == 100
-    fetch = {"rerank": "none", "collapse_sections": False, "literal": "auto", "top_k": 80}
+    wires, out = _Wires(), tmp_path / "profile.json"
+    argv = ("--token", LOOM_KEY, "--out", str(out), "--markdown")
+    assert _run(monkeypatch, tmp_path, wires, *argv) == 0
+    assert len(wires.searches) == 100 and wires.search_auth == {f"Bearer {LOOM_KEY}"}
+    fetch = {"rerank": "none", "collapse_sections": False, "literal": "off", "top_k": 40}
     fetch |= {"org": "acme", "namespace": "docs", "namespace_scope": "this"}
     assert all(body.items() >= fetch.items() for body in wires.searches)
-    # each head: five warm-up calls, then each query once, from the hits after the literal
-    # matches
+    # the rows the fetch asks its legs for keep the vector leg on its index read
+    asked = page_rows(KnowledgeSearchInput.model_validate(wires.searches[0]), 0)
+    assert vi.candidate_count(fused_rows(asked)) <= vi.CANDIDATE_CEILING
+    # each head: five warm-up calls, then each query once
     assert [len(json.loads(r.content)["documents"]) for r in wires.ranked[::105]] == [20, 30, 40]
-    assert not any("Pinned" in d for r in wires.ranked for d in json.loads(r.content)["documents"])
     assert {r.headers["authorization"] for r in wires.ranked} == {f"Bearer {TOKEN}"}
     report = out.read_text()
     assert QUERY not in report and "Acme" not in report and "refunds" not in report
