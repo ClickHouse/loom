@@ -88,9 +88,11 @@ async def test_the_served_records_name_their_namespace_and_call(world: World) ->
         "acme", ["entity:service/billing", "entity:service/search", "entity:service/vault"]
     )
 
-    assert got == {
-        "entity:service/billing": entity_read.Served(
-            "eng", LiveCall("inventory", "service", {"id": "billing"})
+    assert {a: (s.record.address, s.record.namespace, s.live) for a, s in got.items()} == {
+        "entity:service/billing": (
+            "entity:service/billing",
+            "eng",
+            LiveCall("inventory", "service", {"id": "billing"}),
         ),
-        "entity:service/search": entity_read.Served("ops", None),
+        "entity:service/search": ("entity:service/search", "ops", None),
     }

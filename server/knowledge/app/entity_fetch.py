@@ -3,20 +3,24 @@ reader may read there, its identity alone, the items that mention it in `graph`,
 kind's live binding as the call that reads its current state, which the read never runs
 (docs/features/knowledge.md#reading-an-entity).
 
-The record is the one `entity_read.describe` serves: the one last changed among the
-namespaces of its kind the reader may read. Its namespace, when the call names another,
-passes the gate of a namespace a reference names before it is served
-(`fetch_items.Admitted`), which leaves a restricted namespace's audit row and judges the
-call by that namespace's rules, and it is noted as a namespace the reply serves from. An
-address no such record answers, one of a kind no namespace registers and a key no entity
-address can hold (a contact, for which nothing is read) all answer as a missing document
-does, so no answer tells an unreadable record from none. The read writes nothing: no read
-receipt, since the record is no document, and no row.
+The record is the one `entity_read.served_records` serves: the one last changed among
+the namespaces of its kind the reader may read. Its namespace, when the call names
+another, passes the gate of a namespace a reference names before it is served
+(`fetch_items.NamespaceGate`), which leaves a restricted namespace's audit row and judges
+the call by that namespace's rules, and it is noted as a namespace the reply serves
+from. A call of several items reads and judges the records of all its entity items
+before it reads any item (`gated_records`). An address no such record answers, one of a
+kind no namespace registers and a key no entity address can hold (a contact, for which
+nothing is read) all answer as a missing document does, so no answer tells an unreadable
+record from none. The read stores nothing of the record: no row, cache entry or read
+receipt, since the record is no document; only a restricted namespace's gate leaves its
+audit row.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from itertools import batched
 from typing import Final
 
 from server.core import request_work
@@ -30,9 +34,9 @@ from server.knowledge.app import (
     item_labels,
     item_links_read,
 )
-from server.knowledge.domain.addresses import EntityRef, entity_address
 from server.memory.app import entity_read
-from server.memory.app.entity_read import RecordView
+from server.memory.app.entity_read import RecordView, Served
+from server.memory.domain.entity_kinds import parse_address
 from server.observability import metrics
 from server.observability.budget_shape import note_costlier_budget_shape
 
@@ -69,19 +73,19 @@ def refuse_document_fields(input: KnowledgeGetInput, names: Sequence[str] = ENTI
 
 
 async def fetch_entity(
-    input: KnowledgeGetInput, ref: EntityRef, keep: frozenset[str] | None, *, item: bool = False
+    input: KnowledgeGetInput, keep: frozenset[str] | None, *, item: bool = False
 ) -> KnowledgeGetOutput:
-    """The answer of a read of the entity address `ref` parses `input.source_uri` to,
-    projected to `keep`: the record in `entity`, labelled by its namespace, and with
-    `graph` the links `input.links` names, else the items that mention the record
-    (`_mentions`). A field of a document's read is refused before anything is read (422
-    `entity_option`). An `item` of a call of several answers its record alone: the call
-    refused the item's own fields before reading any, its other fields are meant for its
-    documents, and its one graph holds the links. With `fresh`, `fresh_unavailable` is
-    `unavailable`: no read runs the live call."""
+    """The answer of a read of the entity address `input.source_uri`, projected to
+    `keep`: the record in `entity`, labelled by its namespace, and with `graph` the links
+    `input.links` names, else the items that mention the record (`_mentions`). A field of
+    a document's read is refused before anything is read (422 `entity_option`). An `item`
+    of a call of several answers its record alone: the call refused the item's own fields
+    before reading any, its other fields are meant for its documents, and its one graph
+    holds the links. With `fresh`, `fresh_unavailable` is `unavailable`: no read runs the
+    live call."""
     if not item:
         refuse_document_fields(input)
-    view = await _record(input, ref)
+    view = await _record(input)
     if view is None:
         metrics.record_entity_fetch("missing")
         out = document_reads.missing_answer(input.source_uri)
@@ -102,19 +106,33 @@ async def fetch_entity(
     return out
 
 
-async def _record(input: KnowledgeGetInput, ref: EntityRef) -> RecordView | None:
+async def gated_records(
+    org: str, addresses: Iterable[str], gate: fetch_items.NamespaceGate
+) -> dict[str, Served]:
+    """Each entity address among `addresses`, as sent -> the record a read of it serves
+    the reader (`entity_read.served_records`, MAX_ADDRESSES at a time), where `gate` lets
+    the call serve from the record's namespace. An address no readable record answers,
+    one whose record's namespace `gate` refuses and one no entity address can hold (a
+    contact, for which nothing is read) are absent, as a missing document is."""
+    named = dict.fromkeys(a for a in addresses if parse_address(a) is not None)
+    served: dict[str, Served] = {}
+    for part in batched(named, entity_read.MAX_ADDRESSES):
+        served |= await entity_read.served_records(org, part)
+    allowed = await gate.among({s.record.namespace for s in served.values()})
+    return {a: s for a, s in served.items() if s.record.namespace in allowed}
+
+
+async def _record(input: KnowledgeGetInput) -> RecordView | None:
     """The record a read of the address serves the reader, where the call may serve from
-    its namespace (`fetch_items.Admitted`); None for a key no entity address holds, which
-    no record is stored under, so nothing is read for it."""
-    try:
-        address = entity_address(ref.kind, ref.key)
-    except ValueError:
-        return None
-    view = await entity_read.describe(input.org, address)
-    if view is None:
-        return None
-    admitted = input._admitted or fetch_items.Admitted(input.org, input.namespace)
-    return view if view.namespace in await admitted.among([view.namespace]) else None
+    its namespace (`gated_records`): for an item of a call of several, among the records
+    the call found and judged before it read any item; else found and judged for this
+    read alone."""
+    records = input._entity_records
+    if records is None:
+        gate = fetch_items.NamespaceGate(input.org, input.namespace)
+        records = await gated_records(input.org, [input.source_uri], gate)
+    served = records.get(input.source_uri)
+    return None if served is None else await entity_read.describe_served(input.org, served)
 
 
 def _entity_out(view: RecordView) -> EntityOut:
@@ -125,7 +143,7 @@ def _entity_out(view: RecordView) -> EntityOut:
         namespace=view.namespace,
         names=list(view.names),
         attributes=dict(view.attributes),
-        state="retired" if view.state == "retired" else "live",
+        state=view.state,
         retired_at=view.retired_at,
         first_seen=view.first_seen,
         last_seen=view.last_seen,
@@ -147,9 +165,8 @@ async def _mentions(input: KnowledgeGetInput, view: RecordView, out: KnowledgeGe
     seed = item_links_read.entity_seed(view.address, view.namespace, input.namespace)
     walk = await item_links_read.read_links(read, seed, call=fetch_items.carried_arguments(input))
     note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
-    assert out.entity is not None
     for node in walk.seeds:
-        node.live = out.entity.live
+        node.live = item_links_read.entity_live(view.live)
     item_links_read.note_walk(out, walk, read)
     room = document_reads.graph_room(out, input)
     only = item_links_read.graph_only(input.fields)

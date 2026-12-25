@@ -18,9 +18,10 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGe
 from server.knowledge.app import document_reads, item_labels, knowledge_search, links_expand
 from server.live.app import broker
 from server.memory.app import entity_read
-from server.memory.app.entity_read import RecordView, Resolution
+from server.memory.app.entity_read import RecordView, Resolution, Served
 from server.memory.domain.entity_kinds import LiveCall
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit.test_entity_read import _record
 from tests.unit.test_links_expand import _query
 
 ADDRESS = "entity:instance/abc"
@@ -133,13 +134,18 @@ async def test_a_fetch_of_the_entity_without_fresh_runs_nothing(
         live=CALL,
     )
 
-    async def describe(org: str, address: str, **_: Any) -> RecordView | None:
-        return view if address == ADDRESS else None
+    async def served_records(org: str, addresses: Any) -> dict[str, Served]:
+        stored = _record("cat", "abc", kind="instance")
+        return {a: Served(stored, CALL) for a in addresses if a == ADDRESS}
+
+    async def describe_served(org: str, served: Served) -> RecordView:
+        return view
 
     async def label(org: str, out: KnowledgeGetOutput, stored: str) -> None:
         return None
 
-    monkeypatch.setattr(entity_read, "describe", describe)
+    monkeypatch.setattr(entity_read, "served_records", served_records)
+    monkeypatch.setattr(entity_read, "describe_served", describe_served)
     monkeypatch.setattr(item_labels, "label_answer", label)
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS)
 

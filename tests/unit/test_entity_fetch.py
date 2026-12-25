@@ -1,8 +1,9 @@
 """`knowledge.get` of an entity address answers the record the reader may read there, its
 identity alone, the items that mention it in `graph` and its kind's live call, which the
-read never runs; the record's namespace passes the gate of a namespace a reference names
-and is noted as served; an address no readable record answers is answered as a missing
-document is, and a field of a document's read is refused before anything is read."""
+read never runs; the record's namespace passes the gate of a namespace a reference names,
+in a call of several before any item is read, and is noted as served; an address no
+readable record answers is answered as a missing document is, and a field of a
+document's read is refused before anything is read."""
 
 from __future__ import annotations
 
@@ -22,12 +23,13 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import document_reads, document_rules, fetch_items, item_labels
 from server.memory.app import entity_read, read_receipts
-from server.memory.app.entity_read import RecordView
+from server.memory.app.entity_read import RecordView, Served
 from server.memory.domain.entity_kinds import LiveCall
 from server.observability import metrics
 from server.operations import read_projection
 from tests.fixtures.links.link_world import ORG, LinkWorld
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_entity_read import _record as _stored
 
 ADDRESS = "entity:instance/abc"
 CALL = LiveCall("inventory", "instance_by_id", {"id": "abc"})
@@ -58,33 +60,45 @@ def _record(address: str = ADDRESS, *, namespace: str = "cat", **kw: Any) -> Rec
 
 
 class Records:
-    """The entity records of the org, each answered only where `world` reads its
-    namespace, and every address `describe` was asked for."""
+    """The entity records of the org, each served only where `world` reads its namespace,
+    and every address `served_records` was asked for."""
 
     def __init__(self, world: LinkWorld) -> None:
         self.world = world
         self.held: dict[str, RecordView] = {}
         self.asked: list[str] = []
 
-    async def describe(
-        self, org: str, address: str, *, namespace: str | None = None
-    ) -> RecordView | None:
-        self.asked.append(address)
-        view = self.held.get(address)
-        return view if view is not None and view.namespace in self.world.reach else None
+    async def served_records(self, org: str, addresses: Any) -> dict[str, Served]:
+        self.asked += addresses
+        return {
+            a: Served(_stored(view.namespace, view.key, kind=view.kind), view.live)
+            for a in addresses
+            if (view := self.held.get(a)) is not None and view.namespace in self.world.reach
+        }
+
+    async def describe_served(self, org: str, served: Served) -> RecordView:
+        return self.held[served.record.address]
+
+
+class Denied(Exception):
+    """A history rule of a namespace the gate judges denied the call."""
 
 
 class Gate:
     """The gate of a namespace a reference names: each set of namespaces a call asked it
-    for beside its own, each one the reader reads passing unless it is `refused`."""
+    for beside its own, each one the reader reads passing unless it is `refused`, and a
+    call that asks for a `denied` one refused."""
 
     def __init__(self, world: LinkWorld) -> None:
         self.world = world
         self.asked: list[set[str]] = []
         self.refused: set[str] = set()
+        self.denied: set[str] = set()
 
     async def authorize(self, org: str, namespaces: Any) -> frozenset[str]:
         self.asked.append(set(namespaces))
+        if self.denied & set(namespaces):
+            raise Denied
         return frozenset(
             ns for ns in namespaces if ns in self.world.reach and ns not in self.refused
         )
@@ -121,7 +135,8 @@ def gate(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> Gate:
 def records(world: LinkWorld, gate: Gate, monkeypatch: pytest.MonkeyPatch) -> Records:
     r = Records(world)
     r.held[ADDRESS] = _record()
-    monkeypatch.setattr(entity_read, "describe", r.describe)
+    monkeypatch.setattr(entity_read, "served_records", r.served_records)
+    monkeypatch.setattr(entity_read, "describe_served", r.describe_served)
     return r
 
 
@@ -333,8 +348,6 @@ async def test_fields_keep_the_entity(records: Records, ch: RecordingCH) -> None
 async def test_an_item_of_several_answers_its_record_and_the_call_walks_from_it(
     world: LinkWorld, records: Records, gate: Gate, ch: RecordingCH
 ) -> None:
-    world.records[ADDRESS] = "cat"
-    world.live[ADDRESS] = CALL
     inp = KnowledgeGetInput(
         org=ORG,
         namespace="pub",
@@ -475,7 +488,6 @@ async def test_the_calls_document_flags_read_its_documents_and_leave_an_entity_i
 async def test_a_record_whose_namespace_the_gate_refuses_seeds_no_walk_of_several(
     world: LinkWorld, records: Records, gate: Gate, ch: RecordingCH
 ) -> None:
-    world.records[ADDRESS] = "cat"
     gate.refused.add("cat")
     inp = KnowledgeGetInput(
         org=ORG,
@@ -491,3 +503,27 @@ async def test_a_record_whose_namespace_the_gate_refuses_seeds_no_walk_of_severa
     assert (item["found"], item.get("entity")) == (False, None)
     assert out["graph"]["nodes"] == [] and "cat" not in served.namespaces
     assert gate.asked == [{"cat"}]
+
+
+async def test_an_entity_items_record_namespace_is_judged_before_any_item_is_read(
+    records: Records, gate: Gate, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the namespace of an entity item's record is judged only once that item
+    is read: a denial would then refuse the call or not by where the reply budget
+    defers the item."""
+    read: list[str] = []
+
+    async def document(inp: KnowledgeGetInput, keep: Any) -> KnowledgeGetOutput:
+        read.append(inp.source_uri)
+        return KnowledgeGetOutput(found=True, source_uri=inp.source_uri, namespace=inp.namespace)
+
+    monkeypatch.setattr(document_reads, "_current_answer", document)
+    gate.denied.add("cat")
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", items=[{"source_uri": "docs/a.md"}, {"source_uri": ADDRESS}]
+    )
+
+    with pytest.raises(Denied):
+        await document_reads.handle_knowledge_get(inp)
+
+    assert read == [] and records.asked == [ADDRESS]

@@ -1148,8 +1148,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     keep = fetch_projection(input)
     if input.items is not None:
         return await _items_answer(input, keep)
-    if (entity := parse_entity(input.source_uri)) is not None:
-        return await entity_fetch.fetch_entity(input, entity, keep)
+    if parse_entity(input.source_uri) is not None:
+        return await entity_fetch.fetch_entity(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1637,9 +1637,8 @@ async def _item_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     entity address answers its record alone (`entity_fetch`)."""
     from server.knowledge.app import entity_fetch
 
-    if (entity := parse_entity(input.source_uri)) is not None:
-        keep = fetch_projection(input)
-        return await entity_fetch.fetch_entity(input, entity, keep, item=True)
+    if parse_entity(input.source_uri) is not None:
+        return await entity_fetch.fetch_entity(input, fetch_projection(input), item=True)
     return await handle_knowledge_get(input)
 
 

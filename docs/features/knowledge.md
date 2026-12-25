@@ -7683,7 +7683,8 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   every mention is stored as a lead, so a strong-only walk finds none. A `links` you send
   replaces the default whole, strong links alone unless it sends `authority: "all"`.
   Every rule of a links read holds: an item you cannot read is absent and counted
-  nowhere, and the caps, cuts, cursors and reply budget apply.
+  nowhere, and the caps, cuts, cursors and reply budget apply. No derived link is
+  computed for a record: a `links.derived` you send is named in `ignored_args`.
 - An address no record you may read answers, one of a kind no namespace registers and a
   key no entity address holds (a contact address) answer `found: false`, exactly as a
   missing document does, so no answer tells a record you cannot read from none.
@@ -7692,14 +7693,18 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   `entity_option`, the fields sent named in `fields`, before anything is read: a record has
   no text or revisions.
 - With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
-- The read stores nothing: no row, and no read receipt, since a record is no document.
+- The read stores nothing of the record: no row, and no read receipt, since a record is
+  no document. A record held in a restricted namespace leaves that namespace's audit row,
+  as a read that names the namespace does.
 
 With `items`, an entity address is one item: it answers its record in `entity`, its
 `namespace` the one that holds the record, and with `links` the call's one graph walks
-from it as from a document. An entity item's own `lines` and `chars` are refused with 422
-`entity_option` before any item is read; the call's `include_superseded`,
-`include_hidden` and `explain` apply to its documents alone. A server a release behind
-answers an entity address as a missing document.
+from it as from a document. The records of every entity item are found, and their
+namespaces checked, before any item is read, so a rule that refuses the call refuses it
+whether the reply budget serves the entity item or defers it. An entity item's own
+`lines` and `chars` are refused with 422 `entity_option` before any item is read; the
+call's `include_superseded`, `include_hidden` and `explain` apply to its documents alone.
+A server a release behind answers an entity address as a missing document.
 
 `knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
 `entity:<kind>/<key>` address: where no live document is, they answer 422
