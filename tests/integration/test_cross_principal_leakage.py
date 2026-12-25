@@ -6050,6 +6050,7 @@ def test_a_pending_join_request_reads_nothing(
             "agent": "a",
             "memory_key": f"pending_canary_{uuid.uuid4().hex[:4]}",
             "value": f"The pending-gate code is {nonce}.",
+            "wait_for_verdict": True,  # the search below reads it
         },
     )
     assert r.status_code == 200, r.text
@@ -22697,7 +22698,7 @@ def _beside(row: _Row, value: str) -> str:
         max_wait=15,
         description="the embedding of the row",
     )
-    ask("memory.set", memory_key=key, value=value, entities=[row.holder])
+    ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
     if row.holder == "pinned":
         row.mark("person", "pinned")
     return key

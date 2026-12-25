@@ -31,6 +31,7 @@ def test_the_ladder_counts_what_the_calls_show(
     org, ns = unique_org("evidence"), "evidence"
     ident = {"org": org, "namespace": ns, "agent": AGENT}
     fact = {**ident, "memory_key": "pref/report", "value": "Reports go out on Fridays"}
+    fact["wait_for_verdict"] = True  # the restated save reads the first one's search document
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
         # A retried write with the same idempotency key is answered from the first one:
         # one call stored a row, the replay none.

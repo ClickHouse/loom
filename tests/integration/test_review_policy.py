@@ -2402,7 +2402,8 @@ def _duplicate(space: _Space) -> tuple[dict[str, Any], dict[str, Any]]:
         description="the fact's embedding",
     )
     # An aside in parentheses adds no content word, so the write is a restatement.
-    assert space.set("facts/train-restated", f"{TRAIN} ({MARK})", "bot").status_code == 200
+    restated = space.set("facts/train-restated", f"{TRAIN} ({MARK})", "bot", wait_for_verdict=True)
+    assert restated.status_code == 200
     duplicate = wait_until(
         lambda: (got := space.get("facts/train-restated"))["found"] and got,
         max_wait=15,

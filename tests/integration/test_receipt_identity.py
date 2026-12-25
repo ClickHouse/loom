@@ -179,6 +179,7 @@ async def test_a_label_scopes_nothing(world: World) -> None:
     text = {key: f"the {word} desk {key} closes at noon" for key in held}
     for key, scope in held.items():
         note = {"agent": "w", "memory_key": key, "value": text[key]}
+        note["wait_for_verdict"] = True  # the searches below read it
         r = await call_op(w, writer, "memory.set", {**place, **scope, **note})
         assert r.status_code == 200, r.text[:400]
 

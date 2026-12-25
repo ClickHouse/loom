@@ -79,7 +79,7 @@ async def test_an_audience_that_does_not_read_the_label_withholds_the_working_na
     await w.label(working_for=[w.x], default_label=[w.k])
     token = await w.delegated(w.x)
     await w.ok(token, "memory.set", {**note(w), "value": "Ship the rota on Monday."})
-    shared = {"namespace": w.r, "agent": "desk", "memory_key": "plan"}
+    shared = {"namespace": w.r, "agent": "desk", "memory_key": "plan", "wait_for_verdict": True}
     await w.ok(w.admin(), "memory.set", {**shared, "value": "The rota is shared."})
 
     # Bob reads `r` but not `k`, so for him the run reads `r` and not `w`.
