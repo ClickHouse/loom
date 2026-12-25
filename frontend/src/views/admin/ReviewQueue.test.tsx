@@ -1190,6 +1190,7 @@ describe("ReviewQueue", () => {
     expect(screen.getByText(/Use Refresh conflicts to check for the other side/)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Refresh conflicts" }));
     expect(await screen.findByRole("button", { name: "a and b" }, WAIT)).toBeVisible();
+    expect(vi.mocked(listConflicts).mock.calls.map(([, opts]) => !!opts?.fresh)).toEqual([false, true]);
     expect(screen.getByText("1 of 1 loaded")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
     expect(screen.getByRole("button", { name: "Keep A" })).toBeEnabled();
@@ -1743,6 +1744,84 @@ describe("ReviewQueue", () => {
     );
     await screen.findByText("value of target", {}, WAIT);
     expect(field()).toHaveValue("same pair");
+  });
+
+  it.each(["exact then rounded", "rounded then exact", "new exact revision", "changed links"])(
+    "checks settled rows across builds (%s)",
+    async (mode) => {
+      const exact = (offset: bigint) =>
+        pairOf("a", "b", 1).map((row, i) => {
+          const version_text = String(1800000000000000010n - BigInt(i) + offset);
+          return { ...row, version_text, version: Number(version_text) };
+        });
+      const rounded = exact(0n).map(({ version_text: _, ...row }) => row);
+      const initial = mode === "rounded then exact" ? rounded : exact(0n);
+      const changed = mode === "new exact revision" || mode === "changed links";
+      const repeated =
+        mode === "exact then rounded"
+          ? rounded
+          : mode === "changed links"
+            ? pairOf("a", "c", rounded[0].version)
+            : exact(changed ? 1n : 0n);
+      const other = pairOf("d", "e", 8);
+      vi.mocked(listConflicts)
+        .mockResolvedValueOnce({ rows: [...initial, ...other], next_before_version: null })
+        .mockResolvedValue({ rows: [...repeated, ...other], next_before_version: null });
+      vi.mocked(resolveConflict).mockResolvedValueOnce({
+        resolved: true,
+        affected_memory_ids: ["id-a", "id-b"],
+        affected_versions:
+          mode === "rounded then exact"
+            ? undefined
+            : Object.fromEntries(exact(0n).map((r) => [r.memory_id, r.version_text])),
+        total: 2,
+        open_conflicts: 1,
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Allow both" }, WAIT));
+      await user.click(screen.getByRole("button", { name: "Exceptions" }));
+      await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+      const queue = within(await screen.findByRole("table", { name: "Conflicts" }, WAIT));
+      expect(queue.getByRole("button", { name: "d and e" })).toBeVisible();
+      expect(queue.getAllByRole("row")).toHaveLength(changed ? 3 : 2);
+      if (changed)
+        expect(queue.getByRole("button", { name: mode === "changed links" ? "a and c" : "a and b" })).toBeVisible();
+    },
+  );
+
+  it.each([false, true])("recalls both decisions on return from Exceptions (removal %s)", async (remove) => {
+    const pairs = [pairOf("a", "b", 8), pairOf("c", "d", 6), pairOf("e", "f", 4)];
+    const rows = pairs.flat().map((r) => ({ ...r, version_text: String(r.version) }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("a", "b")] });
+    for (const [i, pair] of pairs.slice(0, 2).entries()) {
+      vi.mocked(resolveConflict).mockResolvedValueOnce({
+        resolved: true,
+        affected_memory_ids: pair.map((r) => r.memory_id),
+        affected_versions: Object.fromEntries(pair.map((r) => [r.memory_id, String(r.version)])),
+        total: 4 - 2 * i,
+        open_conflicts: 2 - i,
+      });
+    }
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Allow both" }, WAIT));
+    await user.click(await screen.findByRole("button", { name: "Allow both" }, WAIT));
+    await screen.findByText("value of e", {}, WAIT);
+    await user.click(screen.getByRole("button", { name: "Exceptions" }));
+    if (remove) {
+      await user.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
+      await screen.findByText("No allowed exceptions", {}, WAIT);
+    }
+    await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+    const queue = within(await screen.findByRole("table", { name: "Conflicts" }, WAIT));
+    expect(queue.getByRole("button", { name: "e and f" })).toBeVisible();
+    expect(queue.getAllByRole("row")).toHaveLength(2);
+    expect(vi.mocked(listConflicts).mock.calls.map(([, opts]) => !!opts?.fresh)).toEqual([false, true]);
+    expect(resolveConflict).toHaveBeenCalledTimes(2);
   });
 
   it("rereads a reopened conflict panel when a submitted decision finishes", async () => {
@@ -4813,11 +4892,11 @@ describe("ReviewQueue", () => {
       const user = userEvent.setup();
       render(<ReviewQueue />);
       await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
-      expect(listConflicts).toHaveBeenCalledTimes(2);
+      if (split) await user.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+      if (settled) expect(await screen.findByText("No conflicts", {}, WAIT)).toBeVisible();
+      else expect(await screen.findByRole("button", { name: "b and c" }, WAIT)).toBeVisible();
+      expect(listConflicts).toHaveBeenCalledTimes(split ? 3 : 2);
       expect(screen.queryByRole("button", { name: "b" })).toBeNull();
-      if (split) await user.click(screen.getByRole("button", { name: "Load more" }));
-      if (settled) expect(screen.getByText("No conflicts")).toBeVisible();
-      else expect(screen.getByRole("button", { name: "b and c" })).toBeVisible();
       expect(resolveConflict).toHaveBeenCalledTimes(1);
     },
   );

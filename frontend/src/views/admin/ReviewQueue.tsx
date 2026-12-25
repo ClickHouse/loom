@@ -1101,20 +1101,41 @@ const CONFLICT_PAGE = 50;
 const CONFLICT_LIMIT = 500;
 const SUGGESTION_PAGE = 100;
 
+interface ConflictRevision {
+  version: number;
+  exact?: bigint;
+  visible?: string;
+}
+type ConflictVersions = Map<string, ConflictRevision>;
+
+// A list and a decision can come from different builds during an upgrade.
+// When either lacks the exact integer, two different claims or sets of peers
+// can still be distinguished even if their versions rounded to the same number.
+function laterRevision(row: ConflictRevision, previous?: ConflictRevision) {
+  if (!previous) return true;
+  if (row.exact !== undefined && previous.exact !== undefined) return row.exact > previous.exact;
+  if (row.version !== previous.version) return row.version > previous.version;
+  return row.visible !== undefined && previous.visible !== undefined && row.visible !== previous.visible;
+}
+
 // Counts refresh across the dashboard. Only the affected namespace should
 // interrupt an open comparison or refresh its list of exceptions.
 interface ConflictDecision {
   sequence: number;
-  resolved?: Map<string, bigint>;
-  unseen?: Map<string, Map<string, bigint>>;
+  resolved?: ConflictVersions;
+  unseen?: Map<string, ConflictVersions>;
 }
-export const useConflictDecisions = create<Record<string, ConflictDecision>>(() => ({}));
+export const useConflictDecisions = create<Record<string, ConflictDecision[]>>(() => ({}));
 function conflictDecided(scope: string, resolved?: ConflictDecision["resolved"], unseen?: ConflictDecision["unseen"]) {
   reviewDecided();
-  const sequence = (useConflictDecisions.getState()[scope]?.sequence ?? 0) + 1;
+  // Keep a page of decisions across visits. Removing an exception also
+  // updates the list, but does not reopen previously settled versions.
+  const recent = useConflictDecisions.getState()[scope] ?? [];
+  const sequence = (recent.at(-1)?.sequence ?? 0) + 1;
   const decision = { sequence, resolved, unseen };
-  useConflictDecisions.setState({ [scope]: decision });
-  return decision;
+  const history = [...recent.slice(1 - CONFLICT_PAGE), decision];
+  useConflictDecisions.setState({ [scope]: history });
+  return history;
 }
 
 interface ConflictPosition {
@@ -1425,7 +1446,7 @@ function ConflictsPanel() {
   const [lastDecision, setLastDecision] = useState<"counted" | "uncounted" | null>(null);
   // The rows flagged for restating a value another row replaced: read with the queue.
   const [newFlags, setNewFlags] = useState(0);
-  const restates = useRestates(identity.org, identity.namespace, reload, !!rows?.length, newFlags);
+  const restates = useRestates(identity.org, identity.namespace, reload, rows, newFlags);
   const rowsOnlyReload = useRef<number | null>(null);
   const queueSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
@@ -1475,14 +1496,18 @@ function ConflictsPanel() {
   // re-read on a return, a Load more) offers that version again, even one the server
   // answered before the decision was visible. A later version is a new conflict (a write
   // flagged it again) and is offered.
-  const decidedAt = useRef(new Map<string, bigint>());
-  // A restored copy keeps the source's memory ids. Different conflicts can also
-  // share a rounded nanosecond version in the browser.
+  const decidedAt = useRef<ConflictVersions>(new Map());
+  // A restored copy keeps the source's memory ids.
   const decisionKey = (id: string) => `${queueKey}/${id}`;
-  const revision = (row: ConflictRow) => BigInt(row.version_text || row.version);
   const visibleRevision = (c: ConflictRow) =>
     JSON.stringify([decisionKey(c.memory_id), c.content_sha256, c.conflict_with, !!c.conflict_with_hidden]);
-  const conflictKey = (c: ConflictRow) => (c.version_text ? decisionKey(c.memory_id) : visibleRevision(c));
+  const revision = (row: ConflictRow): ConflictRevision => ({
+    version: row.version,
+    exact: row.version_text ? BigInt(row.version_text) : undefined,
+    visible: visibleRevision(row),
+  });
+  const newer = (row: ConflictRow, versions: ConflictVersions) =>
+    laterRevision(revision(row), versions.get(decisionKey(row.memory_id)));
   const comparisonVersion = ({ row, peer }: QueuedConflict) =>
     JSON.stringify([
       visibleRevision(row),
@@ -1490,18 +1515,22 @@ function ConflictsPanel() {
       peer && visibleRevision(peer),
       peer?.version_text || peer?.version,
     ]);
-  const undecided = (c: ConflictRow) => revision(c) > (decidedAt.current.get(conflictKey(c)) ?? -1n);
+  const undecided = (c: ConflictRow) => newer(c, decidedAt.current);
   // A read already in flight can still list off-screen peers after a decision.
   const readsOut = useRef(new Set<Set<string>>());
   // A third memory can still name a peer the decision made active. Its
   // unchanged reference is not evidence that the peer was flagged again.
-  const earlierLinks = useRef(new Map<string, Map<string, bigint>>());
-  const rememberDecision = (decision: ConflictDecision | undefined) => {
-    for (const [key, version] of decision?.resolved ?? [])
-      if (version > (decidedAt.current.get(key) ?? -1n)) decidedAt.current.set(key, version);
-    for (const [key, links] of decision?.unseen ?? []) {
-      earlierLinks.current.set(key, links);
-      for (const out of readsOut.current) out.add(key);
+  const earlierLinks = useRef(new Map<string, ConflictVersions>());
+  const rememberDecisions = (history: ConflictDecision[] | undefined, after: number) => {
+    for (const decision of history ?? []) {
+      if (decision.sequence <= after) continue;
+      for (const [key, version] of decision.resolved ?? []) {
+        if (laterRevision(version, decidedAt.current.get(key))) decidedAt.current.set(key, version);
+      }
+      for (const [key, links] of decision.unseen ?? []) {
+        earlierLinks.current.set(key, links);
+        for (const out of readsOut.current) out.add(key);
+      }
     }
   };
   const awaitingPartner = useRef(new Map<string, ConflictRow>());
@@ -1525,11 +1554,7 @@ function ConflictsPanel() {
       if (!links) return true;
       const fresh = row.conflict_with.some((id) => {
         const other = partners.get(id);
-        return (
-          other?.conflict_with.includes(row.memory_id) &&
-          id !== row.memory_id &&
-          revision(other) > (links.get(conflictKey(other)) ?? -1n)
-        );
+        return other?.conflict_with.includes(row.memory_id) && id !== row.memory_id && newer(other, links);
       });
       if (!fresh && more) {
         waiting.set(row.memory_id, row);
@@ -1538,7 +1563,7 @@ function ConflictsPanel() {
       // A restatement has no reciprocal peer. Its exact revision can
       // establish that it was flagged after the decision on the old pair.
       if (!fresh) {
-        if (!row.version_text || !decidedAt.current.has(key)) return false;
+        if (!row.version_text || decidedAt.current.get(key)?.exact === undefined) return false;
         recheckFlags = true;
       }
       previous.delete(key);
@@ -1587,25 +1612,33 @@ function ConflictsPanel() {
   // settled to the reopened queue. A peer we never saw requires a fresh list.
   const byId = new Map(rows?.map((r) => [r.memory_id, r]));
   const decisions = useConflictDecisions((s) => s[queueKey]);
-  const handled = useRef<{ queueKey: string; decisions?: ConflictDecision } | null>(null);
+  // A retry can start inside a request that predates the decision.
+  const needsFreshRows = () => reload > 0 || !!decisions?.length || earlierLinks.current.size > 0;
+  const handled = useRef<{ queueKey: string; sequence: number } | null>(null);
   const announceDecision = (gone: Set<string>, handledHere: boolean, affected?: Record<string, string>) => {
-    const versions = new Map<string, bigint>();
-    const unseen = new Map<string, Map<string, bigint>>();
+    const versions: ConflictVersions = new Map();
+    const unseen = new Map<string, ConflictVersions>();
     for (const id of gone) {
       const row = byId.get(id);
-      if (row) versions.set(conflictKey(row), revision(row));
-      else unseen.set(decisionKey(id), new Map());
+      if (!row) unseen.set(decisionKey(id), new Map());
       const exact = affected?.[id];
-      if (exact) versions.set(decisionKey(id), BigInt(exact));
+      if (exact)
+        versions.set(decisionKey(id), {
+          version: Number(exact),
+          exact: BigInt(exact),
+          visible: row && visibleRevision(row),
+        });
+      else if (row) versions.set(decisionKey(id), revision(row));
     }
     if (unseen.size) {
       for (const row of byId.values()) {
-        for (const id of row.conflict_with) unseen.get(decisionKey(id))?.set(conflictKey(row), revision(row));
+        for (const id of row.conflict_with) unseen.get(decisionKey(id))?.set(decisionKey(row.memory_id), revision(row));
       }
     }
-    const decision = conflictDecided(queueKey, versions, unseen);
-    rememberDecision(decision);
-    if (handledHere && queueNow.current === queueKey) handled.current = { queueKey, decisions: decision };
+    const history = conflictDecided(queueKey, versions, unseen);
+    rememberDecisions(history, handled.current?.queueKey === queueKey ? handled.current.sequence : 0);
+    if (handledHere && queueNow.current === queueKey)
+      handled.current = { queueKey, sequence: history[history.length - 1].sequence };
   };
 
   useAbortableEffect(
@@ -1627,12 +1660,7 @@ function ConflictsPanel() {
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
       const resume = resumeAfterRead.current;
-      readConflictRows(
-        { org: identity.org, namespace: identity.namespace },
-        resume,
-        signal,
-        earlierLinks.current.size > 0,
-      )
+      readConflictRows({ org: identity.org, namespace: identity.namespace }, resume, signal, needsFreshRows())
         .then((r) => {
           if (live()) {
             const nextRows = openRows(
@@ -1772,8 +1800,8 @@ function ConflictsPanel() {
             signal: queueReadSignal(signal),
           }).catch(() => null);
           if (!page || !live() || signal.aborted) return;
-          const known = new Map(rowsNow.current?.map((row) => [conflictKey(row), revision(row)]));
-          if (!page.rows.some((row) => undecided(row) && known.get(conflictKey(row)) !== revision(row))) return;
+          const known = new Map(rowsNow.current?.map((row) => [decisionKey(row.memory_id), revision(row)]));
+          if (!page.rows.some((row) => undecided(row) && newer(row, known))) return;
         }
         // A queue read started before this refresh may still be in flight.
         for (const out of countsOut.current) if (out !== countHere) out.stale = true;
@@ -1791,33 +1819,25 @@ function ConflictsPanel() {
 
   useLayoutEffect(() => {
     const last = handled.current;
-    handled.current = { queueKey, decisions };
-    if (last?.queueKey !== queueKey) {
-      // A decision can finish in Exceptions. Apply it before the first read
-      // on return, without starting a second request.
-      rememberDecision(decisions);
-      return;
-    }
-    if (last.decisions === decisions) return;
+    const latest = decisions?.at(-1);
+    const sequence = latest?.sequence ?? 0;
+    const returning = last?.queueKey !== queueKey;
+    handled.current = { queueKey, sequence };
+    if (!returning && last.sequence === sequence) return;
+    // A decision can finish in Exceptions. Apply it before the first read
+    // on return, without starting a second request.
+    rememberDecisions(decisions, returning ? 0 : last.sequence);
+    if (returning) return;
     // A full reload clears the resolver history and any unrelated checks.
     // Apply a single known change in place while reviewing suggestions.
-    const versions = decisions?.resolved;
+    const versions = latest?.resolved;
     // A page still in flight can contain a settled version we haven't seen.
     // Another write under the same ID must remain eligible.
-    rememberDecision(decisions);
-    if (
-      !bulkSelected.size ||
-      !rows?.length ||
-      !versions ||
-      decisions.unseen?.size ||
-      decisions.sequence !== (last.decisions?.sequence ?? 0) + 1
-    ) {
+    if (!bulkSelected.size || !rows?.length || !versions || latest.unseen?.size || sequence !== last.sequence + 1) {
       reread(true);
       return;
     }
-    const gone = new Set(
-      rows.filter((row) => (versions.get(conflictKey(row)) ?? -1n) >= revision(row)).map((row) => row.memory_id),
-    );
+    const gone = new Set(rows.filter((row) => !newer(row, versions)).map((row) => row.memory_id));
     const dropped = removeResolvedRows(gone);
     if (dropped.memories) {
       setLastDecision("uncounted");
@@ -1885,7 +1905,7 @@ function ConflictsPanel() {
           {
             limit: forSuggestions ? CONFLICT_LIMIT : CONFLICT_PAGE,
             before_version: next,
-            ...(earlierLinks.current.size > 0 && { fresh: true }),
+            ...(needsFreshRows() && { fresh: true }),
             signal: stop,
           },
         );

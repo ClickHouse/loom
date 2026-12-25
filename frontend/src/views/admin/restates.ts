@@ -99,38 +99,58 @@ function sameIds(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-/** An empty page needs no audit read. On the first page with rows, wait for
- *  their flags before offering decisions. A failed read gives none. */
+function flaggedRevision(row: ConflictRow): string {
+  return JSON.stringify([
+    row.memory_id,
+    row.version_text || row.version,
+    row.content_sha256,
+    row.conflict_with,
+    !!row.conflict_with_hidden,
+  ]);
+}
+
+/** An empty page needs no audit read. A refresh can keep the flags for the
+ *  same revisions until the new evidence arrives. A failed read gives none. */
 export function useRestates(
   org: string,
   namespace: string,
   reload: number,
-  hasRows: boolean,
+  rows: ConflictRow[] | null,
   newFlags = 0,
 ): Restates | null {
-  const [restates, setRestates] = useState<{ scope: string; restates: Restates } | null>(null);
+  const [restates, setRestates] = useState<{
+    scope: string;
+    reload: number;
+    checked: Set<string>;
+    restates: Restates;
+  } | null>(null);
   // A newly flagged revision can require different actions even when the
   // rest of the page was already loaded. Wait for its evidence.
   const scope = `${org}/${namespace}/${newFlags}`;
+  const hasRows = rows === null ? null : rows.length > 0;
   useAbortableEffect(
     (signal, live) => {
-      if (!hasRows) {
+      if (rows === null) return;
+      if (rows.length === 0) {
         if (live()) setRestates(null);
         return;
       }
+      const checked = new Set(rows.map(flaggedRevision));
       listAuditLog(
         { org, namespace },
         { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal: queueReadSignal(signal) },
       )
         .then((page) => {
-          if (live()) setRestates({ scope, restates: restatesFrom(page.rows) });
+          if (live()) setRestates({ scope, reload, checked, restates: restatesFrom(page.rows) });
         })
         .catch(() => {
-          if (live()) setRestates({ scope, restates: NO_RESTATES });
+          if (live()) setRestates({ scope, reload, checked, restates: NO_RESTATES });
         });
     },
     [scope, reload, hasRows],
   );
-  if (!hasRows) return NO_RESTATES;
-  return restates?.scope === scope ? restates.restates : null;
+  if (hasRows === false) return NO_RESTATES;
+  if (restates?.scope !== scope) return null;
+  if (reload !== restates.reload && rows?.some((row) => !restates.checked.has(flaggedRevision(row)))) return null;
+  return restates.restates;
 }
