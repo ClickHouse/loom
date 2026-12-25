@@ -630,6 +630,7 @@ def export(protocol: dict, job_name="live") -> dict:
             "attempts": len(records),
             "resolved": sum(r["resolved"] for r in records),
             "infrastructure_errors": sum(not r["harbor_reward_valid"] for r in records),
+            "budget_stopped": sum(r.get("budget_stopped") is True for r in records),
             "mean_end_to_end_s": fmean(r["end_to_end_s"] for r in records) if records else None,
             "generation_cost_usd": sum(costs) if records and None not in costs else None,
             "model_selected_loom_calls": known_total(records, "model_selected_loom_requests"),

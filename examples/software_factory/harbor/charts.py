@@ -115,6 +115,7 @@ def chart_data(protocol, entries, views_manifest):
                 generation_cost=number(result.get("generation_cost_usd")),
                 generation_cost_source=result.get("generation_cost_source"),
                 solver_token_source=result.get("solver_token_source"),
+                budget_stopped=result.get("budget_stopped"),
                 loom_provider_cost=number(result.get("loom_provider_cost_usd")),
                 agent_seconds=number(result.get("agent_time_s")),
                 **{

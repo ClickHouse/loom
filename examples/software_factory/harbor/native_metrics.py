@@ -217,20 +217,25 @@ def measurements(raw: dict, trial: Path) -> dict:
     metrics = (trajectory or {}).get("final_metrics") or {}
     trace = summarize(trial)
     provider, first_provider = reported_usage(trial)
-    # The trajectory counts skip the requests the main stream did not count as calls.
-    unrun = {call["tool_call_id"] for call in trace["calls"] if not call["call_counted"]}
+    answered = {call["tool_call_id"] for call in trace["calls"] if call["result_observed"]}
     calls = None
     if trajectory is not None:
         calls = {}
         for step in trajectory.get("steps", []):
             if step.get("is_copied_context"):
                 continue
+            for result in (step.get("observation") or {}).get("results") or []:
+                answered.add(result.get("source_call_id"))
             for call in step.get("tool_calls") or []:
                 key = call["tool_call_id"]
                 if key in calls and calls[key] != call:
                     raise ValueError("Native trajectory has conflicting tool call identifiers")
                 calls[key] = call
-        calls = {key: call for key, call in calls.items() if key not in unrun}
+        if trace["budget_stopped"]:
+            # After a budget stop, a call counts only when the main stream or the trajectory
+            # records its result: Harbor omits empty output, and the main stream may not
+            # carry a subagent's calls.
+            calls = {key: call for key, call in calls.items() if key in answered}
     counts = (
         Counter(call["function_name"] for call in calls.values()) if calls is not None else None
     )

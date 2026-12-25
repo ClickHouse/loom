@@ -23,8 +23,10 @@ from examples.software_factory.harbor.native_metrics import measurements
 from examples.software_factory.harbor.native_trace import summarize
 
 ROOT = Path(__file__).resolve().parents[4]
-# The result event the pinned Claude Code printed when `--max-budget-usd` stopped it.
-STOP_RESULT = Path(__file__).parent / "fixtures/claude-code-budget-stop/result.jsonl"
+# What the pinned Claude Code printed when `--max-budget-usd` stopped it: the response
+# that asked for a Bash call, then the result, with no tool result between them.
+STOP_STREAM = Path(__file__).parent / "fixtures/claude-code-budget-stop/stream.jsonl"
+STOP_COST = json.loads(STOP_STREAM.read_text().splitlines()[-1])["total_cost_usd"]
 OWNER = "a" * 32
 # The controller phases before `plan` in a primary run without a pilot selection.
 EARLIER = (
@@ -113,8 +115,11 @@ class AttemptBudget(TestCase):
             self.assertIn("--max-budget-usd 0.6", agent.build_cli_flags())
             error = agent._classify_exec_error(
                 "claude --verbose --output-format=stream-json --print",
-                ExecResult(stdout=STOP_RESULT.read_text(), stderr="", return_code=1),
+                ExecResult(stdout=STOP_STREAM.read_text(), stderr="", return_code=1),
             )
+            # Harbor takes the attempt's cost from the stopped session's result.
+            (Path(directory) / "claude-code.txt").write_text(STOP_STREAM.read_text())
+            self.assertEqual(agent._parse_total_cost_from_stream_json(), STOP_COST)
         self.assertIs(type(error), NonZeroAgentExitCodeError)
         policy = policy_for(type(error).__name__)
         self.assertTrue(policy.should_grade)
@@ -158,12 +163,20 @@ class AttemptBudget(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             trial = Path(directory)
             (trial / "agent").mkdir()
-            (trial / "agent/claude-code.txt").write_text(STOP_RESULT.read_text())
+            (trial / "agent/claude-code.txt").write_text(STOP_STREAM.read_text())
             row = measurements({}, trial)
+            requests = summarize(trial)["calls"]
         self.assertIs(row["budget_stopped"], True)
         self.assertIsNone(row["solver_token_source"])
         for key in ("model_input_tokens", "model_output_tokens", "model_total_tokens"):
             self.assertIsNone(row[key])
+        # The first prompt's counts come from the response, not the result.
+        self.assertEqual(row["first_cache_read_tokens"], 0)
+        self.assertEqual(row["first_cache_write_tokens"], 17610)
+        self.assertEqual(row["first_prompt_input_tokens"], 17612)
+        # The Bash request never ran, so it is kept as a request and not counted as a call.
+        self.assertEqual([(r["tool"], r["call_counted"]) for r in requests], [("Bash", False)])
+        self.assertEqual(row["tool_calls_main"], 0)
 
     def test_budget_stop_counts_only_the_tools_that_ran(self):
         # The pinned CLI stopped before it ran the tool its last response asked for.
@@ -174,12 +187,20 @@ class AttemptBudget(TestCase):
                 "arguments": {},
             }
 
-        # Harbor leaves out the observation of a call with empty output, so the main
-        # stream's results decide which requests ran.
+        # Harbor leaves out the observation of a call with empty output, so a main-stream
+        # result also counts. The helper calls stand for a subagent's, which only the
+        # trajectory records.
         trajectory = {
             "agent": {"name": "claude-code", "version": "2.1.326"},
             "steps": [
-                {"step_id": 1, "source": "agent", "tool_calls": [call("ran"), call("asked")]}
+                {"step_id": 1, "source": "agent", "tool_calls": [call("ran"), call("asked")]},
+                {
+                    "step_id": 2,
+                    "source": "agent",
+                    "tool_calls": [call("helper-ran")],
+                    "observation": {"results": [{"source_call_id": "helper-ran", "content": "{}"}]},
+                },
+                {"step_id": 3, "source": "agent", "tool_calls": [call("helper-asked")]},
             ],
         }
         # The main CLI stream holds the same two requests and the one reply.
@@ -206,9 +227,10 @@ class AttemptBudget(TestCase):
             },
         }
         events = "\n".join(json.dumps(event) for event in (requests, reply))
+        stopped = STOP_STREAM.read_text().splitlines()[-1]
         finished = json.dumps({"type": "result", "subtype": "success", "usage": {}})
-        # Without a stop, the unanswered call counts and leaves the content totals unknown.
-        for result, calls, match_chars in ((STOP_RESULT.read_text(), 1, 4), (finished, 2, None)):
+        # Without a stop, unanswered calls count and leave the content totals unknown.
+        for result, total, calls, match_chars in ((stopped, 2, 1, 4), (finished, 4, 2, None)):
             with tempfile.TemporaryDirectory() as directory:
                 trial = Path(directory)
                 (trial / "agent").mkdir()
@@ -220,8 +242,8 @@ class AttemptBudget(TestCase):
             self.assertEqual([entry["tool_call_id"] for entry in recorded], ["ran", "asked"])
             self.assertEqual([entry["call_counted"] for entry in recorded], [True, calls == 2])
             self.assertEqual(row["parallel_tool_groups_main"], 1)
-            self.assertEqual(row["tool_total_requests"], calls)
-            self.assertEqual(row["loom_tool_calls"], calls)
+            self.assertEqual(row["tool_total_requests"], total)
+            self.assertEqual(row["loom_tool_calls"], total)
             self.assertEqual(row["tool_calls_main"], calls)
             self.assertEqual(row["loom_calls_main"], calls)
             self.assertEqual(row["loom_match_chars_main"], match_chars)

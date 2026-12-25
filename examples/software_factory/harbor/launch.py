@@ -897,14 +897,18 @@ def main(argv=None):
         )
     args = parser.parse_args(argv)
     if args.command == "plan":
-        description = plan(
-            evaluation=args.evaluation,
-            pilot_task=args.pilot_task,
-            pilot_repeats=args.pilot_repeats,
-            loom_schema_profile=args.loom_schema_profile,
-            disable_prompt_caching=args.disable_prompt_caching,
-            attempt_budget_usd=args.attempt_budget_usd,
-        )
+        try:
+            description = plan(
+                evaluation=args.evaluation,
+                pilot_task=args.pilot_task,
+                pilot_repeats=args.pilot_repeats,
+                loom_schema_profile=args.loom_schema_profile,
+                disable_prompt_caching=args.disable_prompt_caching,
+                attempt_budget_usd=args.attempt_budget_usd,
+            )
+        except LaunchError as error:
+            print(f"Factory launcher refused ({type(error).__name__}): {error}", file=sys.stderr)
+            return 2
         if args.json:
             print(json.dumps(description, indent=2))
         else:

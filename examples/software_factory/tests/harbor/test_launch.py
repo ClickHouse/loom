@@ -318,8 +318,11 @@ class PublicLauncher(unittest.TestCase):
             "--attempt-budget-usd does not apply with --disable-prompt-caching or "
             "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST"
         )
-        with self.assertRaisesRegex(launch.LaunchError, refusal):
-            launch.main(["plan", "--disable-prompt-caching", "--attempt-budget-usd", "0.6"])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            plan = ["plan", "--disable-prompt-caching", "--attempt-budget-usd", "0.6"]
+            self.assertEqual(launch.main(plan), 2)
+        self.assertIn(refusal, stderr.getvalue())
         run = ["run", "--output", str(self.output), "--attempt-budget-usd", "0.6"]
         manifest = str(self.root / "workspaces.json")
         for extra, workspaces in ((["--disable-prompt-caching"], None), ([], manifest)):

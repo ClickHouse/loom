@@ -141,15 +141,15 @@ class NativePublicExport(TestCase):
             hashlib.sha256((self.trial / "agent/claude-code.txt").read_bytes()).hexdigest(),
         )
 
-    def test_budget_stopped_attempt_is_marked_and_its_tokens_stay_unknown(self):
-        stop = Path(__file__).parent / "fixtures/claude-code-budget-stop/result.jsonl"
+    def test_budget_stopped_attempt_is_marked_and_its_session_totals_stay_unknown(self):
+        stop = Path(__file__).parent / "fixtures/claude-code-budget-stop/stream.jsonl"
         (self.trial / "agent/claude-code.txt").write_text(stop.read_text())
         export_public(self.protocol, self.root / "public", require_complete=True)
         row = json.loads((self.root / "public/results.json").read_text())["attempts"][0]
         self.assertIs(row["budget_stopped"], True)
         self.assertIsNone(row["solver_token_source"])
         self.assertIsNone(row["model_total_tokens"])
-        self.assertEqual(row["generation_cost_usd"], 0.02)
+        self.assertEqual(row["first_cache_write_tokens"], 17610)
 
     def test_symlink_or_foreign_native_result_is_refused(self):
         native = self.trial / "result.json"
