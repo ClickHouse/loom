@@ -1203,6 +1203,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
         self.evidence_pack_waits_for_the_fleet()
+        self.assigned_retention_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -4425,6 +4426,66 @@ class Scenario:
             (e.get("identifiers") or {}).get("upstream_ids") for e in listed.get("entries") or []
         ]
         self.check(ids == [1], f"N-1 lists the entry N wrote with its upstream id ({ids})")
+
+    def assigned_retention_waits_for_the_fleet(self) -> None:
+        """N refuses retention and a first-run window on a source assigned to a worker
+        subject, 503 `rollout_incomplete` with a 30-second retry, while N-1 serves, and
+        answers a dry run: N-1 applies neither to such a source's uploads. N-1 refuses the
+        retention (`not_governable`), and both builds list the source with no retention and
+        no window, since nothing was written. The source is removed after the check. An N
+        that assigns no source while N-1 serves is printed and not judged, and a base build
+        that carries the window migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_controls_backfill.sql")):
+            print("  skip  assigned retention: N-1 reads a first-run window")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        at = {**scope, "name": "gate-window"}
+        assignment = {
+            **at,
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-2",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        status, detail = self.answer("N", "knowledge.source.worker_assign", assignment)
+        if status != 200:
+            print(f"  note  N assigns no source while N-1 serves ({status} {detail.get('reason')})")
+            return
+        op = "knowledge.source.set_retention"
+        try:
+            for sent in ({"retention_days": 30}, {"backfill_days": 30}):
+                status, detail = self.answer("N", op, {**at, **sent})
+                refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+                self.check(
+                    refused == (503, 30, "rollout_incomplete"),
+                    f"N refuses {sorted(sent)} on an assigned source while N-1 serves {refused}",
+                )
+            preview = self.answer("N", op, {**at, "retention_days": 30, "dry_run": True})
+            self.check(
+                preview[0] == 200, f"N previews an assigned source's retention ({preview[0]})"
+            )
+            status, detail = self.answer("N-1", op, {**at, "retention_days": 30})
+            self.check(
+                (status, detail.get("reason")) == (422, "not_governable"),
+                f"N-1 refuses retention on an assigned source ({status} {detail.get('reason')})",
+            )
+            for build in self.builds:
+                listed = self.call(build, "knowledge.source.list", scope).get("sources") or []
+                entry = next((s for s in listed if s.get("name") == "gate-window"), {})
+                # A base build that lists no assigned source is not judged on it.
+                shown = bool(entry) or build == "N-1"
+                self.check(
+                    shown
+                    and not entry.get("retention_days")
+                    and entry.get("backfill_days") is None,
+                    f"{build} lists the assigned source with no retention or window",
+                )
+        finally:
+            self.call("N", "knowledge.source.remove", {**at, "confirm": "gate-window"})
 
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""

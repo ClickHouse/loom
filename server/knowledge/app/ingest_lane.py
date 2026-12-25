@@ -9,16 +9,17 @@ The entries are taken in order and the call stops at the first one that fails: t
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. An entry is
 written whole or not at all. The batch is read and decided before anything is written:
-one keyed read of the copies at the entries' addresses (`store.documents_at`), the
-exclusion list and the card's tags once, each entry planned (its access list, its
-fields, its payload, a document type extracted), one read of the person erasures'
-keep-out entries, one screen of every text to write, then the address another
-writer holds, the source's copy cap, the unchanged rule and each entry's label, as put
-decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes, however far
-their payloads inflate: the entry past it answers `failed` with `BATCH_SPLIT`. The
-entries left are written by one chunks insert and one documents commit; a whole-call
-failure of that write (the turn's guard, a store, the provider) writes none of them, and
-its first entry answers `failed`.
+one keyed read of the copies at the entries' addresses and at the listed ids moved
+documents name (`store.documents_at`), the exclusion list, the source's controls and
+the card's tags once, each entry planned (its access list, its fields, its payload, the
+source's retention and first-run window, a document type extracted), one read of the
+person erasures' keep-out entries, one screen of every text to write, then the address
+another writer holds, the source's copy cap, the unchanged rule and each entry's label,
+as put decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes,
+however far their payloads inflate: the entry past it answers `failed` with
+`BATCH_SPLIT`. The entries left are written by one chunks insert and one documents
+commit; a whole-call failure of that write (the turn's guard, a store, the provider)
+writes none of them, and its first entry answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
@@ -158,6 +159,12 @@ class _Lane:
         # Whether the source's card says its documents are produced from Loom reads.
         self.derived = derived
         self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
+        # The copies read at once: at the entries' addresses, and at the listed id each
+        # moved document names (`moved_from`), whose copy holds it for the first-run window.
+        self._read = [
+            *self.uris,
+            *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
+        ]
         self.home = ""  # where the copies live, once `enter` took it
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
@@ -174,11 +181,22 @@ class _Lane:
     async def enter(self, turn: turns.Turn) -> None:
         """Take `turn`'s home as where the call's copies live: a mirror's work is private
         from here to the end of the call (`turns.mirror_scope`), and the copies at the
-        entries' addresses are read there once."""
+        entries' addresses, and at the listed ids moved documents name, are read there
+        once."""
         self.turn, self.home = turn, turn.home
         await self._private.enter_async_context(turns.mirror_scope(turn.src, turn.home))
         with sequential_reads():  # a replica behind a person's write would say free
-            self.held = await store.documents_at(turn.src.org, turn.home, self.uris)
+            self.held = await store.documents_at(turn.src.org, turn.home, self._read)
+
+    def holds(self, i: int) -> bool:
+        """Whether the source holds entry `i`'s document: a copy at its address, or the
+        source's own copy at the listed id a moved document names (`moved_from`), which
+        the commit retires once the moved one is stored."""
+        if self.uris[i] in self.held:
+            return True
+        moved_from = self.entries[i].moved_from
+        listed = self.held.get(copy_uri(self.turn.src, moved_from)) if moved_from else None
+        return listed is not None and listed["actor"] == SYNC_WORKER_ACTOR
 
     def withheld_counts(self) -> Counter[str]:
         """The access lists kept from readers, by reason, of the entries up to the one
@@ -327,6 +345,10 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     # No status of its own: the exclusion list names a document by its address in the
     # namespace, and a worker that does not know one fails its turn on it.
     if await lane.excluded(address):
+        lane.admitted.append(uri)
+        raise Answered("unchanged", source_uri=uri)
+    # As a put answers it: a copy past retention is left to the governance pass.
+    if await turns.kept_by_controls(turn, upload.date, held=lane.holds(i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
