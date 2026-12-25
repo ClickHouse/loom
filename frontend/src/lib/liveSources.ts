@@ -19,7 +19,7 @@ import type {
   LiveSpecDiff,
   PromqlOptions,
 } from "../api/live";
-import { INHERIT, sentTier, tierLine, tierValue } from "./environmentTiers";
+import { INHERIT, sentTier, tierLine, tierMismatch, tierValue } from "./environmentTiers";
 import { ApiError, isLostConnection } from "./errors";
 import { breakerCell } from "./sourceHealthWords";
 import { listTimeTitle } from "./format";
@@ -126,7 +126,7 @@ export function stateLine(row: LiveSourceRow, admin: boolean): string {
   if (tier?.state === "mismatch")
     return admin
       ? tierLine(tier, "registration")
-      : `Not serving: tier ${tier.tier} does not match this ${tier.deployment_tier} deployment; a namespace admin sets its tier`;
+      : `${tierMismatch(tier, "registration")}; a namespace admin sets its tier`;
   switch (row.serving) {
     case "ready":
       return "Ready";

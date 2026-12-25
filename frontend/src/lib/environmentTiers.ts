@@ -73,6 +73,11 @@ export const TIER_REASON_CHARS = 500;
  *  registration, which a mismatch stops serving. */
 export type TierSubject = "source" | "registration";
 
+/** The clause that opens every line of a mismatched tier: what stopped, and the two tiers. */
+export function tierMismatch(check: Pick<TierCheck, "tier" | "deployment_tier">, what: TierSubject): string {
+  return `${what === "registration" ? "Not serving" : "Sync stopped"}: tier ${check.tier} does not match this ${check.deployment_tier} deployment`;
+}
+
 /** One line for a source's tier check; "" for none, or a state this build does not know. */
 export function tierLine(check: TierCheck | null | undefined, what: TierSubject = "source"): string {
   if (!check) return "";
@@ -91,7 +96,7 @@ export function tierLine(check: TierCheck | null | undefined, what: TierSubject 
       return `Tier ${tier} on this ${deployment} deployment, by an override recorded${who}.`;
     }
     case "mismatch":
-      return `${what === "registration" ? "Not serving" : "Sync stopped"}: tier ${tier} does not match this ${deployment} deployment. Set the tier, or have a namespace admin record an override reason.`;
+      return `${tierMismatch(check, what)}. Set the tier, or have a namespace admin record an override reason.`;
     default:
       return "";
   }
