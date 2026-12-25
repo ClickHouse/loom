@@ -182,8 +182,10 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         key = (str(r.get("qualified_name") or ""), int(r.get("start_line") or 0))
         cur = best.get(key)
         parsed = str(r.get("tier")) != "scip"
+        # a row `_prefer_scip` joined can carry the parser's signature under the compiler's tier
+        signature_tier = r.get("signature_tier") or r.get("tier")
         if cur is None:
-            best[key] = {**r, "signature_tier": r.get("tier"), "parsed": parsed}
+            best[key] = {**r, "signature_tier": signature_tier, "parsed": parsed}
             order.append(key)
             continue
         cur["parsed"] |= parsed
@@ -193,12 +195,12 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             cur.update({k: v for k, v in r.items() if k != "tier"})
             cur["tier"] = tier
             if "signature" in r:
-                cur["signature_tier"] = r.get("tier")
+                cur["signature_tier"] = signature_tier
         elif str(r.get("tier")) == "scip":
             cur["tier"] = "scip"
             if not cur.get("signature") and r.get("signature"):
                 cur["signature"] = r["signature"]
-                cur["signature_tier"] = r.get("tier")
+                cur["signature_tier"] = signature_tier
     # A class/struct row with no extent is a forward declaration, a `using`
     # alias or a compiler-only sighting (types_for_paths excludes the same
     # rows): it declares nothing a reader can open. Functions keep their

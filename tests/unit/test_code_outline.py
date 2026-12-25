@@ -153,6 +153,26 @@ def test_compiler_confirmation_preserves_parsers_real_zero_argument_signature() 
         assert outline_entry(row)["signature"] == "()"
 
 
+def test_rows_the_tiers_already_joined_keep_the_parsers_signature_tier() -> None:
+    from server.code.domain.units import symbol_signature
+    from server.code.store.index import collapse_outline_rows
+    from server.code.store.index.symbol_rank import _prefer_scip
+
+    parser = {
+        "symbol_id": "s",
+        "path": "src/cli.py",
+        "qualified_name": "src.cli::validate",
+        "kind": "function",
+        "start_line": 10,
+        "end_line": 12,
+        "tier": "treesitter",
+        "signature": "()",
+    }
+    compiler = {**parser, "tier": "scip", "end_line": 10}
+    (row,) = collapse_outline_rows(_prefer_scip([parser, compiler]))
+    assert row["tier"] == "scip" and symbol_signature(row) == "()"
+
+
 class _FakeRepo:
     def __init__(self) -> None:
         self.outline_calls: list[tuple[str, tuple[str, ...] | None]] = []

@@ -37,25 +37,28 @@ class _Repo:
         self,
         *,
         files_mentioning: int,
-        symbols: dict[str, Any] | None = None,
+        symbols: dict[str, str] | None = None,
         files: dict[str, list[tuple[str, str, int, int]]] | None = None,
     ) -> None:
         self.files_mentioning = files_mentioning
         self.calls: list[str] = []
         self.probe_scope: Any = None
+        # name -> the kind of its row
         self.symbols = symbols or {}
         self.symbol_names: list[str] = []
         # path -> its definitions: (qualified name, kind, first line, last line)
         self.files = files or {}
 
-    async def live_paths_named(self, org, ns, name, limit=4000):
+    async def live_paths_named(self, org, ns, name, limit=4000, *, prefix=""):
         assert (org, ns) == ("o", "n")
         self.calls.append("files")
-        return sorted(p for p in self.files if p == name or p.endswith("/" + name))
+        named = (p for p in self.files if p == name or p.endswith("/" + name))
+        return sorted(p for p in named if p.startswith(prefix))
 
     async def functions_for_paths(self, org, ns, paths, *, kinds, **_kw):
         assert (org, ns) == ("o", "n")
-        self.calls.append("definitions")
+        if paths:
+            self.calls.append("definitions")
         return [
             {
                 "symbol_id": f"{path}#{name}",
@@ -95,7 +98,7 @@ class _Repo:
                     "path": "src/Common/ErrorCodes.cpp",
                     "qualified_name": f"DB::ErrorCodes::{name}",
                     "name": name,
-                    "kind": "constant",
+                    "kind": self.symbols[name],
                     "start_line": 57,
                     "end_line": 57,
                     "signature": "= 49",
@@ -224,7 +227,7 @@ def test_an_identifier_in_more_files_than_the_cap_abstains_with_the_count() -> N
 
 
 def test_a_lower_case_query_retries_the_symbol_read_in_upper_case() -> None:
-    repo = _Repo(files_mentioning=1532, symbols={"LOGICAL_ERROR": True})
+    repo = _Repo(files_mentioning=1532, symbols={"LOGICAL_ERROR": "constant"})
     out = _search(repo, "logical_error")
     assert repo.symbol_names == ["logical_error", "LOGICAL_ERROR"]
     assert out.route == "symbol_exact" and not out.abstain
@@ -241,7 +244,7 @@ def test_mixed_case_and_qualified_queries_are_not_folded() -> None:
     assert _case_folded_symbol_spelling("DB::ErrorCodes::logical_error") == ""
     assert _case_folded_symbol_spelling("src/a.cpp:12") == ""
     assert _case_folded_symbol_spelling("two words") == ""
-    repo = _Repo(files_mentioning=3, symbols={"LOGICAL_ERROR": True})
+    repo = _Repo(files_mentioning=3, symbols={"LOGICAL_ERROR": "constant"})
     out = _search(repo, "fooBar")
     assert repo.symbol_names == ["fooBar"] and out.route != "symbol_exact"
 
@@ -256,6 +259,8 @@ _APP = [
 _FILES = {
     "src/server/app.py": _APP,
     "web/App.tsx": [("App", "function", 3, 9)],
+    "web/api.ts": [("Options", "interface", 1, 20), ("call", "function", 30, 40)],
+    "web/types.ts": [("Reply", "interface", 5, 20)],
     "src/Columns/IColumn.h": [("DB::IColumn", "class", 20, 400)],
 }
 
@@ -270,6 +275,9 @@ _FILES = {
         ("app.py", ["app::App", "app::App::run", "app::main"]),
         ("server/app.py:2", ["app::App", "app::App::run", "app::main"]),  # above every definition
         ("web/App.tsx:4", ["App"]),
+        ("web/api.ts:10", ["Options"]),  # a container the outline leaves out
+        ("web/api.ts:25", ["call"]),  # in no definition: the file as its outline lists it
+        ("types.ts:10", ["Reply"]),
         ("src/Columns/IColumn.h", ["DB::IColumn"]),
         ("IColumn.h", ["DB::IColumn"]),
     ],
@@ -307,8 +315,24 @@ def test_a_file_that_defines_nothing_serves_its_text(query: str, served: list[in
     assert out.route == "symbol_exact" and "lexical" not in repo.calls
 
 
+@pytest.mark.parametrize("kind", ["section", "statement", "suite"])
+def test_a_heading_spelled_like_a_file_gives_way_to_the_file(kind: str) -> None:
+    files = {"deploy/values.yaml": [("", "other", 1, 120)]}
+    out = _search(
+        _Repo(files_mentioning=0, symbols={"values.yaml": kind}, files=files), "values.yaml"
+    )
+    assert [u.path for u in out.units] == ["deploy/values.yaml"]
+    assert out.score_explanation.startswith("file-table match")
+    # no file of the name: the heading is the answer, and no leg runs
+    repo = _Repo(files_mentioning=0, symbols={"values.yaml": kind})
+    out = _search(repo, "values.yaml")
+    assert [u.unit_id for u in out.units] == ["sym:values.yaml"]
+    assert out.score_explanation.startswith("exact symbol-table match")
+    assert repo.calls == ["symbols", "files"]
+
+
 def test_a_dotted_name_is_a_symbol_before_it_is_a_file() -> None:
-    repo = _Repo(files_mentioning=3, symbols={"Foo.bar": True}, files={"Foo.bar": _APP})
+    repo = _Repo(files_mentioning=3, symbols={"Foo.bar": "method"}, files={"Foo.bar": _APP})
     out = _search(repo, "Foo.bar")
     assert [u.unit_id for u in out.units] == ["sym:Foo.bar"] and repo.calls == ["symbols"]
     # neither a symbol nor a file: a member no file ending is spelled like still scopes the legs
@@ -334,3 +358,22 @@ def test_a_name_several_files_carry_serves_them_in_turn() -> None:
     # a path written from the root names that file alone
     files["app.py"] = two
     assert paths("app.py") == [("app.py", "c")]
+
+
+def test_a_file_that_defines_nothing_keeps_its_turn_beside_one_that_does() -> None:
+    files = {
+        "src/config.py": [("", "other", 1, 3), ("", "other", 4, 9)],
+        "tests/config.py": [("helper", "function", 1, 2)],
+    }
+
+    def served(query: str) -> list[tuple[str, int]]:
+        out = _search(_Repo(files_mentioning=0, files=files), query)
+        return [(u.path, u.start_line) for u in out.units]
+
+    assert served("config.py") == [
+        ("src/config.py", 1),
+        ("tests/config.py", 1),
+        ("src/config.py", 4),
+    ]
+    assert served("config.py:5") == [("src/config.py", 4)]
+    assert served("config.py:2") == [("src/config.py", 1), ("tests/config.py", 1)]

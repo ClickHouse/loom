@@ -306,7 +306,7 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     retrieval_risk: Literal["low", "medium", "high", "abstain"] = "low"
     # Confidence 0-1 that the index holds an answer, not that the first result is the
     # right one: the vector leg's best cosine on the embedder's calibrated scale, or a
-    # fixed 0.95 on an exact symbol match and 0.5 on the history route.
+    # fixed 0.95 on an exact symbol or file match and 0.5 on the history route.
     retrieval_confidence: float = 0.0
     # What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first:
     # high = it is confident the first one is a definition the fix changes, medium = one
@@ -330,7 +330,8 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # is empty.
     pick_cause: Annotated[str, CONTENT] = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
-    # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
+    # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol or
+    # file hit.
     route_agreement: float = 0.0
     # The inputs of `retrieval_confidence` as text (best_cosine and the two calibrated
     # cosines it is read between), plus the legs the answer ranked without past the deadline.

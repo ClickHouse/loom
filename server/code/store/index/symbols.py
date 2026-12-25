@@ -46,6 +46,8 @@ ENCLOSING_KINDS: tuple[str, ...] = (
     "model",
     "macro",
 )
+# What a name finds after every definition of it, as `symbols_by_name` sorts them
+AFTER_DEFINITIONS = frozenset({"suite", "statement", "section"})
 # not a setting: the rows of both tiers one `symbols_by_name` read takes, before it joins the
 # two tiers' rows of one definition
 NAME_ROWS = 50

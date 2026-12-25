@@ -21,7 +21,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_]\w*$")
 
 def is_code_word(token: str) -> bool:
     """Whether `token` is an identifier no prose word is spelled like: one with an
-    underscore or an inner capital."""
+    underscore, or a capital after its first letter unless it is all capitals."""
     return bool(_IDENTIFIER_RE.match(token)) and (
         "_" in token or (any(c.isupper() for c in token[1:]) and not token.isupper())
     )

@@ -610,6 +610,15 @@ async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -
     assert (await search("app.py"))[1] == [("tools/app.py", "tool")]
 
 
+async def test_the_cap_on_files_of_one_name_keeps_the_whole_path_and_the_prefix(code_env) -> None:
+    repo, org, ns = code_env
+    for path in ("a/x.py", "b/x.py", "x.py"):
+        await _ingest(repo, org, ns, source=b"def f():\n    return 1\n", path=path)
+    assert await repo.live_paths_named(org, ns, "x.py") == ["x.py", "a/x.py", "b/x.py"]
+    assert await repo.live_paths_named(org, ns, "x.py", limit=1) == ["x.py"]
+    assert await repo.live_paths_named(org, ns, "x.py", limit=1, prefix="b/") == ["b/x.py"]
+
+
 async def test_symbol_reads_test_examples_with_the_definition(code_env, monkeypatch) -> None:
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import handle_code_symbol

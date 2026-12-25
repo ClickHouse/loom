@@ -2163,20 +2163,24 @@ route (`code/app/search/symbol.py`), which computes no embedding when it answers
 is read from the symbol table first. A query that can be a file, with any ending and with
 or without a line (`src/app.py`, `app.py`, `web/App.tsx:18`), is then looked up in
 `code_files` as a whole path or the end of one, inside the request's namespace and
-`path_prefix`:
+`path_prefix`. A document heading or a test's statement spelled like the file
+(`## values.yaml`) answers only when no file has the name. A file serves:
 
-- With a line, the innermost definition around it, a class included, from the rows that
-  place a `path:line` for `code.symbol`.
+- With a line, the innermost definition around it, read as `code.symbol` reads a
+  `path:line` but with the kinds that hold other lines too: a class, an interface, an
+  enum, a trait.
 - Without one, or with a line in no definition, the file's definitions in source order, as
-  `code.outline` lists them. A file that defines nothing serves its chunks.
+  `code.outline` lists them. A file with none of those serves its chunks, or the one
+  around the line.
 - A whole path names its file alone. Files that share a name take turns, those outside
   tests and vendored code first.
 
 When neither table answers, a name's last component confines the legs to the chunks that
 contain it, or ends the search when no chunk does or when more files than
 `LOOM_CODE_SEARCH_PATTERN_MAX_FILES` do. After a dot that holds only for a component with
-an underscore or an inner capital (`Foo.wait_ready`): a plain word there can be a file
-ending, so the legs run over the whole namespace.
+an underscore, or a capital after its first letter unless it is all capitals
+(`Foo.wait_ready`): another word there can be a file ending, so the legs run over the
+whole namespace.
 
 The lexical text-index gate tokenizes the query with `splitByNonAlpha`, matching the
 index tokenizer. The score counts only whole app lexemes and rejects partial matches
@@ -2235,8 +2239,8 @@ the rows (`code/domain/index/search_confidence.py`, `code/app/search/calibrate.p
 - **A second vector model.** The scale is the served embedder's. A request's
   `vector_model` with no shortlist ranks on its own cosines, which are read on that
   scale all the same, as its abstention is.
-- **No vector leg to read.** An exact symbol match reads a fixed 0.95 and the history
-  route 0.5.
+- **No vector leg to read.** An exact symbol or file match reads a fixed 0.95 and the
+  history route 0.5.
 - **Not abstention.** Abstention is decided apart from the confidence, on the fused
   list: its top cosine under the abstain threshold (`below_threshold`), or a
   route-aware score (that cosine, its margin over the second hit, route agreement and

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 from itertools import zip_longest
 from typing import Any
 
@@ -30,6 +29,7 @@ from server.code.domain.units import (
     unit_from_symbol,
 )
 from server.code.store.index import CodeRepo, collapse_outline_rows, is_noise_path
+from server.code.store.index.symbols import AFTER_DEFINITIONS, ENCLOSING_KINDS
 from server.observability import degradations
 from server.settings import settings
 
@@ -122,13 +122,20 @@ async def _exact_units(
     work: dict[str, Any],
 ) -> tuple[list[CodeUnit], str]:
     """(the units `token` names, how it names them): by its spelling in the symbol table,
-    by that in upper case, then by a path in the file table."""
+    by that in upper case, then by a path in the file table. A heading or a test's
+    statement spelled like a file (`## values.yaml`) answers only when no file has the
+    name."""
+    file = parse_file(token)
+    mentions: list[CodeUnit] = []
     if names_symbol(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg") as sp:
-            units = await _symbol_route(repo, org, ns, token)
-            span_attrs(sp, results=len(units))
-        if units:
+            rows = await _symbol_rows(repo, org, ns, token)
+            span_attrs(sp, results=len(rows))
+        units = [unit_from_symbol(r) for r in rows]
+        if file and all(r["kind"] in AFTER_DEFINITIONS for r in rows):
+            mentions = units
+        elif units:
             return units, "exact symbol-table match"
     # An all-lower-case identifier is the way a person types a constant
     # (`logical_error` for `LOGICAL_ERROR`); one more keyed symbol read on the
@@ -137,18 +144,19 @@ async def _exact_units(
     if folded := _case_folded_symbol_spelling(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg", spelling=folded) as sp:
-            units = await _symbol_route(repo, org, ns, folded)
-            span_attrs(sp, results=len(units))
-        if units:
+            rows = await _symbol_rows(repo, org, ns, folded)
+            span_attrs(sp, results=len(rows))
+        if rows:
+            units = [unit_from_symbol(r) for r in rows]
             return units, f"exact symbol-table match on the upper-case spelling {folded!r}"
-    if named := parse_file(token):
+    if file:
         work["path_queries"] = 1
         with code_span("search.path_leg") as sp:
-            units = await _path_route(repo, org, ns, model, *named, path_prefix, limit)
+            units = await _path_route(repo, org, ns, model, *file, path_prefix, limit)
             span_attrs(sp, results=len(units))
         if units:
             return units, "file-table match on the path"
-    return [], ""
+    return mentions, "exact symbol-table match"
 
 
 async def _path_route(
@@ -162,33 +170,40 @@ async def _path_route(
     limit: int,
 ) -> list[CodeUnit]:
     """At most `limit` units of the live files `path` names under `path_prefix`: a file's
-    definitions as code.outline lists them, or the chunks of files that define nothing (a
-    document, a configuration). `line` serves the innermost one around it in each file;
-    without one, the files take turns in source order. A path that is a file's whole path
-    names that file alone; of the files it ends, those outside tests and vendored code
-    come first, then the shallowest."""
-    named = await repo.live_paths_named(org, ns, path)
-    files = sorted(
-        (p for p in named if p.startswith(path_prefix)),
-        key=lambda p: (p != path, is_noise_path(p), p.count("/"), p),
-    )[:limit]
-    if path in files:
-        files = [path]
-    rows = await definitions_at_head(repo, org, ns, files, kinds=OUTLINE_DEFAULT_KINDS)
-    parts = [collapse_outline_rows([r for r in rows if r["path"] == p]) for p in files]
-    unit_from: Callable[[dict[str, Any]], CodeUnit] = unit_from_symbol
-    if not any(parts):
-        chunks = await repo.live_chunks_for_paths(org, ns, files, model)
-        parts = [
-            sorted(chunks[p], key=lambda r: (int(r["start_line"]), str(r["chunk_id"])))
-            for p in files
-        ]
-        unit_from = unit_from_chunk
+    definitions as code.outline lists them, or the chunks of a file that defines nothing (a
+    document, a configuration). `line` serves the innermost one around it in each file, a
+    container the outline leaves out (an interface, an enum) included; without one, the
+    files take turns in source order. A path that is a file's whole path names that file
+    alone; of the files it ends, those outside tests and vendored code come first, then the
+    shallowest."""
+
+    def around(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return definitions_at_lines(rows, [line])[line][:1] if line else []
+
+    named = await repo.live_paths_named(org, ns, path, prefix=path_prefix)
+    files = (
+        [path]
+        if path in named
+        else sorted(named, key=lambda p: (is_noise_path(p), p.count("/"), p))[:limit]
+    )
+    kinds = (*OUTLINE_DEFAULT_KINDS, *ENCLOSING_KINDS) if line else OUTLINE_DEFAULT_KINDS
+    rows = await definitions_at_head(repo, org, ns, files, kinds=kinds)
+    parts: list[list[dict[str, Any]]] = []
+    for p in files:
+        defined = collapse_outline_rows([r for r in rows if r["path"] == p])
+        outline = [r for r in defined if r["kind"] in OUTLINE_DEFAULT_KINDS]
+        parts.append(around(defined) or outline)
+    bare = [p for p, part in zip(files, parts, strict=True) if not part]
+    chunks = await repo.live_chunks_for_paths(org, ns, bare, model)
+    parts = [
+        part or sorted(chunks[p], key=lambda r: (int(r["start_line"]), str(r["chunk_id"])))
+        for p, part in zip(files, parts, strict=True)
+    ]
     # a line that no part holds is read as the path alone
-    found = [r for part in parts for r in definitions_at_lines(part, [line])[line][:1]]
-    if not line or not found:
-        found = [r for turn in zip_longest(*parts) for r in turn if r]
-    return [unit_from(r) for r in found[:limit]]
+    found = [r for part in parts for r in around(part)] or [
+        r for turn in zip_longest(*parts) for r in turn if r
+    ]
+    return [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in found[:limit]]
 
 
 async def _fill_symbol_bodies(
@@ -367,6 +382,5 @@ async def _fuzzy_symbol_vote(
     return hit
 
 
-async def _symbol_route(repo: CodeRepo, org: str, ns: str, name: str) -> list[CodeUnit]:
-    rows = await repo.symbols_by_name(org, ns, name)
-    return [unit_from_symbol(r) for r in rows[:10]]
+async def _symbol_rows(repo: CodeRepo, org: str, ns: str, name: str) -> list[dict[str, Any]]:
+    return (await repo.symbols_by_name(org, ns, name))[:10]
