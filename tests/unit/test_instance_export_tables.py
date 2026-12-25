@@ -444,6 +444,7 @@ _PG_TWINS = {
     "loom.knowledge_datasets": "loom.datasets",
     "loom.knowledge_heads": "loom.documents",
     "loom.knowledge_jobs": "loom.knowledge_ingestions",
+    "loom.knowledge_published": "loom.documents",
     "loom.learning_candidates": "loom.learnings_queue",
     "loom.learning_supporters": "loom.learnings_supporters",
     "loom.namespace_calibration": "loom.namespace_calibration_result",
@@ -466,6 +467,9 @@ _PROJECTED = {
     "failed projection with the next write, and a read takes the rows only ClickHouse holds",
     "loom.knowledge_heads": "the export reads the documents from their ClickHouse projection "
     "and refuses while a selected namespace's publications are owed",
+    "loom.knowledge_published": "a published version's text, kept for the restore horizon, "
+    "is written as its publication settles, and the export reads the documents from their "
+    "ClickHouse projection, refusing while a selected namespace's publications are owed",
     "loom.legal_holds": "every read of a hold reads ClickHouse; Postgres keeps a record of "
     "each to bring a restored store up to the other",
     "loom.records": "each commit's rows reach loom.memory_records through its record.publish "
