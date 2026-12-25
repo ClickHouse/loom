@@ -2213,6 +2213,18 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   code a task changes from one that does not, so the pointers are candidates to check.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to try a smaller automatic
+  lookup in either coding plugin. The code hook skips ordinary conversation, requests
+  about earlier sessions and self-contained fenced snippets. A request such as
+  `Fix src/cart.py:80` asks for one definition without its body. A named caller or
+  impact request reads one hop. `Trace the call path from checkout to persist`
+  asks for a static path and points at its first call site if the server returns one.
+  A code question without a clear target can still run a search with an embedding.
+  The search asks for one candidate without a model pick or a cause sentence.
+  The hook omits the test command and drops an answer over 480 UTF-8 bytes.
+  This cap applies to the added code context, excluding hook framing and separate
+  memory recall. Explicit tool calls keep their own budgets. Leave the variable
+  unset for the usual behavior. The existing scope and off switches still apply.
 - **The search starts no model call but the query's embedding and, for a bug report,
   the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a
   prompt that does not read as a bug report, `rerank: "none"`, as

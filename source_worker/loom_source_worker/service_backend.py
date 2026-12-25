@@ -34,6 +34,7 @@ from ._syntax import ProfileRefused, canonical, https_origin, loads_once, loopba
 from .conformance.fake_upstream import NO_FAULTS, Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
+from .page_step import NO_STEP
 from .readers.http_mapped import HttpSite
 from .readers.mapped import Binder, MappedOperation, MappedSite, bound_reader
 from .readers.mcp_mapped import McpBinder, McpSite
@@ -356,17 +357,17 @@ class ServiceBackend:
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
         epoch, a new reader of the profile whose requests the epoch answers with no
-        delay or pace between them, bound to the container item the recording lists and,
-        for a mapped profile, reading its clock at the recording's time; live, the
-        reader `bind` answers. A mapped profile's live operations call the recorded
-        epoch through such a reader class, and the upstream itself through the profile's
-        own, at the pace of its readers. A replayed reader's profile has an `upstream`
-        that sends to the recording too, so a reader that sends its credential through
-        it reaches no origin. A tool recording holds the tool calls, not the HTTP
-        exchanges of a session, so an `mcp_mapped` profile's reader and live operations
-        call the recorded tools instead, as a host's qualification does. None for a
-        profile with no `conformance` block, or whose reader this service does not
-        run."""
+        delay or pace between them, bound to the container item the recording lists,
+        asking no failing listing page again and, for a mapped profile, reading its clock
+        at the recording's time; live, the reader `bind` answers. A mapped profile's live
+        operations call the recorded epoch through such a reader class, and the upstream
+        itself through the profile's own, at the pace of its readers. A replayed reader's
+        profile has an `upstream` that sends to the recording too, so a reader that sends
+        its credential through it reaches no origin. A tool recording holds the tool
+        calls, not the HTTP exchanges of a session, so an `mcp_mapped` profile's reader
+        and live operations call the recorded tools instead, as a host's qualification
+        does. None for a profile with no `conformance` block, or whose reader this
+        service does not run."""
         profile = self._profiles.get(binding.profile_digest)
         if profile is None or profile.conformance is None or profile.digest not in self._built:
             return None
@@ -393,9 +394,11 @@ class ServiceBackend:
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             if upstream is None:
                 return await self.bind(binding)
-            # The recording lists its own container item.
+            # The recording lists its own container item. A replayed listing asks no
+            # failing page again: the smaller page is not in the recording, and the
+            # harness fails a word on any request the recording does not hold.
             scope = (upstream.scope,) if upstream.scope else binding.items
-            scoped = dataclasses.replace(binding, items=scope)
+            scoped = dataclasses.replace(binding, items=scope, page_step=NO_STEP)
             # A mapped reader reads its clock at the recording's time, as beside a host:
             # a changed-since listing then names the time the recording asked.
             if tools is not None:

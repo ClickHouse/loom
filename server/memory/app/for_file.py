@@ -19,7 +19,6 @@ from server.core import label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
@@ -85,7 +84,7 @@ from server.memory.domain.decision_schema import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
-from server.memory.domain.provenance import fenced_class
+from server.memory.domain.provenance import copied_of, fenced_class
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
@@ -480,8 +479,8 @@ def _body(
 def _copied(hit: Mapping[str, Any]) -> bool:
     """Whether the row was copied from outside Loom (`UNTRUSTED_CLASSES`): an import, or a
     row read back from an upstream, such as a merged PR description. A row that stores no
-    class, or one this build does not know, counts as copied (`provenance.fenced_class`)."""
-    return fenced_class(str(hit.get("source_class") or "")) in UNTRUSTED_CLASSES
+    class, or one this build does not know, counts as copied (`provenance.copied_of`)."""
+    return bool(copied_of(str(hit.get("source_class") or "")))
 
 
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:

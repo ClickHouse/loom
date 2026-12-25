@@ -40,8 +40,9 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from server.auth import machines
 from server.auth.context import current_auth
-from server.core import hosts, jobs, pg, rmt_carry
+from server.core import ch, hosts, jobs, pg, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
@@ -49,6 +50,7 @@ from server.core.logging_config import request_id_var
 from server.core.polled_copy import PolledCopy
 from server.core.webhook_secrets import webhook_secret_org_prefix, webhook_secret_ref_ok
 from server.insights.domain import security_canary as canary
+from server.knowledge.domain.assigned_source import OWNER_WEBHOOK_MIGRATION
 from server.memory.api.models_webhook import (
     WebhookDeliveriesInput,
     WebhookDeliveriesOutput,
@@ -62,7 +64,7 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
-from server.memory.domain.webhook_events import EventType
+from server.memory.domain.webhook_events import ERASURE_NOTICE, EventType
 from server.memory.store import pg_webhook_jobs
 from server.memory.store import webhooks as store
 from server.memory.store.rows import next_version
@@ -143,6 +145,14 @@ async def subscribers(org: str, namespace: str, event: str) -> list[str]:
     """The ids of the namespace's webhooks that take `event`."""
     hooks = await _fresh_hooks()
     return [wid for wid, events in hooks.get((org, namespace), ()) if event in events]
+
+
+async def takes(org: str, namespace: str, webhook_id: str, event: str) -> bool:
+    """Whether `webhook_id` is a live webhook of the namespace that takes `event`, read
+    from the registry itself, so a webhook registered on another process a moment ago
+    counts."""
+    rows = await store.namespace_webhooks(org, namespace)
+    return any(r["webhook_id"] == webhook_id and event in r["events"] for r in rows)
 
 
 async def namespaces_with_hooks(org: str) -> list[str]:
@@ -293,6 +303,9 @@ def _info(row: Mapping[str, Any]) -> WebhookInfo:
 
 
 async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegisterOutput:
+    if ERASURE_NOTICE in input.events:
+        # An older build's webhook.list could not read the event type back.
+        await machines.require_fleet(ch.get_client(), OWNER_WEBHOOK_MIGRATION)
     if not webhook_secret_ref_ok(input.org, input.secret_ref):
         raise ValidationError(
             "secret_ref must be "

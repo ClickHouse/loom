@@ -47,6 +47,16 @@ def test_a_placeholder_with_no_value_drops_its_key() -> None:
     assert template["id"] == {"$value": "document_id"}
 
 
+def test_a_page_size_placeholder_is_filled_with_the_number() -> None:
+    """Fails when the size a listing page is asked at, the declared one or a smaller one
+    after a failed page, reaches the call as anything but that number."""
+    template = {"limit": {"$value": "page_size"}, "sizes": [{"$value": "page_size"}]}
+    for size in (100, 12, 1):
+        filled = fill(template, {"page_size": size})
+        assert filled == {"limit": size, "sizes": [size]}
+        assert type(filled["limit"]) is int
+
+
 def test_a_tool_is_pinned_by_what_a_call_depends_on() -> None:
     tool = ToolDefinition("get", {"type": "object", "properties": {}}, None, True)
     same = ToolDefinition("get", {"properties": {}, "type": "object"}, None, True)

@@ -658,6 +658,56 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
+through HTTP or the SDK to favor files active in the current task. Send up to
+20 repository-relative paths. Include the same set with a cursor. Omit it
+when starting a new task or rechecking without this preference.
+
+- Search can move a result by one slot across a score gap under 5%. It
+  prefers a listed file, then a file in its immediate directory. It leaves
+  symbol and file lookups, named definitions, reranked results, history
+  anchors, fan-in ordering and searches across repositories alone.
+  `retrieval_work.focus_paths` and `focus_swaps` count distinct hints and moves
+  when the preference ran. A focused search skips the shared response memo.
+- Grep checks listed files, their immediate directories and other files in
+  that order within the fetched chunk pool. This applies to one literal or
+  regular expression in matches mode. A batch keeps its pattern coverage
+  order. A file outside the scanned pool cannot gain a slot.
+- Paths are hints for this request. They cannot grant access, fetch a file
+  outside the search scope or suppress a match. Select paths from the active
+  checkout. A returned path alone does not establish that the agent read it.
+
+For a question about several functions, try `connectivity: "support"` on
+`code.search`. It counts independent matches that reach each candidate through
+one or two calls in either direction. It discounts hubs and favors a function on
+a directed route between two matches. A result with `via: "connectivity"` came
+from the graph alone. Its rank is a relevance signal. Use `code.callers` or
+`code.callees` to check the direction and sites.
+
+The default is `"off"`. The `"pagerank"` and `"weighted"` options run personalized
+PageRank on the same candidates with uniform or tier-weighted edges. Each uses
+25 iterations and a restart probability of 0.25. All three options bypass the
+response memo. Repeat the same option with a cursor. The walk requires two
+distinct query terms on separate definitions in one namespace. It skips exact
+lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
+fan-out, fan-in sorting or filtering, abstentions and results a reranker already
+ordered.
+
+The walk starts from at most eight definitions. It admits at most 256 nodes,
+1,024 call sites and 32 neighbors per node. When callers and callees together
+exceed 32 neighbors, the walk samples them, favoring query matches and
+connecting functions. Every page reports `partial` with the sampling reason.
+The walk makes at most 16 read attempts through Loom's ClickHouse client,
+including its retries. Each read can scan up to 250,000 rows and 32 MB.
+The walk gets 150 ms or the remaining request budget less 50 ms for the page,
+whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
+or change of index head leaves the search order intact and sets `partial`
+with a reason on every page.
+`retrieval_work` gives the seed, node, edge and compiler edge counts, read
+attempts and elapsed milliseconds. A parser-only result can rank when the
+compiler tier is absent. The walk requires a live source extent and a call
+confidence of at least 0.8.
+
 A `code.search` query that is only a file path or a file name (`src/quota/limiter.py`,
 `limiter.py`) answers with that file's first `top_k` definitions, or its text when it
 defines nothing, and one that is a `path:line` with the innermost definition around the
