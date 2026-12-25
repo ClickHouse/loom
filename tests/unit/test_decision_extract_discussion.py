@@ -465,6 +465,33 @@ def test_a_due_date_said_in_no_plain_statement_is_dropped(said: str, due_evidenc
     assert de._stated_people(cand, loc) == _OWNED
 
 
+@pytest.mark.parametrize(
+    ("said", "due_text"),
+    [
+        (f"{_COMMITTED} Friday after next.", "Friday"),
+        (f"{_COMMITTED} by the end of next week.", "next week"),
+        (f"{_COMMITTED} next Friday.", "Friday"),
+        (f"{_COMMITTED}s on Fridays.", "Friday"),
+    ],
+)
+def test_a_due_date_cut_from_a_longer_wording_is_dropped(said: str, due_text: str) -> None:
+    """Fails when the model's cut of a longer date wording in the owner's turn is stored
+    as a date of its own: "Friday" of "Friday after next" is no Friday this week."""
+    loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
+    quote = said.removesuffix(".")
+    cand = _cand(owner="Quinn Ito", owner_evidence=quote, due_text=due_text, due_evidence=quote)
+    assert de._stated_people(cand, loc) == _OWNED
+
+
+def test_a_due_date_is_stored_as_the_turn_words_it() -> None:
+    said = f"{_COMMITTED} by Friday so QA can test it."
+    loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
+    quote = said.removesuffix(".")
+    cand = _cand(owner="Quinn Ito", owner_evidence=quote, due_text="Friday", due_evidence=quote)
+    people = de._stated_people(cand, loc)
+    assert (people.due, people.due_text) == (date(2026, 11, 6), "Friday")
+
+
 def test_a_due_date_is_said_in_the_owner_s_turn() -> None:
     """Fails when a date another speaker asks for, or one the owner states in another
     turn, is stored as the date the owner committed to."""
@@ -502,6 +529,22 @@ def test_the_quote_s_own_verb_and_due_date_are_read_in_their_sentence() -> None:
     cand = _cand(owner="Quinn Ito", owner_evidence=quote, due_text="by Friday", due_evidence=quote)
     people = de._stated_people(cand, loc)
     assert (people.owner, people.due) == (PersonRef("Quinn Ito"), date(2026, 11, 6))
+
+
+def test_a_quote_s_later_verb_names_the_proposed_person() -> None:
+    """Fails when a quote holding two commitments or two attributions is read only at its
+    first, so the person the model proposed, whom a later verb names, is dropped."""
+    said = "Sam will review it and I'll ship the refund form by Friday."
+    loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
+    quote = said.removesuffix(".")
+    cand = _cand(owner="Quinn Ito", owner_evidence=quote, due_text="by Friday", due_evidence=quote)
+    people = de._stated_people(cand, loc)
+    assert (people.owner, people.due) == (PersonRef("Quinn Ito"), date(2026, 11, 6))
+    said = "Dana approved the rollout after Sam decided the budget."
+    loc = _located(lines=(_Line("Ben Okafor", said, _LINES[0].said_at),))
+    for proposed in ("Dana", "Sam"):
+        cand = _cand(decision_maker=proposed, maker_evidence=said.removesuffix("."))
+        assert de._stated_people(cand, loc).decision_maker == PersonRef(proposed), proposed
 
 
 def test_a_due_date_is_read_in_the_deployment_s_time_zone(
@@ -578,6 +621,8 @@ def _source(assignee: str = "") -> Any:
     [
         ("issue_thread", "Issue: Refunds\nAssignee: Priya Rao\n\n", "Priya Rao"),
         ("issue_thread", "Issue: Refunds\nAssignee: Priya\nAssignee: Ben\n\n", ""),
+        ("issue_thread", "Issue: Refunds\nAssignee: Priya, Ben\n\n", ""),
+        ("issue_thread", "Issue: Refunds\nAssignee: Unassigned\n\n", ""),
         ("issue_thread", "Issue: Refunds\n\n", ""),
         ("slack_thread", "Issue: Refunds\nAssignee: Priya Rao\n\n", ""),
     ],

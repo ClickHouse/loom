@@ -2226,47 +2226,54 @@ def _deployment_zone() -> tzinfo:
 
 
 def _stated_due(cand: dx.Candidate, loc: Located | None, owned: _Said) -> tuple[date | None, str]:
-    """The due date a candidate's quote states, and its words as quoted: only where the
-    words are in a located quote said in the turn `owned`, the owner's commitment, in a
-    sentence that states them plainly (`attribution.plain_statement`: "If the test passes,
-    I'll ship it Friday" and "Can we have it by Friday?" state none), and name a date
-    (`attribution.resolve_due`), read on the day the quote was said in the deployment's
-    time zone; (None, '') otherwise."""
+    """The due date a candidate's quote states, and the turn's words for it: only where
+    the words are in a located quote said in the turn `owned`, the owner's commitment, in
+    a sentence that states them plainly (`attribution.plain_statement`: "If the test
+    passes, I'll ship it Friday" and "Can we have it by Friday?" state none), and the
+    whole date wording the turn holds around them (`attribution.due_wording`: "Friday
+    after next", never its "Friday") names a date (`attribution.resolve_due`), read on the
+    day the quote was said in the deployment's time zone; (None, '') otherwise."""
     said = _turn_quote(cand.due_evidence, loc) if cand.due_text else None
     if said is None or said.quote.turn_id != owned.quote.turn_id:
         return None, ""
     start, end = said.span
     found = dx.quote_range(cand.due_text, said.text[start:end])
-    if found is None or not attribution.plain_statement(said.text, start + found[0]):
+    if found is None:
         return None, ""
-    words = said.text[start + found[0] : start + found[1]]
+    at, to = attribution.due_wording(said.text, (start + found[0], start + found[1]))
+    if not attribution.plain_statement(said.text, at):
+        return None, ""
+    words = said.text[at:to]
     when = said.quote.said_at or (loc.item_time if loc else None)
     due = attribution.resolve_due(words, when, _deployment_zone())
     return (due, words) if due else (None, "")
 
 
 def _named(
-    proposed: str, said: _Said | None, check: Callable[[str, str, tuple[int, int]], str | None]
+    proposed: str,
+    said: _Said | None,
+    check: Callable[[str, str, tuple[int, int]], tuple[str, ...]],
 ) -> PersonRef | None:
     """The person the model `proposed` when `check` reads them in the turn of the quote
-    `said`, at the quote's verb, `I` reading as its speaker; None otherwise."""
+    `said`, at one of the quote's verbs, `I` reading as its speaker; None otherwise."""
     if said is None:
         return None
-    who = check(said.text, said.quote.speaker, said.span)
-    return _agreed(who, proposed, said.quote.speaker) if who else None
+    speaker = said.quote.speaker
+    agreed = (_agreed(who, proposed, speaker) for who in check(said.text, speaker, said.span))
+    return next((ref for ref in agreed if ref is not None), None)
 
 
 def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
     """The people a conversation's candidate states, each `stated`: a decision maker or an
     owner only where its quote is in the document's text, said in one turn whose speaker
-    is known, and the quote's sentence attributes the decision to
-    (`attribution.explicit_maker`), or commits (`attribution.commitment`), the person the
+    is known, and a verb of the quote attributes the decision to
+    (`attribution.explicit_makers`), or commits (`attribution.commitments`), the person the
     model named; a due date only beside such an owner, said in the owner's turn, as the
     date that owner committed to (`_stated_due`). The model proposes; the quote decides."""
     decided = _turn_quote(cand.maker_evidence, loc) if cand.decision_maker else None
     owned = _turn_quote(cand.owner_evidence, loc) if cand.owner else None
-    maker = _named(cand.decision_maker, decided, attribution.explicit_maker)
-    owner = _named(cand.owner, owned, attribution.commitment)
+    maker = _named(cand.decision_maker, decided, attribution.explicit_makers)
+    owner = _named(cand.owner, owned, attribution.commitments)
     due, due_text = _stated_due(cand, loc, owned) if owner and owned else (None, "")
     return People(
         decision_maker=maker,

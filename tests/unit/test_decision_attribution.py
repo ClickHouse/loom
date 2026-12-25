@@ -11,8 +11,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from server.memory.domain.decision_attribution import (
-    commitment,
-    explicit_maker,
+    commitments,
+    due_wording,
+    explicit_makers,
     issue_assignee,
     plain_statement,
     resolve_due,
@@ -41,10 +42,15 @@ from server.memory.domain.decision_attribution import (
         ("We reviewed it and Dana decided to ship", "Ben", "Dana"),
         # Initials are one word: their dots end no sentence.
         ("J.R. Smith decided to drop the old exporter", "Ben", "J.R. Smith"),
+        ("Dana J. Smith decided to drop the old exporter", "Ben", "Dana J. Smith"),
+        # A blank line, a list item's line or a lettered option's dot ends a sentence.
+        ("Maybe we wait\n\nDana decided to ship", "Ben", "Dana"),
+        ("Notes:\n- maybe later\n- Dana decided to ship", "Ben", "Dana"),
+        ("Maybe we try plan B. Dana decided to ship", "Ben", "Dana"),
     ],
 )
 def test_an_attribution_names_its_subject(quote: str, speaker: str, maker: str) -> None:
-    assert explicit_maker(quote, speaker) == maker
+    assert explicit_makers(quote, speaker) == (maker,)
 
 
 @pytest.mark.parametrize(
@@ -56,7 +62,7 @@ def test_an_attribution_names_its_subject(quote: str, speaker: str, maker: str) 
     ],
 )
 def test_i_is_the_speaker(quote: str) -> None:
-    assert explicit_maker(quote, "Ben Okafor") == "Ben Okafor"
+    assert explicit_makers(quote, "Ben Okafor") == ("Ben Okafor",)
 
 
 @pytest.mark.parametrize(
@@ -97,10 +103,14 @@ def test_i_is_the_speaker(quote: str) -> None:
         "I suppose Dana decided already",
         "I thought Dana approved the rollout",
         "We assumed Dana decided",
+        # An initial's dot ends no sentence, so the hedge before it still counts; nor does
+        # one line break, which a wrapped line continues across.
+        "I think J. Smith approved it",
+        "If the load test passes on\nstaging, Dana decided to ship",
     ],
 )
 def test_no_attribution(quote: str) -> None:
-    assert explicit_maker(quote, "Ben") is None
+    assert explicit_makers(quote, "Ben") == ()
 
 
 @pytest.mark.parametrize(
@@ -118,10 +128,16 @@ def test_no_attribution(quote: str) -> None:
         ("We reviewed it and Dana will update the dashboards", "Quinn", "Dana"),
         ("the cleanup is assigned to Priya and due Friday", "Quinn", "Priya"),
         ("the cleanup is assigned to Priya, due Friday", "Quinn", "Priya"),
+        ("the cleanup is assigned to J. Smith", "Quinn", "J. Smith"),
+        # A blank line, a list item's line or a lettered option's dot ends a sentence.
+        ("I'll take the cutover by Friday\n\nany objections?", "Quinn", "Quinn"),
+        ("Plan:\n- I'll take the cutover\n- maybe later", "Quinn", "Quinn"),
+        ("Plan:\n1. maybe later\n2. I'll take the cutover", "Quinn", "Quinn"),
+        ("Maybe we try plan B. Dana will own the rollout.", "Quinn", "Dana"),
     ],
 )
 def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> None:
-    assert commitment(quote, speaker) == owner
+    assert commitments(quote, speaker) == (owner,)
 
 
 @pytest.mark.parametrize(
@@ -163,10 +179,12 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "I expect Dana will take the cutover",
         # An abbreviation's dot ends no sentence, so the condition before it still counts.
         "If it holds, e.g. after the soak, Dana will ship it",
+        # One line break continues the sentence, as a wrapped line does.
+        "If the load test passes on\nstaging, I'll take the cutover",
     ],
 )
 def test_no_commitment(quote: str) -> None:
-    assert commitment(quote, "Quinn") is None
+    assert commitments(quote, "Quinn") == ()
 
 
 def _within(text: str, quote: str) -> tuple[int, int]:
@@ -186,8 +204,8 @@ def _within(text: str, quote: str) -> tuple[int, int]:
 def test_an_attribution_is_read_in_the_whole_sentence_of_its_quote(text: str, quote: str) -> None:
     """Fails when a condition, a question or a hedge the quote leaves out of its sentence
     goes unread."""
-    assert explicit_maker(quote, "Ben") == "Dana"
-    assert explicit_maker(text, "Ben", _within(text, quote)) is None
+    assert explicit_makers(quote, "Ben") == ("Dana",)
+    assert explicit_makers(text, "Ben", _within(text, quote)) == ()
 
 
 @pytest.mark.parametrize(
@@ -200,20 +218,28 @@ def test_an_attribution_is_read_in_the_whole_sentence_of_its_quote(text: str, qu
     ],
 )
 def test_a_commitment_is_read_in_the_whole_sentence_of_its_quote(text: str, quote: str) -> None:
-    assert commitment(quote, "Quinn") is not None
-    assert commitment(text, "Quinn", _within(text, quote)) is None
+    assert commitments(quote, "Quinn") != ()
+    assert commitments(text, "Quinn", _within(text, quote)) == ()
 
 
-def test_only_the_quote_s_own_verb_counts() -> None:
+def test_only_the_quote_s_own_verbs_count() -> None:
     """Fails when a check takes another clause's verb of the sentence for the quote's."""
     text = "Sam will review it and I'll ship the form Friday."
-    assert commitment(text, "Quinn") == "Sam"
-    assert commitment(text, "Quinn", _within(text, "I'll ship the form Friday")) == "Quinn"
+    assert commitments(text, "Quinn", _within(text, "I'll ship the form Friday")) == ("Quinn",)
     text = "Sam decided on the budget and Dana approved the rollout."
-    assert explicit_maker(text, "Ben") == "Sam"
-    assert explicit_maker(text, "Ben", _within(text, "Dana approved the rollout")) == "Dana"
+    assert explicit_makers(text, "Ben", _within(text, "Dana approved the rollout")) == ("Dana",)
     text = "Maybe it slips. I'll take the cutover."
-    assert commitment(text, "Quinn", _within(text, "Maybe it slips")) is None
+    assert commitments(text, "Quinn", _within(text, "Maybe it slips")) == ()
+
+
+def test_every_verb_of_the_quote_names_its_person() -> None:
+    """Fails when a quote holding two attributions or two commitments answers only its
+    first, so the person the model proposed for the second is lost."""
+    text = "Sam will review it and I'll ship the form Friday."
+    assert commitments(text, "Quinn") == ("Sam", "Quinn")
+    text = "Dana approved the rollout after Sam decided the budget."
+    assert explicit_makers(text, "Ben") == ("Dana", "Sam")
+    assert explicit_makers("Dana decided it, and Dana approved it.", "Ben") == ("Dana",)
 
 
 # Statements that commit no one: suggestions, questions, hopes, plans of a group, negations,
@@ -224,7 +250,7 @@ _NO_COMMITMENT = Path(__file__).parents[1] / "fixtures" / "decision_commitments.
 def test_fifty_statements_with_no_commitment_name_no_owner() -> None:
     statements = json.loads(_NO_COMMITMENT.read_text())["statements"]
     assert len(statements) == 50
-    owned = [s["text"] for s in statements if commitment(s["text"], s["speaker"]) is not None]
+    owned = [s["text"] for s in statements if commitments(s["text"], s["speaker"])]
     assert owned == []
 
 
@@ -281,6 +307,37 @@ def test_other_wording_names_no_date(text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "cut", "wording"),
+    [
+        # A cut of a longer wording reads as that wording.
+        ("I'll ship the form Friday after next.", "Friday", "Friday after next"),
+        ("I'll ship it by the end of next week", "next week", "end of next week"),
+        ("I'll ship it next Friday", "Friday", "next Friday"),
+        ("I'll ship the forms on Fridays", "Friday", "Fridays"),
+        ("I'll ship it Friday or Monday", "Friday", "Friday or Monday"),
+        ("I'll ship it Friday of the following week", "Friday", "Friday of the following week"),
+        ("I'll ship it Friday the 13th", "Friday", "Friday the 13th"),
+        ("I'll ship it Friday March 13", "Friday", "Friday March 13"),
+        # The words beside the date that are no date's leave it as it is.
+        ("I'll ship it by Friday so QA can test it", "Friday", "Friday"),
+        ("I'll ship it by Friday so QA can test it", "by Friday", "by Friday"),
+        ("I'll merge it Friday on the main branch", "Friday", "Friday"),
+        ("I'll ship it Friday at noon", "Friday", "Friday"),
+        ("I'll ship it Friday and Sam will test it", "Friday", "Friday"),
+        ("I'll ship it by the end of this month.", "end of this month", "end of this month"),
+    ],
+)
+def test_a_due_date_is_its_whole_wording(text: str, cut: str, wording: str) -> None:
+    """Fails when a model's cut of a longer date wording is read as a date of its own."""
+    start, end = due_wording(text, _within(text, cut))
+    assert text[start:end] == wording
+
+
+def test_no_wording_leaves_the_range_as_it_is() -> None:
+    assert due_wording("  ", (1, 2)) == (1, 2)
+
+
+@pytest.mark.parametrize(
     ("text", "plain"),
     [
         ("I will ship the form by Friday", True),
@@ -317,6 +374,14 @@ def test_a_relative_date_needs_a_said_time() -> None:
         ("Issue: Cache misses\nAssignee: Dana\nAssignee: Priya\n\nbody", None),
         ("Issue: Cache misses\nAssignee: Dana\nAssignee: Dana\n\nbody", "Dana"),
         ("Issue: Cache misses\nAssignee: \n\nbody", None),
+        ("Issue: Cache misses\nAssignee: J. Smith\n\nbody", "J. Smith"),
+        # A line that lists people, or holds a placeholder for no one, names no one person.
+        ("Issue: Cache misses\nAssignee: Dana, Sam\n\nbody", None),
+        ("Issue: Cache misses\nAssignee: Dana and Sam\n\nbody", None),
+        ("Issue: Cache misses\nAssignee: Dana & Sam\n\nbody", None),
+        ("Issue: Cache misses\nAssignee: Dana / Sam\n\nbody", None),
+        ("Issue: Cache misses\nAssignee: Unassigned\n\nbody", None),
+        ("Issue: Cache misses\nAssignee: none\n\nbody", None),
     ],
 )
 def test_an_issue_names_one_assignee_in_its_head(text: str, assignee: str | None) -> None:

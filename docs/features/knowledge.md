@@ -4926,11 +4926,14 @@ loom call collection.settings_set org=acme namespace=col-plans decision_categori
 A decision mined from a conversation names a person only where a quote says so. The
 model proposes a decision maker, an owner and a due date, each with the quote that states
 it; Loom stores one only when that quote is found in the conversation's text within one
-turn, that turn names a speaker, and the verb the quote holds says it, `I` reading as the
-speaker. That verb is read in the whole sentence that holds it, so a condition or a
-question the quote leaves out still counts: quoting "I'll ship it Friday" from "If the
-load test passes, I'll ship it Friday." commits no one. People joined as a group ("Dana
-and Sam decided", "Dana and I will", "assigned to Dana, Sam and Lee") name no one person:
+turn, that turn names a speaker, and a verb the quote holds says it of the person the
+model proposed, `I` reading as the speaker. Each verb is read in the whole sentence that
+holds it, so a condition or a question the quote leaves out still counts: quoting "I'll
+ship it Friday" from "If the load test passes, I'll ship it Friday." commits no one. A
+sentence ends at a closing mark, a blank line, a list item's line or the dot after a
+lettered option ("plan B."); one line break continues it, as a wrapped line does, and an
+initial's dot ("J. Smith") ends none. People joined as a group ("Dana and Sam decided",
+"Dana and I will", "assigned to Dana, Sam and Lee") name no one person:
 
 - **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
   agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
@@ -4947,19 +4950,24 @@ and Sam decided", "Dana and I will", "assigned to Dana, Sam and Lee") name no on
 - **Due date**: the date the owner committed to, so only beside an owner a quote states,
   and only from a quote said in the same turn as the owner's: a date another speaker asks
   for is no one's commitment. Its sentence must state it as plainly as a commitment ("Can
-  we have it by Friday?" and "I won't have it by Friday" set none), and its words, less a
-  leading "by" or "on" and "the" or "this", must be one of: an ISO date, a day name (the
-  next such day after the day the quote was said), `today`, `tomorrow`, `end of week`
-  (its Friday), `next week` (its Monday) or `end of month`, read on the day the quote was
-  said in `LOOM_DEPLOYMENT_TIME_ZONE` (default UTC). Other wording ("by the end of next
-  week", "Friday after next") sets no due date; the quoted words are kept in `due_text`.
+  we have it by Friday?" and "I won't have it by Friday" set none), and the whole date
+  wording the turn holds around its words, less a leading "by" or "on" and "the" or
+  "this", must be one of: an ISO date, a day name (the next such day after the day the
+  quote was said), `today`, `tomorrow`, `end of week` (its Friday), `next week` (its
+  Monday) or `end of month`, read on the day the quote was said in
+  `LOOM_DEPLOYMENT_TIME_ZONE` (default UTC). Other wording ("by the end of next week",
+  "Friday after next", "next Friday", "on Fridays", "Friday the 13th") sets no due date,
+  even where the quote holds only its "next week" or "Friday"; the turn's words for the
+  date are kept in `due_text`.
 
 Each is stored with basis `stated`, the person by the name the quote gives, less any
 capitalised words before the name the model proposed ("Ultimately Dana decided" stores
 Dana) ([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)). An issue
 thread whose head names one assignee (`Assignee: <name>`) and no quoted owner gives
 that person as its decisions' owner with basis `field`: a lead, unconfirmed until a
-person confirms or corrects it. A mined decision with no attribution stores no decision
+person confirms or corrects it. A line that lists people ("Dana, Sam", "Dana and Sam")
+or holds a placeholder for no one ("Unassigned", "none") gives no lead; a writer leaves
+the line out for an issue no one is assigned. A mined decision with no attribution stores no decision
 maker: the mining agent is only its writer. Until every live server keeps the people
 fields, a mined decision stores none of them.
 
