@@ -20095,16 +20095,17 @@ in ClickHouse as before.
      composer read those records as no copy that may be rolling
      ([rolling sources](source-governance.md#rolling-sources)): the restatement check of
      a decision mined from a Drive copy and each entity follow of `memory.ask` that
-     searches by meaning write the trace row with an empty query and no query node. N-1 stores each such query where
-     query capture is on, so during the rollout a search N-1 serves still logs one. The
-     rows N-1 logged, as those logged before the upgrade, keep it, and no step but a
-     namespace's erasure removes them sooner: the trace log keeps them to its 180-day
-     TTL, the query nodes with no TTL. A reader of either build reads N's empty query as
-     one not captured, as under a namespace whose capture is off. Nothing is stored in
-     another form, so a rollback needs no step. `tests/unit/test_search_trace_row.py`,
-     `tests/unit/test_ask_scope_settles_once.py`, `tests/unit/test_decision_extract.py`
-     and `tests/unit/test_memory_search_handler_gates.py` check N's side; the
-     mixed-version gate does not check this rule.
+     searches by meaning write the trace row with an empty query and no query node. N-1
+     stores each such query where query capture is on, so during the rollout a search
+     N-1 serves still logs one. The rows N-1 logged, as those logged before the upgrade,
+     keep it, and no step but a namespace's erasure removes them sooner: the trace log
+     keeps them to its 180-day TTL, the query nodes with no TTL. A reader of either build
+     reads N's empty query as one not captured, as under a namespace whose capture is
+     off. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_search_trace_row.py`, `tests/unit/test_ask_scope_settles_once.py`,
+     `tests/unit/test_decision_extract.py` and
+     `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
