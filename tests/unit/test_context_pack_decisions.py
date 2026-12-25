@@ -978,26 +978,42 @@ def test_a_decisions_section_that_prints_a_check_line_is_fenced_whatever_the_cla
     assert "<<data " not in out.sections["decisions"]
 
 
-def test_an_evidence_line_that_prints_a_check_line_fences_its_section() -> None:
-    """Fails when an evidence list's line of a decision with an open check flag leaves its
-    section unfenced, as the decisions section's line does not; a line with only reviewed
-    flags prints no check line and keeps its class's verdict."""
-    from server.memory.app import context_pack
-
+@pytest.mark.parametrize(
+    ("reviewed", "cls", "fenced"),
+    [(False, "derived", True), (True, "derived", False), (True, "imported", True)],
+    ids=["open", "reviewed", "reviewed-copied"],
+)
+def test_a_memories_section_that_prints_a_check_line_is_fenced_whatever_the_class(
+    monkeypatch: pytest.MonkeyPatch, reviewed: bool, cls: str, fenced: bool
+) -> None:
+    """A decision kept in `memories` prints its open check flag's line under its own, as
+    the decisions section does. Fails when the rendered pack prints that line outside a
+    fence; a decision whose flags were all reviewed prints no check line and leaves the
+    section to its class's verdict."""
     flag = {
         "category": "name",
         "text": "Russia",
         "suggestion": "Rusk",
-        "reviewed": False,
+        "reviewed": reviewed,
         "offset_text": "",
     }
-
-    def item(flags: list[dict[str, Any]], cls: str = "derived") -> Any:
-        hit = NS(**{**vars(_DECISION), "source_class": cls, "check_flags": flags})
-        return context_pack._hit_evidence(hit, "ns", group="decision", score=0.8, author="")
-
-    checked = item([flag])
-    assert checked.after and checked.copied
-    reviewed = item([{**flag, "reviewed": True}])
-    assert not reviewed.after and not reviewed.copied
-    assert item([{**flag, "reviewed": True}], "imported").copied
+    decision = NS(**{**vars(_DECISION), "source_class": cls, "check_flags": [flag]})
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", _search_stub([_FACT, decision])
+    )
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", include_decisions=False)
+        )
+    )
+    memories = out.sections["memories"]
+    assert "we chose clickhouse" in memories
+    assert ("\n  Check the name Russia" in memories) is not reviewed
+    assert bool(out.section_meta["memories"].get("copied")) is fenced
+    body = out.rendered.split("<memories>\n", 1)[1].split("\n</memories>", 1)[0]
+    assert (
+        bool(re.fullmatch(r"<<data memories (\w+)>>\n.*\n<</data \1>>", body, re.DOTALL)) is fenced
+    )
+    # `sections` keeps the body unfenced, as `copied` in its meta tells a reader.
+    assert "<<data " not in memories

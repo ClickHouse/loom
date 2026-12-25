@@ -591,8 +591,7 @@ async def _complete_options(run: _AskRun) -> None:
                 run.ranked = _opt_hits + run.ranked
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
-                # Counts, not the rows' keys, which can name a person or a copied
-                # document's words, and no erasure reaches the server log.
+                # The counts, not the rows' keys.
                 logger.info(
                     "memory.ask: option completion added %d memories for %d option(s)",
                     len(_opt_hits),
@@ -645,9 +644,7 @@ async def _complete_bridges(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.window = max(run.window, min(len(run.ranked), run.window + bridge_added))
                 run.synth_pool = run.ranked[: run.window]
-                # The prefixes' count, not their names: most are cut from the top hits'
-                # memory keys, which can name a person or a copied document's words, and no
-                # erasure reaches the server log.
+                # The prefixes' count, not their names, which the top hits' keys give.
                 logger.info(
                     "memory.ask: bridge completion added %d memories for %d prefix(es)",
                     bridge_added,

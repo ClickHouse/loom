@@ -526,11 +526,12 @@ class _PackState:
         names, in line order, who said each line cited from a meeting or chat.
         `extra_chars` is what the section holds past its budget: the section is cut to its
         budget with them, and the pack to its own (`_added_budget`). `copied` says the
-        section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
-        body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
-        `copied` in its meta, so the rendered pack fences it (`_render_pack`). Answers how
-        many leading characters of `body`, escaped where the section escapes it, the
-        section keeps after its cut (`trim_kept`)."""
+        section prints copied text: a line of a class copied from outside Loom or read live
+        (`UNTRUSTED_CLASSES`), or a decision's check line, which keeps no class
+        (`_prints_copied`). Its body is escaped, cut to leave its fence the room it takes
+        (`fence_room`), and marked `copied` in its meta, so the rendered pack fences it
+        (`_render_pack`). Answers how many leading characters of `body`, escaped where the
+        section escapes it, the section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -2084,14 +2085,15 @@ def _prints_copied(row: Any, checks: Sequence[str]) -> bool:
 
 
 def _any_copied(items: list[EvidenceItem]) -> bool:
-    """Whether a line of `items` prints text copied from outside Loom or read live."""
+    """Whether a line of `items` prints copied text: its own of a copied class, or a check
+    line (`EvidenceItem.copied`)."""
     return any(item.copied for item in items)
 
 
 def _fence_reserve(name: str, items: list[EvidenceItem]) -> int:
     """The room a list of section `name` keeps for the section's fence
-    (`context_layout.fence_room`), when one of `items` it may print was copied from
-    outside Loom or read live; 0 otherwise."""
+    (`context_layout.fence_room`), when one of `items` it may print prints copied text
+    (`_any_copied`), a check line the cut leaves out too; 0 otherwise."""
     return fence_room(name) if _any_copied(items) else 0
 
 

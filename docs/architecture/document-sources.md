@@ -4467,13 +4467,14 @@ legal hold covers that started before the retention cut-off, since the hold keep
 messages the cut would remove, unless the rule left the thread out with those messages,
 under a hold then too: that entry is stored as `{"revision": ..., "uncut": true}` and
 holds, after the hold ends as well, since the cut then leaves part of the same bots'
-messages. Without retention a hold changes nothing and the entry holds. An entry is kept while its thread starts at or above its channel's walk floor
-(`_walk_floor`), the lowest a listing reaches; the entries of a channel the turn did not
-resolve (a followed channel whose follow listing failed) are kept as they were. The map
-holds at most `knowledge_source_max_documents` entries, the threads that started first
-dropped first and counted in `bot_threads_forgotten`. The turn applies the rule only once
-every live process runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released
-hold keeps (`keep`) the copies it deferred under the rule.
+messages. Without retention a hold changes nothing and the entry holds. An entry is kept
+while its thread starts at or above its channel's walk floor (`_walk_floor`), the lowest a
+listing reaches; the entries of a channel the turn did not resolve (a followed channel
+whose follow listing failed) are kept as they were. The map holds at most
+`knowledge_source_max_documents` entries, the threads that started first dropped first and
+counted in `bot_threads_forgotten`. The turn applies the rule only once every live process
+runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold keeps
+(`keep`) the copies it deferred under the rule.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,

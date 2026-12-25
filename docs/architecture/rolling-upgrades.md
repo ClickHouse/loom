@@ -20372,6 +20372,21 @@ in ClickHouse as before.
      the gates and `tests/unit/test_card_columns.py` that every card write carries the
      columns; the mixed-version gate does not check this rule.
 
+843. **`context.pack` fences a section that prints a check line** (no migration; no
+     stored form, wire field or setting differs). A decision's `Check …` line quotes a
+     meeting's words and may suggest a glossary term that was copied, and its flag keeps
+     no class for either. N's `context.pack` fences, in `rendered`, a `decisions`,
+     `memories`, `taken_up_memories` or `private_notes` section that prints such a line,
+     whatever the decision's class, and sets `section_meta.<section>.copied`; N-1 prints
+     the section as written and sets `copied` only when a line of it names a copied
+     class. N keeps the fence's room in the section's budget (`fence_room`) whenever a
+     line it may print has a check line, so its section can end a line earlier than
+     N-1's. `sections` and `blocks` carry the body unfenced on both builds. Each process
+     renders its own packs, so while both builds serve, the same call reads the section
+     fenced from N and as written from N-1. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_context_pack_decisions.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

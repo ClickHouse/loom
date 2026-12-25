@@ -878,7 +878,7 @@ def test_a_thread_left_out_whole_under_a_hold_is_not_read_again_while_the_hold_s
     """Fails when a source-wide legal hold has a thread the rule left out fetched at every
     listing though the rule judged it with the messages the hold keeps from the retention
     cut: the hold changes nothing about such a judgment. Its entry says so (`uncut`), and
-    one judged with the cut stays the revision alone."""
+    one judged with the cut stays the revision alone. Lifting the hold reads it no more."""
     src = _added(world)
     _bot_rule(world, src, monkeypatch, retention_days=1)
     cutoff = world.now[0] - timedelta(days=1)
@@ -898,6 +898,12 @@ def test_a_thread_left_out_whole_under_a_hold_is_not_read_again_while_the_hold_s
         again = _turn(world, src, monkeypatch)
         assert again.kind_state["bot_threads_left_out"] == 1
         assert not _requests_of(world, "conversations.replies") and docs.written() == []
+    world.held = HeldSet({}, {})
+    world.slack.requests.clear()
+    world.advance(900)
+    lifted = _turn(world, src, monkeypatch)
+    assert lifted.kind_state["bot_threads_left_out"] == 1
+    assert not _requests_of(world, "conversations.replies") and docs.written() == []
 
 
 def test_a_hold_without_retention_reads_no_left_out_thread_again(
