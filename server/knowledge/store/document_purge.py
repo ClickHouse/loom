@@ -171,6 +171,7 @@ PURGED_TABLES: Final = (
     "loom.chunk_vectors",
     "loom.document_parses",
     "loom.discussion_turns",
+    "loom.decision_strata",
     "loom.knowledge_held_items",
     "loom.document_anchors",
     "loom.dataset_rows",
@@ -226,6 +227,13 @@ _REV_FLOOR: Final = _FLOOR % "revs"
 REV: Final = "revision < " + _REV_FLOOR
 VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
+# A deployment decision stratum's rows name their item where it is stored
+# (`item_namespace`); `namespace` is the task's. Below the floor, so a purge below a live
+# revision also drops what was sampled and labelled at a removed one.
+STRATA_BELOW: Final = (
+    "org = {org:String} AND item_namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+    f" AND {REV}"
+)
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
 # only a whole purge deletes their rows. A purge below a live head's revision keeps the
@@ -331,6 +339,7 @@ _MUTATED: Final = (
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
+    "decision_strata",
     "knowledge_held_items",
     "document_anchors",
     "datasets",
@@ -722,6 +731,13 @@ async def _purge_slice(
             plan.bind(org, namespace, floor),
         )
         sent += 1
+    # 5d: the stratum rows sampled or labelled at a removed revision, keyed by where the
+    # item is stored
+    await ch.execute(
+        f"DELETE FROM loom.decision_strata WHERE {STRATA_BELOW}{_SYNC}",
+        plan.bind(org, namespace, "revs"),
+    )
+    sent += 1
     # 7: cell values are content; a dataset keeps its id across versions
     for ids in ch_params.chunks(dataset_ids):
         await ch.execute(
@@ -870,6 +886,14 @@ async def residue_by_uri(
             ]
             counted.append(
                 (AUDIT_TABLE, "owner_uri", _AUDIT_BELOW, plan.bind(org, namespace, "revs"))
+            )
+            counted.append(
+                (
+                    "loom.decision_strata",
+                    "source_uri",
+                    STRATA_BELOW,
+                    plan.bind(org, namespace, "revs"),
+                )
             )
             if plan.whole:
                 counted += _whole_only(org, namespace, plan.whole, times)

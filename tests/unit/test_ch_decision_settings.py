@@ -51,6 +51,7 @@ from server.knowledge.store import (
     source_retirements,
     transcribed_audio,
 )
+from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -590,6 +591,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "answer run lookup": lambda c: feedback_store.answer_by_run(
         "acme", "assistant-" + "0" * 32, retention=365
     ),
+    # A draw of a decision sample is refused while the namespace's task is open.
+    "decision sample open task": lambda c: decision_strata_store.latest_task("acme", "policies"),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
     "public grant dry run": lambda c: public_previews.recorded(

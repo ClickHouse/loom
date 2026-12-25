@@ -125,6 +125,9 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
+    item-time window that is empty or wider than 366 days, and `unknown_source` with
+    `source` for a source name the namespace does not hold; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run.
@@ -882,6 +885,8 @@ class PreconditionFailedError(LoomServerError):
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one approved already: nothing was recorded; ask
     the bot for a new link.
+    `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
+    open task's `task_id` while the namespace has an open task: close it first.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

@@ -260,6 +260,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # It files a draft case (knowledge.suites.add_draft, called by name); whether
         # a draft joins the suite is a maintainer's call, made outside the chat.
         "knowledge.suites.dismiss_drafts",
+        # A measurement sample of mined decisions grades the miner an agent reads through:
+        # its owner draws and reads it outside the chat.
+        "knowledge.suites.decision_sample",
     }
 )
 

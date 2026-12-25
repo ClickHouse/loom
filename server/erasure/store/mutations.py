@@ -511,6 +511,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # Decision stratum tasks and their labels: one user's rows sit in every task's
+        # part, and the table has no projection.
+        "loom.decision_strata",
     }
 )
 
