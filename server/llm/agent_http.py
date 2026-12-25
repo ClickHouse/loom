@@ -39,8 +39,8 @@ _ERROR_BODY_S = 5.0  # not a setting: the call's timeout bounds each read, not a
 # The beta the anthropic route's provider-side clearing of old tool results needs.
 _CONTEXT_MANAGEMENT_BETA: Final = "context-management-2025-06-27"
 # The fields of an answer's request a model may refuse, by route: the reasoning effort's,
-# on each route of `EFFORT_PROVIDERS`.
-_OPTIONAL: Final = {"anthropic": ("output_config",), "openai": ("reasoning",)}
+# on each route of `EFFORT_PROVIDERS`, and the anthropic route's thinking.
+_OPTIONAL: Final = {"anthropic": ("output_config", "thinking"), "openai": ("reasoning",)}
 
 
 def _clearing() -> dict[str, Any]:
@@ -180,9 +180,9 @@ class HTTPAgentModel:
         """The request's URL, headers and body for `turn`, and the search results its body
         sends, in the order the provider counts them. A turn with its tools off keeps the
         tool list and asks for no tool call, on the routes that take a tool choice. The
-        turn's reasoning effort goes in the anthropic and openai routes' own fields, unless
-        the model refused them, and its clearing of old tool results on the anthropic
-        route; the other routes send neither."""
+        turn's reasoning effort goes in the anthropic and openai routes' own fields, and its
+        thinking in the anthropic route's, unless the model refused them, and its clearing
+        of old tool results on the anthropic route; the other routes send none of them."""
         who = await customer.require()
         anthropic = self.provider == "anthropic"
         root = (
@@ -233,14 +233,15 @@ class HTTPAgentModel:
             }
             if turn.tools_off:
                 body["tool_choice"] = {"type": "none"}
-            # The one-shot client's field and the fields it learned the model refuses. No
-            # `thinking` is sent: a model that reasons by default goes on doing so, and the
-            # effort bounds what it spends.
-            if turn.effort and traits.traits(self.model).refused.isdisjoint(
-                ("output_config", "output_config.effort")
-            ):
+            # The one-shot client's field and the fields it learned the model refuses.
+            refused = traits.traits(self.model).refused
+            if turn.effort and refused.isdisjoint(("output_config", "output_config.effort")):
                 body["output_config"] = {"effort": turn.effort}
                 turn.effort_sent = turn.effort
+            # `thinking` only when the answer asks for it: a model that reasons by default
+            # goes on doing so without it, and the effort bounds what it spends.
+            if turn.thinking and "thinking" not in refused:
+                body["thinking"] = {"type": turn.thinking}
             if turn.clear_tool_results:
                 body["context_management"] = _clearing()
                 headers["anthropic-beta"] = _CONTEXT_MANAGEMENT_BETA

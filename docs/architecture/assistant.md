@@ -1830,8 +1830,9 @@ request.
 An answer asks for a reasoning effort when its request names one (`effort`: `low`,
 `medium` or `high`, in the chat route's `loom` object) or else when
 `assistant_reasoning_effort` is set. The setting is a default, not a limit: a request may
-ask for more or less. The `anthropic` route sends it as `output_config.effort` and sends
-no `thinking` field, so a model that reasons by default goes on doing so. The `openai`
+ask for more or less. The `anthropic` route sends it as `output_config.effort`, and sends
+a `thinking` field only when `assistant_thinking` asks for one ([thinking](#thinking)), so
+a model that reasons by default goes on doing so. The `openai`
 route sends it as `reasoning.effort`, raised to the lowest effort Loom has learned the
 model takes. A model Loom has learned refuses the field is sent none. A 400 that refuses
 the effort ends its answer as `provider_refused`, with no request sent again, and Loom
@@ -1859,12 +1860,38 @@ reports: the `openai` route's `output_tokens_details.reasoning_tokens` and the `
 route's thought tokens. The `anthropic` route counts reasoning inside its output and
 reports no figure, so both are null there: unknown, never 0.
 
-On the `anthropic` route a turn that reasons before calling tools returns its thinking
-and redacted thinking blocks, with their signatures. The host keeps them on the turn and
-sends them back unchanged and in order on the next request, as the provider requires.
-They are never streamed, cited, stored, logged or put in a ledger row, and a turn whose
-reasoning passes 1,000,000 characters is refused. The `bedrock` route keeps no reasoning
-blocks.
+### Thinking
+
+`assistant_thinking` (empty by default, live) asks a Claude model for thinking. At
+`adaptive`, every model turn of an answer carries `thinking: {"type": "adaptive"}`: in the
+request on the `anthropic` route, and in `additionalModelRequestFields` on the `bedrock`
+route. Empty sends no `thinking` field. The other routes (`openai`, `vertex`, `local` and
+`fake`) send none whatever the setting, and no answer is refused for it. An answer reads
+the setting once, so its turns all ask the same and a change applies from the next answer.
+No display is asked for, so the provider's default holds, and Loom shows no reasoning.
+
+Claude Opus 4.8, 4.7 and 4.6 and Claude Sonnet 4.6 run without thinking unless the
+request asks for it, and on Opus 4.8 and 4.7 `{"type": "adaptive"}` is the only way to
+ask. Models that think by default (Claude Opus 5 and 5.5, Claude Sonnet 5 and 5.5, Claude
+Haiku 5.5 and the Claude Fable models) take the field and think as they do without it.
+Claude Haiku 4.5 and older models take thinking only with a token budget, which Loom does
+not send, and do not take `adaptive`. On the `anthropic` route a 400 that refuses the
+field ends its answer as `provider_refused`, and Loom then leaves `thinking` out of that
+model's later answers until a restart, as it does a refused effort field. The `bedrock`
+route learns nothing from a refusal, so every answer to such a model fails until the
+setting is cleared. Thinking spends output tokens: `assistant_max_output_tokens` bounds a
+turn's thinking and its text together, as it bounds an effort's reasoning.
+
+A turn that reasons before calling tools returns its thinking and redacted thinking
+blocks, with their signatures: content blocks on the `anthropic` route, reasoning content
+on the `bedrock` route, which keeps it in the same shape. The host keeps them on the turn
+and sends them back unchanged on the next request, each where it stood among the turn's
+tool calls, as the provider requires; the `bedrock` route sends them as reasoning content
+again. A model that reasons by default returns them with the setting empty too. A tool
+turn's text is left out: text beside tool calls fails the answer, so it is whitespace at
+most. Reasoning is never streamed, cited, stored, logged or put in a ledger row, never
+counts toward the answer's text or `assistant_max_output_chars`, and a turn whose
+reasoning passes 1,000,000 characters is refused.
 
 ### Provider-side clearing
 
@@ -1963,6 +1990,12 @@ requests to the provider, so a reasoning block never crosses builds. Set
 `assistant_reasoning_effort` once every replica runs this build: during the roll only
 this build sends the effort, and only it refuses answers on a route that takes none
 (`effort_unsupported`).
+
+Thinking changes no stored or wire shape. A replica of the build before it ignores
+`assistant_thinking` and an override of it, so the answers it serves ask for no thinking,
+and its `bedrock` route fails a turn whose model returns reasoning. An answer runs on one
+replica, so a reasoning block never crosses builds. Set `assistant_thinking` once every
+replica runs this build.
 
 From version 11 on, the settings of each statement that writes the analyst's main profile
 start with `INHERIT` of the operator's profile. A build at version 10 never writes over it,

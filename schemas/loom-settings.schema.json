@@ -258,6 +258,15 @@
           "type": "string",
           "description": "Reasoning effort of an answer whose request names none (\"\" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai."
         },
+        "assistant_thinking": {
+          "default": "",
+          "enum": [
+            "",
+            "adaptive"
+          ],
+          "type": "string",
+          "description": "Thinking an answer asks a Claude model for on the anthropic and bedrock routes: \"\" sends no thinking field, \"adaptive\" sends {\"type\": \"adaptive\"}; the other routes ignore it."
+        },
         "assistant_turn_key_window_s": {
           "default": 3600,
           "maximum": 86400,
