@@ -1940,7 +1940,8 @@ def _tokens(limiter: Limiter) -> dict[tuple[str, ...], float]:
 
 def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a worker's polls are served without drawing the `source.worker.poll`
-    buckets: a claim names no namespace, so the transport's gate draws none for it."""
+    buckets: a claim skips the gate's namespace check, so the transport draws no namespace
+    bucket for it."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 

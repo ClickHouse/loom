@@ -917,10 +917,10 @@ without it as it refuses any namespace the caller cannot write; past that gate e
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
 commit, and nobody claims a source assigned to another subject. `stored`, `put`,
-`put_identities` and `renew` are answered as a commit is: the writer role on the
-namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
-anything else, with nothing written. A token with a narrowed read scope is refused all
-six ops.
+`put_batch`, `put_identities` and `renew` are answered as a commit is: the writer role on
+the namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST`
+for anything else, with nothing written. A token with a narrowed read scope is refused
+all seven ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1437,16 +1437,17 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The six ops have their own rate classes, apart from the knowledge buckets a reader draws
-from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
-`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
-fleet of agents that each poll one namespace is bounded by the org and never by one
-agent's readers. A claim names no namespace, so its handler draws the poll's buckets
-before it reads anything. An agent's claim draws the namespace bucket on the agent's own
-namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
-its place, keyed on the token's org and subject, so one worker's polls spend no other's.
-The other five ops are drawn by the transport, as for any op that names a namespace.
+The seven ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put`,
+`put_batch` and `put_identities` (40 burst, one per two seconds per namespace; 200 and 20
+per org), so a fleet of agents that each poll one namespace is bounded by the org and
+never by one agent's readers. A claim skips the gate's namespace check, so its handler
+draws the poll's buckets before it reads anything. An agent's claim draws the namespace
+bucket on the agent's own namespace. The claim of a subject that is no agent's draws a
+slot of the caller's own in its place, keyed on the token's org and subject, so one
+worker's polls spend no other's. The other six ops are drawn by the transport, as for any
+op that names a namespace.
 
 ### Removing an assigned source
 

@@ -9195,8 +9195,8 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
             # The body echoes the namespace the caller named; nothing of the row.
             assert not any(s in r.text for s in secrets), f"{who} {op}"
-        # A claim names no namespace: the caller's own subject names no source, and the
-        # answer is the one any subject with no source gets.
+        # A claim skips the gate's namespace check: the caller's own subject names no
+        # source, and the answer is the one any subject with no source gets.
         org = seed.org if who != "other_org" else f"{seed.org}-other"
         r = _post(
             control_plane_url, tokens[who], "knowledge.source.worker.claim", {**poll, "org": org}
@@ -18134,18 +18134,18 @@ def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summa
         + ["degree", "computed_at"],
     )
     # A summary of acme built from a row that carries the entry, on the memory's vector.
-    ch_client.command(
-        "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
-        " summary_text, summary_embedding, embedding_model, embedding_dim, reach_removed)"
-        " SELECT org, namespace, '*', user_id, 'acme', {text:String}, embedding,"
-        " embedding_model, embedding_dim, [{entry:String}] FROM loom.memory_embeddings FINAL"
+    [(user_id, embedding, model, dim)] = ch_client.query(
+        "SELECT user_id, embedding, embedding_model, embedding_dim"
+        " FROM loom.memory_embeddings FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'plan'",
-        parameters={
-            "org": org,
-            "ns": target,
-            "text": f"Acme ships the release; {summary}.",
-            "entry": _ENTRY.format(removed=removed),
-        },
+        parameters={"org": org, "ns": target},
+    ).result_rows
+    said, carried = f"Acme ships the release; {summary}.", _ENTRY.format(removed=removed)
+    ch_client.insert(
+        "loom.entity_summaries",
+        [[org, target, "*", user_id, "acme", said, embedding, model, dim, [carried]]],
+        column_names=["org", "namespace", "agent", "user_id", "entity", "summary_text"]
+        + ["summary_embedding", "embedding_model", "embedding_dim", "reach_removed"],
     )
     _removals(ch_client, org, target, removed)
 
