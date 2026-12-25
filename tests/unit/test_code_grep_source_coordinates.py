@@ -217,6 +217,98 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
     assert window["text"] == (source if verified else chunk["content"])
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "complete",
+        "moved",
+        "mixed",
+        "no revision",
+        "no room",
+        "missing",
+        "marker",
+        "multi",
+        "multi marker",
+    ],
+)
+async def test_grep_confirms_a_split_line_before_reporting_it(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from server.code.app import grep, read
+
+    revision = "a" * 40
+    path = "flags.yaml"
+    source = "header\n  - flag: target" + "a" * 9012 + "\nuntouched\n"
+    chunk = {
+        "path": path,
+        "kind": "other",
+        "scope": "",
+        "start_line": 2,
+        "end_line": 2,
+        "content": "  - flag: target" + "a" * 100 + " … … line continues\n",
+        "indexed_commit": "" if mode == "no revision" else revision,
+    }
+    multi = mode.startswith("multi")
+    if multi:
+        source = "header\nflags:\n  - flag: target\nuntouched\n"
+        chunk.update(end_line=3, content="flags:\n  - flag: target\n… continued at line 4\n")
+    other = dict(chunk, indexed_commit="b" * 40) if mode == "mixed" else dict(chunk)
+    calls = []
+
+    async def paths(org, ns, wanted):
+        assert (org, ns, wanted) == ("org", "ns", [path])
+        return {
+            path: {
+                "indexed_commit": "b" * 40 if mode == "moved" else revision,
+                "blob_sha": "blob",
+                "chunk_count": 3,
+                "lang": "config",
+            }
+        }
+
+    async def present(_):
+        return "mirror"
+
+    async def blob(git_dir, blob_path, commit, digest, *, max_bytes):
+        calls.append((git_dir, blob_path, commit, digest, max_bytes))
+        return (None, 0) if mode == "missing" else (source.encode(), len(source.encode()))
+
+    monkeypatch.setattr(read, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=()))
+    monkeypatch.setattr(read, "present_dir", present)
+    monkeypatch.setattr(read, "_verified_blob", blob)
+    if mode == "no room":
+        monkeypatch.setattr(grep, "_LINE_SCAN_MAX_CHARS", 250)
+    pattern = "line continues" if mode == "marker" else "target"
+    if mode == "multi marker":
+        pattern = "continued at line 4"
+    pool, matches, commits, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(file_rows_for_paths=paths)),
+        "org",
+        "ns",
+        [chunk, other],
+        CodeGrepInput(pattern=pattern, context_lines=0),
+        None,
+        10,
+        None,
+    )
+    assert len(calls) == int(multi or mode in {"complete", "marker", "missing"})
+    if mode in {"complete", "multi"}:
+        line = 3 if multi else 2
+        assert [(m["path"], m["line"], m["text"]) for m in matches] == [
+            (path, line, source.splitlines()[line - 1].strip()[:300])
+        ]
+        assert commits == {(path, line): revision}
+    else:
+        assert not matches
+    if multi or mode in {"complete", "marker"}:
+        assert len(pool) == 1 and pool[0]["content"] == "".join(
+            source.splitlines(keepends=True)[1:-1]
+        )
+        assert not grep._line_coverage_fields(pool, None).get("partial")
+    else:
+        assert grep._line_coverage_fields(pool, None)["partial"]
+
+
 async def test_cursor_does_not_recover_across_mixed_source_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

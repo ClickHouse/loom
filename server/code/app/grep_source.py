@@ -19,7 +19,12 @@ from server.code.domain.definition_header import (
     python_definition_header,
     shown_header_lines,
 )
-from server.code.domain.symbol_body import complete_source_span, retained_source_lines
+from server.code.domain.symbol_body import (
+    CONTINUED_LINE_PREFIX,
+    CONTINUED_LINE_SUFFIX,
+    complete_source_span,
+    retained_source_lines,
+)
 from server.code.store.index import CodeRepo
 from server.observability import degradations
 
@@ -473,6 +478,19 @@ async def recover_page_context(
             for result in _missing_context_ranges(source, _unread_headers(source, matches, wanted))
             if budget is None or result.path in window_paths
         ]
+    await _read_verified(repo, org, ns, missing, revisions, max_source_bytes, budget)
+    _merge_verified_context(source, missing)
+
+
+async def _read_verified(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    missing: list[CodeReadRange],
+    revisions: dict[str, str],
+    max_source_bytes: int,
+    budget: Budget | None,
+) -> None:
     if not missing:
         return
     readable = [result for result in missing if result.path in revisions]
@@ -505,7 +523,68 @@ async def recover_page_context(
         recovered = sum(bool(result.windows) for result in readable)
         eof = sum(result.status == "out_of_range" for result in readable)
         span_attrs(span, results=recovered, truncated=recovered + eof < len(missing))
-    _merge_verified_context(source, readable)
+
+
+def _marked_fragment(row: dict[str, Any]) -> bool:
+    """The chunker can split one long line or end a window with a continuation note."""
+    if row.get("kind") == "class_skeleton":
+        return False
+    text = str(row["content"])
+    if row["start_line"] == row["end_line"] and text.endswith(
+        (CONTINUED_LINE_SUFFIX, CONTINUED_LINE_SUFFIX + "\n")
+    ):
+        return True
+    return row.get("kind") == "other" and text.endswith(
+        f"\n{CONTINUED_LINE_PREFIX}{int(row['end_line']) + 1}\n"
+    )
+
+
+async def recover_split_lines(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    chunks: list[dict[str, Any]],
+    *,
+    max_chars: int,
+    budget: Budget | None,
+) -> list[dict[str, Any]]:
+    """Read each marked span once at its indexed revision, within the scan allowance."""
+    missing: dict[tuple[str, int, int], CodeReadRange] = {}
+    revisions: dict[str, str] = {}
+    for row in chunks:
+        max_chars -= len(str(row["content"]))
+        if max_chars <= 0:
+            return chunks
+        path = str(row["path"])
+        commit = str(row.get("indexed_commit") or "")
+        if revisions.setdefault(path, commit) != commit:
+            revisions[path] = ""
+        if commit and _marked_fragment(row):
+            start, end = int(row["start_line"]), int(row["end_line"])
+            missing[path, start, end] = CodeReadRange(
+                path=path, start_line=start, end_line=end, status="not_indexed"
+            )
+    readable = [r for r in missing.values() if revisions[r.path]]
+    if not readable:
+        return chunks
+    await _read_verified(repo, org, ns, readable, revisions, max_chars, budget)
+    result = []
+    replaced: set[tuple[str, int, int]] = set()
+    for row in chunks:
+        key = (str(row["path"]), int(row["start_line"]), int(row["end_line"]))
+        span = missing.get(key)
+        if (
+            span
+            and span.status == "complete"
+            and span.windows
+            and row.get("kind") != "class_skeleton"
+        ):
+            if key not in replaced:
+                result.append(dict(row, content=span.windows[0].text))
+                replaced.add(key)
+        else:
+            result.append(row)
+    return result
 
 
 def _summary_spans(chunks: list[dict[str, Any]]) -> dict[tuple[str, str, str], tuple[int, int]]:

@@ -493,6 +493,13 @@ and document-section fallback. The Python index keeps decorators in their
 owning function's source chunk, so a hit inside a decorator can return the
 complete definition. No token budget is imposed on these grep bodies.
 
+If a matching chunk includes a continuation note or only part of a long line,
+Loom can read its exact lines from the verified Git blob at the indexed revision.
+A search for
+a literal still needs a candidate chunk containing that literal. A match that
+crosses a chunk boundary can be missed. If Loom cannot verify a marked
+fragment within the scan budget, the response reports partial coverage.
+
 `code.grep(context_lines=3)` adds up to three source lines on either side of
 each match in `contexts`. Each window gives its path, inclusive source line
 range and exact text at the match's indexed revision. Overlapping lines in the

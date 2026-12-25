@@ -43,6 +43,7 @@ from server.code.app.grep_source import (
     page_contexts,
     recover_page_context,
     recover_source_chunks,
+    recover_split_lines,
     verify_complete_contexts,
 )
 from server.code.app.search.shared import (
@@ -1005,6 +1006,9 @@ async def _read_line_matches(
     priority_limit: int = 0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[tuple[str, int], str], bool]:
     chunks = await recover_source_chunks(
+        repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
+    )
+    chunks = await recover_split_lines(
         repo, org, ns, chunks, max_chars=_LINE_SCAN_MAX_CHARS, budget=budget
     )
     spans = await _unit_spans(repo, org, ns, chunks)
