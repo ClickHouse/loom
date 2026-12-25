@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import type { RunRow } from "../api";
-import { toast } from "../components/Toast";
+import { toast, toastError } from "../components/Toast";
 import { useStore } from "../lib/state";
 import { RunGrade, type RunGradeFields } from "./RunGrade";
 
@@ -110,14 +110,18 @@ describe("RunGrade", () => {
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("The run is still active; it can be graded once it ends.", "info"),
     );
+    expect(screen.queryByText(/Graded as/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Held up" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Already graded as held up", "info"));
-    expect(screen.queryByText(/Graded as/)).toBeNull();
+    // The run on screen showed no verdict: it takes the one the server holds.
+    expect(await screen.findByText("Graded as held up by dashboard")).toBeInTheDocument();
   });
 
   // Fails when a changed grade reaches nobody, so the page behind keeps the grade it read
-  // before, or when a grade the server did not record is told as one.
-  it("tells its caller a changed grade once, and not a grade the server did not record", async () => {
+  // before; when a grade the server already holds stays off a run on screen that shows none
+  // (the answer that recorded it was lost); or when a grade of a run still active is told as
+  // one.
+  it("tells its caller each grade the server holds that the run on screen does not show", async () => {
     const onGraded = vi.fn();
     vi.mocked(api.gradeRun)
       .mockResolvedValueOnce({ graded: 0, skipped_active: 1, unchanged: 0, proposals_decided: [] })
@@ -128,13 +132,47 @@ describe("RunGrade", () => {
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("The run is still active; it can be graded once it ends.", "info"),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Did not hold" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Already graded as did not hold", "info"));
     expect(onGraded).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Did not hold" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Graded: did not hold", "ok"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Already graded as did not hold", "info"));
     expect(onGraded).toHaveBeenCalledTimes(1);
-    expect(onGraded).toHaveBeenCalledWith({ grade: "fail", grade_source: "dashboard", grade_reason: "flaky" });
+    expect(onGraded).toHaveBeenLastCalledWith({ grade: "fail", grade_source: "dashboard", grade_reason: "flaky" });
+    await userEvent.click(screen.getByRole("button", { name: "Regrade: held up" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Graded: held up", "ok"));
+    expect(onGraded).toHaveBeenCalledTimes(2);
+    expect(onGraded).toHaveBeenLastCalledWith({ grade: "pass", grade_source: "dashboard", grade_reason: "flaky" });
+  });
+
+  // Fails when an answer that changed nothing is told as a grade made over a run on screen
+  // that already shows it: the page behind would read its list again for nothing.
+  it("tells its caller nothing of a grade the run on screen already shows", async () => {
+    const onGraded = vi.fn();
+    vi.mocked(api.gradeRun).mockResolvedValueOnce({
+      graded: 0,
+      skipped_active: 0,
+      unchanged: 1,
+      proposals_decided: [],
+    });
+    render(
+      <Held start={run({ grade: "fail", grade_source: "dashboard", grade_reason: "flaky" })} onGraded={onGraded} />,
+    );
+    await userEvent.type(screen.getByLabelText("Why (optional)"), " flaky ");
+    await userEvent.click(screen.getByRole("button", { name: "Regrade: did not hold" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Already graded as did not hold", "info"));
+    expect(onGraded).not.toHaveBeenCalled();
+    expect(screen.getByText("Graded as did not hold by dashboard: flaky")).toBeInTheDocument();
+  });
+
+  // Fails when a grade the server refused, or one that never answered, is told as one made.
+  it("tells its caller nothing of a grade that failed", async () => {
+    const onGraded = vi.fn();
+    const down = new Error("the run store did not answer");
+    vi.mocked(api.gradeRun).mockRejectedValueOnce(down);
+    render(<Held start={run()} onGraded={onGraded} />);
+    await userEvent.click(screen.getByRole("button", { name: "Held up" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Grade failed", down));
+    expect(onGraded).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Graded as/)).toBeNull();
   });
 
   // Fails when the control keeps a verdict of its own: it and the page's status, which

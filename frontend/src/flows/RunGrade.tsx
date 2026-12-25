@@ -15,8 +15,10 @@ export type RunGradeFields = Pick<RunRow, "grade" | "grade_source" | "grade_reas
  *  run already graded shows its verdict, and a new one replaces it. `unavailable` is why the
  *  caller's role cannot grade: the buttons stay in view, unavailable, with it. The verdict
  *  drawn is `run`'s, so the control and what else draws the run never name two. `onGraded`
- *  is called with each grade the server recorded, for the caller to write into `run`: not
- *  with a grade that changed nothing, nor with one of a run still active. */
+ *  is called with each grade the server holds that `run` does not show, for the caller to
+ *  write into `run`: one it recorded, and one it already held where `run` shows another (the
+ *  answer that recorded it was lost). It is not called with a grade `run` already shows, nor
+ *  with one of a run still active. */
 export function RunGrade({
   identity,
   run,
@@ -35,15 +37,19 @@ export function RunGrade({
   const grade = async (g: "pass" | "fail") => {
     setBusy(true);
     try {
-      const r = await gradeRun(identity, run.run_id, g, reason.trim(), grader);
+      const made = { grade: g, grade_source: grader, grade_reason: reason.trim() };
+      const r = await gradeRun(identity, run.run_id, g, made.grade_reason, grader);
       // Under an owner's `auto` policy any grade, an unchanged one too, rejects the proposals
       // whose failed graded runs reached `reject_after_fails`. No grade accepts a proposal.
       const n = r.proposals_decided.length;
       const rejected = n ? `, ${n} proposal${n === 1 ? "" : "s"} rejected` : "";
       if (r.skipped_active) toast("The run is still active; it can be graded once it ends.", "info");
-      else if (r.unchanged) toast(`Already graded as ${VERDICT[g]}${rejected}`, "info");
-      else {
-        onGraded({ grade: g, grade_source: grader, grade_reason: reason.trim() });
+      else if (r.unchanged) {
+        // The server holds exactly this grade: a run on screen that shows another takes it.
+        if (run.grade !== g || run.grade_source !== grader || run.grade_reason !== made.grade_reason) onGraded(made);
+        toast(`Already graded as ${VERDICT[g]}${rejected}`, "info");
+      } else {
+        onGraded(made);
         toast(`Graded: ${VERDICT[g]}${rejected}`, "ok");
       }
     } catch (e) {

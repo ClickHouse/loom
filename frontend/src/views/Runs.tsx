@@ -1451,10 +1451,14 @@ export function Runs() {
   // A grade made in the open run's panel is written into the run.get answer on screen, which
   // the panel's status and its grade control draw, and counted for History, which reads its
   // list again. The answer takes the grade only while it is that run's: the grade can answer
-  // after another run opened.
+  // after another run opened. A run closed and opened again may still be read when its grade
+  // answers: no answer on screen takes the grade, and the read in flight may be older than
+  // it, so the run is read again.
   const [gradesMade, setGradesMade] = useState(0);
+  const unread = useRef<string | null>(null);
   const graded = (runId: string, fields: RunGradeFields) => {
     setDetail((d) => (d?.run?.run_id === runId ? { ...d, run: { ...d.run, ...fields } } : d));
+    if (unread.current === runId) setDetailRetry((n) => n + 1);
     setGradesMade((n) => n + 1);
   };
   // The goal button (or row) that opened the replay — refocused on close,
@@ -1578,6 +1582,9 @@ export function Runs() {
   // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
   // A run.get answer for the run opened before is not this one's.
   const fetched = detail?.run && detail.run.run_id === opened?.id ? detail.run : null;
+  // The open run while no run.get answer for it is on screen, for a grade that answers after
+  // the render that asked for it.
+  unread.current = opened && !fetched ? opened.id : null;
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
@@ -1939,10 +1946,14 @@ const UNFOLD_ID = "runs-show-unfolded";
 const LIST_ID = "runs-list";
 
 /** Where the focus goes when what closes has no row to hand it back to: the list of the tab
- *  drawn. Both lists are this page's own, so a replay that closes because the page was left
- *  moves no focus. */
+ *  drawn, or the page's heading when that list's box is empty, since an empty box has no
+ *  name to say. History's box holds its rows alone, and a grade can take the last one out of
+ *  a grade filter. Both lists are this page's own, so a replay that closes because the page
+ *  was left moves no focus. */
 function focusList(): void {
-  (document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID))?.focus({ preventScroll: true });
+  const list = document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID);
+  if (list?.childElementCount) list.focus({ preventScroll: true });
+  else if (list) focusViewHeading();
 }
 
 /** After the empty state's unfold: the toolbar's toggle, else the page's heading. */
