@@ -2126,15 +2126,15 @@ next version known of its key, the file's or a later one the copy's shared table
 promotion of fresh text at the key since among them. A scrubbed shared copy holds the
 redaction marker, `[REDACTED]`, and so does a promotion of that text as its key's own: the
 export tells them apart by the copy's version, not its value. One promoted past the end of
-the last redaction of its key that scrubbed shared copies, and the clocks' bound, holds it
-as written, and the file names it among the copies the store holds unscrubbed, which stay
-with their search rows; any other is a scrub's, as the store's redaction took every copy
-of its key holding the marker. A redaction under a head that served the version's text,
-written before the clocks' bound, scrubbed no shared copy and bounds none. That end is the
-store's: the file names it, and so does the apply's `memory.redact` row, so a file
-exported from the copy dates the redactions by it rather than by the apply's own mark, or
-by none for a head the apply kept, which marks nothing. The corrections and drafts made
-from the
+the last redaction of its key and the clocks' bound holds it as written, and the file
+names it among the copies the store holds unscrubbed, which stay with their search rows;
+any other is a scrub's, as the store's redaction took every copy of its key holding the
+marker, and so is one of a key the file dates no redaction of. That end is the store's:
+the file names it, and so does the apply's `memory.redact` row, so a file exported from
+the copy dates the redactions by it rather than by the apply's own mark, or by none for a
+head the apply kept, which marks nothing. A redaction under a head that serves the
+version's text bounds the copies too: its record may stand for an earlier call of the
+same version, whose scrub its mark replaced. The corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or

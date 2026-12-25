@@ -4521,28 +4521,20 @@ def test_a_carried_shared_copy_is_bounded_by_the_earliest_successor_the_copy_kno
     }
 
 
-def _marked(key: str, at: str, *history: tuple[str, str, bool], **cols: Any) -> dict[str, Any]:
+def _marked(key: str, at: str, **cols: Any) -> dict[str, Any]:
     """A version of `key` a redaction marked at `at`, as `_MARKED_VERSIONS` streams it, its
-    call ended by no row: times as ClickHouse writes them in JSON, and the key's versions
-    by their time and hash, with whether each is a tombstone, the marked one first."""
-
-    def stamp(when: str) -> str:
-        return str(int(datetime.fromisoformat(when).replace(tzinfo=UTC).timestamp()) * 10**9)
-
-    versions = [[stamp(t), sha, int(gone)] for t, sha, gone in history]
+    call ended by no row: times as ClickHouse writes them in JSON."""
     row = {"namespace": "n", **_KEY, "memory_key": key, "marked_at": at, "carried": 0}
-    row |= {"version": versions[0][0] if versions else "1", "sha": "c" * 64}
-    row |= {"ended": 0, "ended_at": "1970-01-01 00:00:00.000", "history": versions}
-    return row | cols
+    return row | {"ended": 0, "ended_at": "1970-01-01 00:00:00.000"} | cols
 
 
 def test_a_shared_copy_of_the_scrubbed_value_holds_it_as_written_only_past_each_redaction() -> None:
     """A shared version that holds the scrubbed value holds it as written once it was
-    promoted past the end of the last redaction that scrubbed shared copies of each key it
-    was promoted from, and the clocks' bound: none of theirs reached it. Any other is a
-    scrub's, a promotion of that value before such a redaction among them, which the
-    store's redaction scrubbed whatever its text. A key none of whose redactions scrubbed
-    a shared copy bounds nothing."""
+    promoted past the end of the last redaction of each key it was promoted from that the
+    record dates, and the clocks' bound: none of theirs reached it. Any other is a scrub's,
+    a promotion of that value before such a redaction among them, which the store's
+    redaction scrubbed whatever its text, and one of keys the record dates no redaction
+    of."""
     written = restore_carry._marker_written
     ended = datetime(2000, 1, 1, 0, 10, tzinfo=UTC)
     past = restore_carry._second_end_ns(ended + restore_carry.clock_skew())
@@ -4552,7 +4544,7 @@ def test_a_shared_copy_of_the_scrubbed_value_holds_it_as_written_only_past_each_
     assert not written(int(ended.timestamp()) * 10**9 - 1, [ended])
     # Past one key's last redaction and not the other's.
     assert not written(past + 1, [ended, ended + timedelta(minutes=5)])
-    assert written(1, [None]) and written(1, [])
+    assert not written(past + 1, [None]) and not written(past + 1, [])
 
 
 def test_the_export_tells_a_scrubbed_shared_copy_from_a_promotion_of_the_scrubbed_value() -> None:
@@ -4597,38 +4589,19 @@ def test_the_export_tells_a_scrubbed_shared_copy_from_a_promotion_of_the_scrubbe
     assert got.ended == {source: datetime(2000, 1, 1, 0, 10, tzinfo=UTC)}
 
 
-def test_the_redactions_that_scrubbed_shared_copies_are_dated_as_the_record_dates_them() -> None:
-    """When the redactions of each key that scrubbed its shared copies ended: of a version
-    the store redacted, the end of its call, else its mark. One marked under a head that
-    served its text, stamped before the clocks' bound, scrubbed none and bounds none; a
-    head within the bound, or a tombstone of that text, does not tell. Of a version an
+def test_the_redactions_that_may_have_scrubbed_shared_copies_are_dated_as_the_record_does() -> None:
+    """When the redactions of each key that may have scrubbed its shared copies ended: of a
+    version the store redacted, the end of its call, else its mark. Of a version an
     apply's call marked, at its own later time, and of a head an apply kept, which marks
     nothing, the time the apply's row names. An expiry's anonymized row is no redaction."""
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 
     store = RecordingCH()
-    marked, other, same = "2000-01-01 00:01:00", "2000-01-01 00:05:00", "2000-01-01 00:15:00"
     rows = [
         _marked("k", "2000-01-01 00:10:00", ended=1, ended_at="2000-01-01 00:10:02.000"),
         _marked("k", "2000-01-01 00:05:00"),
         _marked("j", "2000-01-01 01:00:00", carried=1),
         _marked("i", "2000-01-01 00:07:00"),
-        # Under a head of its text, past the bound: none.
-        _marked(
-            "h",
-            "2000-01-01 00:20:00",
-            (marked, "c" * 64, False),
-            (other, "d" * 64, False),
-            (same, "c" * 64, False),
-        ),
-        # A head of its text within the bound, or a tombstone of it: the mark.
-        _marked(
-            "g",
-            "2000-01-01 00:20:00",
-            (marked, "c" * 64, False),
-            ("2000-01-01 00:19:30", "c" * 64, False),
-        ),
-        _marked("f", "2000-01-01 00:20:00", (marked, "c" * 64, False), (same, "c" * 64, True)),
     ]
     store.on("AS marked_at", rows)
     carried = [
@@ -4641,20 +4614,19 @@ def test_the_redactions_that_scrubbed_shared_copies_are_dated_as_the_record_date
         "o/n/a/u1/-/k": datetime(2000, 1, 1, 0, 10, 2, tzinfo=UTC),
         "o/n/a/u1/-/j": datetime(2000, 1, 1, 0, 10, 2, tzinfo=UTC),
         "o/n/a/u1/-/i": datetime(2000, 1, 1, 0, 7, tzinfo=UTC),
-        "o/n/a/u1/-/g": datetime(2000, 1, 1, 0, 20, tzinfo=UTC),
-        "o/n/a/u1/-/f": datetime(2000, 1, 1, 0, 20, tzinfo=UTC),
         "o/n/a/u1/-/e": datetime(2000, 1, 1, 0, 3, tzinfo=UTC),
     }
     (read,) = store.statements("AS marked_at")
     assert read.params["anonymized"] == ANONYMIZED_REASON
     assert "LEFT JOIN (SELECT w.namespace AS namespace" in read.sql
+    assert "groupArray" not in read.sql  # one row a marked version, whatever its key holds
 
 
 def test_a_redaction_entry_names_a_promotion_of_the_scrubbed_value_among_the_copies_kept(
     tmp_path: Path,
 ) -> None:
     """The key's first redaction entry names a promotion of the scrubbed value past the
-    key's last redaction that scrubbed shared copies among the copies the store holds
+    key's last redaction among the copies the store holds
     unscrubbed, which the apply leaves, one before it among those a redaction scrubbed,
     and when that redaction ended, which the apply's `memory.redact` row names."""
     source = "o/n/a/u1/-/k"
