@@ -4787,6 +4787,7 @@ export interface ConflictRow {
   memory_type: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   version: number;
+  version_text?: string;
   pinned: boolean;
   created_at: string; // date-time
   conflict_with: string[];
@@ -4876,6 +4877,7 @@ export interface ConflictsResolveOutput {
   resolved: boolean;
   decision: "revise" | "contract" | "allow" | "confirm";
   affected_memory_ids: string[];
+  affected_versions?: Record<string, string>;
   resolved_at?: string | null;
   total?: number | null;
   open_conflicts?: number | null;

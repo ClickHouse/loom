@@ -2225,7 +2225,7 @@ class _Evidence:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if "loom.memory_belief_sources" in sql:
             return [
-                {"namespace": "n", "memory_key": key, "evidence_id": eid}
+                {"name": ["n", "a", "u", "-", key], "evidence_id": eid}
                 for key, eid in self.links.items()
             ]
         return [{"eid": eid, "body": body} for eid, body in self.passages.items()]
@@ -2244,6 +2244,7 @@ def test_a_hit_served_its_source_passage_is_receipted_as_the_fact_row_it_is(
     evidence = _Evidence({"fact": eid}, {eid: "the transcript turn the fact came from"})
     monkeypatch.setattr(payload, "get_client", lambda: evidence)
     hit = _hit("fact", version=7)
+    hit._row_identity = ("a", "u", "-")
 
     async def handler(input: MemorySearchInput) -> MemorySearchOutput:
         rr.note_memory("n", "fact", version=7, sha256=SHA)  # the fact leg

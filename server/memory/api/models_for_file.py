@@ -39,11 +39,18 @@ hit carries its `source_resource_id` and its `verification` state; a
 decision's rendered line carries the source after its value. `printed` names
 the rows `rendered` prints, each with its line there, so a reader that was
 already given a line can leave it out; a team row, a decision and a constraint
-are marked `binding`, to be left in, unless refuted or set aside. A row copied from
-outside Loom (source class `imported` or `external`) has its text fenced as data on its
-line in `rendered` and `printed`, and a copied document's path, title and text are fenced
-on its rows' lines and edit lines, on every transport: the hook prints them as served. A
-mark's lines (`document_marks`) name the file as the request sent it, unfenced.
+are marked `binding`, to be left in, unless refuted or set aside. A row printed with
+lines under it (its check lines, or the other definitions of a disputed definition) has
+them in its line, which then spans text lines: the coding plugins' file hook takes out
+a line of one text line only, so it prints such a row in every block that lists it. A
+row copied from outside Loom (source class `imported` or `external`) has its text fenced
+as data on its line in `rendered` and `printed`, and a copied document's path, title and
+text are fenced on its rows' lines and edit lines, on every transport: the hook prints
+them as served. A mark's lines (`document_marks`) name the file as the request sent it,
+unfenced. A definition of `namespace` that another definition of its name disputes
+prints in `rendered` as in a search text: with the lead that names the other when that
+one is a row of the block too or is printed under an earlier row, and otherwise with the
+other definitions on the lines under it, in the room the rows left of `token_budget`.
 """
 
 from __future__ import annotations
@@ -105,7 +112,11 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # whole outside it; the hook injects `rendered` verbatim. The header, removal footer and
     # "… more" line can exceed it: the header and footer always print, the "… more" line
     # whenever a row is left out. So can what a line says of a replaced decision its memory
-    # names (`names_replaced`): it is not counted, so it pushes no row out.
+    # names (`names_replaced`): it is not counted, so it pushes no row out. So can what a
+    # disputed definition's line says of its dispute (the lead that names another
+    # definition of its name, and the note that not all of them may be shown): the rows
+    # are chosen without it. The other definitions' lines are printed under it only in
+    # the room the rows left.
     token_budget: int = Field(default=300, ge=50, le=4000)
     # Conflicted rows are still live facts a reader should see; duplicates,
     # superseded and rejected rows are not.
@@ -219,7 +230,8 @@ class _MemoryForFilePrintedRow(BaseModel):
     namespace: str
     memory_key: str
     # The row's line in `rendered`, as printed there: the row for this file, with its
-    # code state there.
+    # code state there, and under it the lines `rendered` prints for the other
+    # definitions of a disputed definition's name.
     line: Annotated[str, CONTENT]
     # True for a team row, a decision or a constraint: it states what holds for the
     # file, so a reader leaves its line in under every file that names it. A refuted or

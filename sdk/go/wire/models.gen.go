@@ -5736,6 +5736,7 @@ type ConflictRow struct {
 	MemoryType         *string                  `json:"memory_type,omitempty"`
 	Value              json.RawMessage          `json:"value,omitempty"`
 	Version            *uint64                  `json:"version,omitempty"`
+	VersionText        *string                  `json:"version_text,omitempty"`
 	Pinned             *bool                    `json:"pinned,omitempty"`
 	CreatedAt          *string                  `json:"created_at,omitempty"`
 	ConflictWith       *[]string                `json:"conflict_with,omitempty"`
@@ -5900,6 +5901,7 @@ type ConflictsResolveOutput struct {
 	Resolved          bool               `json:"resolved"`
 	Decision          string             `json:"decision"`
 	AffectedMemoryIds []string           `json:"affected_memory_ids"`
+	AffectedVersions  *map[string]string `json:"affected_versions,omitempty"`
 	ResolvedAt        Optional[string]   `json:"resolved_at,omitempty"`
 	Total             Optional[int64]    `json:"total,omitempty"`
 	OpenConflicts     Optional[int64]    `json:"open_conflicts,omitempty"`

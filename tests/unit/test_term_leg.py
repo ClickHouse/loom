@@ -570,18 +570,20 @@ async def test_bodies_leave_a_governed_hit_s_text_alone(
 
     class _Links:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
-            read.append(params["keys"])
+            read.append([key for *_, key in params["rows"]])
             return []
 
     monkeypatch.setattr(memory_store, "get_many_by_keys", get_many_by_keys)
     monkeypatch.setattr(payload, "get_client", _Links)
     governed = _governed("definition/x")
     text = governed.content_excerpt
-    hits = [governed, _hit("a", 0.5)]
+    plain = _hit("a", 0.5)
+    plain._row_identity = ("w", "u", "-")
+    hits = [governed, plain]
     await payload._expand_unit_bodies(hits, _input(bodies=bodies))
     if bodies == "source":
         await payload._expand_source_bodies(hits, _input(bodies=bodies))
-    assert read and all("definition/x" not in keys for keys in read)
+    assert read == [["a"]] * (2 if bodies == "source" else 1)
     assert governed.content_excerpt == text
 
 

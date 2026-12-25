@@ -43,7 +43,7 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     # A badge needs the numbers, not the rows. With count_only the answer is `total`,
     # `open_conflicts` and `proposals` and no row (no value column read).
     count_only: bool = False
-    # With count_only, count now instead of reading the minute-long cache; default off.
+    # Read rows with sequential consistency or, with count_only, skip the minute-long cache.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The Memories view marks cards that have a
     # conflict and needs only the keys. With keys_only the answer is `keys`
@@ -66,6 +66,8 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     # The row's value; null for a high row, whose value is read by key (memory.get).
     value: dict[Any, Any] | list[Any] | str | int | float | bool | None
     version: int
+    # The same version as decimal text for clients whose JSON numbers lose precision.
+    version_text: str = ""
     pinned: bool
     created_at: datetime
     conflict_with: list[str]
@@ -192,6 +194,8 @@ class ConflictsResolveOutput(BaseModel):
     # Every memory id this call superseded, tombstoned or reactivated; empty for an allow
     # of two definitions and for a confirm, which change no memory.
     affected_memory_ids: list[str]
+    # The conflicted version the write settled for each affected memory ID, as decimal text.
+    affected_versions: dict[str, str] = Field(default_factory=dict)
     # When the resolve ran (UTC); null when nothing was resolved.
     resolved_at: datetime | None = None
     # The namespace's conflicted rows under the caller's read scope, counted after the
