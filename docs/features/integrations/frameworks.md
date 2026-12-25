@@ -222,7 +222,9 @@ automatic reads as well, so the setting decides which per-item rows come back. W
 rows count as its own follows the token: the rows its token wrote or labelled. With
 `"own"`, the store reads back every per-item row its token saved and none that another
 writer kept in the same scope. `False` reads back none, and `True` reads every one the
-token's per-item check admits.
+token's per-item check admits. The reads behind a store's clear, pop, delete and update
+take the setting too, so at `False` they do not reach a kept row: a cleared session
+keeps it, and it comes back once the setting serves it.
 
 | Adapter                              | Reads of its own rows                                                               |
 | ------------------------------------ | ----------------------------------------------------------------------------------- |
@@ -236,20 +238,24 @@ token's per-item check admits.
 | Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)  |
 | n8n                                  | Loom Chat Memory (`memory.list`, `memory.get`), as its Per-Item Content option says |
 
-A save that drew on per-item content can be kept outside the namespace the store writes
-to; the write's answer then names where in its `withheld.kept_in`. The store does not
-read such a row back, so it warns at each such save, naming how many rows were kept,
-the namespace and user they were kept under, and the ways forward the answer offers.
-Python issues `loom.LoomKeptWriteWarning`, a `UserWarning`. TypeScript emits a process
-warning of type `LoomKeptWriteWarning`, or logs one where there is no `process`. The n8n
-node writes it to the n8n log. A row kept in the store's own namespace is read back and
-not warned of.
+A save that drew on per-item content can be kept in another namespace, or under another
+user, than the store reads; the write's answer then names where in its
+`withheld.kept_in`. A store whose reads name a user (LangGraph's, which names none, the
+OpenAI Agents session, Agno, Mastra and n8n) reads back only the rows kept under that
+user; the others compare the namespace alone. The store does not read such a row back,
+so it warns of the save, naming how many rows were kept, the namespace and user they
+were kept under, and the ways forward the answer offers. Python issues
+`loom.LoomKeptWriteWarning`, a `UserWarning`, which the default `warnings` filter shows
+once for each message and call site. TypeScript emits a process warning of type
+`LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The
+n8n node writes it to the execution's memory log and the n8n log. A row kept where the
+store reads is read back and not warned of.
 
 Once an answer carries `mirrored`, which Loom sets for per-item content the token did
 not write, a session's later automatic writes stop with `AutomaticCaptureSuppressed`
 ([session protection](../../reference/python-sdk.md#session-protection)). The token's
 own kept or labelled rows never set it, so reading them back leaves the session free to
-write.
+write. The n8n chat memory has no session protection and keeps saving.
 
 ## LangChain
 

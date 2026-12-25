@@ -3,10 +3,12 @@ the rows it keeps (LangGraph's store, the OpenAI Agents session, Strands' memory
 database, Haystack's document store and `loom.Session`) is a read the client makes on its own
 (`Agent.automatic_read`). It sends the client's `automatic_per_item` as `include_per_item` and
 `X-Loom-Read: automatic`, so the store reads back the rows its token kept or labelled, and a
-save the answer kept outside the store's namespace warns with `LoomKeptWriteWarning`.
+save the answer kept where the store does not read it back warns with `LoomKeptWriteWarning`.
 
-The scan reads every method of each store class: a read through a typed client method
-(`agent.memory.get`) or a plain `call` would send no mark and read as a deliberate read does."""
+The scan reads every function of every integration module and of `loom.session`, the
+module-level helpers a store calls included: a read of its own scope through a typed client
+method (`agent.memory.get`) or a plain `call` would send no mark and read as a deliberate read
+does, so only the reads a model or a person chooses (`DELIBERATE`) may take that path."""
 
 from __future__ import annotations
 
@@ -27,6 +29,10 @@ from loom.integrations.strands import LoomMemoryStore
 from tests.unit.test_sdk_automatic_reads import _methods, _wrappers
 
 ROOT = Path(__file__).resolve().parents[2]
+MODULES = [
+    *sorted((ROOT / "sdk/python/loom/integrations").glob("*.py")),
+    ROOT / "sdk/python/loom/session.py",
+]
 
 # Every store class: (file, class, the ops it reads its own scope with).
 STORES: list[tuple[str, str, frozenset[str]]] = [
@@ -54,6 +60,13 @@ STORES: list[tuple[str, str, frozenset[str]]] = [
     ("sdk/python/loom/session.py", "Session", frozenset({"conversation.get"})),
 ]
 
+# The functions whose reads a model or a person chooses, which read as deliberate reads do.
+DELIBERATE: dict[tuple[str, str], str] = {
+    ("autogen.py", "LoomMemory.query"): "AutoGen's query, a search its caller asks for",
+    ("claude_memory.py", "AsyncLoomMemoryTool._under"): "a memory tool command the model runs",
+    ("claude_memory.py", "AsyncLoomMemoryTool._text"): "a memory tool command the model runs",
+}
+
 OWN_SCOPE_READS = frozenset(
     {
         "memory.get",
@@ -77,10 +90,10 @@ TYPED_READS = {
 # A call that posts the op it names as it is.
 PLAIN_CALLS = {"call", "_call", "_capture_call", "call_with_meta", "post", "post_with_meta"}
 
+Function = ast.FunctionDef | ast.AsyncFunctionDef
 
-def _reads(
-    fns: list[ast.FunctionDef | ast.AsyncFunctionDef], wrappers: set[str]
-) -> Iterator[tuple[str, str | None, int]]:
+
+def _reads(fns: list[Function], wrappers: set[str]) -> Iterator[tuple[str, str | None, int]]:
     """(kind, op, line) for each read the functions make: `automatic`, `typed` or `plain`."""
     for fn in fns:
         for node in ast.walk(fn):
@@ -102,11 +115,40 @@ def _reads(
                 yield "plain", op, node.lineno
 
 
-def _class(path: str, cls: str) -> tuple[list[ast.FunctionDef | ast.AsyncFunctionDef], set[str]]:
+def _functions(tree: ast.Module) -> Iterator[tuple[str, Function]]:
+    """Every function of the module by its qualified name: the module-level ones and the
+    methods of its classes."""
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node.name, node
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    yield f"{node.name}.{item.name}", item
+
+
+def _unmarked(path: Path) -> Iterator[tuple[str, str]]:
+    """(module, function) for each function of `path` that reads its own scope unmarked."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    wrappers = _wrappers(tree)
+    for name, fn in _functions(tree):
+        if any(kind != "automatic" for kind, _, _ in _reads([fn], wrappers)):
+            yield path.name, name
+
+
+def _class(path: str, cls: str) -> tuple[list[Function], set[str]]:
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     methods = _methods(tree, cls)
     assert methods, f"{path}: class {cls} is gone: update STORES"
     return [fn for fns in methods.values() for fn in fns], _wrappers(tree)
+
+
+def test_only_deliberate_reads_read_their_own_scope_unmarked() -> None:
+    unmarked = {found for path in MODULES for found in _unmarked(path)}
+    assert unmarked == set(DELIBERATE), (
+        f"Reads of their own scope without the automatic mark: {sorted(unmarked - set(DELIBERATE))}"
+        f"; DELIBERATE entries that read marked or are gone: {sorted(set(DELIBERATE) - unmarked)}"
+    )
 
 
 @pytest.mark.parametrize(("path", "cls", "ops"), STORES, ids=[c for _, c, _ in STORES])
@@ -122,7 +164,7 @@ def test_every_store_reads_its_own_scope_through_automatic_read(
 
 
 @pytest.mark.parametrize(("path", "cls", "ops"), STORES, ids=[c for _, c, _ in STORES])
-def test_every_store_warns_of_a_save_kept_outside_its_namespace(
+def test_every_store_warns_of_a_save_it_does_not_read_back(
     path: str, cls: str, ops: frozenset[str]
 ) -> None:
     fns, _ = _class(path, cls)
@@ -132,11 +174,16 @@ def test_every_store_warns_of_a_save_kept_outside_its_namespace(
         for node in ast.walk(fn)
         if isinstance(node, ast.Call)
     }
-    assert "warn_kept" in calls, f"{cls} does not warn of a save kept outside its namespace"
+    assert "warn_kept" in calls, f"{cls} does not warn of a save it does not read back"
 
 
-def test_the_scan_sees_typed_reads_plain_calls_and_wrappers() -> None:
-    tree = ast.parse(
+def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "store.py"
+    source.write_text(
+        "def helper(agent):\n"
+        "    return agent.call('memory.list', {})\n"
         "class S:\n"
         "    def a(self):\n"
         "        self.agent.memory.get('k')\n"
@@ -145,20 +192,25 @@ def test_the_scan_sees_typed_reads_plain_calls_and_wrappers() -> None:
         "        self._capture_call('conversation.get', {})\n"
         "        self.agent.call('memory.set', {})\n"
         "        self._read('memory.bulk_get', keys=[])\n"
+        "    def b(self):\n"
+        "        return self._read('memory.get', key='k')\n"
         "    def _read(self, op, **body):\n"
         "        return self.agent.automatic_read(op, body)\n"
     )
+    tree = ast.parse(source.read_text())
     methods = _methods(tree, "S")
     fns = [fn for found in methods.values() for fn in found]
     reads = sorted((kind, op or "") for kind, op, _ in _reads(fns, _wrappers(tree)))
     assert reads == [
         ("automatic", ""),
         ("automatic", "memory.bulk_get"),
+        ("automatic", "memory.get"),
         ("plain", "conversation.get"),
         ("plain", "memory.list"),
         ("typed", ""),
         ("typed", ""),
     ]
+    assert set(_unmarked(source)) == {("store.py", "helper"), ("store.py", "S.a")}
 
 
 # ---------------------------------------------------------------- over the wire
@@ -247,6 +299,8 @@ def test_the_langgraph_store_reads_every_row_as_an_automatic_read(
     search = next(body for op, body, _ in sent if op == "memory.search")
     # It ranks the rows bulk_get reads: the bound agent's, in this namespace.
     assert (search["agent"], search["namespace_scope"]) == ("bot", "this")
+    # Ranked as the typed search ranks, whatever the namespace's search defaults.
+    assert (search["search_mode"], search["auto_touch"]) == ("rrf", True)
 
 
 @pytest.mark.parametrize("setting", ["own", False, True])
@@ -271,6 +325,8 @@ def test_the_strands_store_searches_as_an_automatic_read(
 
     asyncio.run(go())
     assert _marks(sent) == [("memory.set", None, "-"), ("memory.search", "automatic", setting)]
+    search = sent[-1][1]
+    assert (search["search_mode"], search["auto_touch"], search["bodies"]) == ("rrf", True, "full")
 
 
 @pytest.mark.parametrize("setting", ["own", False, True])
@@ -303,33 +359,35 @@ def test_a_session_reads_back_its_transcript_as_an_automatic_read(
 
 # ---------------------------------------------------------------- the kept warning
 
-_KEPT_IN = {"namespace": "personal", "user_id": "alice"}
 
-
-def _withheld(namespace: str = "personal", **more: Any) -> dict[str, Any]:
-    return {"kept_in": {**_KEPT_IN, "namespace": namespace}, **more}
+def _withheld(namespace: str = "personal", user_id: str = "alice", **more: Any) -> dict[str, Any]:
+    return {"kept_in": {"namespace": namespace, "user_id": user_id}, **more}
 
 
 @pytest.mark.parametrize(
-    ("answer", "count"),
+    ("answer", "user_id", "count"),
     [
-        ({"withheld": _withheld()}, 1),
+        ({"withheld": _withheld()}, None, 1),
         # A write of many rows names each row's own.
-        ({"written": [{"withheld": _withheld()}, {}, {"withheld": _withheld()}]}, 2),
+        ({"written": [{"withheld": _withheld()}, {}, {"withheld": _withheld()}]}, None, 2),
         # Kept in the namespace the store reads, it is read back.
-        ({"withheld": _withheld("support")}, 0),
-        ({"written": [{"withheld": _withheld("support")}]}, 0),
+        ({"withheld": _withheld("support")}, None, 0),
+        ({"written": [{"withheld": _withheld("support")}]}, None, 0),
+        # A store whose reads name a user reads back only the rows kept under it.
+        ({"withheld": _withheld("support", "alice@example.com")}, "alice", 1),
+        ({"withheld": _withheld("support", "alice")}, "alice", 0),
+        ({"withheld": _withheld("support", "-")}, "-", 0),
         # An answer without the field, or with another shape, says nothing.
-        ({}, 0),
-        ({"persisted": True, "written": []}, 0),
-        ({"withheld": {"reason": "x"}}, 0),
-        ({"withheld": "x", "written": ["x", {"withheld": {"kept_in": "x"}}]}, 0),
+        ({}, None, 0),
+        ({"persisted": True, "written": []}, "alice", 0),
+        ({"withheld": {"reason": "x"}}, "alice", 0),
+        ({"withheld": "x", "written": ["x", {"withheld": {"kept_in": "x"}}]}, None, 0),
     ],
 )
-def test_kept_elsewhere_names_each_row_kept_outside_the_namespace(
-    answer: dict[str, Any], count: int
+def test_kept_elsewhere_names_each_row_kept_where_the_store_does_not_read(
+    answer: dict[str, Any], user_id: str | None, count: int
 ) -> None:
-    assert len(per_item.kept_elsewhere(answer, "support")) == count
+    assert len(per_item.kept_elsewhere(answer, "support", user_id)) == count
 
 
 def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -> None:
@@ -344,14 +402,14 @@ def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -
             ways_forward=[{"route": "label_person_writes", "change": "label the person's writes"}]
         ),
     ]
-    assert per_item.kept_message("LoomStore", kept, "support") == (
-        "LoomStore: 2 saved rows were kept in namespace 'personal' under user 'alice', outside "
-        "'support', where it does not read them back; ways forward: label_person_writes "
-        "(label the person's writes), publish_in_dashboard (https://example.com/publish)"
+    assert per_item.kept_message("LoomStore", kept) == (
+        "LoomStore: 2 saved rows were kept in namespace 'personal' under user 'alice', a scope "
+        "it does not read back; ways forward: label_person_writes (label the person's writes), "
+        "publish_in_dashboard (https://example.com/publish)"
     )
-    assert per_item.kept_message("LoomStore", [_withheld()], "support") == (
-        "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', outside "
-        "'support', where it does not read them back"
+    assert per_item.kept_message("LoomStore", [_withheld()]) == (
+        "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it "
+        "does not read back"
     )
 
 
@@ -373,17 +431,20 @@ def _kept_saves(one: dict[str, Any], many: dict[str, Any]) -> list[str]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         asyncio.run(go())
-    tail = ": 1 saved row was kept in namespace 'personal' under user 'alice', outside 'support'"
     found = [str(w.message) for w in caught if w.category is LoomKeptWriteWarning]
-    assert all(tail in message for message in found), found
+    assert all(": 1 saved row was kept in namespace " in message for message in found), found
     return [message.split(":")[0] for message in found]
 
 
-def test_a_save_kept_outside_the_namespace_warns() -> None:
+def test_a_save_kept_where_the_store_does_not_read_warns() -> None:
     one = {"withheld": _withheld()}
     many = {"written": [{"memory_key": "k"}, {"memory_key": "k2", "withheld": _withheld()}]}
     assert _kept_saves(one, {}) == ["LoomStore", "LoomMemoryStore", "Session"]
     assert _kept_saves({}, many) == ["Session"]
-    # Kept in the namespace the store reads back, no store warns.
-    here = _withheld("support")
-    assert _kept_saves({"withheld": here}, {"written": [{"withheld": here}]}) == []
+    # Kept in the namespace under a person's user: the LangGraph store, which reads its rows
+    # under no user, does not read it back; a search and a thread read do.
+    person = {"withheld": _withheld("support", "alice@example.com")}
+    assert _kept_saves(person, {"written": [person]}) == ["LoomStore"]
+    # Kept where the store reads back, no store warns.
+    here = {"withheld": _withheld("support", "-")}
+    assert _kept_saves(here, {"written": [here]}) == []

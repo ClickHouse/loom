@@ -148,6 +148,10 @@ class LoomMemoryStore:
                 # search defaults, and from a server a release behind too.
                 "bodies": "full",
                 "explain": False,
+                # Pinned as the typed search pins them: rank fusion of both legs, and each
+                # served row touched.
+                "search_mode": "rrf",
+                "auto_touch": True,
             }
             if self._tags:
                 body["tags"] = self._tags

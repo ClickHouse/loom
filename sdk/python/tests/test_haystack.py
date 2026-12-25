@@ -185,10 +185,12 @@ def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
         assert store().write_documents([Document(id="one", content="aisle")]) == 1
     assert str(caught[0].message) == (
         "LoomDocumentStore: 1 saved row was kept in namespace 'personal' under user 'alice', "
-        "outside 'n', where it does not read them back"
+        "a scope it does not read back"
     )
-    # Kept in the store's own namespace, it reads the document back: no warning.
-    answers["knowledge.upsert"] = {"withheld": {**kept, "kept_in": {"namespace": "n"}}}
+    # Kept in the store's own namespace, under any user, it reads the document back.
+    answers["knowledge.upsert"] = {
+        "withheld": {**kept, "kept_in": {"namespace": "n", "user_id": "alice@example.com"}}
+    }
     with warnings.catch_warnings():
         warnings.simplefilter("error", LoomKeptWriteWarning)
         store().write_documents([Document(id="two", content="window")])

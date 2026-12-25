@@ -4,10 +4,14 @@
  * memory store and `Session`) is one the client makes on its own (`Agent.automaticRead`). It
  * sends the client's `automaticPerItem` as `include_per_item` and `X-Loom-Read: automatic`,
  * so the store reads back the rows its token kept or labelled, and a save the answer kept
- * outside the store's namespace warns with a `LoomKeptWriteWarning`.
+ * where the store does not read it back warns with a `LoomKeptWriteWarning`.
+ *
+ * The scan reads every integration module and `session.ts` whole, their module-level helpers
+ * included: only the reads a model or a person chooses (`DELIBERATE`) may read their own
+ * scope through a plain `call`, which sends no mark.
  */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomStore } from "./integrations/langgraph.js";
@@ -36,6 +40,17 @@ function harness(replies: Record<string, Reply>, options: Partial<TransportOptio
 // Each request's op, its read mark and the include_per_item it sent ("-" for none).
 const marks = (sent: Sent[]) => sent.map((s) => [s.op, s.read, s.body.include_per_item ?? "-"]);
 
+// Every integration module and the SDK's `Session`.
+const SOURCES = [
+  ...readdirSync(new URL("./integrations/", import.meta.url))
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+    .map((file) => `integrations/${file}`),
+  "session.ts",
+];
+// The reads a model or a person chooses, by file: the Claude memory tool's commands.
+const DELIBERATE: Record<string, string[]> = {
+  "integrations/claude-memory.ts": ["knowledge.list", "knowledge.get"],
+};
 // Every store, by file, with the ops it reads its own scope with.
 const STORES: Record<string, string[]> = {
   "integrations/langgraph.ts": ["memory.get", "memory.list", "memory.bulk_get", "memory.search"],
@@ -57,17 +72,36 @@ const OWN_SCOPE_READS = [
   "knowledge.search",
 ];
 
+const source = (file: string) => readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+
+// The ops a source reads its own scope with through a plain call, which sends no mark.
+const plainReads = (text: string) =>
+  [...text.matchAll(/\.(?:call|callRaw|callWithResponse)\(\s*"([a-z_.]+)"/g)]
+    .map((m) => m[1])
+    .filter((op) => OWN_SCOPE_READS.includes(op));
+
 describe("the stores' own reads", () => {
+  it.each(SOURCES)("%s reads its own scope unmarked only where a model or person chooses the read", (file) => {
+    const text = source(file);
+    expect(new Set(plainReads(text))).toEqual(new Set(DELIBERATE[file] ?? []));
+    expect(text).not.toMatch(/\.recall\(/);
+  });
+
+  it("the scan sees the stores and the deliberate reads it allows", () => {
+    expect(SOURCES).toEqual(expect.arrayContaining([...Object.keys(STORES), ...Object.keys(DELIBERATE)]));
+    expect(
+      plainReads(
+        'agent.call(\n  "memory.list", {}); agent.call("memory.set", {}); agent.automaticRead("memory.get", {})',
+      ),
+    ).toEqual(["memory.list"]);
+  });
+
   it.each(Object.entries(STORES))("%s reads its own scope only through automaticRead", (file, ops) => {
-    const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
-    // `ownRead` and `read` are the files' wrappers of the mark.
-    const automatic = [...source.matchAll(/\.(?:automaticRead|ownRead|read)\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
+    const text = source(file);
+    // `ownRead` is Mastra's wrapper of the mark.
+    const automatic = [...text.matchAll(/\.(?:automaticRead|ownRead)\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
     expect(new Set(automatic)).toEqual(new Set(ops));
-    expect(source).not.toMatch(/\.recall\(/);
-    for (const op of OWN_SCOPE_READS) {
-      expect(source).not.toMatch(new RegExp(`\\.(call|callRaw|callWithResponse)\\(\\s*"${op.replace(".", "\\.")}"`));
-    }
-    expect(source).toMatch(/warnKept\(this, /);
+    expect(text).toMatch(/warnKept\(this, /);
   });
 
   const row = { found: true, memory_key: "lg/u/k", value: { seat: "aisle" }, created_at: "2026-09-16T10:00:00Z" };
@@ -124,6 +158,27 @@ describe("the stores' own reads", () => {
     ]);
   });
 
+  it("the OpenAI Agents session pops and clears what the setting reads (false)", async () => {
+    const key = "openai-agents/00000000000000000001-12345678";
+    const { agent, sent } = harness(
+      {
+        "memory.list": { entries: [{ memory_key: key, value: { role: "user", content: "hi" } }], truncated: false },
+        "memory.delete": { tombstoned: true },
+      },
+      { automaticPerItem: false },
+    );
+    const session = new LoomSession(agent, "s");
+    expect(await session.popItem()).toEqual({ role: "user", content: "hi" });
+    await session.clearSession();
+    // A kept item the server leaves out of the list at false is neither popped nor cleared.
+    expect(marks(sent)).toEqual([
+      ["memory.list", "automatic", false],
+      ["memory.delete", null, "-"],
+      ["memory.list", "automatic", false],
+      ["memory.delete", null, "-"],
+    ]);
+  });
+
   it("the Mastra storage reads its rows marked and writes them unmarked", async () => {
     const { agent, sent } = harness({ "memory.get": { found: false }, "memory.set": { version: 1, status: "active" } });
     const storage = new LoomMemoryStorage(agent, { resourceId: "alice" });
@@ -170,25 +225,28 @@ describe("the stores' own reads", () => {
 describe("the kept warning", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  const withheld = (namespace = "personal", more: Record<string, unknown> = {}) => ({
-    kept_in: { namespace, user_id: "alice" },
+  const withheld = (namespace = "personal", more: Record<string, unknown> = {}, userId = "alice") => ({
+    kept_in: { namespace, user_id: userId },
     ...more,
   });
 
-  it.each([
-    [{ withheld: withheld() }, 1],
+  it.each<[unknown, string | undefined, number]>([
+    [{ withheld: withheld() }, undefined, 1],
     // A write of many rows names each row's own.
-    [{ written: [{ withheld: withheld() }, {}, { withheld: withheld() }] }, 2],
+    [{ written: [{ withheld: withheld() }, {}, { withheld: withheld() }] }, undefined, 2],
     // Kept in the namespace the store reads, it is read back.
-    [{ withheld: withheld("support") }, 0],
-    [{ written: [{ withheld: withheld("support") }] }, 0],
+    [{ withheld: withheld("support") }, undefined, 0],
+    [{ written: [{ withheld: withheld("support") }] }, undefined, 0],
+    // A store whose reads name a user reads back only the rows kept under it.
+    [{ withheld: withheld("support", {}, "alice@example.com") }, "alice", 1],
+    [{ withheld: withheld("support", {}, "alice") }, "alice", 0],
     // An answer without the field, or with another shape, says nothing.
-    [{}, 0],
-    [null, 0],
-    [{ withheld: { reason: "x" } }, 0],
-    [{ withheld: "x", written: ["x", { withheld: { kept_in: "x" } }] }, 0],
-  ])("keptElsewhere(%j) names %i rows", (answer, count) => {
-    expect(keptElsewhere(answer, "support")).toHaveLength(count);
+    [{}, "alice", 0],
+    [null, undefined, 0],
+    [{ withheld: { reason: "x" } }, "alice", 0],
+    [{ withheld: "x", written: ["x", { withheld: { kept_in: "x" } }] }, undefined, 0],
+  ])("keptElsewhere(%j, %s) names %i rows", (answer, userId, count) => {
+    expect(keptElsewhere(answer, "support", userId)).toHaveLength(count);
   });
 
   it("the message names the rows, where they are kept and the ways forward", () => {
@@ -197,25 +255,25 @@ describe("the kept warning", () => {
       withheld("personal", { ways_forward: [label, { route: "publish_in_dashboard", link: "https://example.com/p" }] }),
       withheld("personal", { ways_forward: [label] }),
     ];
-    expect(keptMessage("LoomStore", kept, "support")).toBe(
-      "LoomStore: 2 saved rows were kept in namespace 'personal' under user 'alice', outside 'support', " +
-        "where it does not read them back; ways forward: label_person_writes (label the person's writes), " +
+    expect(keptMessage("LoomStore", kept)).toBe(
+      "LoomStore: 2 saved rows were kept in namespace 'personal' under user 'alice', a scope it does not read " +
+        "back; ways forward: label_person_writes (label the person's writes), " +
         "publish_in_dashboard (https://example.com/p)",
     );
-    expect(keptMessage("LoomStore", [withheld()], "support")).toBe(
-      "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', outside 'support', " +
-        "where it does not read them back",
+    expect(keptMessage("LoomStore", [withheld()])).toBe(
+      "LoomStore: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it does not read back",
     );
   });
 
-  it("each store's save warns when it was kept outside the namespace", async () => {
+  // The stores that warn when each save answers `withheld`.
+  async function warners(kept: ReturnType<typeof withheld>): Promise<string[]> {
     const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
-    const one = { version: 1, status: "active", withheld: withheld() };
+    const one = { version: 1, status: "active", withheld: kept };
     const { agent } = harness({
       "memory.get": { found: false },
       "memory.set": one,
       "conversation.append": one,
-      "memory.set_from_messages": { written: [{ memory_key: "k", withheld: withheld() }] },
+      "memory.set_from_messages": { written: [{ memory_key: "k", withheld: kept }] },
     });
     await new LoomStore(agent).put(["u"], "k", { seat: "aisle" });
     await new LoomMemoryStore(agent).add("Alice prefers aisle seats");
@@ -224,14 +282,23 @@ describe("the kept warning", () => {
     await new LoomMemoryStorage(agent, { resourceId: "alice" }).saveThread({ thread });
     await agent.session("thread-1", { flushEvery: 1 }).append({ role: "user", content: "hi" });
     const warned = emit.mock.calls.filter(([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING);
-    expect(warned.map(([message]) => String(message).split(":")[0])).toEqual([
+    emit.mockRestore();
+    return warned.map(([message]) => String(message).split(":")[0]);
+  }
+
+  it("each store's save warns when it was kept where the store does not read it", async () => {
+    expect(await warners(withheld())).toEqual([
       "LoomStore",
       "LoomMemoryStore",
       "LoomMemoryStorage",
       "Session",
       "Session",
     ]);
-    expect(String(warned[0][0])).toContain(": 1 saved row was kept in namespace 'personal' under user 'alice'");
+    // Kept in the namespace under the storage's user, only the LangGraph store, which reads
+    // under no user, misses it; under a person's user the storage misses it too.
+    expect(await warners(withheld("support"))).toEqual(["LoomStore"]);
+    expect(await warners(withheld("support", {}, "alice@example.com"))).toEqual(["LoomStore", "LoomMemoryStorage"]);
+    expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
   });
 
   it("without a process warning it logs one line", () => {

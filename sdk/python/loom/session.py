@@ -132,6 +132,13 @@ class Session:
                 op, body, user_id=self.user_id, session_id=self.session_id, run_id=self.run_id
             )
 
+    async def _read(self, op: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """`_call` for a read the client makes on its own (`Agent.automatic_read`)."""
+        with self._observed():
+            return await self.agent.automatic_read(
+                op, body, user_id=self.user_id, session_id=self.session_id, run_id=self.run_id
+            )
+
     @contextlib.contextmanager
     def _capture(self) -> Iterator[None]:
         self._remember_producers()
@@ -186,13 +193,10 @@ class Session:
         is one the client makes on its own (`Agent.automatic_read`): it serves the turns
         this token kept or labelled as the client's `automatic_per_item` says."""
         try:
-            with self._capture(), self._observed():
-                got = await self.agent.automatic_read(
+            with self._capture():
+                got = await self._read(
                     "conversation.get",
                     {"thread_id": self.session_id, "include_messages": True, "limit": limit},
-                    user_id=self.user_id,
-                    session_id=self.session_id,
-                    run_id=self.run_id,
                 )
         except NotFound:
             return []

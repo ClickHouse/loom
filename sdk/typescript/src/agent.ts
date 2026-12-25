@@ -28,7 +28,7 @@ import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from 
 import { Delegation } from "./delegation.js";
 import { LoomError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
-import { PER_ITEM_FIELD } from "./per-item.js";
+import { automaticReadOf } from "./per-item.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
 import { envVar, HEADER_TEXT, scriptName } from "./runtime.js";
@@ -279,8 +279,8 @@ export class Agent {
    * serve. `per-item.ts` says what each setting serves.
    */
   automaticRead<K extends PerItemOp>(name: K, body: Body<K>, scope: Scope = {}, opts?: CallOptions) {
-    const marked = { ...(body as object), [PER_ITEM_FIELD]: this.client.transport.automaticPerItem } as Body<K>;
-    return this.call(name, marked, scope, { ...opts, automaticRead: true });
+    const read = automaticReadOf(body, this.client.transport.automaticPerItem, opts);
+    return this.call(name, read.body, scope, read.opts);
   }
 
   // ---- the memory verbs an agent loop uses -----------------------------------

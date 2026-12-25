@@ -67,6 +67,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import SENTINEL
 from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
@@ -420,8 +421,8 @@ class LoomStore(BaseStore):
 
     Every read (``get``, ``search``, ``list_namespaces``) is a read the client makes on its
     own (``Agent.automatic_read``): it serves the items this token kept or labelled as the
-    client's ``automatic_per_item`` says (``loom.per_item``). A ``put`` kept outside the
-    namespace, where the store does not read it back, warns with
+    client's ``automatic_per_item`` says (``loom.per_item``). A ``put`` kept in another
+    namespace or under a user, where the store does not read it back, warns with
     ``loom.LoomKeptWriteWarning``.
     """
 
@@ -508,7 +509,8 @@ class LoomStore(BaseStore):
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
         answer = await self._agent.memory.set(mk, dict(op.value), **kwargs)
-        warn_kept(self, answer, self._agent.namespace)
+        # The store reads its rows back under no user.
+        warn_kept(self, answer, self._agent.namespace, SENTINEL)
         return None
 
     async def _search(self, op: Any) -> list[Any]:
@@ -523,6 +525,10 @@ class LoomStore(BaseStore):
                 "top_k": min(want * 2, self._cap),
                 "include_tags": False,
                 "namespace_scope": "this",
+                # Pinned as the typed search pins them, whatever the namespace's search
+                # defaults: rank fusion of both legs, and each served row touched.
+                "search_mode": "rrf",
+                "auto_touch": True,
             }
             if tags:
                 body["tags"] = tags

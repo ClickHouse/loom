@@ -58,9 +58,10 @@ class LoomDocumentStore:
     state stays with the application and is not serialized with the connection.
     ``automatic_per_item`` is the clients' setting of the same name, which the store's
     own reads and ``LoomRetriever``'s send (``loom.per_item``): they serve the documents
-    this token kept or labelled as it says. It is serialized. A document kept outside
-    the namespace, where the store does not read it back, warns with
-    ``loom.LoomKeptWriteWarning``.
+    this token kept or labelled as it says, the existence checks of ``write_documents``
+    and ``delete_documents`` included, so with ``False`` a kept document reads as
+    missing. It is serialized. A document kept outside the namespace, where the store
+    does not read it back, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(

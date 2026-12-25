@@ -306,7 +306,7 @@ def test_every_read_is_an_automatic_read_and_a_kept_save_warns() -> None:
         assert db.get_user_memories() == []
     assert str(caught[0].message) == (
         "LoomMemoryDb: 1 saved row was kept in namespace 'personal' under user 'alice', "
-        "outside 'support', where it does not read them back; ways forward: "
+        "a scope it does not read back; ways forward: "
         "isolates_contexts (https://example.com/c)"
     )
     # The client's setting on every read of the memories, none on the save.

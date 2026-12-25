@@ -14,9 +14,11 @@ A reader of documents whose answer left out per-item documents the caller may re
 so once per process (`warn_left_out`, `LoomPerItemWarning`).
 
 A framework store, session or chat memory reads back its own scope, which holds the rows
-its token kept or labelled. A save that drew on per-item content can be kept outside the
-namespace it wrote to, as the write's answer says (`withheld.kept_in`); the store does not
-read such a row back, so it warns of it (`warn_kept`, `LoomKeptWriteWarning`).
+its token kept or labelled. A save that drew on per-item content can be kept in another
+namespace, or under another user, than the store reads, as the write's answer says
+(`withheld.kept_in`); the store does not read such a row back, so it warns of it
+(`warn_kept`, `LoomKeptWriteWarning`, which the default warnings filter shows once per
+message and call site).
 """
 
 from __future__ import annotations
@@ -42,8 +44,8 @@ class LoomPerItemWarning(UserWarning):
 
 
 class LoomKeptWriteWarning(UserWarning):
-    """A store's save was kept outside the namespace it wrote to, where the store does not
-    read it back."""
+    """A store's save was kept in another namespace, or under another user, than the store
+    reads, so it does not read the save back."""
 
 
 def checked(value: object) -> AutomaticPerItem | None:
@@ -92,24 +94,31 @@ def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
     )
 
 
-def kept_elsewhere(answer: Mapping[str, Any], namespace: str) -> list[Mapping[str, Any]]:
-    """The `withheld` of each row a write's answer kept outside `namespace` (its
-    `withheld.kept_in` names another namespace): the answer itself for a write of one row,
-    each row of its `written` for a write of many."""
+def kept_elsewhere(
+    answer: Mapping[str, Any], namespace: str, user_id: str | None = None
+) -> list[Mapping[str, Any]]:
+    """The `withheld` of each row a write's answer kept where its writer does not read it
+    back: its `withheld.kept_in` names another namespace than `namespace` or, for a writer
+    whose reads are scoped to `user_id`, another user. The answer itself for a write of one
+    row, each row of its `written` for a write of many."""
     kept: list[Mapping[str, Any]] = []
     for row in (answer, *(answer.get("written") or ())):
         withheld = row.get("withheld") if isinstance(row, Mapping) else None
         if not isinstance(withheld, Mapping):
             continue
         kept_in = withheld.get("kept_in")
-        if isinstance(kept_in, Mapping) and kept_in.get("namespace") != namespace:
+        if isinstance(kept_in, Mapping) and (
+            kept_in.get("namespace") != namespace
+            or (user_id is not None and kept_in.get("user_id") != user_id)
+        ):
             kept.append(withheld)
     return kept
 
 
-def kept_message(writer: str, kept: list[Mapping[str, Any]], namespace: str) -> str:
-    """What `writer` says of the rows its save kept outside `namespace` (`kept_elsewhere`):
-    how many, where they are kept and the ways forward the answer offers."""
+def kept_message(writer: str, kept: list[Mapping[str, Any]]) -> str:
+    """What `writer` says of the rows its save kept where it does not read them back
+    (`kept_elsewhere`): how many, where they are kept and the ways forward the answer
+    offers."""
     where = kept[0]["kept_in"]
     ways = dict.fromkeys(
         f"{way['route']} ({way.get('link') or way.get('change')})"
@@ -122,18 +131,21 @@ def kept_message(writer: str, kept: list[Mapping[str, Any]], namespace: str) -> 
     rows = "1 saved row was" if len(kept) == 1 else f"{len(kept)} saved rows were"
     text = (
         f"{writer}: {rows} kept in namespace {where.get('namespace')!r} under user "
-        f"{where.get('user_id')!r}, outside {namespace!r}, where it does not read them back"
+        f"{where.get('user_id')!r}, a scope it does not read back"
     )
     return text + (f"; ways forward: {', '.join(ways)}" if ways else "")
 
 
-def warn_kept(writer: object, answer: Mapping[str, Any], namespace: str) -> None:
-    """Warn when `answer` kept rows of `writer`'s save outside `namespace`, the namespace
-    the store reads back (`kept_message`)."""
-    kept = kept_elsewhere(answer, namespace)
+def warn_kept(
+    writer: object, answer: Mapping[str, Any], namespace: str, user_id: str | None = None
+) -> None:
+    """Warn when `answer` kept rows of `writer`'s save where it does not read them back:
+    outside `namespace` or, for a writer whose reads are scoped to `user_id`, under another
+    user (`kept_message`)."""
+    kept = kept_elsewhere(answer, namespace, user_id)
     if kept:
         warnings.warn(
-            kept_message(type(writer).__name__, kept, namespace),
+            kept_message(type(writer).__name__, kept),
             LoomKeptWriteWarning,
             stacklevel=3,
         )

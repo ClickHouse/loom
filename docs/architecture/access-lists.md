@@ -318,7 +318,7 @@ Two request headers change how a call resolves:
   read a framework store, session or chat memory makes of its own rows, which
   `tests/unit/test_store_own_scope_reads.py` checks: with `"own"` it reads back the rows
   its token kept or labelled, and it warns of a save the answer kept in another
-  namespace, which it does not read back.
+  namespace, or under another user, than it reads.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

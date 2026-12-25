@@ -51,8 +51,11 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
   how many previous interactions the agent sees; older messages stay stored until cleared.
   Per-Item Content says which turns drawn from documents read through their own access
   lists the history reads back: Own Only (the default) the ones this token saved, None
-  none, All Readable every one the token may read. A saved turn Loom kept in another
-  namespace, which the history does not read back, is written to the n8n log.
+  none, All Readable every one the token may read. Clearing reaches the turns it reads
+  back, so at None a kept turn stays. A saved turn Loom kept in another namespace, or
+  under another user, which the history does not read back, is written to the
+  execution's memory log and the n8n log. The chat memory has no session protection: it
+  keeps saving the turns of a conversation in which the Loom node read per-item content.
 - **Loom:** select Remember, Recall or Search Knowledge. Remember takes a memory key and
   text value; the searches take a query and result limit. Connect it as an agent tool
   or use it as an action in a workflow. A Loom refusal fails the node unless n8n's

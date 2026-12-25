@@ -51,9 +51,10 @@ class LoomMemoryDb(BaseDb):
 
     Every read of the memories is a read the client makes on its own
     (``Agent.automatic_read``): it serves the memories this token kept or labelled as
-    the client's ``automatic_per_item`` says (``loom.per_item``). A save kept outside
-    the namespace, where the database does not read it back, warns with
-    ``loom.LoomKeptWriteWarning``.
+    the client's ``automatic_per_item`` says (``loom.per_item``), and ``clear_memories``
+    clears the ones it reads, so with ``automatic_per_item=False`` a kept memory stays. A
+    save kept in another namespace or under another user, where the database does not
+    read it back, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(self, agent: SyncAgent, *, user_id: str, store: str = "default") -> None:
@@ -150,7 +151,7 @@ class LoomMemoryDb(BaseDb):
             value=json.dumps(data),
             memory_type="episodic",
         )
-        warn_kept(self, answer, self._agent.namespace)
+        warn_kept(self, answer, self._agent.namespace, self._user_id)
         return UserMemory.from_dict(data) if deserialize else data
 
     def upsert_user_memory(

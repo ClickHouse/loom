@@ -11,7 +11,7 @@ import { MemoryStorage } from "@mastra/core/storage";
 import type { Agent, Body, PerItemOp } from "../agent.js";
 import { LoomError } from "../errors.js";
 import type { OpName } from "../generated/ops.js";
-import { PER_ITEM_FIELD, warnKept } from "../per-item.js";
+import { automaticReadOf, warnKept } from "../per-item.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
@@ -45,8 +45,10 @@ type StorageScope = Pick<CallOptions, "capture" | "observe">;
  * thread and resource IDs identify rows and never restore protection authority.
  * Every read of the rows is one the client makes on its own (`Agent.automaticRead`): it
  * serves the rows this token kept or labelled as the client's `automaticPerItem` says
- * (`per-item.ts`). A save kept outside the namespace, where the storage does not read it
- * back, warns with a `LoomKeptWriteWarning`.
+ * (`per-item.ts`), the reads behind updates, deletes and `dangerouslyClearAll` included, so
+ * with `automaticPerItem: false` a kept row reads as missing and stays. A save kept in
+ * another namespace or under another user, where the storage does not read it back, warns
+ * with a `LoomKeptWriteWarning`.
  */
 export class LoomMemoryStorage extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
@@ -95,8 +97,8 @@ export class LoomMemoryStorage extends MemoryStorage {
 
   // A read of the storage's own rows, one the client makes on its own (`Agent.automaticRead`).
   private ownRead<K extends PerItemOp>(op: K, body: Body<K>, scope: StorageScope) {
-    const marked = { ...body, ...this.identity, [PER_ITEM_FIELD]: this.client.transport.automaticPerItem };
-    return this.client.call(op, marked as never, { ...scope, automaticRead: true });
+    const read = automaticReadOf({ ...body, ...this.identity }, this.client.transport.automaticPerItem, scope);
+    return this.client.call(op, read.body as never, read.opts);
   }
 
   private belongs(resourceId?: string): boolean {
@@ -160,7 +162,7 @@ export class LoomMemoryStorage extends MemoryStorage {
       scope,
     );
     await this.allowed(scope);
-    warnKept(this, out, this.identity.namespace, this.client.transport.log);
+    warnKept(this, out, this.identity.namespace, this.client.transport.log, this.resourceId);
     if (
       !(out.version > 0) ||
       out.duplicate_of ||

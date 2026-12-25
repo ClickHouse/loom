@@ -170,18 +170,25 @@ export class Session {
     return control ? (automatic ? { capture: control } : { observe: control }) : undefined;
   }
 
-  private async call<K extends OpName>(name: K, body: Body<K>, automatic = false, write = false): Promise<OpOutput<K>> {
+  /** `send` with the producers remembered first and protected buffers discarded after. */
+  private async observed<T>(send: () => Promise<T>): Promise<T> {
     this.rememberProducers();
     try {
+      return await send();
+    } finally {
+      this.discardProtected();
+    }
+  }
+
+  private call<K extends OpName>(name: K, body: Body<K>, automatic = false, write = false): Promise<OpOutput<K>> {
+    return this.observed(async () => {
       const out = await this.agent.call(name, body, this.scope(), this.control(automatic));
       if (write) {
         await this.requireAllowed();
         warnKept(this, out, this.agent.namespace, this.agent.client.transport.log);
       }
       return out;
-    } finally {
-      this.discardProtected();
-    }
+    });
   }
 
   /** Buffered turns; known local protection discards them before returning a copy. */
@@ -221,20 +228,19 @@ export class Session {
    * this token kept or labelled as the client's `automaticPerItem` says.
    */
   async history(limit = 20): Promise<ConversationEntry[]> {
-    this.rememberProducers();
     try {
-      const got = await this.agent.automaticRead(
-        "conversation.get",
-        { thread_id: this.sessionId, include_messages: true, limit } as Body<"conversation.get">,
-        this.scope(),
-        this.control(true),
+      const got = await this.observed(() =>
+        this.agent.automaticRead(
+          "conversation.get",
+          { thread_id: this.sessionId, include_messages: true, limit } as Body<"conversation.get">,
+          this.scope(),
+          this.control(true),
+        ),
       );
       return got.found ? (got.messages ?? []) : [];
     } catch (e) {
       if (e instanceof NotFound) return [];
       throw e;
-    } finally {
-      this.discardProtected();
     }
   }
 

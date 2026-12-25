@@ -71,7 +71,13 @@ export class LoomMemory implements INodeType {
     const history = new LoomChatHistory(agent, JSON.stringify([this.getWorkflow().id, sessionId]), userId, {
       reader,
       perItem,
-      warn: (message) => this.logger.warn(message),
+      // Into the execution's memory log, where the workflow's author sees it, and the n8n log.
+      warn: (message) => {
+        const memory = NodeConnectionTypes.AiMemory;
+        const { index } = this.addInputData(memory, [[{ json: { action: "saveContext" } }]]);
+        this.addOutputData(memory, index, [[{ json: { action: "saveContext", warning: message } }]]);
+        this.logger.warn(message);
+      },
     });
     return {
       response: new BufferWindowMemory({

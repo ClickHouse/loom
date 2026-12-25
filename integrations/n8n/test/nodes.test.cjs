@@ -12,6 +12,7 @@ function harness({ unserved = 0, cap = 500, kept } = {}) {
   const rows = new Map();
   const calls = [];
   const warnings = [];
+  const executionLog = [];
   const key = (body) =>
     JSON.stringify([body.org, body.namespace, body.agent, body.user_id, body.session_id, body.memory_key]);
   const fetch = async (url, options) => {
@@ -83,9 +84,14 @@ function harness({ unserved = 0, cap = 500, kept } = {}) {
     getNode: () => ({ name: "Loom", typeVersion: 1 }),
     continueOnFail: () => false,
     logger: { warn: (message) => warnings.push(message) },
+    addInputData: (type, data) => {
+      executionLog.push(["input", type, data]);
+      return { index: executionLog.length - 1 };
+    },
+    addOutputData: (type, index, data) => executionLog.push(["output", type, index, data]),
     ...overrides,
   });
-  return { agent, reads, rows, calls, warnings, context };
+  return { agent, reads, rows, calls, warnings, executionLog, context };
 }
 
 test("history keeps repeats and long messages in order across server-capped filtered pages", async () => {
@@ -111,6 +117,22 @@ test("clearing a conversation leaves other users and sessions intact", async () 
   assert.deepEqual(await mine.getMessages(), []);
   assert.equal((await otherUser.getMessages())[0].content, "hi");
   assert.equal((await otherSession.getMessages())[0].content, "hi");
+});
+
+test("clearing lists the turns as Per-Item Content says", async () => {
+  const { agent, reads, calls } = harness();
+  const history = new LoomChatHistory(agent, "trip", "alice", reads(false));
+  await history.addMessage(new HumanMessage("hi"));
+  calls.length = 0;
+  await history.clear();
+  // At None a kept turn, which the listing leaves out, is not cleared.
+  assert.deepEqual(
+    calls.map((c) => [c.op, c.read, c.body.include_per_item]),
+    [
+      ["memory.list", "automatic", false],
+      ["memory.delete", null, undefined],
+    ],
+  );
 });
 
 test("the real framework memory saves turns and returns its configured window after resumption", async () => {
@@ -155,24 +177,32 @@ test("the history reads its own turns back as automatic reads and saves them unm
   }
 });
 
-test("a turn kept outside the namespace is reported, and one kept in it is not", async () => {
+test("a turn kept where the history does not read it is reported, and one kept where it reads is not", async () => {
   const kept = {
     kept_in: { namespace: "personal", user_id: "alice" },
     ways_forward: [{ route: "label_person_writes", change: "label the person's writes" }],
   };
-  const { context, warnings } = harness({ kept });
+  const { context, warnings, executionLog } = harness({ kept });
   const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
   await memory.saveContext({ input: "first" }, { output: "one" });
-  assert.equal(warnings.length, 2);
-  assert.equal(
-    warnings[0],
-    "Loom Chat Memory: a saved turn was kept in namespace 'personal' under user 'alice', outside 'ns', " +
-      "where the chat history does not read it back; ways forward: label_person_writes (label the person's writes)",
-  );
+  const message =
+    "Loom Chat Memory: a saved turn was kept in namespace 'personal' under user 'alice', a scope the chat " +
+    "history does not read back; ways forward: label_person_writes (label the person's writes)";
+  assert.deepEqual(warnings, [message, message]);
+  // Each one is in the execution's memory log too.
+  assert.deepEqual(executionLog.slice(0, 2), [
+    ["input", "ai_memory", [[{ json: { action: "saveContext" } }]]],
+    ["output", "ai_memory", 0, [[{ json: { action: "saveContext", warning: message } }]]],
+  ]);
+  // Under another user than the history's, its reads do not find the turn either.
+  const person = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice@example.com" } } });
+  const { response: other } = await new LoomMemory().supplyData.call(person.context(), 0);
+  await other.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(person.warnings.length, 2);
   const here = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
   const { response: same } = await new LoomMemory().supplyData.call(here.context(), 0);
   await same.saveContext({ input: "first" }, { output: "one" });
-  assert.deepEqual(here.warnings, []);
+  assert.deepEqual([here.warnings, here.executionLog], [[], []]);
 });
 
 test("the action node returns Loom search results and binds writes to the user", async () => {

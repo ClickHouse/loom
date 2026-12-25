@@ -50,6 +50,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import SENTINEL
 from loom.per_item import warn_kept
 from loom.session_protection import require_automatic_allowed
 from loom.tools import ToolSource, framework_tools
@@ -140,9 +141,11 @@ class LoomSession:
 
     Every read of the items is a read the client makes on its own
     (``Agent.automatic_read``): it serves the items this token kept or labelled as the
-    client's ``automatic_per_item`` says (``loom.per_item``). An addition kept outside
-    the namespace, where the session does not read it back, warns with
-    ``loom.LoomKeptWriteWarning``.
+    client's ``automatic_per_item`` says (``loom.per_item``). So do the reads behind
+    ``pop_item`` and ``clear_session``: with ``automatic_per_item=False`` they neither pop
+    nor clear a kept item, which comes back once the setting serves it. An addition kept in
+    another namespace or under another user, where the session does not read it back,
+    warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -252,7 +255,7 @@ class LoomSession:
                 "memory.append_batch", {"entries": entries}, **self._scope()
             )
             require_automatic_allowed(self._agent.transport.session_protection)
-            warn_kept(self, answer, self._agent.namespace)
+            warn_kept(self, answer, self._agent.namespace, self._user_id or SENTINEL)
 
     async def pop_item(self) -> TResponseInputItem | None:
         with self._protection.observing(self._agent.transport.session_protection):

@@ -18,7 +18,11 @@ let lastStamp = 0n;
 /** What the history's reads ask of per-item content, sent as `include_per_item`. */
 export type PerItem = boolean | "own";
 
-/** How the history reads its own turns back and reports a turn it does not read back. */
+/**
+ * How the history reads its own turns back and reports a turn it does not read back. Every
+ * read takes `perItem`, the listing behind `clear()` included, so at `false` a kept turn is
+ * not cleared.
+ */
 export interface HistoryReads {
   /** Sends the reads, each marked as one the client makes on its own (`X-Loom-Read: automatic`). */
   reader: Agent;
@@ -27,20 +31,22 @@ export interface HistoryReads {
 }
 
 /**
- * What to report of a save whose answer kept the turn outside `namespace` (its
- * `withheld.kept_in` names another namespace), where the history does not read it back;
- * undefined when it did not.
+ * What to report of a save whose answer kept the turn where the history does not read it
+ * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
+ * than `userId`); undefined when it did not.
  */
-export function keptWarning(answer: unknown, namespace: string): string | undefined {
+export function keptWarning(answer: unknown, namespace: string, userId: string): string | undefined {
   const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;
   const keptIn = withheld?.kept_in;
-  if (!keptIn || typeof keptIn !== "object" || keptIn.namespace === namespace) return undefined;
+  if (!keptIn || typeof keptIn !== "object" || (keptIn.namespace === namespace && keptIn.user_id === userId)) {
+    return undefined;
+  }
   const ways = (Array.isArray(withheld.ways_forward) ? withheld.ways_forward : [])
     .filter((way) => way?.route)
     .map((way) => (way.link || way.change ? `${way.route} (${way.link || way.change})` : String(way.route)));
   const text =
     `Loom Chat Memory: a saved turn was kept in namespace '${keptIn.namespace}' under user ` +
-    `'${keptIn.user_id}', outside '${namespace}', where the chat history does not read it back`;
+    `'${keptIn.user_id}', a scope the chat history does not read back`;
   return ways.length ? `${text}; ways forward: ${ways.join(", ")}` : text;
 }
 
@@ -123,7 +129,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       },
       this.scope,
     );
-    const kept = keptWarning(answer, this.agent.namespace);
+    const kept = keptWarning(answer, this.agent.namespace, this.scope.userId ?? "-");
     if (kept) this.reads.warn(kept);
   }
 

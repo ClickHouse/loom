@@ -25,8 +25,8 @@
  * Identity and isolation come from the Loom `Agent`. Every read (`get`, `search`,
  * `listNamespaces`) is one the client makes on its own (`Agent.automaticRead`): it serves
  * the items this token kept or labelled as the client's `automaticPerItem` says
- * (`per-item.ts`). A put kept outside the namespace, where the store does not read it
- * back, warns with a `LoomKeptWriteWarning`.
+ * (`per-item.ts`). A put kept in another namespace or under a user, where the store does
+ * not read it back, warns with a `LoomKeptWriteWarning`.
  *
  *     const store = new LoomStore(new Datapack("acme", "support", { baseUrl, apiKey }).agent("assistant"));
  *     const graph = builder.compile({ store });
@@ -356,7 +356,8 @@ export class LoomStore extends BaseStore {
       await this.agent.call("memory.delete", { memory_key: step.memoryKey }, {}, scope);
     } else if (step.kind === "set") {
       const answer = await this.agent.call("memory.set", step.body, {}, scope);
-      warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log);
+      // The store reads its rows back under no user.
+      warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log, "-");
     } else if (step.kind === "search") {
       result = await this.runSearch(step, scope);
     } else {

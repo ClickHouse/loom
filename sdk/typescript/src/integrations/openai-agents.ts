@@ -88,8 +88,10 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  *
  * Every read of the items is one the client makes on its own (`Agent.automaticRead`): it
  * serves the items this token kept or labelled as the client's `automaticPerItem` says
- * (`per-item.ts`). An addition kept outside the namespace, where the session does not read
- * it back, warns with a `LoomKeptWriteWarning`.
+ * (`per-item.ts`). So do the reads behind `popItem` and `clearSession`: with
+ * `automaticPerItem: false` they neither pop nor clear a kept item, which comes back once
+ * the setting serves it. An addition kept in another namespace or under another user,
+ * where the session does not read it back, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;
@@ -245,7 +247,7 @@ export class LoomSession implements Session {
     // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
     const answer = await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
     await this.requireAllowed();
-    warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log);
+    warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log, this.userId ?? "-");
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {

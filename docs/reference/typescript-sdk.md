@@ -206,7 +206,7 @@ serves every one the caller's per-item check admits, within each collection's
 the client is built. A knowledge reader whose answer left out per-item documents the
 caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
 per reader class, or logs a warning where there is no `process`. A store or session whose
-save the answer kept outside the namespace, where it does not read it back, emits a
+save the answer kept in another namespace, or under another user, than it reads emits a
 process warning of type `LoomKeptWriteWarning` (`KEPT_WRITE_WARNING`) at each such save,
 or logs one
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
