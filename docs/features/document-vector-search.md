@@ -12,10 +12,11 @@ chunks by one of four methods, and an administrator of the namespace chooses whi
 
 `brute_force` names the scan (`codes_first`, or `exact` without the codec) and `default`
 clears the namespace's choice, so it follows the class default. A namespace that never
-set a method is ranked by brute force. `hnsw` is faster on a large namespace and can miss
-a near chunk the scan finds. A filtered search is ranked by brute force under any method,
-and so is a request that sends `brute_force: true` ([how the vector leg was
-ranked](knowledge.md#how-the-vector-leg-was-ranked)).
+set a method follows the documents default, by the scan where that is `hnsw` or `ivf`.
+`hnsw` is faster on a large namespace and can miss a near chunk the scan finds. A
+filtered search reads the index only when its filters keep enough of the namespace's
+rows, and a request that sends `brute_force: true` is ranked by the exact scan under any
+method ([how the vector leg was ranked](knowledge.md#how-the-vector-leg-was-ranked)).
 
 The operations are
 [`knowledge.vector_search_status`](../reference/operations/knowledge.md#knowledgevector_search_status),
@@ -231,20 +232,25 @@ status reports each class's block with its `default` and `exact_tables`:
 | `hnsw`        | A graph index. Documents only.                                                                                                                                 |
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
-The defaults are reported, and no search reads them: a namespace keeps the method its
-row stores, and one with no row is ranked by brute force, from its coded copy once that
-is complete ([below](#searches-read-the-copy-once-it-is-complete)). The memory default sets the
-method of a write's conflict check candidate read in a namespace with no row. A default
-is changed by a platform administrator (`/v1/admin/settings.set`; an org admin is
-refused with a sentence that names it a platform setting), and a method this release
-does not serve for the class is refused.
+A document search reads the documents default: a namespace keeps the method its row
+stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
+column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
+each ranked by its own scan, from its coded copy once that is complete
+([below](#searches-read-the-copy-once-it-is-complete)). An index or clusters are built
+only for a namespace whose row stores `hnsw` or `ivf`, so one whose `hnsw` or `ivf` comes
+from the default alone is ranked by the class's scan. The memory default sets the method
+of a write's conflict check candidate read in a namespace with no row, and `exact` keeps
+the main fact leg off the codes. No search reads the other defaults. A default is changed
+by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
+sentence that names it a platform setting), and a method this release does not serve for
+the class is refused.
 
 A namespace whose stored method is `ivf` is read through its clusters
 ([below](#namespaces-read-through-clusters)). A later release can store a method this
 one does not serve, or a method for another class or for a part of a namespace. This
-release ranks a namespace whose stored method is neither `hnsw` nor `ivf` by brute
-force, so while a fleet runs both releases a search returns the same rows from either. A
-set to `brute_force` over such a stored method writes the class's scan. The documents
+release ranks a namespace whose stored method it does not serve by the class's scan, so
+while a fleet runs both releases a search returns the same rows from either. A set to
+`brute_force` over such a stored method writes the class's scan. The documents
 default `ivf` is refused while a server below this release is live.
 
 ## The coded copy
@@ -272,10 +278,12 @@ chunks first, so each vector is copied once, into its cluster, and its clusters 
 once their recall check passes. A namespace with no method row is copied as one cluster.
 A namespace whose method is `ivf` is copied by its own build.
 
-Once a namespace's copy is complete, a search that ranks it by brute force (no method
-row, `brute_force`, or an `hnsw` index that is not built) scores its vectors in the
-copy, codes first, and reads only the hits' rows from `loom.chunks`; the answer still
-names the namespace `brute_force`. The copies one search reads this way hold no more
+Once a namespace's copy is complete, a search that ranks it by a scan (its method or the
+documents default is `exact` or `codes_first`, the default is `hnsw` or `ivf` and the
+namespace has no method row, or its `hnsw` index is not built) scores its vectors in the
+copy, codes first, or at full precision where its scan is `exact`, and reads only the
+hits' rows from `loom.chunks`; `vector_methods` still names the namespace `brute_force`,
+and `coverage.legs[].vector` names the copy's scan. The copies one search reads this way hold no more
 rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a clustered read's
 probes are cut to under the same time limit, taken in the order the request names the
 namespaces; the rest are scanned from `loom.chunks`. A copy's rows are counted when it
@@ -399,6 +407,11 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                          |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
+| `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |
+| `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`        | `8.0`         | The candidates an index read asks for per row of its page, at least 60, each rescored at full precision.                                                                                       |
+| `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                                                                       |
+| `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                                                                                  |
+| `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates an index read asks for; a search that needs more is ranked by the scan.                                                                                                    |
 | `LOOM_VECTOR_IVF_PROBES`                     | `64`          | Clusters a clustered read probes besides the fresh tier, unless its build's recall check raised them.                                                                                          |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS`        | `10000`       | The rows a cluster is trained to hold.                                                                                                                                                         |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER`           | `50`          | Codes a clustered read rescores, as a multiple of its candidates, unless its build's recall check raised it.                                                                                   |

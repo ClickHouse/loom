@@ -981,13 +981,13 @@ report SQL read access.
 
 The Documents page's **Find a passage** holds behind its count of passages, in a tip that
 opens on hover or focus, the method that ranked their vector leg: **HNSW index**, **Brute
-force** or both. Where a namespace with an index was ranked by brute force the tip says
-why in words, such as "index building" or "filtered search", with the place in a search
-of several. After it, it names what ranked their lexical leg: **Postings** (a namespace's
-stored term counts), **Text** (its chunks' text) or both. A leg the search did not run is
-not named. When more passages matched the words equally than the page holds, the count
-ends "More passages matched the words equally than this page holds; the closest in
-meaning are shown."
+force** or both. Where a namespace was ranked by brute force rather than by its method
+the tip says why in words, such as "index building", "filtered search" or "label
+removals", with the place in a search of several. After it, it names what ranked their
+lexical leg: **Postings** (a namespace's stored term counts), **Text** (its chunks' text)
+or both. A leg the search did not run is not named. When more passages matched the
+words equally than the page holds, the count ends "More passages matched the words
+equally than this page holds; the closest in meaning are shown."
 
 The panel lists **Live sources** when the person has connected sources that keep no copy
 in the places searched. Up to three can be picked; the next **Find** searches them in the

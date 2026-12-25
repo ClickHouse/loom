@@ -76,7 +76,7 @@ Search every plane of the caller's Loom content in one call.
 | `source_classes` | `list[str]` | *(computed)* | Only document chunks of these classes, e.g. ["asserted"]; the other sections are skipped (`filtered_out`). |
 | `formats` | `list[str]` | *(computed)* | Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with none); the other sections are skipped (`filtered_out`). |
 | `block_types` | `list[str]` | *(computed)* | Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the other sections are skipped (`filtered_out`). |
-| `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
+| `brute_force` | `bool` | `False` | Rank the documents by the exact scan of every namespace, whatever its vector search method: slower, highest recall; coverage names it `requested`. |
 | `rerank` | `str` | `''` | Reranker for the knowledge section's fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
 | `expand` | `ExpandRequest \| None` | `None` | What to add to each knowledge hit once the answer is ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
 | `facets` | `dict[str, str \| int \| float \| bool \| list[str \| int \| float \| bool] \| FacetRange] \| None` | `None` | Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. |

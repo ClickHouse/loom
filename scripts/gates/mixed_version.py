@@ -6590,8 +6590,10 @@ class Scenario:
         override, in a phase of an `ivf` build; a base build that predates the blocks
         its flat `brute_force` method. A `brute_force` set through N writes the class's
         scan over `ivf`, which a base build that compares the request with `hnsw` alone
-        would answer as no change, and the base build then searches by the scan. A base
-        build with no vector search method is checked for nothing here."""
+        would answer as no change, and the base build then searches by the scan. A search
+        that sends `brute_force` names `brute_force` in `vector_methods` on either build,
+        whatever scan ranked it. A base build with no vector search method is checked for
+        nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -6658,7 +6660,8 @@ class Scenario:
             self.check(
                 bool(hits(served))
                 and hits(served) == hits(exact)
-                and (served or {}).get("vector_methods") == ["brute_force"],
+                and (served or {}).get("vector_methods") == ["brute_force"]
+                and (exact or {}).get("vector_methods") == ["brute_force"],
                 f"{label} searches a namespace whose stored method is ivf by the scan",
             )
             scans[label] = hits(exact)

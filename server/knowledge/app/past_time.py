@@ -54,6 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
+    VectorIndexSkip,
     _SearchHit,
 )
 from server.knowledge.app import (
@@ -643,6 +644,10 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 embedding_model=embedder.model_name,
                 reranked_by=reranked_by,
                 vector_methods=vector.vector_methods(),
+                vector_index_skipped=[
+                    VectorIndexSkip(namespace=namespace, reason=reason)
+                    for namespace, reason in vector.vector_index_skipped()
+                ],
                 lexical_methods=lexical.lexical_methods(),
                 tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),

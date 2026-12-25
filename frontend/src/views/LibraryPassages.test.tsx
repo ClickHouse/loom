@@ -1104,16 +1104,19 @@ describe("LibraryPassages", () => {
     expect(await engineTip()).toHaveTextContent(`Vector search method: ${label}.`);
   });
 
-  // Fails when an indexed namespace is scanned and the page does not say why.
+  // Fails when a namespace is scanned rather than ranked by its method and the page does
+  // not say why.
   it.each([
     ["building", "index building"],
     ["merging", "index merging"],
     ["filtered", "filtered search"],
+    ["permission", "label removals"],
     ["page_size", "large page"],
+    ["version_resolved", "past record time"],
     ["requested", "brute force requested"],
     ["unverified", "index not verified"],
     ["failed", "index failed"],
-  ])("shows why an indexed namespace was scanned: %s", async (reason, words) => {
+  ])("shows why a namespace was scanned: %s", async (reason, words) => {
     vi.mocked(searchKnowledge).mockResolvedValue({
       results: [HIT],
       vector_methods: ["brute_force"],

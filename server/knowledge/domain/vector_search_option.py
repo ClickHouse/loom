@@ -418,9 +418,9 @@ def not_serving(
     ):
         return REASON_FLEET
     if skip in (vi.SKIP_PAGE_SIZE, vi.SKIP_FILTERED, vi.SKIP_MERGING):
-        # The plan's words for a search it refuses whatever the build holds, and for a
-        # ready, verified graph of a namespace that holds a withheld source or rows the
-        # caller's label condition leaves out.
+        # The plan's words for a ready, verified graph whose search asks for more
+        # candidates than the ceiling, of a namespace that holds a withheld source, or
+        # whose parts rescore too many rows. The status plans with no caller's removals.
         return skip
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):
         return vi.SKIP_UNVERIFIED
