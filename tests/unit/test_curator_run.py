@@ -118,6 +118,120 @@ def test_hidden_and_low_confidence_queries() -> None:
     }
 
 
+@pytest.mark.parametrize("op", ["memory.list", "memory.proposals"])
+async def test_large_reviews_suggest_a_narrower_prefix_before_reading_all_pages(op: str) -> None:
+    agent = SimpleNamespace(
+        call=AsyncMock(
+            return_value={
+                "entries": [],
+                "proposals": [],
+                "total": 10204,
+                "truncated": True,
+                "rows_read": 200,
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="--prefix"):
+        await review._pages(agent, op, "entries" if op == "memory.list" else "proposals")
+    assert agent.call.await_count == 1
+
+
+@pytest.mark.parametrize("op", ["memory.list", "memory.proposals"])
+async def test_the_review_prefix_applies_to_every_page(op: str) -> None:
+    field = "entries" if op == "memory.list" else "proposals"
+    more = {"truncated": True, "rows_read": 1} if op == "memory.list" else {"next_cursor": "next"}
+    agent = SimpleNamespace(
+        call=AsyncMock(
+            side_effect=[
+                {field: [{"memory_key": "logs/ok"}], **more},
+                {field: [{"memory_key": "private/name"}]},
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match="outside the review prefix"):
+        await review._pages(agent, op, field, prefix="logs/")
+    assert [c.args[1]["prefix"] for c in agent.call.await_args_list] == ["logs/", "logs/"]
+
+
+@pytest.mark.parametrize("prefix", ["", "   ", "p" * 257])
+def test_an_empty_or_long_prefix_cannot_expand_a_review(prefix: str) -> None:
+    with pytest.raises(ValueError, match="prefix"):
+        review._review_prefix(prefix, None, None)
+
+
+def test_a_saved_review_cannot_add_another_prefix_or_a_merge() -> None:
+    item = {"memory_key": "chart/one", "action": "expire"}
+    plan: dict[str, Any] = {"prefix": "chart/", "items": [item]}
+    assert review._review_prefix(None, plan, None) == "chart/"
+    with pytest.raises(ValueError, match="prefix"):
+        review._review_prefix("other/", plan, None)
+    with pytest.raises(ValueError, match="weekly"):
+        review._review_prefix("chart/", None, "writer")
+    for key, action in (("other/one", "expire"), ("chart/one", "merge"), ("chart/one", "pin")):
+        plan["items"] = [{"memory_key": key, "action": action}]
+        with pytest.raises(ValueError, match="outside its prefix"):
+            review._review_prefix(None, plan, None)
+
+
+def test_a_filtered_summary_identifies_the_narrower_review_and_omits_its_prefix() -> None:
+    message = review.summary({**_report(), "prefix": "private/customer/"})
+    assert "filtered review" in message
+    assert "private" not in message and "customer" not in message
+
+
+def test_merge_only_reviews_keep_the_writer_and_reject_other_actions() -> None:
+    agent = "private-writer"
+    plan: dict[str, Any] = {"merges_only": agent, "items": [{"action": "merge", "agent": agent}]}
+    assert review._merge_scope(None, plan, None, None, False) == agent
+    assert review._merge_scope(agent, None, None, None, False) == agent
+    for other in ("", " ", "*", "-"):
+        with pytest.raises(ValueError, match="single agent"):
+            review._merge_scope(other, None, None, None, False)
+    for duplicate in [{"weekly": "a", "prefix": None}, {"prefix": "abc", "weekly": None}]:
+        with pytest.raises(ValueError, match="separately"):
+            review._merge_scope(agent, None, duplicate["weekly"], duplicate["prefix"], False)
+    with pytest.raises(ValueError, match="recover"):
+        review._merge_scope(None, plan, None, None, True)
+    with pytest.raises(ValueError, match="saved"):
+        review._merge_scope("other", plan, None, None, False)
+    for action, writer in (("merge", "other"), ("accept", agent)):
+        plan["items"] = [{"action": action, "agent": writer}]
+        with pytest.raises(ValueError, match="outside"):
+            review._merge_scope(None, plan, None, None, False)
+    message = review.summary({**_report(), "mode": "apply", "merges_only": agent})
+    assert "merges only" in message and "trial" not in message and agent not in message
+
+
+async def test_a_saved_merge_only_review_skips_the_model_and_other_queues() -> None:
+    async def call(op: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        if op == "memory.consolidate":
+            assert args is not None and args["agent"] == "reviews" and args["dry_run"]
+            return dict(
+                examined=5,
+                clusters_found=1,
+                clusters_failed=0,
+                skipped_protected=0,
+                consolidated=[{"canonical_key": "summary"}],
+            )
+        return {
+            "namespace.get": {"found": True, "active": True, "kind": "memory", "namespace": "team"},
+            "curator.status": {"primer": {}},
+            "namespace.guide_get": {"revision": 1},
+            "stewardship.list": {"counts": {}},
+            "memory.search_trace_log": {"rows": []},
+        }[op]
+
+    handler = AsyncMock(side_effect=call)
+    agent = SimpleNamespace(call=handler, org="test", namespace="team")
+    now = datetime.now(UTC)
+    report = await review.run(agent, now=now, merges_only="reviews")
+    assert report["weekly"]["examined"] == 5 and report["merges_only"] == "reviews"
+    assert len(report["items"]) == 1 and report["items"][0]["selected"] is False
+    result = await review.run(agent, now=now, plan=report, apply=True)
+    assert result["items"] == [] and result["merges_only"] == "reviews"
+    assert sum(c.args[0] == "memory.consolidate" for c in handler.await_args_list) == 1
+
+
 async def test_distinct_session_and_monthly_run_windows() -> None:
     def read(i: int, days: int, s: str) -> dict[str, Any]:
         return {
@@ -200,6 +314,8 @@ async def test_webhook_posts_only_counts(
         post=True,
         dry_run=True,
         weekly="bot",
+        prefix=None,
+        merges_only=None,
         json=True,
         questions=True,
     )
@@ -587,6 +703,7 @@ async def test_a_saved_merge_identifies_a_source_that_became_ineligible(
     (item,) = result["items"]
     assert item["result"] == "check" and "retired_keys" not in item
     assert f'"clock" {problem}' in item["detail"] and "--weekly" in item["detail"]
+    assert "--merges-only AGENT" in item["detail"]
     assert all(c.args[0] != "memory.consolidate_apply" for c in call.await_args_list)
 
 
@@ -645,6 +762,7 @@ async def test_a_saved_summary_over_an_original_needs_inspection(apply: bool, ch
     assert '"chart"' in detail
     if changed:
         assert "changed" in detail and "--weekly" in detail
+        assert "--merges-only AGENT" in detail
     else:
         assert "summary" in detail and "Compare" in detail and "--weekly" not in detail
 

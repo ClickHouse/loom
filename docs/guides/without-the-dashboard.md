@@ -699,14 +699,24 @@ before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
 your role, review policy and required tests. No pass accepts a proposal on its own.
 
+For a large team, use `loom curator run --namespace support --prefix billing/`
+to review proposals and expiry candidates whose keys start with `billing/`.
+The plan and receipt keep the prefix. Use them with `--plan` or `--recover`
+as usual. The primer, review dates and gaps still describe the whole namespace.
+A filtered review leaves pins and the guide alone. Two members of a merge
+group can have different prefixes. Use `--merges-only AGENT` to review one
+writer's groups without scanning other queues. Like `--weekly AGENT`, preparing
+the groups can call the model. The saved plan uses those same groups. Review
+all members before applying a merge. `--recover` cannot undo one.
+
 A saved merge preview names the first original it cannot verify. Check for an
 edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
 or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
 an experiment or a record with reserved tags also needs separate review.
 Examples include a decision with a named owner and a fact someone set aside. The server
-checks the whole group on apply. If a source changed, run `--weekly` again and
-review the new group. If time ran out before a group, select just that group in
-the saved plan and retry with `--plan`.
+checks the whole group on apply. If a source changed, repeat `--merges-only AGENT`
+or `--weekly AGENT` and review the new group. If time ran out before a group,
+select just that group in the saved plan and retry with `--plan`.
 
 A merge can save a summary under an original key before it retires all the other
 originals. If the preview finds that summary, compare it with the active originals.
