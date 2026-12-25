@@ -247,7 +247,7 @@ def labelled_namespaces(control_plane_url: str) -> Labelled:
     _in_process.run(lambda: _seed_restricted(org, vault, owner))
     # A session of the person, whose claim names each namespace: a restricted one admits
     # only a claim that names it beside a grant. Minted directly, as `mint_test_token`
-    # does: that fixture is a case's, and this one is the module's.
+    # does: a module-scoped fixture cannot ask for that function-scoped one.
     from server.auth.jwt import mint_token
 
     token = mint_token(

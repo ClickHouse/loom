@@ -20883,16 +20883,18 @@ in ClickHouse as before.
      `graph`), each row of `knowledge.list`, `knowledge.inspect`, `knowledge.covering`
      and `knowledge.grep`, a `knowledge.outline` answer, an item a source profile's
      preview lists and the document a `curator.status` draft cites. N-1 names the stored
-     value, `""` for none. So over MCP N fences such a document's title, text and other
-     copied fields. With the class N names on a hit, the hit's `_meta.ifc` and its use
-     guidance (`use_guidance.source_class`) name `imported` too, as the guidance of a
-     `knowledge.covering` row and of a `memory.stack` knowledge entry does (rule 841 has
-     a memory row's); N's `context.pack` fences its `knowledge` section for such a
-     passage; over MCP N's notes on such a repository document name its path by the
-     `text_owner.repo_path` field and a `knowledge.covering` row's location leaves such a
-     document's title out; N gives a `fresh` answer of such a document the room of a
-     fenced one; and N looks up where such a hit's copy came from (`synced_from`), which
-     N-1 reads for a hit that names `imported` alone. The documents part of
+     value, `""` for none. A row `knowledge.inspect` lists from a mirrored source's
+     titles names `imported` on N, the class a source's copy is written with, and `""` on
+     N-1: the title read selects no class. So over MCP N fences such a document's title,
+     text and other copied fields. With the class N names on a hit, the hit's `_meta.ifc`
+     and its use guidance (`use_guidance.source_class`) name `imported` too, as the
+     guidance of a `knowledge.covering` row and of a `memory.stack` knowledge entry does
+     (rule 841 has a memory row's); N's `context.pack` fences its `knowledge` section for
+     such a passage; over MCP N's notes on such a repository document name its path by
+     the `text_owner.repo_path` field and a `knowledge.covering` row's location leaves
+     such a document's title out; N gives a `fresh` answer of such a document the room of
+     a fenced one; and N looks up where such a hit's copy came from (`synced_from`),
+     which N-1 reads for a hit that names `imported` alone. The documents part of
      `memory.for_file` fences a copied document's lines on every transport, so N prints
      such a document's lines as a copied one's over HTTP too: its file named by the
      `text_owner.repo_path` field, a page's title left out of its line and fenced after
@@ -20933,6 +20935,7 @@ in ClickHouse as before.
      `tests/unit/test_reads_name_the_class_they_are_read_by.py`,
      `tests/unit/test_untrusted_fence.py`, `tests/unit/test_context_pack_copied.py`,
      `tests/unit/test_review_queue_rows.py`, `tests/unit/test_knowledge_inspect.py`,
+     `tests/unit/test_mirror_checked_inspect.py`,
      `tests/unit/test_knowledge_covering_op.py`, `tests/unit/test_document_past_time.py`,
      `tests/unit/test_memory_for_file_documents.py`,
      `tests/unit/test_memory_chain_walk.py` and `tests/unit/test_decision_ops.py` check
