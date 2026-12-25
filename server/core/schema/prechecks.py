@@ -6,7 +6,7 @@ name without its number, so a renumbered file keeps its check."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
@@ -202,20 +202,20 @@ _CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embeddin
 COPY_NOT_READY = (
     "document vectors: the copies of {missing} of {total} namespaces into loom.chunk_ivf "
     "are not complete; the first are {listed}. The previous build keeps serving. Wait "
-    "until `loom doctor` reads `vector copy: {total} of {total} namespaces ready`, or "
-    "`loom knowledge vector-search status` reads `Vector copy: ready` for each (the "
-    "previous build's vector index worker copies them in the background; a namespace of "
-    "a suspended or deleting org is copied once the org takes work again, or leaves with "
-    "the org), then migrate again"
+    "until the `vector_copy` line of `loom doctor` reads `{total} of {total} namespaces "
+    "ready`, or `loom knowledge vector-search status` reads `Vector copy: ready` for each "
+    "(the previous build's vector index worker copies them in the background; a namespace "
+    "of a suspended or deleting org is copied once the org takes work again, or leaves "
+    "with the org), then migrate again"
 )
 
 
-def _on_own_loop[T](work: Callable[[], Awaitable[T]]) -> T:
+def _on_own_loop[T](work: Callable[[], Coroutine[Any, Any, T]]) -> T:
     """Run an async read from this synchronous runner. Boot calls the runner on its event
     loop's thread, where no second loop can run, so the read runs on a short-lived thread
     with a loop of its own."""
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, work()).result()  # type: ignore[arg-type]
+        return pool.submit(asyncio.run, work()).result()
 
 
 async def _ready_in_postgres() -> list[Any]:

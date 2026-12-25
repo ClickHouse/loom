@@ -1,6 +1,7 @@
 """The twin of a vector copy (`COPY_TWINS`): each page of the copied table's rebuild
 writes the copy rows of its new vectors into the copy's staging target, and the copy's
-verification counts them against the copied table's staged vectors.
+verification counts them against the copied table's staged vectors, a row whose vector
+the page then emptied among them.
 
 A copy row is one of `loom.chunk_ivf`'s rows of the fresh tier: `set_id`, `cid` and
 `band` 0, every other column the chunk row's own but a column the chunk does not carry
@@ -31,6 +32,10 @@ _FRESH_TIER = ("set_id", "cid", "band")
 _COPIED = (
     f"embedding_dim > 0 AND length(embedding) = embedding_dim AND NOT {naming.shadow_name_sql()}"
 )
+# The same row once its page wrote it again without the vector its copy row holds
+# (`provider_rebuild_page`): its width stays the vector's. A row the rebuild left without
+# a vector has none.
+_COUNTED = f"embedding_dim > 0 AND NOT {naming.shadow_name_sql()}"
 
 _DEFAULTS = (
     "SELECT name, default_expression FROM system.columns "
@@ -138,7 +143,7 @@ async def verify_copy_twin(
     await _owned(names, schema, snapshot_uuid, target_uuid, fingerprint, client)
     source = StagingNames(names.job_id, COPY_TWINS[names.table])
     row = await client.query_one(
-        f"SELECT (SELECT count() FROM loom.{source.target} FINAL WHERE {_COPIED}) AS vectors, "
+        f"SELECT (SELECT count() FROM loom.{source.target} FINAL WHERE {_COUNTED}) AS vectors, "
         f"(SELECT count() FROM loom.{names.target} FINAL) AS copies"
     )
     if row is None or any(type(row.get(k)) is not int for k in ("vectors", "copies")):

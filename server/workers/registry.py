@@ -1125,8 +1125,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Empties the vectors the chunk rows still hold for namespaces whose vector is in the
     # copy (loom.chunk_ivf), one partition a pass, once every replica runs the migration
-    # that moves them there and while the column is plain; one read of the heartbeats
-    # while a replica is older, none for an hour after a pass found nothing left.
+    # that moves them there and while the column is plain, a purge's interval after the
+    # last clear finished; one read of the heartbeats while a replica is older, none for
+    # an hour after a pass found nothing left. It runs at the background traffic class
+    # the supervisor binds every worker to.
     _Worker(
         "chunk_vector_clear",
         "server.knowledge.workers.chunk_vector_clear",

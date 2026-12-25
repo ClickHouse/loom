@@ -3,9 +3,12 @@ vector is in `loom.chunk_ivf`, one partition a pass, and only once nothing can r
 
 A defect these fail on: a pass that clears while a replica of an older build runs (it
 reads the chunks' vectors), on a coded column (which refuses an empty array), beside an
-unfinished mutation (an erasure's delete waits behind it), more than one partition a
+unfinished mutation (an erasure's delete waits behind it), sooner after the last clear
+than a purge's interval (a purge that met it waits that long), more than one partition a
 pass, an access mirror's or a derived shadow's vectors, a partition id spliced into the
-mutation unchecked, or a read of the vectors themselves to find the partitions.
+mutation unchecked, a read of the vectors themselves to find the partitions, or a
+statement ClickHouse could not answer that fails the pass at once, or one it refused
+that is sent again.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION, keeps_vector_sql
 from server.knowledge.store import chunk_vector_clear as store
 from server.knowledge.workers import chunk_vector_clear as worker
@@ -61,9 +65,23 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(worker, "get_client", lambda: client)
     monkeypatch.setattr(store, "_default_client", lambda: client)
+    monkeypatch.setattr(worker, "yield_seconds", lambda: 0.0)
     worker.reset()
     yield client
     worker.reset()
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The worker's monotonic clock, and the waits between its retries, which move it."""
+    now = [1_000.0]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(worker.asyncio, "sleep", sleep)
+    return now
 
 
 def test_the_vectors_cleared_are_those_of_every_namespace_but_a_mirror_or_a_shadow() -> None:
@@ -99,7 +117,9 @@ async def test_only_a_column_with_no_quantized_codec_is_plain(
     assert await store.plain_column(ch) is plain  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("partition", ["2025-01", "202501' OR 1", "", "20250101", "abcdef"])
+@pytest.mark.parametrize(
+    "partition", ["2025-01", "202501' OR 1", "", "20250101", "abcdef", "202501\n", "\u0662" * 6]
+)
 async def test_a_partition_id_of_another_form_is_refused(ch: _CH, partition: str) -> None:
     with pytest.raises(ValueError):
         await store.clear(partition, ch)  # type: ignore[arg-type]
@@ -141,10 +161,9 @@ async def test_an_unfinished_mutation_holds_the_clear(ch: _CH) -> None:
 
 
 async def test_a_table_with_nothing_left_is_read_again_an_hour_later(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch
+    ch: _CH, clock: list[float]
 ) -> None:
-    now = [1_000.0]
-    monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
+    now = clock
     ch.pending = []
     assert await worker._pass() == {"idle": "done"}
     held = len(ch.calls)
@@ -154,3 +173,79 @@ async def test_a_table_with_nothing_left_is_read_again_an_hour_later(
     now[0] += 1
     ch.pending = [("202503", 2)]
     assert await worker._pass() == {"partition": "202503", "rows": 2, "partitions_left": 1}
+
+
+def test_the_gap_between_two_clears_outlasts_each_purge_that_yields_to_one() -> None:
+    """A purge that meets an unfinished mutation of loom.chunks waits its whole interval,
+    so a gap no shorter than the longest lets each run a pass between two clears."""
+    from server.workers.registry import worker_spec
+
+    gap = worker.yield_seconds()
+    intervals = [float(worker_spec(name).interval_seconds) for name in worker.YIELDS_TO]
+    assert gap == max(intervals) and gap >= 3600
+
+
+async def test_the_next_clear_waits_a_purge_interval_after_the_last_finished(
+    ch: _CH, clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gap runs from the first pass that found the last clear finished, and a purge's
+    delete in it does not start it again: the clear is not held by a busy purge."""
+    monkeypatch.setattr(worker, "yield_seconds", lambda: 600.0)
+    assert await worker._pass() == {"idle": "yielding"}
+    clock[0] += 600
+    assert (await worker._pass())["partition"] == "202501"
+    ch.mutations = 1  # the clear just sent
+    assert await worker._pass() == {"idle": "mutations"}
+    ch.mutations = 0
+    assert await worker._pass() == {"idle": "yielding"}
+    clock[0] += 300
+    ch.mutations = 1  # a purge's delete, sent in the gap
+    assert await worker._pass() == {"idle": "mutations"}
+    ch.mutations = 0
+    clock[0] += 299
+    assert await worker._pass() == {"idle": "yielding"}
+    clock[0] += 1
+    ch.pending = ch.pending[1:]
+    assert (await worker._pass())["partition"] == "202502"
+    assert sum(c.startswith("ALTER TABLE") for c in ch.calls) == 2
+
+
+async def test_a_statement_clickhouse_could_not_answer_is_sent_again_in_the_pass(
+    ch: _CH, clock: list[float]
+) -> None:
+    unanswered = [BackendUnavailableError("down"), BackendUnavailableError("down")]
+    read = ch.query_all
+
+    async def query_all(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if unanswered:
+            raise unanswered.pop()
+        return await read(sql, params)
+
+    ch.query_all = query_all  # type: ignore[method-assign]
+    assert (await worker._pass())["partition"] == "202501"
+    assert clock[0] == 1_000 + 2 * worker.RETRY_SECONDS
+
+
+async def test_a_retry_stops_within_half_the_pass_deadline(ch: _CH, clock: list[float]) -> None:
+    async def query_one(sql: str, params: Any = None) -> dict[str, Any] | None:
+        raise BackendUnavailableError("down")
+
+    ch.query_one = query_one  # type: ignore[method-assign]
+    with pytest.raises(BackendUnavailableError):
+        await worker._pass()
+    assert clock[0] - 1_000 <= worker.MAX_PASS_SECONDS / 2
+
+
+async def test_a_statement_clickhouse_refused_is_not_sent_again(
+    ch: _CH, clock: list[float]
+) -> None:
+    sent = []
+
+    async def execute(sql: str, params: Any = None) -> None:
+        sent.append(sql)
+        raise ValueError("refused")
+
+    ch.execute = execute  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="refused"):
+        await worker._pass()
+    assert len(sent) == 1 and clock[0] == 1_000

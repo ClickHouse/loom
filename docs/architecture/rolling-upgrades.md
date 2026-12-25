@@ -21386,15 +21386,22 @@ in ClickHouse as before.
      the vectors from the copy rows of the chunks it copies (`vector_copy.keyed_copy_sql`),
      which N-1 wrote too. An embedding rebuild N-1 began stages no copy rows, so N's
      verification refuses it (`provider_copy_twin.COPY_TWIN_SHORT`) and it is started
-     again on N. A rollback to N-1 keeps its searches whole: N-1 reads the vectors of
-     every namespace whose copy is `ready`, every one here, from the copy; its `hnsw`
-     index fill reads `chunks.embedding` and skips a chunk whose vector was emptied. A
-     rollback to a build before N-1 once a partition is cleared is not supported: such
-     a build ranks `chunks.embedding`.
-     `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
-     `tests/unit/test_chunk_copy_writes.py` the write gate and
-     `tests/unit/test_chunk_vector_clear.py` the clear pass's; the mixed-version gate does
-     not check this rule.
+     again on N; past the same gate, N's rebuild stages its chunks without the vectors
+     its copy holds. A rollback to N-1 before every replica ran N leaves only the
+     migration's ledger row. Once a chunk was stored without its vector or a partition
+     was cleared, N-1 loses those chunks at its next revision copy (a move, a re-flag
+     or a tag rewrite), which takes the vector from `chunks.embedding` and writes no
+     copy or index row for a chunk that holds none, and its `hnsw` index fill skips
+     them: a rollback past that point needs an embedding rebuild of the affected
+     namespaces, and a rollback to a build before N-1, which ranks `chunks.embedding`,
+     is not supported. `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
+     `tests/unit/test_chunk_copy_writes.py` the write gate,
+     `tests/unit/test_chunk_vector_clear.py` the clear pass,
+     `tests/integration/test_chunk_vector_writes.py` the precheck under the Postgres
+     authority and the clear on a plain column, and
+     `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
+     its chunks without the copied vectors; the mixed-version gate checks that N stores
+     the vector in both tables while N-1 serves and in the copy alone once it stops.
 
 879. **An assistant answer reads a declared namespace set, and answers under an audience
      once every process reads an audience-bound token** (no migration, nothing stored;

@@ -2078,7 +2078,10 @@ while `chunks.embedding` is plain: a pass reads the partitions that still hold s
 vector from the arrays' sizes alone (`chunk_vector_clear.PENDING`), and sends the
 `ALTER TABLE loom.chunks UPDATE embedding = []` of the oldest one, not waited for, only
 while the table has no other unfinished mutation, so an erasure's delete waits behind at
-most one partition. A pass that finds none left reads again an hour later.
+most one partition, and only once the last clear has been finished for longer than the
+document purge's and the retired-version purge's intervals, so each of them, which ends
+a pass that meets a mutation of the table, runs a pass between two clears. A pass that
+finds none left reads again an hour later.
 
 **Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
 partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's
@@ -2098,8 +2101,14 @@ the `chunks` rebuild writes the copy rows of its new vectors into the copy's twi
 `vector_centroids` is published empty beside it, and the namespaces' `generation`,
 `copy/documents`, `maintenance` and `recentre` state rows are cleared, so each clustered
 namespace trains again and no split plan or recorded cluster names an id of the old
-copy; then the copy's rows of the new model are counted (`vector_copy_state.recount`). A
-rollback to a build without the table empties it and deletes the same four slots' rows
+copy. Last, after the views are bound again, the copy's rows of the new model are
+counted (`vector_copy_state.recount`), eight state writes at a time and for at most
+`provider_rebuild_backend.RECOUNT_SECONDS`, since writers stay drained until the rebuild
+ends; the daily count writes any row it left. A page of the `chunks` rebuild, once
+every live replica runs migration 411, writes its chunks again without the vectors its
+copy rows hold, as a live write stores them, so the published `chunks` holds no second
+copy of them. A rollback to a build without the table empties it and deletes the same
+four slots' rows
 ([rollback](../operations/upgrades.md#rollback)).
 
 ### Reads of a chunk's vector
@@ -2115,7 +2124,7 @@ derived shadow: from migration 411 on, every namespace's copy is complete.
 | the lexical and exact-key tie groups      | rank the copy rows of the group's chunk keys (`lexical.nearest`)                                                                                                                                                                                                                                                                       |
 | a write's stored-vector lookup            | by the write's addresses and by the namespace-wide probe (`vector_copy.vectors_by_input`)                                                                                                                                                                                                                                              |
 | the near-duplicate check                  | joins the copy rows to the chunks it compares, by key                                                                                                                                                                                                                                                                                  |
-| the `hnsw` build's recall check           | its exact neighbours of a stored vector (`vector_index.EXACT_NEIGHBOURS_IN_COPY`)                                                                                                                                                                                                                                                      |
+| the `hnsw` build's recall check           | its exact neighbours of a stored vector (`vector_index.EXACT_NEIGHBOURS`)                                                                                                                                                                                                                                                              |
 
 A scan applies its scope to the copy rows themselves where they carry every column it
 reads: the label columns, the hidden flag, the user, the session and the address, which
@@ -3155,8 +3164,16 @@ longer ago than `knowledge_entity_catalog_history_days`.
   live replica of every deployment runs the build that writes no such vector, since an
   older one reads them, nor while the column carries a `Quantized` codec, which refuses
   an empty array. Every 300 s it sends one partition's statement, oldest first, with
-  `mutations_sync = 0`, and none while the table has an unfinished mutation, so it
-  never queues more than one partition ahead of an erasure's delete. The partition id,
+  `mutations_sync = 0`, and none while the table has an unfinished mutation, so an
+  erasure's delete, which queues, waits behind at most one partition. The document purge
+  and the retired-version purge do not queue: a pass of theirs that meets an unfinished
+  mutation of the table ends, and the next runs a whole interval later. So the clear
+  waits, after the last one finished, longer than the longer of those intervals
+  (`chunk_vector_clear.yield_seconds`, an hour), and each purge runs a pass between two
+  clears: a privacy purge waits behind at most one partition's clear and one interval.
+  A statement ClickHouse cannot answer is sent again within half the pass deadline;
+  the mutation empties only the vectors left, so a second one changes nothing. The
+  partition id,
   `toYYYYMM(created_at)`, is checked to be six digits before it is written into the
   statement. The mutation rewrites only the `embedding` files of the parts it touches:
   no skip index names the column.

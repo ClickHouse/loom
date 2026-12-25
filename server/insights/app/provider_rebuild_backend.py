@@ -1,5 +1,6 @@
 """Concrete storage effects for the durable runner, under an external live fence."""
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -44,6 +45,9 @@ IVF_SLOTS = (
 )
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
+# The longest a publication counts the copy's rows of the new model.
+# not a setting: the count is best effort, and the daily one writes what this one left
+RECOUNT_SECONDS = 120.0
 
 
 def _schema(table: RebuildTablePlan) -> SourceSchema:
@@ -181,10 +185,6 @@ class ClickHouseRebuildBackend:
         await index_state.clear_slots(
             DOCUMENT_INDEX, IVF_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
         )
-        try:
-            await vector_copy_state.recount(self.target.model_name)
-        except Exception as e:  # noqa: BLE001 — a count the index worker takes daily must not fail a published rebuild
-            log.warning("copy count after the rebuild: not written: %s", error_summary(e))
         # After the table is emptied: every index is built again from the new vectors,
         # and a build that overlapped the publication names an older request.
         for spec in INDEX_SPECS:
@@ -192,6 +192,13 @@ class ClickHouseRebuildBackend:
                 spec, RESET_REEMBED, actor=_INDEX_RESET_ACTOR, ch=self.ch
             )
         await rebind_rebuild_views(self.views, ch=self.ch)
+        # Last, and bounded, since writers stay drained until the rebuild ends: the
+        # counts a search bounds its whole-copy reads by.
+        try:
+            async with asyncio.timeout(RECOUNT_SECONDS):
+                await vector_copy_state.recount(self.target.model_name)
+        except Exception as e:  # noqa: BLE001 — a count the index worker takes daily must not fail a published rebuild
+            log.warning("copy count after the rebuild: not written whole: %s", error_summary(e))
 
     async def _require_unchanged_live(self, config_id: UUID, manifest: RebuildManifest) -> None:
         """Refuse publication when a live table's schema or the live views differ from

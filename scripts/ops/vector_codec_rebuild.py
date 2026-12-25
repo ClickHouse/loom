@@ -149,7 +149,11 @@ from server.core.schema.vector_codec_ddl import (
     CodecSettings,
     statement_settings,
 )
-from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION, keeps_vector_sql
+from server.knowledge.domain.vector_copy import (
+    VECTORS_IN_COPY_MIGRATION,
+    VECTORS_IN_COPY_RECORDED,
+    keeps_vector_sql,
+)
 
 # Fixed-arity `Quantized(method, dim, 0)` methods of ClickHouse 26.7+ (`prefix` /
 # `product` take their own arguments and are not a rebuild target).
@@ -200,11 +204,6 @@ PLAIN_KEEP = keeps_vector_sql()
 PLAIN_ONLY = "only chunks moves off the codec: its vectors are in chunk_ivf"
 CHUNKS_STAY_PLAIN = "chunks keeps a plain vector column; use --plain"
 PLAIN_FLEET = "every replica must run this release before chunks gives up its vectors"
-# The ledger row of the migration whose check proved every document copy complete.
-PLAIN_LEDGER_SQL = (
-    "SELECT count() FROM loom._migrations FINAL "
-    "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
-)
 _EMPTY_VECTOR = "CAST([] AS Array(BFloat16))"
 _PARTITION = re.compile(r"[\w-]+")
 
@@ -932,7 +931,7 @@ class VectorRebuild:
         records `chunk_vectors_in_copy.sql` only once its check found every document copy
         complete, and every chunk write since stores its copy row first; an older server
         process still reads the chunks' vectors."""
-        if not int(self.q(PLAIN_LEDGER_SQL)[0][0]):
+        if not int(self.q(VECTORS_IN_COPY_RECORDED)[0][0]):
             return (
                 "the migration ledger does not record chunk_vectors_in_copy.sql: run "
                 "loom migrate with this release first"
@@ -960,8 +959,7 @@ class VectorRebuild:
             return f"the live server processes could not be read ({str(e)[:160]}); {PLAIN_FLEET}"
         older = sorted(
             str(r.get("host") or r.get("instance_id"))
-            for r in rows
-            if int(r.get("schema_version") or 0) < VECTORS_IN_COPY_MIGRATION
+            for r in instances.rows_below(rows, VECTORS_IN_COPY_MIGRATION)
         )
         if older:
             return f"{PLAIN_FLEET}; an older release runs on {', '.join(older[:5])}"

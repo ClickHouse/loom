@@ -51,7 +51,7 @@ class _Chunks(_CH):
         self.partitions = ["202502", "202501"]
 
     def _answer(self, sql: str, p: dict[str, Any]) -> _R:
-        if sql == vcr.PLAIN_LEDGER_SQL:
+        if sql == vcr.VECTORS_IN_COPY_RECORDED:
             return _R([(self.ledger,)])
         if sql.startswith("SELECT DISTINCT _partition_id FROM loom."):
             return _R([(part,) for part in self.partitions])

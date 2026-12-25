@@ -146,8 +146,9 @@ class VectorIvfStatus(BaseModel):
 
 
 class VectorCopyStatus(BaseModel):
-    """The namespace's coded copy of a class's vectors, which holds every vector its
-    searches read."""
+    """The namespace's coded copy of a class's vectors, which its searches read.
+
+    It holds every vector of the namespace's live chunks of the serving model."""
 
     # 'ready': every chunk write stores its vector in the copy first. 'waiting', 'queued'
     # and 'backfilling' are the states of a copy still being filled, which only an older

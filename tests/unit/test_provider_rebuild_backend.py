@@ -1,5 +1,6 @@
 """Concrete backend/runner sequencing with mocked database effects, not Docker E2E."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -144,6 +145,39 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     effects["recount"].assert_awaited_once_with(backend.target.model_name)
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", ["slow", "failed"])
+async def test_the_count_comes_last_and_never_holds_or_fails_a_publication(
+    setup, monkeypatch, count
+):
+    """Writers stay drained until the rebuild ends: the count of the new model's rows runs
+    after every other effect of the publication, is cut at RECOUNT_SECONDS, and a count
+    that fails or is cut leaves the publication published."""
+    backend, _, effects, _, _, current = setup
+    order = []
+    effects["request_reset_every_index"].side_effect = lambda *a, **k: order.append("reset")
+    monkeypatch.setattr(
+        storage,
+        "rebind_rebuild_views",
+        AsyncMock(side_effect=lambda *a, **k: order.append("views")),
+    )
+
+    async def recount(model):
+        order.append("count")
+        if count == "failed":
+            raise RuntimeError("count not read")
+        await asyncio.sleep(3600)
+
+    effects["recount"].side_effect = recount
+    monkeypatch.setattr(storage, "RECOUNT_SECONDS", 0.01)
+    for _ in range(len(REBUILD_TABLES) + 10):
+        current = await runner.run_rebuild_step(current, backend)
+        if current["state"] == "active":
+            break
+    assert current["state"] == "active"
+    assert order == ["reset"] * len(INDEX_SPECS) + ["views", "count"]
 
 
 @pytest.mark.asyncio

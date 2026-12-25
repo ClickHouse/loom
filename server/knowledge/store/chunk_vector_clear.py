@@ -19,7 +19,7 @@ from server.knowledge.domain.vector_copy import keeps_vector_sql
 
 # The partition id of `loom.chunks`, whose key is `toYYYYMM(created_at)`. The mutation
 # names its partition as a literal, which no query parameter can stand for.
-PARTITION_ID: Final = re.compile(r"^\d{6}$")
+PARTITION_ID: Final = re.compile(r"[0-9]{6}")
 
 _DROPPED: Final = f"notEmpty(embedding) AND NOT {keeps_vector_sql()}"
 
@@ -67,6 +67,6 @@ async def clear(partition: str, ch: _CHClient | None = None) -> None:
     """Send the mutation that empties the vectors of one partition (`PENDING`), not
     waited for. A partition id of any other form than `PARTITION_ID` raises
     `ValueError`."""
-    if not PARTITION_ID.match(partition):
+    if not PARTITION_ID.fullmatch(partition):
         raise ValueError(f"not a partition id of loom.chunks: {partition!r}")
     await (ch or _default_client()).execute(CLEAR.replace("{partition}", partition))

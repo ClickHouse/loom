@@ -5,7 +5,8 @@ for each staged vector.
 A defect these fail on: a copy row of a chunk with no vector or of a derived shadow's, a
 copy row outside the fresh tier, a column of the copy left to no source, a page read
 past its bounds or without FINAL, a copy twin that publishes short of the vectors its
-chunks carry, and a twin filled for a table no copy copies.
+chunks carry, a count that misses a chunk whose vector its page emptied, and a twin
+filled for a table no copy copies.
 """
 
 from __future__ import annotations
@@ -33,12 +34,14 @@ class _CH:
         self.defaults = [{"name": "month", "default_expression": "toYYYYMM(now())"}]
         self.counts: dict[str, Any] | None = {"vectors": vectors, "copies": copies}
         self.executed: list[tuple[str, dict[str, Any]]] = []
+        self.asked: list[str] = []
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         assert sql == twin._DEFAULTS and params == {"table": "chunk_ivf"}
         return self.defaults
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        self.asked.append(sql)
         return self.counts
 
     async def execute(self, sql: str, params: Any = None) -> None:
@@ -116,6 +119,17 @@ async def test_a_page_out_of_bounds_writes_nothing(
 
 async def test_a_copy_twin_with_a_row_for_each_vector_passes() -> None:
     assert await twin.verify_copy_twin(COPY, SCHEMA, uuid4(), uuid4(), "fp", ch=_CH()) == 3  # type: ignore[arg-type]
+
+
+async def test_the_verification_counts_a_chunk_whose_page_emptied_its_vector() -> None:
+    """A page writes its chunks again without the vectors their copy rows hold, each
+    width kept: the vectors counted are the positive widths, not the stored vectors."""
+    ch = _CH()
+    await twin.verify_copy_twin(COPY, SCHEMA, uuid4(), uuid4(), "fp", ch=ch)  # type: ignore[arg-type]
+    [sql] = ch.asked
+    counted = f"embedding_dim > 0 AND NOT {naming.shadow_name_sql()}) AS vectors"
+    assert f"FROM loom.{CHUNKS.target} FINAL WHERE {counted}" in sql
+    assert "length(embedding)" not in sql
 
 
 @pytest.mark.parametrize(("vectors", "copies"), [(3, 2), (2, 3)])

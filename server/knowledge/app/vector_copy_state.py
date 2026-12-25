@@ -13,12 +13,14 @@ search bounds the copies it reads whole (`vector_index_read`).
 - **Count.** Once a day (`COUNT_SECONDS`), after the `ivf` turns of the index worker's
   pass, the namespaces that hold vectors of the serving model (`vi.COPY_NAMESPACES`),
   one read of the deployment, each written `ready` with its count where its row is of
-  no such count: none, another model's, another count, or a walk an earlier build left.
-  Every other key of the row is kept: a generation an earlier build's back-fill trained
-  stays for the erasure (`trained_namespaces`). An org that takes no work is skipped. A
-  count that cannot be read is tried again after `COUNT_RETRY_SECONDS`. The pass runs at
-  the background traffic class the worker's task is bound to. An embedding rebuild's
-  publication counts the new model's rows at once (`recount`).
+  no such count: none, another model's, another count, or a walk an earlier build left,
+  `WRITES_AT_ONCE` rows at a time. Every other key of the row is kept: a generation an
+  earlier build's back-fill trained stays for the erasure (`trained_namespaces`). An org
+  that takes no work is skipped. A count that cannot be read is tried again after
+  `COUNT_RETRY_SECONDS`. The pass runs at the background traffic class the worker's task
+  is bound to. An embedding rebuild's publication counts the new model's rows at once
+  (`recount`), for at most `provider_rebuild_backend.RECOUNT_SECONDS` while writers are
+  drained; the daily count writes any row it left.
 - **Upgrade.** Before that migration, the previous build's back-fill fills the copies:
   `loom doctor` counts the namespaces whose row says `ready` (`census`), as the
   migration's precheck does (`server/core/schema/prechecks.py`), until the ledger records
@@ -41,6 +43,7 @@ from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from server.core import org_registry
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -66,6 +69,9 @@ COUNT_SECONDS: Final = 86_400.0
 # How long a count that could not be read waits before the next one.
 # not a setting: an aggregate over the deployment is not run again every pass
 COUNT_RETRY_SECONDS: Final = 900.0
+# The `ready` rows one count writes at once.
+# not a setting: each is one small statement, and the stores' pools bound them all
+WRITES_AT_ONCE: Final = 8
 # The keys a walk of an earlier build's back-fill wrote, which a counted row drops.
 _WALK_KEYS: Final = ("phase", "cursor", "caught", "reason")
 # The times a `ready` row keeps from the row it replaces.
@@ -85,11 +91,6 @@ _CLUSTERS: Final = (
     "recall",
     "recall_strict",
     vector_ivf_build.RECALL_REFERENCE,
-)
-# The ledger's row of the migration from which every copy is complete.
-_WHOLE_SQL: Final = (
-    "SELECT count() AS n FROM loom._migrations FINAL "
-    "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
 )
 
 # When this process's next count is due (`time.monotonic()`).
@@ -177,18 +178,12 @@ async def _write(
     held: Mapping[tuple[str, str], Any],
     refused: Collection[str] | None,
 ) -> Counter[str]:
-    """Write each counted namespace's `ready` row where it says another count, skipping a
-    derived shadow and an org that takes no work."""
+    """Write each counted namespace's `ready` row where it says another count,
+    `WRITES_AT_ONCE` at a time, skipping a derived shadow and an org that takes no work."""
     outcome: Counter[str] = Counter()
-    for (org, ns), n in sorted(rows.items()):
-        if not vector_copy.holds(ns) or not org_registry.takes_work(org, refused):
-            continue
-        row = held.get((org, ns)) or {}
-        detail = counted(str(row.get("value") or ""), row.get("detail") or {}, model=model, rows=n)
-        if not detail:
-            continue
+
+    async def write(org: str, ns: str, detail: dict[str, Any], stamp: tuple[str, ...]) -> None:
         try:
-            stamp = () if row.get("value") == vi.READY else (vi.READY_AT,)
             await write_ready(org, ns, detail, actor=DOCUMENT_INDEX.actor, stamp=stamp)
         except Exception as e:  # noqa: BLE001 — one namespace's row must not cost the others theirs
             outcome["copy.failed"] += 1
@@ -201,13 +196,24 @@ async def _write(
             )
         else:
             outcome["copy.counted"] += 1
+
+    writes = []
+    for (org, ns), n in sorted(rows.items()):
+        if not vector_copy.holds(ns) or not org_registry.takes_work(org, refused):
+            continue
+        row = held.get((org, ns)) or {}
+        detail = counted(str(row.get("value") or ""), row.get("detail") or {}, model=model, rows=n)
+        if detail:
+            stamp = () if row.get("value") == vi.READY else (vi.READY_AT,)
+            writes.append(write(org, ns, detail, stamp))
+    await bounded_gather(WRITES_AT_ONCE, writes)
     return outcome
 
 
 async def copies_whole(*, ch: Any = None) -> bool:
     """Whether the ledger records the migration from which every copy is complete: the
     copies are then complete by construction, whatever their rows say."""
-    row = await (ch or get_client()).query_one(_WHOLE_SQL)
+    row = await (ch or get_client()).query_one(vector_copy.VECTORS_IN_COPY_RECORDED)
     return bool(row and int(row["n"]))
 
 

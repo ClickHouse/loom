@@ -1,17 +1,25 @@
 """The precheck of the migration from which a document chunk's vector is stored once, in
 its copy (`prechecks.copy_backfill_complete`): it refuses while a namespace that holds
 chunk vectors of a model the copies are for has no `ready` copy of that model, an access
-mirror's too, and lists no derived shadow."""
+mirror's too, and lists no derived shadow. Under the Postgres authority it reads the
+`ready` rows there, on a connection and a loop of its own, since boot runs it on its
+event loop's thread."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import threading
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import prechecks
+from server.core.vectors.index import pg_state
 from server.core.vectors.index.domain import COPY_NAMESPACES
 from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION
 from server.settings import settings
@@ -35,9 +43,11 @@ class _CH:
         self.ready = ready
         self.tables = tables
         self.models_asked: list[str] = []
+        self.sent: list[str] = []
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
         params = parameters or {}
+        self.sent.append(sql)
         if "FROM system.tables" in sql:
             rows: list[tuple[Any, ...]] = [(t,) for t in self.tables if t in params["names"]]
         elif "JSONExtractString(detail, 'model')" in sql:
@@ -100,3 +110,73 @@ def test_a_dry_run_against_a_new_server_passes() -> None:
     ch = _CH({"m-2": [("acme", "docs")]}, [], tables=("chunks",))
     prechecks.copy_backfill_complete(ch)  # type: ignore[arg-type]
     assert ch.models_asked == []
+
+
+class _Conn:
+    """A dedicated Postgres connection: the rows its read returns, or the error it
+    raises, and the thread and loop each read ran on."""
+
+    def __init__(self, rows: list[dict[str, str]], error: Exception | None = None) -> None:
+        self.rows = rows
+        self.error = error
+        self.reads: list[tuple[str, tuple[Any, ...], int, asyncio.AbstractEventLoop]] = []
+        self.closed = 0
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+        self.reads.append((sql, args, threading.get_ident(), asyncio.get_running_loop()))
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+
+@pytest.fixture
+def conn(monkeypatch: pytest.MonkeyPatch) -> _Conn:
+    held = _Conn([])
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
+        try:
+            yield held
+        finally:
+            held.closed += 1
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    return held
+
+
+async def test_under_the_postgres_authority_the_ready_copies_are_postgres_rows(
+    conn: _Conn,
+) -> None:
+    """Called while this thread's event loop runs, as boot calls the runner: the read runs
+    on a loop and a thread of its own, on a connection it closes, and ClickHouse's state
+    table is not read."""
+    conn.rows = [
+        {"org": "acme", "namespace": "docs", "model": "m-2"},
+        {"org": "acme", "namespace": MIRROR, "model": "m-2"},
+    ]
+    ch = _CH({"m-2": [("acme", "docs"), ("acme", MIRROR)]}, [])
+    prechecks.copy_backfill_complete(ch)  # type: ignore[arg-type]
+    [(sql, args, thread, loop)] = conn.reads
+    assert sql == pg_state.MODELS_HOLDING and args == ("copy/documents", "ready")
+    assert thread != threading.get_ident() and loop is not asyncio.get_running_loop()
+    assert conn.closed == 1
+    assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
+    assert ch.models_asked == ["m-2"]
+
+
+async def test_a_namespace_postgres_holds_no_ready_copy_of_refuses(conn: _Conn) -> None:
+    conn.rows = [{"org": "acme", "namespace": "docs", "model": "m-1"}]
+    ch = _CH({"m-1": [("acme", "other")], "m-2": [("acme", "docs")]}, [])
+    with pytest.raises(RuntimeError, match="the copies of 2 of 2 namespaces"):
+        prechecks.copy_backfill_complete(ch)  # type: ignore[arg-type]
+
+
+async def test_a_failed_postgres_read_refuses_the_run_and_closes_its_connection(
+    conn: _Conn,
+) -> None:
+    conn.error = OSError("connection refused")
+    ch = _CH({"m-2": [("acme", "docs")]}, [])
+    with pytest.raises(OSError, match="connection refused"):
+        prechecks.copy_backfill_complete(ch)  # type: ignore[arg-type]
+    assert conn.closed == 1 and ch.models_asked == []

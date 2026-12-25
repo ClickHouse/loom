@@ -4,12 +4,14 @@ every namespace's copy rows once a day, and an embedding rebuild's publication a
 A defect these fail on: a count written for a derived shadow, which has no copy, or for
 an org that takes no work; a row written again when it already says the count; a key
 of the row lost to the count other than a walk's; the ready time stamped again on a
-row that was already ready; one namespace's failed write costing the others theirs; a
-count read every pass, or a failed read retried every pass or failing the worker's pass.
+row that was already ready; one namespace's failed write costing the others theirs; rows
+written one after another, or all at once; a count read every pass, or a failed read
+retried every pass or failing the worker's pass.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -161,6 +163,27 @@ async def test_a_publication_counts_its_model_at_once(world: _World) -> None:
     world.counts[("o", "docs")] = 9
     assert await copy_state.recount(MODEL) == {"copy.counted": 2}
     assert world.reads == 2 and world.written[-2][2]["total"] == 9
+
+
+async def test_a_count_writes_a_bounded_number_of_rows_at_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.counts = {("o", f"ns{i:02d}"): 1 for i in range(3 * copy_state.WRITES_AT_ONCE)}
+    open_now, most = [0], [0]
+
+    async def write_ready(
+        org: str, ns: str, detail: dict[str, Any], *, actor: str, stamp: tuple[str, ...] = ()
+    ) -> None:
+        open_now[0] += 1
+        most[0] = max(most[0], open_now[0])
+        await asyncio.sleep(0)
+        open_now[0] -= 1
+        world.written.append((org, ns, dict(detail), stamp))
+
+    monkeypatch.setattr(copy_state, "write_ready", write_ready)
+    assert await copy_state.recount(MODEL) == {"copy.counted": len(world.counts)}
+    assert most[0] == copy_state.WRITES_AT_ONCE
+    assert sorted(ns for _, ns, _, _ in world.written) == sorted(n for _, n in world.counts)
 
 
 class _Ledger:

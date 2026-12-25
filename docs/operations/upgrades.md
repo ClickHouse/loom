@@ -1273,8 +1273,9 @@ and the index and cluster builds read it.
 - **After the rollout.** The `chunk_vector_clear` worker empties the vectors that older
   rows still hold, one partition a pass, with an `ALTER TABLE … UPDATE` mutation that it
   does not wait for. It sends one only while the table has no other unfinished
-  mutation, so an erasure's delete never waits behind more than one partition. The
-  freed space is about the size of the copy's vector column.
+  mutation, so an erasure's delete never waits behind more than one partition, and an
+  hour after the last one finished at the soonest, so the document purges run between
+  two. The freed space is about the size of the copy's vector column.
 - **A coded `chunks.embedding`.** An install whose `chunks.embedding` was created with
   the Quantized codec cannot store an empty array there: its writes keep a placeholder
   as wide as a vector, and the worker clears nothing. Rebuild the column plain in a

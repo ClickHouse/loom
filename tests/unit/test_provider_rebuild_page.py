@@ -7,6 +7,8 @@ import pytest
 
 from server.insights.app import provider_rebuild_page as page
 from server.insights.app.provider_rebuild_batch import RebuildBatchResult
+from server.insights.domain.provider_rebuild import REBUILD_TABLES
+from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.insights.store.provider_staging import SourceSchema, StagingNames
 
 
@@ -153,3 +155,72 @@ async def test_prefix_requires_durable_projection_plan_before_writes(plan, monke
     read.assert_not_awaited()
     embed.assert_not_awaited()
     write.assert_not_awaited()
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+@pytest.fixture
+def chunks_page(plan, monkeypatch):
+    """A page of the `chunks` rebuild: a chunk of `docs`, whose vector is in the copy, a
+    mirror's chunk and a chunk the batch left without a vector."""
+    args, read, embed, write = plan
+    job = args[0].job_id
+    args = (StagingNames(job, "chunks"), *args[1:])
+    manifest = RebuildManifest(
+        job,
+        args[4],
+        tuple(
+            RebuildTablePlan(t, uuid4(), "MergeTree", ("embedding",), "c" * 64, uuid4(), uuid4())
+            for t in REBUILD_TABLES
+        ),
+    )
+    rows = [
+        {"namespace": ns, "embedding": v, "embedding_dim": len(v), "_loom_rebuild_ordinal": 5 + i}
+        for i, (ns, v) in enumerate([("docs", [0.5, 0.5]), (MIRROR, [0.25, 0.75]), ("docs", [])])
+    ]
+    read.return_value = [dict(r) for r in rows]
+    embed.return_value = RebuildBatchResult(rows, 0)
+    order = []
+    write.side_effect = lambda *a, **k: order.append(("chunks", [dict(r) for r in a[5]]))
+    copied = AsyncMock(side_effect=lambda *a, **k: order.append(("copy", k["after"], k["rows"])))
+    monkeypatch.setattr(page, "write_copy_page", copied)
+    dropped = AsyncMock(return_value=True)
+    monkeypatch.setattr(page.chunk_writes, "vectors_dropped", dropped)
+    return args, manifest, rows, order, dropped
+
+
+@pytest.mark.asyncio
+async def test_a_chunks_page_writes_its_copy_then_its_chunks_without_the_copied_vectors(
+    chunks_page,
+):
+    """Once a live write stores no vector of its own, the twin's chunk of a namespace
+    whose vector is in the copy holds none either, its width kept, and the page writes
+    its copy rows from the vectors before it empties them; a mirror's chunk keeps its."""
+    args, manifest, rows, order, _ = chunks_page
+    result = await page.rebuild_snapshot_page(*args, after=4, manifest=manifest)
+    assert result.cursor == 7
+    assert [step[0] for step in order] == ["chunks", "copy", "chunks"]
+    assert order[0][1] == rows and order[1][1:] == (4, 3)
+    assert [(r["namespace"], r["embedding"], r["embedding_dim"]) for r in order[2][1]] == [
+        ("docs", [], 2),
+        (MIRROR, [0.25, 0.75], 2),
+        ("docs", [], 0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_while_a_replica_reads_the_chunks_vectors_the_twin_keeps_them(chunks_page):
+    args, manifest, _, order, dropped = chunks_page
+    dropped.return_value = False
+    await page.rebuild_snapshot_page(*args, after=4, manifest=manifest)
+    assert [step[0] for step in order] == ["chunks", "copy"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_no_vector_in_the_copy_reads_no_fleet(chunks_page):
+    args, manifest, rows, order, dropped = chunks_page
+    rows[0]["namespace"] = MIRROR
+    await page.rebuild_snapshot_page(*args, after=4, manifest=manifest)
+    assert [step[0] for step in order] == ["chunks", "copy"]
+    dropped.assert_not_awaited()

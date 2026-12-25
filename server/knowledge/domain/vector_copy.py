@@ -30,6 +30,12 @@ from server.core.vectors.index.ivf import Assigned
 # every live replica of every deployment runs it: an older build reads the chunks'
 # vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
 VECTORS_IN_COPY_MIGRATION: Final = 411
+# The count of the migration ledger's rows of that file: 1 once the runner applied it,
+# so every copy is complete.
+VECTORS_IN_COPY_RECORDED: Final = (
+    "SELECT count() AS n FROM loom._migrations FINAL "
+    "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
+)
 # The states of a namespace's copy in its status: 'ready', the one this server answers,
 # since every chunk write stores its copy row first; 'waiting', 'queued' and
 # 'backfilling' are those of a copy still being filled, which an older server answers

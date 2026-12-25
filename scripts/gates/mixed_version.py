@@ -516,6 +516,10 @@ Then it writes from each build and reads from the other, and checks:
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
+- while N-1, which reads `loom.chunks.embedding`, serves, a document N adds stores
+  each chunk's vector in `loom.chunks` as well as in its copy row, and once N-1 stops
+  one N adds stores it in the copy row alone (rule 781; skipped where N-1 carries the
+  rule's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
   so N hands the lease over to it.
@@ -1361,6 +1365,7 @@ class Scenario:
         self.sign_in_across()
         self.dashboard_loads_across()
         self.shared_history_across()
+        self.chunk_vectors_wait_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -9950,6 +9955,63 @@ class Scenario:
             if time.monotonic() > deadline:
                 return False
             time.sleep(2)
+
+    def chunk_vectors_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, a document N adds stores each chunk's vector in
+        `loom.chunks` as well as in its copy row in `loom.chunk_ivf`: N-1 reads the
+        chunks' vectors (rule 781). Once N-1 stops, a document N adds stores none there
+        beside each chunk's width, its copy row holding it, and N-1 starts again. N, having
+        seen every replica at the migration, then stores no such vector while N-1 serves:
+        the check runs after every other that writes a document through N, and
+        `one_leader` restarts every process after it. A base build that carries the
+        migration is no such replica. A vector is a non-zero one: a coded column holds a
+        zero placeholder of the vector's width where a write stores none."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_chunk_vectors_in_copy.sql")):
+            print("  skip  chunk vectors wait for the fleet: N-1 carries the migration")
+            return
+        scope = {"org": self.org, "namespace": "mixed-vectors"}
+        token = mint(self.org, scope["namespace"])
+        text = "The harbour master logs the draught of each vessel before it berths."
+
+        def added(uri: str) -> tuple[int, int, int]:
+            """N adds the document: its copy rows, its chunk rows of a vector's width, and
+            those of them that store the vector."""
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+            counted = sql(
+                self.ch_port,
+                f"SELECT (SELECT count() FROM loom.chunk_ivf WHERE {where}), "
+                f"(SELECT count() FROM loom.chunks WHERE {where} AND embedding_dim > 0), "
+                f"(SELECT countIf(arrayExists(x -> x != 0, embedding)) FROM loom.chunks "
+                f"WHERE {where} AND embedding_dim > 0) FORMAT TSV",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            copies, chunks, stored = (int(n) for n in counted.split())
+            return copies, chunks, stored
+
+        copies, chunks, stored = added("gate://vectors-beside-base")
+        self.check(
+            chunks > 0 and copies == chunks and stored == chunks,
+            f"N stores each chunk's vector in loom.chunks too while N-1 serves "
+            f"({stored} of {chunks}, {copies} copy rows)",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            attempt = 0
+            while (stored or copies != chunks) and time.monotonic() < deadline:
+                attempt += 1
+                copies, chunks, stored = added(f"gate://vectors-after-base-{attempt}")
+                time.sleep(2)
+            self.check(
+                chunks > 0 and copies == chunks and stored == 0,
+                f"N stores each chunk's vector in its copy row alone once N-1 has stopped "
+                f"({stored} of {chunks} in loom.chunks, {copies} copy rows)",
+            )
+        finally:
+            base.start()
 
     def one_leader(self) -> None:
         """Every process on `auto`: one holds the workers lease, and it is N+1,

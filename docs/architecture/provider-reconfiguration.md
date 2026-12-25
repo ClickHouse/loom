@@ -249,17 +249,22 @@ drained writers:
   writes the copy rows of the vectors it embedded into it, in the fresh tier, every
   column the chunk's own but those that place the row in a cluster and the partition
   key, which takes the live table's default (`provider_copy_twin.write_copy_page`). A
-  chunk with no vector and a derived shadow's chunk take none. The verification refuses
-  until the copy's target holds a row for each vector the `chunks` target holds
-  (`verify_copy_twin`), so a rebuild a build before this one began is started again.
-  The table publication swaps in is prepared from the live table's definition with the
-  codec declared for the new width (`provider_prepared_ddl`), filled from that target.
-  Publication clears the namespaces' `generation`, `copy/documents`, `maintenance` and
-  `recentre` rows, so each clustered namespace is read whole until its `ivf` build
-  trains again ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)),
-  and then counts the copy's rows of the new model (`vector_copy_state.recount`). The
-  `chunks` twin keeps every vector it embedded; the clear pass empties those of the
-  namespaces whose vector is in the copy after publication.
+  chunk with no vector and a derived shadow's chunk take none. Once every live replica
+  runs migration 411 (`chunk_writes.vectors_dropped`), the page then writes its chunks
+  again without the vectors its copy rows hold, each width kept, as a live write stores
+  them (`vector_copy.drops_vector`); an access mirror's and a derived shadow's chunks
+  keep theirs. The verification refuses until the copy's target holds a row for each
+  chunk of positive width the `chunks` target holds (`verify_copy_twin`), so a rebuild a
+  build before this one began is started again, and the `chunks` verification accepts
+  an empty vector beside its width only where the copy holds it. The table publication
+  swaps in is prepared from the live table's definition with the codec declared for the
+  new width (`provider_prepared_ddl`), filled from that target. Publication clears the
+  namespaces' `generation`, `copy/documents`, `maintenance` and `recentre` rows, so each
+  clustered namespace is read whole until its `ivf` build trains again
+  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)), and last
+  counts the copy's rows of the new model (`vector_copy_state.recount`), for at most
+  `RECOUNT_SECONDS`, since writers stay drained until the rebuild ends; the index
+  worker's daily count writes any row it left.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.
