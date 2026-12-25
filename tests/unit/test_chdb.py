@@ -640,18 +640,23 @@ _LEFT_BEHIND = "tmpcrash.native"
 
 
 @pytest.fixture(scope="module")
-def engine(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """The data directory of every test here that opens the engine: chDB runs one engine
-    per process, so they share it. The temporary directory it sets is restored."""
+def engine_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """chDB runs one engine per process, so its tests share a data directory."""
     path = tmp_path_factory.mktemp("lite")
     (path / "tmp").mkdir(mode=0o755)
     (path / "tmp" / _LEFT_BEHIND).write_bytes(b"a memory's text")
+    return path
+
+
+@pytest.fixture
+def engine(engine_dir: Path) -> Iterator[Path]:
+    """Restore the backend and temporary directory before the next test."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(chdb.settings, "storage", "chdb")
-        patch.setattr(chdb.settings, "chdb_path", str(path))
+        patch.setattr(chdb.settings, "chdb_path", str(engine_dir))
         patch.setattr(chdb, "_temp_dir", None)
         patch.setattr(tempfile, "tempdir", tempfile.tempdir)
-        yield path
+        yield engine_dir
 
 
 async def _running(client: chdb.AsyncChdbClient, marker: str) -> list[tuple[Any, ...]]:
@@ -1091,13 +1096,10 @@ async def _counted(client: chdb.AsyncChdbClient) -> int | None:
 
 
 @_REAL_ENGINE
-async def test_a_cancelled_callers_statement_is_killed(
-    engine: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_cancelled_callers_statement_is_killed(engine: Path) -> None:
     """It runs under the caller's query id, counts as this process's running statement
     for the provider-switch drain, and stops when its caller stops waiting."""
 
-    monkeypatch.setattr(chdb.settings, "storage", "chdb")
     client = chdb.AsyncChdbClient(size=2)
     marker = "sleepEachRow(0.2)"
     sql = f"SELECT {marker} FROM numbers(300) SETTINGS max_block_size = 1"
