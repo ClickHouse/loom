@@ -4752,11 +4752,11 @@ the deployment's runs only on a namespace admin's recorded override
   a namespace admin, stores the tier it is sent, a mismatch included: the source is then
   held. A reason sent with it records an override for the new pair; a stored override for
   another pair goes.
-- **Holds.** A held source's sync turns, change-notification renewals, worker claims and
-  uploads stop before any upstream call or write ([a source of another environment
-  tier](document-sources.md#a-source-of-another-environment-tier)), and it reads `blocked`
-  with `tier_mismatch`. A change of `LOOM_ENVIRONMENT_TIER` rewrites nothing: every turn and
-  claim checks again.
+- **Holds.** A held source's sync turns, source media jobs, change-notification renewals,
+  worker claims and uploads stop before any upstream call or write ([a source of another
+  environment tier](document-sources.md#a-source-of-another-environment-tier)), and it
+  reads `blocked` with `tier_mismatch`. A change of `LOOM_ENVIRONMENT_TIER` rewrites
+  nothing: every turn and claim checks again.
 - **Who sees the reason.** List and inspect show every reader the check, both tiers and
   the override's actor and time; the reason itself only to an admin of the namespace. The
   source row keeps the reason until the source is retired, which clears it.

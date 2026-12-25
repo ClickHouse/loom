@@ -1,7 +1,7 @@
 """A document source's environment tier against the deployment's (the `environment_tier`
 setting; `server.core.environment_tier`): the add's admission, the update of a source's
-tier, and the holds that stop a mismatched source's sync turns, worker claims and
-uploads.
+tier, and the holds that stop a mismatched source's sync turns, media jobs, worker claims
+and uploads.
 
 An add of a source whose tier differs from the deployment's needs a namespace admin's
 override reason, which binds to that pair of tiers. An update stores the tier it is sent,

@@ -5266,11 +5266,13 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   hash. Results recorded for the listed hash release the item only when it transcribes
   to the same text, so in practice a held transcript is released when the suite stops
   covering its address.
-- **Waits.** A job waits while the store's rate limit holds (`rate_limited`), a sync
-  turn of the source holds its lease, or the source's governance gate cannot decide yet
-  (`source_busy`), and spends no attempt. The gate and the org's room are asked before
-  the stored transcript is read and before any request to the store; a `source_busy`
-  wait starts at a minute and doubles while the source stays busy, to an hour.
+- **Waits.** A job waits while the store's rate limit holds (`rate_limited`), a sync turn
+  of the source holds its lease, the source is paused or held by its [environment
+  tier](../architecture/security.md#environment-tiers), or the source's governance gate
+  cannot decide yet (`source_busy`), and spends no attempt; a paused or held source's job
+  reads no media and writes no copy. The gate and the org's room are asked before the
+  stored transcript is read and before any request to the store; a `source_busy` wait
+  starts at a minute and doubles while the source stays busy, to an hour.
 - **Turned off.** A job whose source no longer transcribes its media (`transcribe` off,
   or its kind removed from a Drive `include`) ends at its next run with nothing fetched
   or written.

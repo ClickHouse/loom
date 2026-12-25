@@ -15,6 +15,8 @@ transcript is written under the source's turn lease through the source's own wri
 governed as a turn's writes are, as a copy marked with what transcribed it. A recording's
 copy carries the revision `stt:<start>`, so the store's own transcript, once it comes,
 replaces it; a Drive file's copy keeps the file's revision, and a new revision is a new job.
+A run on a source its environment tier holds, or one a namespace admin paused, reads
+nothing from the store and writes nothing: the job waits until the source syncs again.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from server.core.ch import sequential_reads
 from server.core.errors import HoldsUnreadableError, QuotaExceededError, ValidationError
 from server.core.leases import LeaseBusy
 from server.core.naming import is_mirror_name
-from server.knowledge.app import ingest_jobs, mirrors, source_draw
+from server.knowledge.app import ingest_jobs, mirrors, source_draw, source_tiers
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
@@ -101,9 +103,9 @@ class SourceMediaGone(Exception):
 
 
 class SourceBusy(Exception):
-    """The source cannot take the copy now: its turn lease is held, its gate is blocked, a
-    governance read failed, its org has no room or its credential's checkout did not
-    answer. The job waits; nothing is written."""
+    """The source cannot take the copy now: its environment tier holds it or it is paused,
+    its turn lease is held, its gate is blocked, a governance read failed, its org has no
+    room or its credential's checkout did not answer. The job waits; nothing is written."""
 
 
 class Deferred(Exception):
@@ -518,6 +520,18 @@ def _adapter(ref: MediaSourceRef) -> MediaSource:
 
 
 async def _source_of(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+    """The job's source as registered now (`_registered`), on which both of a job's steps
+    run, the media read (`opened`) and the write (`write_job`). SourceBusy while its
+    environment tier holds it (`source_tiers.held`) or a namespace admin paused it, the
+    two that stop its sync turns: the job waits, with nothing read from the store or
+    written."""
+    src = await _registered(job, ref)
+    if src.paused or source_tiers.held(src):
+        raise SourceBusy()
+    return src
+
+
+async def _registered(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
     """The job's source as registered now. SourceGone (`source_sync.SourceGone`) when it is
     gone, replaced, of another kind or a worker's, when it no longer transcribes the job's
     media (`transcribe` turned off, the job's kind dropped from a Drive `include`), or
@@ -555,8 +569,8 @@ async def _source_of(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSo
 @contextlib.asynccontextmanager
 async def opened(job: Mapping[str, Any], ref: MediaSourceRef) -> AsyncIterator[CappedStream]:
     """The source media of a job: the source read again (SourceMediaGone when it was
-    removed), then its kind's adapter's stream. A kind with no adapter fails
-    `unsupported_source` before any read."""
+    removed, SourceBusy while its tier holds it or it is paused), then its kind's
+    adapter's stream. A kind with no adapter fails `unsupported_source` before any read."""
     from server.knowledge.app.source_sync import SourceGone  # it imports this module
 
     adapter = _adapter(ref)
@@ -570,10 +584,11 @@ async def opened(job: Mapping[str, Any], ref: MediaSourceRef) -> AsyncIterator[C
 
 async def write_job(job: Mapping[str, Any], stored: Callable[[], Awaitable[bytes]]) -> Outcome:
     """The ingest queue's step for a source media job with a transcript, which `stored`
-    reads: the source read again, then its kind's adapter's write under the source's turn
-    lease and gate (`_write_turn`), the transcript read only once the source can take the
-    copy. SourceMediaGone when the source or the item is gone; a kind with no adapter fails
-    `unsupported_source`, and a transcript the upload form refuses `invalid_artifact`."""
+    reads: the source read again (SourceBusy while its tier holds it or it is paused), then
+    its kind's adapter's write under the source's turn lease and gate (`_write_turn`), the
+    transcript read only once the source can take the copy. SourceMediaGone when the
+    source or the item is gone; a kind with no adapter fails `unsupported_source`, and a
+    transcript the upload form refuses `invalid_artifact`."""
     ref = media_source_of(job)
     adapter = _adapter(ref)
     record = app_media.media_job(job)
