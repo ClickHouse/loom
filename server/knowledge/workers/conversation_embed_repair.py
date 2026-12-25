@@ -8,10 +8,10 @@ Each pass walks the user and assistant turns stored since its cursor, in stored 
 each through the replayed-import path (`conversations.finish_turn_embedding`), which leaves
 a turn deleted, expired, never embedded or embedded meanwhile as it is, at no try of the
 pass. A turn whose embed fails on the walk for its text (too long for the model, or refused
-while the provider embeds a probe, or not answered while it answers one) is not read again.
-It reads only namespaces that record conversations. A suspended or deleting org's turns, and
-those of an org whose model calls are switched off, are passed over. Each embed is for the
-turn's org, namespace, writer and user.
+or not answered while the provider embeds a probe) is not read again. It reads only
+namespaces that record conversations. A suspended or deleting org's turns, and those of an
+org whose model calls are switched off, are passed over. Each embed is for the turn's org,
+namespace, writer and user.
 
 The cursor, on the pass's loom.worker_status row, is the last turn walked, or the last
 before the first turn the walk left for a later pass, which the next pass reads again: a

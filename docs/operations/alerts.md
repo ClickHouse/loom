@@ -517,29 +517,30 @@ answer; a turn whose vector did not land then is found by its words at once and 
 only once the `conversation_embed_repair` worker embeds it. The walk takes turns five
 minutes old that still owe a vector, at most 100 tries a pass, and never reaches a turn
 older than `conversation_embed_repair_window_seconds` (a day by default). A turn whose text
-failed its embed on the walk (the provider refused it while it embedded a probe, or answered
-no call of it while it answered one) is not tried again. A turn of a thread whose lock stays
-busy, of an identity whose calls are held, or of an org whose key a metering gateway refuses
-is left for a later pass: the walk goes on with the other turns, but its cursor stays before
-the first such turn, which sets the lag this alert reads, and a later pass embeds them once
-the hold ends. A pass that walks every page it may read steps past them.
+failed its embed on the walk (too long for the model, or refused or not answered while the
+provider embedded a probe) is not tried again. A turn of a thread whose lock stays busy, of
+an identity whose calls are held, or of an org whose key a metering gateway refuses is left
+for a later pass: the walk goes on with the other turns, but its cursor stays before the
+first such turn, which sets the lag this alert reads, and a later pass embeds them once the
+hold ends. A pass that walks every page it may read steps past them.
 
 First step: the worker's `last_outcome` in `loom workers status`. `tried` counts the walk's
-tries; each ends `embedded`, `failed` (the provider refused the turn's text while it
-embedded a probe, or answered no call of it while it answered one, or the store failed),
-`busy` (its thread's lock stayed held; the thread's later turns in the pass are counted
-`busy` without a try), `held`, or none of them, for a turn whose embed failed as every
-turn's would, where the walk stops. `held`: the call was held for the turn's identity (its
-org and whatever of its namespace, writer and user the gateway's identity headers name) or,
-behind a metering gateway that refuses the org's key, for its org; until the hold ends, the
-passes leave that identity's or org's turns without a try and count them `held`. An org
+tries; each ends `embedded`, `failed` (the turn's text was too long for the model, or the
+provider refused it or answered no call of it while it embedded a probe, or the store
+failed), `busy` (its thread's lock stayed held; the thread's later turns in the pass are
+counted `busy` without a try), `held`, or none of them, for a turn whose embed failed as
+every turn's would, where the walk stops. `held`: the call was held for the turn's identity
+(its org and whatever of its namespace, writer and user the gateway's identity headers name)
+or, behind a metering gateway that refuses the org's key, for its org; until the hold ends,
+the passes leave that identity's or org's turns without a try and count them `held`. An org
 whose model calls were switched off during the pass is counted once, and its turns are
 passed over. A turn the walk finds deleted, expired, high or embedded meanwhile is counted
 in none and costs no try.
 
-- `failed` near `tried`: the provider refuses the turns' texts while it embeds a probe, or
-  answers no call of them while it answers one, or the store fails; the errors are in the
-  server log. The appends' own embeds failed too, which is why the walk has this many turns.
+- `failed` near `tried`: the turns' texts are too long for the model, or the provider
+  refuses them or answers no call of them while it embeds a probe, or the store fails; the
+  errors are in the server log. The appends' own embeds failed too, which is why the walk
+  has this many turns.
 - `tried` at 100 on every pass with `embedded` near it: more turns lack a vector than a pass
   embeds, so the appends' own stores are failing. Look in the server log for
   `its vector was not stored` and for embedder errors.
@@ -547,13 +548,13 @@ in none and costs no try.
   after a burst of turns; their turns hold the cursor, and a later pass embeds them once the
   lock is free.
 - The cursor stays on one turn pass after pass, the pass's error naming
-  `ProviderUnavailableError`, `ProviderRefusedError`, `CredentialsRefused`, `EgressRefused`,
-  `GatewayRequiredError` or `SwitchUnread`: every turn would fail alike, so the walk waits
-  on that turn until the cause ends. The embedder answers neither the turn nor a probe sent
-  after it, sheds calls (past this server's retry share, or rate limited) or fails in a way
-  no text explains; the provider refuses the deployment's key or model, or refuses a probe
-  as it refused the turn; the deployment's outbound or gateway settings refuse its host; or
-  this process cannot read the model-call switch. With no such error, a turn left for a
+  `ProviderUnavailableError`, `RetryBudgetExhaustedError`, `ProviderRefusedError`,
+  `CredentialsRefused`, `EgressRefused`, `GatewayRequiredError` or `SwitchUnread`: every
+  turn would fail alike, so the walk waits on that turn until the cause ends. The embedder
+  fails the turn and then a probe sent after it, sheds calls (past this server's retry
+  share, or rate limited) or fails in a way no text explains; the provider refuses the
+  deployment's key or model; the deployment's outbound or gateway settings refuse its host;
+  or this process cannot read the model-call switch. With no such error, a turn left for a
   later pass holds it, and `busy` or `held` is counted on every pass.
 - `held` on every pass: the gateway refuses or defers an identity's calls or an org's key,
   or what names an identity cannot be read. A later pass embeds the held turns once the hold

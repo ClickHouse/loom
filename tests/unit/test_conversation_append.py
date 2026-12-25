@@ -1141,7 +1141,7 @@ def _unexplained() -> list[tuple[Exception, str]]:
     return [
         (EgressRefused("embedder.test is not an allowed host"), "EgressRefused"),
         (GatewayRequiredError("embedder.test is not a gateway host"), "GatewayRequiredError"),
-        (_answered(401), "ProviderUnavailableError"),
+        (_refused(401), "ProviderUnavailableError"),
         (MalformedEmbedding("provider returned an empty embedding"), "ProviderUnavailableError"),
         (RuntimeError("the local model failed to load"), "ProviderUnavailableError"),
     ]
@@ -1225,22 +1225,49 @@ async def test_a_text_the_provider_refuses_spends_the_walks_try(
     assert row["embed_attempts"] == 1
 
 
+def _probe_failures() -> list[tuple[Exception, Exception, str]]:
+    """A turn's failure that a probe is sent after, the probe's own failure, and the failure
+    the walk's embed raises for them."""
+    from server.core.errors import ModelCallRefused, ProviderUnavailableError
+
+    down = ProviderUnavailableError("the embedder did not answer")
+    held = ModelCallRefused("the gateway refused the turn's agent", hold_s=60.0)
+    return [
+        (_answered(403), _answered(403), "ProviderUnavailableError"),
+        (_answered(400), _answered(400), "ProviderUnavailableError"),
+        (_refused(403), _refused(403), "ProviderRefusedError"),
+        (_answered(400), down, "ProviderUnavailableError"),
+        (_answered(400), held, "ModelCallRefused"),
+        (_answered(400), _refused(401), "CredentialsRefused"),
+        (down, held, "ModelCallRefused"),
+        (down, _answered(403), "ProviderUnavailableError"),
+        (down, _refused(404), "ProviderRefusedError"),
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("refusal", "held"),
-    [
-        (_answered(403), "ProviderUnavailableError"),
-        (_answered(400), "ProviderUnavailableError"),
-        (_refused(403), "ProviderRefusedError"),
+    ("failure", "probe_failure", "held"),
+    _probe_failures(),
+    ids=[
+        "403",
+        "400",
+        "configuration-403",
+        "400-then-down",
+        "400-then-identity-held",
+        "400-then-key-refused",
+        "down-then-identity-held",
+        "down-then-403",
+        "down-then-model-refused",
     ],
-    ids=["403", "400", "configuration-403"],
 )
-async def test_a_refusal_the_probe_meets_too_holds_the_walk_and_stores_no_row(
-    store, embedder, monkeypatch, refusal: Exception, held: str
+async def test_a_probe_that_fails_too_holds_the_walk_and_stores_no_row(
+    store, embedder, monkeypatch, failure: Exception, probe_failure: Exception, held: str
 ) -> None:
-    """A provider that refuses the probe as it refused the text refuses every call (an
-    unknown model, an account without access): the walk's embed raises a failure that holds
-    the walk, stores nothing, and a batch fails whole, with no call a turn."""
+    """A probe that fails after the turn's text was refused or not answered says nothing of
+    the text: every call may fail alike (an unknown model, an account without access, an
+    outage, a held identity or a refused key). The walk's embed raises the probe's failure
+    as a hold, stores nothing, and a batch fails whole, with no call a turn."""
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
 
@@ -1250,11 +1277,11 @@ async def test_a_refusal_the_probe_meets_too_holds_the_walk_and_stores_no_row(
     monkeypatch.setattr(conversation_repo, "insert_embedding", store.insert_embedding)
     calls: list[list[str]] = []
 
-    async def refuses(texts):
+    async def fails(texts):
         calls.append(list(texts))
-        raise refusal
+        raise probe_failure if texts == [PROBE_TEXT] else failure
 
-    monkeypatch.setattr(embedder, "embed_many", refuses)
+    monkeypatch.setattr(embedder, "embed_many", fails)
     with pytest.raises(h.EMBED_HOLDS) as raised:
         await h.finish_turn_embedding(h.TurnKey("dev", "x", "a", "t", "m4"))
     assert type(raised.value).__name__ == held

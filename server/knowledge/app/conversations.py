@@ -50,7 +50,7 @@ from server.core.read_envelope import CoverageView, fanout_coverage
 from server.embedding import get_embedder
 from server.embedding._provider import EmbedderInputTooLarge
 from server.embedding.documents import document_vectors
-from server.embedding.outage import PROBE_TEXT, Outage, refused_text
+from server.embedding.outage import PROBE_TEXT, refused_text
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import ledger_reads
 from server.erasure.app.saga_steps import SESSION_STEPS
@@ -990,8 +990,8 @@ async def _embed_turn(
 
 
 # The failures an embed with `hold` (the repair walk's) raises rather than store a failed
-# row: the walk stops on the turn, or leaves the turn's identity or org for a later pass
-# (`conversation_embed_repair._embed_once`).
+# row: the walk stops on the turn, passes its org over (model calls switched off), or leaves
+# its identity or org for a later pass (`conversation_embed_repair._embed_once`).
 EMBED_HOLDS: tuple[type[Exception], ...] = (
     ProviderUnavailableError,
     ProviderRefusedError,
@@ -1000,39 +1000,20 @@ EMBED_HOLDS: tuple[type[Exception], ...] = (
     GatewayRequiredError,
     *customer.HOLDS,
 )
-# What a probe raises that every turn of the call would meet, as the embed's failure would.
-_PROBE_HOLDS: tuple[type[Exception], ...] = (CredentialsRefused, *customer.HOLDS)
 
 
 async def _held_by(e: Exception, embedder: Any) -> Exception | None:
     """None when the turns' own texts are the cause of the embed's failure `e`: the embedder
-    refused one as too long, the provider refused a text (`refused_text`) and then embeds a
-    probe, or it did not answer the call after its retries (one text can draw a 5xx or a
-    timeout every time) and then answers a probe. Otherwise the failure to raise in its
-    place, one of `EMBED_HOLDS`: a refused key (`refused_key`) or model (a 404), a probe's
-    own failure, `e` itself when it is one (a provider shedding calls among them,
-    `_shedding`), or, for any other failure no text explains (a bearer-mode 401, an answer
-    with no vector), the embedder unavailable."""
-    if refused := refused_key(e):
-        return CredentialsRefused(refused)
-    if isinstance(e, ConfigurationRefused) and e.response.status_code == 404:
-        return provider_refusal(e)
+    refused one as too long, or the provider refused a text (`refused_text`) or did not
+    answer the call after its retries (one text can draw a 5xx or a timeout every time), and
+    then embeds a probe. Otherwise the failure to raise in its place: the probe's
+    (`_probe`), or `e` as every call meets it (`_hold`), with no probe for a provider
+    shedding calls (`_shedding`)."""
     if isinstance(e, EmbedderInputTooLarge):
         return None
-    if _shedding(e):
-        return e
-    if why := refused_text(e):
-        return await _refused_alone(e, why, embedder)
-    if isinstance(e, ProviderUnavailableError):
-        try:
-            answered = await Outage().probe(embedder)
-        except _PROBE_HOLDS as held:
-            return held
-        return None if answered else e
-    if isinstance(e, EMBED_HOLDS):
-        return e
-    # Named by its type alone: a provider's message can quote part of the key.
-    return ProviderUnavailableError(f"the embedder failed: {type(e).__name__}")
+    if not _shedding(e) and (refused_text(e) or isinstance(e, ProviderUnavailableError)):
+        return await _probe(embedder)
+    return _hold(e)
 
 
 def _shedding(e: Exception) -> bool:
@@ -1043,25 +1024,34 @@ def _shedding(e: Exception) -> bool:
     return isinstance(e, RetryBudgetExhaustedError) or status == 429
 
 
-async def _refused_alone(e: Exception, why: str, embedder: Any) -> Exception | None:
-    """None when the provider embeds a probe after refusing a text for `why` (its status):
-    the text was the cause. Otherwise the probe's refused key, hold or outage, or, for a
-    provider that refuses the probe too (an unknown model, an account without access), the
-    refusal as every call meets it."""
+async def _probe(embedder: Any) -> Exception | None:
+    """None when the provider embeds `PROBE_TEXT`: the texts of the call it failed were the
+    cause. Otherwise the probe's failure as every call meets it (`_hold`)."""
     try:
         with uncached():  # a vector cached by an earlier probe would answer for it
             await embedder.embed_many([PROBE_TEXT])
-        return None
-    except ProviderUnavailableError as down:
-        return down
-    except _PROBE_HOLDS as held:
-        return held
-    except Exception as refused_too:  # noqa: BLE001 — the probe refused as the text was
-        if refused := refused_key(refused_too):
-            return CredentialsRefused(refused)
-    if isinstance(e, ConfigurationRefused):
+    except Exception as e:  # noqa: BLE001 — any failed probe holds the walk
+        return _hold(e)
+    return None
+
+
+def _hold(e: Exception) -> Exception:
+    """`e` as a failure every turn of a call meets, one of `EMBED_HOLDS`: a refused key
+    (`refused_key`), the provider's refusal of the deployment's model or account
+    (`provider_refusal`), `e` itself when it is one, or, for any other failure (a
+    bearer-mode 401, whose next call reads the token again; an answer with no vector), the
+    embedder unavailable."""
+    if refused := refused_key(e):
+        return CredentialsRefused(refused)
+    # A 401 past `refused_key` is a bearer-mode one.
+    if isinstance(e, ConfigurationRefused) and e.response.status_code != 401:
         return provider_refusal(e)
-    return ProviderUnavailableError(f"the embedder refused a probe too: HTTP {why}")
+    if isinstance(e, EMBED_HOLDS):
+        return e
+    # Named by its status or type alone: a provider's message can quote part of the key.
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    what = f"HTTP {status}" if status else type(e).__name__
+    return ProviderUnavailableError(f"the embedder failed: {what}")
 
 
 async def _embed_turns(
