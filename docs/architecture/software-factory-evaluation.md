@@ -20,12 +20,13 @@ records exact owned resources for cleanup. `run --attempt-budget-usd <usd>` ends
 each coding session once Claude Code reports that much spend, and
 `plan --attempt-budget-usd <usd>` shows it among the solver options. A session stops
 only after its reported spend passes the amount, so its spend can exceed it; the
-stopped attempt is still graded and kept as an agent error. Without
-`--attempt-budget-usd` coding sessions have no dollar cap, and the cap never covers
-the blind judge, Loom's own model calls or setup. The corrections study refuses the
-flag and stops between attempts with `--max-spend-usd`. `--budget-usd`, a gateway
-allowance, is refused. Provider credentials and raw sessions stay outside public
-result bundles.
+stopped attempt is still graded and kept as an agent error. Its cost ends near the
+cap and still counts in the paired cost targets, so the cap, like the model, defines
+its own cohort. Without `--attempt-budget-usd` coding sessions have no dollar cap,
+and the cap never covers the blind judge, Loom's own model calls or setup. The
+corrections study refuses the flag and stops between attempts with
+`--max-spend-usd`. `--budget-usd`, a gateway allowance, is refused. Provider
+credentials and raw sessions stay outside public result bundles.
 
 ## Treatments
 
