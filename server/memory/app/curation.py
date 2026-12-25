@@ -20,7 +20,14 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, label_scope, namespace_write_marks, request_work
+from server.core import (
+    audit_label,
+    governance_journal,
+    label_scope,
+    namespace_write_marks,
+    naming,
+    request_work,
+)
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -578,7 +585,12 @@ async def _audit_high_history(
         input.org, input.namespace, input.memory_key, sorted(plain_ids)
     )
     audited = [
-        {"memory_key": input.memory_key, "memory_id": str(r.memory_id), "version": r.version}
+        {
+            "memory_key": input.memory_key,
+            "memory_id": str(r.memory_id),
+            "version": r.version,
+            **audit_label.subject_field(r),
+        }
         for r in rows
         # a redacted or withheld version served no value
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
@@ -873,6 +885,9 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
 
     if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
+    # The scrub writes no version row, so the call's audit rows name the version only to
+    # its label's readers through this note; the read leaves none out.
+    await audit_label.note_admitted(input.org, naming.target_of(target.namespace), target)
     await gate_row("memory.redact")
 
     return await redact_version(

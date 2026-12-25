@@ -134,6 +134,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
+    # A removal names the description read by its SHA-256, 64 lower-case hex characters.
+    "namespace.remove_category": {"if_match_sha256": "a" * 64},
     # The reviewed files' `content_sha256`, 64 lower-case hex characters, as `skill.get`
     # answers it.
     "skill.review": {"approved_sha256": "a" * 64},

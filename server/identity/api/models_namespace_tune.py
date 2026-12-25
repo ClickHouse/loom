@@ -367,6 +367,17 @@ class TuneUndo(BaseModel):
     expected_revision: int
 
 
+class TuneCategoryUndo(BaseModel):
+    # The guarded removal that takes an applied category draft back, sent with the draft's
+    # name. It is refused while a memory is filed under the category, and when the
+    # category's description changed since the draft registered it.
+    # The op to call: `namespace.remove_category`.
+    op: str
+    # The SHA-256 of the description the draft registered, which the undo sends as
+    # `if_match_sha256`.
+    if_match_sha256: str
+
+
 TuneApplyStatus = Literal["applied", "noop", "refused", "not_proposed", "not_applicable", "failed"]
 
 
@@ -389,6 +400,8 @@ class TuneApplyResult(BaseModel):
     revision: int | None = None
     # For an applied guide draft, the write that undoes it; else null.
     undo: TuneUndo | None = None
+    # For an applied category draft, the removal that undoes it; else null.
+    undo_category: TuneCategoryUndo | None = None
 
 
 class NamespaceTuneApplyOutput(BaseModel):

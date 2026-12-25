@@ -1480,6 +1480,8 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_stewardship_labels.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -2585,6 +2587,7 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_labelled_audit_rows.py
           tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority

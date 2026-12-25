@@ -19,7 +19,15 @@ from fastapi import HTTPException
 from server.auth import machines
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, label_scope, naming, pg, request_work, tenant_slots
+from server.core import (
+    audit_label,
+    governance_journal,
+    label_scope,
+    naming,
+    pg,
+    request_work,
+    tenant_slots,
+)
 from server.core.background import register_deferred_task, retrieve_task
 from server.core.ch import (
     BestEffortClaim,
@@ -372,7 +380,8 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ch = get_client()
     rows = await ch.query_all(
         f"""
-        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url
+        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url,
+               namespace, label_set_id, reach_removed
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -407,7 +416,12 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
             org=input.org,
             namespace=input.namespace,
             actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "session_id": session_id, "chunk_index": idx},
+            subject={
+                "memory_key": input.memory_key,
+                "session_id": session_id,
+                "chunk_index": idx,
+                **audit_label.subject_field(target),
+            },
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
@@ -928,7 +942,11 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
             namespace=input.namespace,
             # The reader, from the token: a bulk or wildcard read names no agent.
             actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
+            subject={
+                "memory_key": input.memory_key,
+                "memory_id": str(row.memory_id),
+                **audit_label.subject_field(row),
+            },
         )
 
 
@@ -1013,7 +1031,8 @@ async def _handle_memory_get(
         row, resolved_from = await follow_duplicate(input, row)
 
     # The caller holds this version already; say so and stop.
-    # No body, no sensitive-read audit (nothing was read out), no breakdown.
+    # No body, no sensitive-read audit (nothing was read out), no breakdown. The class is
+    # named as the full answer names it, so the fence reads a copied row's type as copied.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,
@@ -1023,6 +1042,7 @@ async def _handle_memory_get(
             memory_type=row.memory_type,
             updated_at=getattr(row, "updated_at", None) or row.created_at,
             pinned=bool(getattr(row, "pinned", False)),
+            source_class=fenced_class(row.source_class),
         )
 
     await _audit_sensitive_get(input, row)
@@ -1474,24 +1494,28 @@ async def tombstone_unannounced(
     kind record too (`_retire_followers`). Those are the key's, so they go once for each
     memory type, and not for a type in `key_retired`, whose went with the version a
     delete served. The delete judges the summaries that cite the key once every version
-    of it is gone (`_retire_summaries`). No webhook or value refusal goes with them, and
-    on ClickHouse no audit row, so the caller learns nothing of a version it could not
+    of it is gone (`_retire_summaries`). No webhook or value refusal goes with them, on
+    ClickHouse no audit row, and no audit row of the request takes their labels
+    (`audit_label.unnoted`), so the caller learns nothing of a version it could not
     read. Each is drawn over the version read: one that moved since stays, and reads
     resolve the two names by the served version. Returns the rows tombstoned."""
     done = []
     retired = set(key_retired)
     for row in rows:
         version = version_over(row)
-        try:
-            await _write_tombstone_row(row, version=version, trace=trace, exact=True)
-        except AdmissionContendedError:
-            continue
-        done.append(row)
-        if superseded or row.memory_type in retired:
-            await _retire_searched(row, version=version)
-        else:
-            retired.add(row.memory_type)
-            await _retire_followers(row, version=version, op=op)
+        # No audit row of the request names a version left behind, so none takes its label:
+        # a caller's own row of a plain key is listed as with no such version.
+        with audit_label.unnoted():
+            try:
+                await _write_tombstone_row(row, version=version, trace=trace, exact=True)
+            except AdmissionContendedError:
+                continue
+            done.append(row)
+            if superseded or row.memory_type in retired:
+                await _retire_searched(row, version=version)
+            else:
+                retired.add(row.memory_type)
+                await _retire_followers(row, version=version, op=op)
     if done:
         log.debug("label pair: %d version(s) tombstoned unannounced", len(done))
     return done
@@ -1581,6 +1605,8 @@ async def _delete_version_locked(
             if answer is not None:
                 return answer
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)
+    # The call's audit row, a deferred one too, names the row it acts on to its readers.
+    audit_label.note(existing)
     if existing.version != input.version:
         return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
     _lock.assert_unlocked(existing, "delete", op="memory.delete_version")
@@ -2887,7 +2913,11 @@ async def handle_memory_get_by_id(
             namespace=row.namespace,
             # The reader, from the token; get_by_id names no agent to fall back on.
             actor=writer_actor("-"),
-            subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
+            subject={
+                "memory_id": str(row.memory_id),
+                "memory_key": row.memory_key,
+                **audit_label.subject_field(row),
+            },
         )
     from server.memory.app.instructions import instruction_refs_of
 

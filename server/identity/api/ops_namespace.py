@@ -55,6 +55,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterCategoryOutput,
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
+    NamespaceRemoveCategoryInput,
+    NamespaceRemoveCategoryOutput,
     NamespaceSearchCategoriesInput,
     NamespaceSearchCategoriesOutput,
     NamespaceSummaryInput,
@@ -92,8 +94,10 @@ from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.namespace_catalog import (
     handle_namespace_list_categories,
     handle_namespace_register_category,
+    handle_namespace_remove_category,
     handle_namespace_search_categories,
     handle_namespace_taxonomy,
+    remove_category_audit_subject,
 )
 from server.identity.app.namespace_findings_history import handle_namespace_findings_history
 from server.identity.app.namespace_guide import (
@@ -138,10 +142,9 @@ from server.operations.reply_shape import ReplyShape
 
 def _register_person_fields(input: NamespaceRegisterInput) -> tuple[str, ...]:
     """The fields of a register only a person sends, which MCP refuses: the attribution
-    opt-out lists and the label settings (`label_settings.person_fields`), a restriction,
-    which a person who keeps access makes, and the memory protection, which keeps agents
-    from what people vouch for."""
-    person = ("classification", "memory_protection")
+    opt-out lists and label settings, a restriction by a person who keeps access, memory
+    protection and the requirement for writers to submit proposals."""
+    person = ("classification", "memory_protection", "writer_proposals")
     sent = tuple(name for name in person if getattr(input, name) is not None)
     return settings_person_fields(input) + sent
 
@@ -383,6 +386,20 @@ namespace_register_category = Operation(
 )
 
 
+namespace_remove_category = Operation(
+    name="namespace.remove_category",
+    maturity="experimental",
+    input_model=NamespaceRemoveCategoryInput,
+    output_model=NamespaceRemoveCategoryOutput,
+    handler=handle_namespace_remove_category,
+    # A repeat finds no live category of the name and answers `removed: false`.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=remove_category_audit_subject,
+)
+
+
 namespace_list_categories = Operation(
     name="namespace.list_categories",
     maturity="experimental",
@@ -594,6 +611,7 @@ OPERATIONS: list[Operation] = [
     namespace_history_coverage,
     namespace_taxonomy,
     namespace_register_category,
+    namespace_remove_category,
     namespace_list_categories,
     namespace_search_categories,
     namespace_summary,

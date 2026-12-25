@@ -80,6 +80,8 @@ _BY_NAME: dict[str, Any] = {
     "schema_name": "ticket",
     "name": "ticket",
     "owner_email": "owner@example.test",
+    # This case creates a namespace. There is no existing owner to compare.
+    "expected_owner_email": None,
     "subject": "corpus@example.test",
     "role": "writer",
     "decision": "approve",
@@ -1662,6 +1664,22 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await handle_namespace_register_category(
         NamespaceRegisterCategoryInput(
             org=ORG, namespace=NS, name="ticket", if_match_sha256="absent"
+        )
+    )
+
+
+async def _category_removal(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.remove_category at the digest of the stub's live description: the read of
+    the live category, the link count, then the version read of its row. The filled drive
+    builds no input for it: no dummy is the 64 hex characters its digest takes."""
+    import hashlib
+
+    from server.identity.api.models_namespace_catalog import NamespaceRemoveCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_remove_category
+
+    await handle_namespace_remove_category(
+        NamespaceRemoveCategoryInput(
+            org=ORG, namespace=NS, name="work", if_match_sha256=hashlib.sha256(b"").hexdigest()
         )
     )
 
@@ -4030,6 +4048,15 @@ def cases() -> list[Case]:
             "handlers.category_guard",
             "server.identity.app.namespace_catalog",
             _category_guard,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "handlers.category_removal",
+            "server.identity.app.namespace_catalog",
+            _category_removal,
             {},
             rows=_HANDLER_ROWS,
         )

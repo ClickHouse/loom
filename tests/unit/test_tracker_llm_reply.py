@@ -67,3 +67,10 @@ def test_json_object_returns_none_for_two_separate_objects() -> None:
     # Documents today's behaviour.
     text = '{"a": 1} some prose {"b": 2}'
     assert json_object(text) is None
+
+
+def test_json_object_returns_none_for_json_the_parser_refuses() -> None:
+    # Nesting past the parser's depth and an integer past its digit limit raise errors
+    # that are no JSONDecodeError.
+    assert json_object('{"a": ' + "[" * 100_000 + "]" * 100_000 + "}") is None
+    assert json_object('{"a": ' + "9" * 5000 + "}") is None
