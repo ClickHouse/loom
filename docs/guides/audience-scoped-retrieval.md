@@ -87,6 +87,13 @@ the audience reads and counts the matches of the rest in `coverage.withheld.audi
 without naming them. Each repository's maintainers choose the audiences it is served to
 ([audience grants](../features/code-index/repositories.md#audience-grants)).
 
+A live read (`live.query`, `loom_query` over MCP) runs a call only in a namespace both
+the person and the audience read: a call to an operation in any other, or to one its spec
+keeps to a role or a subject, answers `not_found`, as an operation that does not exist
+does, and runs nothing. A call to a source that reads a person's account answers `skipped`
+with reason `audience`, and its leg keeps the answer incomplete
+([live queries](../features/live-queries.md#read-for-an-audience)).
+
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with
 what was sent case-insensitively. Once `ops.capabilities.audience` reads `enforced`, the
@@ -217,21 +224,21 @@ per person and audience (`token_for(person, audience="group:support")`).
 
 ## What Loom enforces and what the host does
 
-| Check                                                                                       | Enforced by                                                  |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| The token names one person; no header or body field names another                           | Loom ([identity](../architecture/sharing.md#identity))       |
-| A read under an audience serves what both the person and the audience may read, and no more | Loom                                                         |
-| It leaves out the person's own collection, a user's rows, mirrored documents and live reads | Loom                                                         |
-| A revoked grant or a removed group member stops reading within the grant poll               | Loom ([consistency](../architecture/sharing.md#consistency)) |
-| Each answer echoes the audience it was served for                                           | Loom                                                         |
-| Each search hit and document fetch names its audience label                                 | Loom                                                         |
-| Which audience a destination's readers are                                                  | Host                                                         |
-| Every read of a request carries that audience                                               | Host                                                         |
-| The agent's tool arguments cannot name a collection, a user, an audience or a search scope  | Host                                                         |
-| Retrieved text stays in the conversation it was retrieved for                               | Host                                                         |
-| A reply goes to the destination its audience was chosen for                                 | Host                                                         |
-| A reply draws only on items whose audience label fits its destination                       | Host                                                         |
-| A reply is dropped when its destination gained a reader or an answer lacks the echo         | Host                                                         |
+| Check                                                                                               | Enforced by                                                  |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| The token names one person; no header or body field names another                                   | Loom ([identity](../architecture/sharing.md#identity))       |
+| A read under an audience serves what both the person and the audience may read, and no more         | Loom                                                         |
+| It leaves out the person's own collection, a user's rows, mirrored documents and connected accounts | Loom                                                         |
+| A revoked grant or a removed group member stops reading within the grant poll                       | Loom ([consistency](../architecture/sharing.md#consistency)) |
+| Each answer echoes the audience it was served for                                                   | Loom                                                         |
+| Each search hit and document fetch names its audience label                                         | Loom                                                         |
+| Which audience a destination's readers are                                                          | Host                                                         |
+| Every read of a request carries that audience                                                       | Host                                                         |
+| The agent's tool arguments cannot name a collection, a user, an audience or a search scope          | Host                                                         |
+| Retrieved text stays in the conversation it was retrieved for                                       | Host                                                         |
+| A reply goes to the destination its audience was chosen for                                         | Host                                                         |
+| A reply draws only on items whose audience label fits its destination                               | Host                                                         |
+| A reply is dropped when its destination gained a reader or an answer lacks the echo                 | Host                                                         |
 
 Loom knows the audience a read names, never who is in a conversation. The second half of
 the table is a convention of the host, not a disclosure guarantee of the server: see
@@ -243,7 +250,7 @@ the table is a convention of the host, not a disclosure guarantee of the server:
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | 422 `audience_unresolved`            | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words                                                                                                                                                                     | Post nothing to that audience; check the spelling                                         |
 | 403 `audience_user_rows`             | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                                                                        | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
-| 403 `audience_unsupported`           | An op such as `live.query` under an audience that narrows, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header                                                                         | Send it without the audience, or through an op or MCP tool call that takes one            |
+| 403 `audience_unsupported`           | An op such as `memory.record.query` under an audience that narrows, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header                                                                | Send it without the audience, or through an op or MCP tool call that takes one            |
 | 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, while `ops.capabilities.assistant_audience` reads `unsupported`, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` | Ask without one, or again once that field reads `enforced`; such a bot cannot ask yet     |
 | 400 `audience_required`              | A bot registered with `require_audience` sent a call that answers content (a write such as `memory.set`, and `assistant.ask`, included) and names no audience; a grants-only bot's call that answers content is refused first, whatever it names                                                        | Send the audience on every call that answers content                                      |
 | 503 `audience_directory_unread`      | Loom could not read the namespace directory, or the repositories' audience grants, that decide which repositories the audience reads, and served nothing                                                                                                                                                | Resend the read after `retry_after_s`; the answer is `retryable`                          |

@@ -41,7 +41,7 @@ server. Its listing is the wiki's feed of changes, so a page changed twice is tw
 with one id: the worker fetches the page once more for each older change, and a fetched
 page carries the modified time of the item listed last for it. The worker reads the
 stored copies once a turn, so in a turn that uploads the page, each older change that is
-not at the stored copy's revision also sends one more `put` of the newest revision,
+not at the stored copy's revision also sends one more upload of the newest revision,
 counted in the 40 a turn. A deployment proves its own channel with the same
 [recorder](../architecture/source-mapping.md#recording-fixtures): its operators run it
 through the host's channel when the server or the host is upgraded, and replay the
@@ -109,8 +109,11 @@ the agent and for the tenant:
 | `selected`                          | One fetch for every selected id, up to 1,000                                                                                                                   |
 | A stored copy the upstream withdrew | One more fetch, and one call that shows the scope still reads                                                                                                  |
 
-Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed document,
-40 a turn at most, one `commit` a listing page and a last one.
+Each turn also sends Loom one `claim`, the `stored` pages, its changed documents in
+`put_batch` calls, 40 uploads a turn at most, one `commit` a listing page and a last
+one. A batch is sent with the turn's first new document and before each page's commit.
+Against a server without `put_batch` the turn sends one `put` a changed document
+instead.
 
 ## How old a copy can be
 
