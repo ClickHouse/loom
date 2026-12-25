@@ -2455,8 +2455,9 @@ def test_an_abandon_takes_no_target_or_other_mode(
 def test_a_release_takes_no_target_plan_or_switch(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flag: dict[str, Any]
 ) -> None:
-    """A release writes its records at once, with no target, plan or switch: a flag for one
-    would be ignored, so it is refused, as Lite refuses it, before it releases."""
+    """A release writes its records at once, with no target, plan or switch: a flag that
+    names one would be ignored, so it is refused, as Lite refuses it, before it releases.
+    `--parallel` and `--verify` keep their defaults and are not checked."""
     monkeypatch.setattr(dm, "_release_source", lambda: pytest.fail("released"))
     unset = dict.fromkeys(("to_clickhouse", "to_postgres"))
     off = dict.fromkeys(("allow_live", "forget_deleted_orgs", "apply"), False)

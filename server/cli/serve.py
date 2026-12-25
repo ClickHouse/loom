@@ -126,18 +126,20 @@ def _lite_misplaced(args: argparse.Namespace) -> str:
             "--abandon go with --move"
         )
     if args.release_source and (
-        args.to_clickhouse or args.to_postgres or args.apply or args.abandon
+        args.to_clickhouse
+        or args.to_postgres
+        or args.forget_deleted_orgs
+        or args.apply
+        or args.abandon
     ):
-        # A release writes one row in the directory: there is no target and no plan.
-        return "--release-source goes without --to-clickhouse, --to-postgres, --abandon and --apply"
-    if args.abandon and (args.to_clickhouse or args.to_postgres):
+        # A release writes one row in the directory: there is no target, plan or switch.
+        return (
+            "--release-source goes without --to-clickhouse, --to-postgres, "
+            "--forget-deleted-orgs, --abandon and --apply"
+        )
+    if args.abandon and (args.to_clickhouse or args.to_postgres or args.forget_deleted_orgs):
         # It forgets the moves the directory records, whatever their target.
-        return "--abandon goes without --to-clickhouse and --to-postgres"
-    if args.forget_deleted_orgs and (args.release_source or args.abandon):
-        # It answers the switch to the Postgres authority, which only a move to a target runs;
-        # the move refuses it where its target is not Postgres (`--to-postgres` or
-        # LOOM_MOVE_PG_DSN).
-        return "--forget-deleted-orgs goes without --release-source and --abandon"
+        return "--abandon goes without --to-clickhouse, --to-postgres and --forget-deleted-orgs"
     if (args.out or args.orgs or args.namespaces) and not args.export:
         return "--out, --org and --namespace go with --export"
     if (args.open or args.ready_file or args.stop_on_stdin_close or args.local_llm) and (

@@ -76,8 +76,9 @@ dashboard and the API ([absorb from the dashboard](consolidation.md#absorb-from-
   which creates Loom's reader and analyst users and their row policies: name a user that
   can (on ClickHouse Cloud, the service's `default` user).
 
-Every command below prints its plan and writes nothing without `--apply`, except the
-release (`--release-source`), which writes at once and takes no `--apply`.
+Every move below (`loom deployment move`, `clickhouse-loom-lite --move`) prints its plan
+and writes nothing without `--apply`, except the release (`--release-source`), which
+writes at once and takes no `--apply`.
 
 ## Loom Lite to a ClickHouse server
 
@@ -159,12 +160,18 @@ tables keep the partitions they had.
 
 A deleted org's tokens are revoked by subject in that org, before the move:
 `loom revoke-token --subject <name> --org <org>`. For a stopped Loom Lite directory, run
-it under the directory's settings with the `loom` CLI, which a pip install of
-`clickhouse-loom-lite` brings and a pipx or uv tool install does not:
+it on the directory with the settings file Lite reads and the sealing root Lite starts
+with, which opens the model settings saved in the dashboard: the `LOOM_SEALING_SECRET`
+Lite is given, in `loom.env` or its environment, or with auth off and none given, its
+signing root (`LOOM_JWT_SECRET`, else the directory's `loom.key`). The `loom` command
+comes with Lite, and uvx runs it as
+`uvx --python 3.13 --from clickhouse-loom-lite==<version> loom`, at the version Lite
+runs:
 
 ```bash
-LOOM_STORAGE=chdb LOOM_CHDB_PATH=<dir> LOOM_ENV_FILE=<dir>/loom.env \
-  loom revoke-token --subject <name> --org <org>
+export LOOM_STORAGE=chdb LOOM_CHDB_PATH=<dir> LOOM_ENV_FILE=<dir>/loom.env
+export LOOM_SEALING_SECRET="$(cat <dir>/loom.key)"  # only with auth off and none given
+loom revoke-token --subject <name> --org <org>
 ```
 
 Then move again with `--forget-deleted-orgs`, which `clickhouse-loom-lite --move` and

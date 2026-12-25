@@ -376,12 +376,9 @@ async def test_a_lite_status_shows_moves_that_run_on_the_directory_it_serves(
         (["lite", "--forget-deleted-orgs"], "go with --move"),
         (
             ["lite", "--move", "--release-source", "--forget-deleted-orgs"],
-            "--forget-deleted-orgs goes without --release-source and --abandon",
+            "--release-source goes without",
         ),
-        (
-            ["lite", "--move", "--abandon", "--forget-deleted-orgs"],
-            "--forget-deleted-orgs goes without --release-source and --abandon",
-        ),
+        (["lite", "--move", "--abandon", "--forget-deleted-orgs"], "--abandon goes without"),
         (["lite", "--move", "--abandon", "--release-source"], "--release-source goes without"),
         (["lite", "--move", "--abandon", "--to-clickhouse", "https://h"], "--abandon goes without"),
         (["lite", "--apply"], "goes with --restore-cleanup or --move"),
@@ -408,9 +405,10 @@ def test_loom_lite_takes_each_mode_s_flags_only_with_that_mode(
 
 
 def test_loom_lite_passes_on_forgetting_its_deleted_orgs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Lite move to the Postgres authority takes `--forget-deleted-orgs` to the move it
-    runs under Lite's settings, which hands it to the switch, whether `--to-postgres` or
-    LOOM_MOVE_PG_DSN names the Postgres: the move refuses it where no switch runs."""
+    """Lite takes `--forget-deleted-orgs` with any move and hands it to the move it runs
+    under Lite's settings, which passes it to the switch: `--to-postgres` or the
+    LOOM_MOVE_PG_DSN of Lite's environment names the Postgres, and the move refuses the
+    flag where no switch runs."""
     from server.cli import lite
 
     ran: list[list[list[str]]] = []
@@ -418,7 +416,6 @@ def test_loom_lite_passes_on_forgetting_its_deleted_orgs(monkeypatch: pytest.Mon
     flags = ["--to-clickhouse", "https://h", "--to-postgres", "postgres://p/db"]
     args = _parser().parse_args(["lite", "--move", *flags, "--forget-deleted-orgs"])
     assert args.func(args) == 0
-    monkeypatch.setenv("LOOM_MOVE_PG_DSN", "postgres://p/db")
     args = _parser().parse_args(["lite", "--move", *flags[:2], "--forget-deleted-orgs"])
     assert args.func(args) == 0
     assert ran == [
