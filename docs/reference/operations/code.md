@@ -2491,6 +2491,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `path_globs` | `list[str]` | *(computed)* | Indexed-route file filters, rg `-g` / `-t` style: keep paths matching any glob (`*.cpp`, `src/Parsers/`), drop paths matching any exclude, restrict to a language's extension set (cpp, python, sql, ...). |
 | `exclude_globs` | `list[str]` | *(computed)* | Drop paths matching any of these globs (same syntax as path_globs); at most 8. |
 | `langs` | `list[str]` | *(computed)* | Keep only files of these languages by extension (cpp, c, python/py, js, ts, go, rust, java, sql, md, ...); an unknown name is a 422 listing the known ones. |
+| `connectivity` | `Literal['off', 'support', 'pagerank', 'weighted']` | `'off'` | Rank by connections between independent query matches using support counts, uniform PageRank or tier-weighted PageRank, off by default. |
 | `legs` | `Literal['hybrid', 'lexical', 'vector'] \| None` | `None` | Leg ablation for A/B: None/"hybrid" = both legs; "lexical" skips the vector leg AND the embedding call; "vector" skips the lexical leg. |
 | `track_path` | `str` | `''` | Developer diagnostic, not exposed to the shunt: the path of the file the caller EXPECTED to see. |
 | `vector_model` | `str` | `''` | Second vector model: the spec of an embedder the deployment lists in LOOM_CODE_SEARCH_VECTOR_MODELS. |

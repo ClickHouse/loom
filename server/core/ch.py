@@ -682,6 +682,22 @@ def _check_attempt() -> None:
         check()
 
 
+_read_attempt_checks: ContextVar[tuple[Callable[[], None], ...]] = ContextVar(
+    "ch_read_attempt_checks", default=()
+)
+
+
+@contextmanager
+def checked_read_attempts(check: Callable[[], None]) -> Iterator[None]:
+    """Check each read attempt, including retries, before sending it to the driver.
+    Outer checks run first. Shared work runs outside the caller's read budget."""
+    token = _read_attempt_checks.set((*_read_attempt_checks.get(), check))
+    try:
+        yield
+    finally:
+        _read_attempt_checks.reset(token)
+
+
 @dataclass
 class WriteAttempts:
     """The attempts of the inserts and statements of a `write_attempts` block, reads
@@ -1084,7 +1100,7 @@ def bulk_share() -> Iterator[None]:
 
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block, its search's scan slot account (`scan_slots.counting`) or its
+    `stops_when_cut()` block, its read checks, its scan slot account (`scan_slots.counting`) or its
     search leg run (`leg_work.search_leg`), for a task whose work outlives the block or is
     shared beyond it: a load other requests join, a deferred write. Its statements hold
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
@@ -1095,6 +1111,7 @@ def shared_context() -> Context:
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
+    ctx.run(_read_attempt_checks.set, ())
     ctx.run(scan_slots.ACCOUNT.set, None)
     ctx.run(leg_work.RUN.set, None)
     return ctx
@@ -1104,12 +1121,13 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, the search's scan slot
-    account and its leg run, so a refusal is never kept as everyone's answer, the fill never
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, read checks, scan slot
+    account and search leg, so a refusal is never kept as everyone's answer, the fill never
     queues behind one request's share or slot, and its cost is charged to no search's leg."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
+    checks_token = _read_attempt_checks.set(())
     account_token = scan_slots.ACCOUNT.set(None)
     leg_token = leg_work.RUN.set(None)
     try:
@@ -1117,6 +1135,7 @@ def shared_work() -> Iterator[None]:
     finally:
         leg_work.RUN.reset(leg_token)
         scan_slots.ACCOUNT.reset(account_token)
+        _read_attempt_checks.reset(checks_token)
         _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
@@ -1948,6 +1967,9 @@ class CHClient:
         generation it started on and, unless the statement is a read, in each
         `write_attempts` block around it."""
         global _POOL_TIMEOUTS_TOTAL
+        if cls == "read":
+            for check in _read_attempt_checks.get():
+                check()
         _count_attempt(cls)
         gen = int(self._generation)
         self._inflight[gen] = self._inflight.get(gen, 0) + 1

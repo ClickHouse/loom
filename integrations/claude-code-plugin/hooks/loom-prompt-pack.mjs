@@ -173,6 +173,7 @@ async function indexedRepo(root, timeoutMs) {
 }
 
 function requestLookup(op, body, options) {
+  if (op === "code.edit_context") return postBounded("code.edit_context", body, options);
   if (op === "code.symbol") return postBounded("code.symbol", body, options);
   if (op === "code.callers") return postBounded("code.callers", body, options);
   if (op === "code.impact") return postBounded("code.impact", body, options);
@@ -181,7 +182,18 @@ function requestLookup(op, body, options) {
 
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
+  if (lookup.op === "code.edit_context") {
+    const flow = response.flow;
+    if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
+    const first = flow.hops[0];
+    if (typeof first?.path !== "string" || !first.path || /[\r\n]/.test(first.path) || !Number.isInteger(first.line) || first.line < 1) return "";
+    return renderPack(
+      { results: [{ path: first.path, start_line: first.line }] },
+      { cap: 1, header: "Loom index pointers for this prompt, candidates: first call site on a static path:" },
+    ).text;
+  }
   if (lookup.op === "code.symbol") {
+    if (lookup.compact && response.definitions?.length !== 1) return "";
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
     const definition = response.definitions?.[0];
     const signature = definition?.signature;
@@ -190,7 +202,18 @@ function renderLookup(lookup, body, response, repo) {
       return answer;
     return `${answer}\n${recalledDataBlock(definition.body)}`;
   }
-  if (lookup.op === "code.impact") return renderBlast(lookup.name, response, { maxNames: TOP_K });
+  const cap = lookup.compact ? 1 : TOP_K;
+  if (lookup.op === "code.impact") {
+    if (!lookup.compact) return renderBlast(lookup.name, response, { maxNames: cap });
+    // Secondary lists can each name several more files on the same line.
+    const caller = response.impacted_symbols?.find((s) => s?.qualified_name && s.path);
+    if (!caller) return "";
+    return renderBlast(lookup.name, {
+      impacted_symbols: [caller],
+      by_hop_counts: response.by_hop_counts,
+      truncated: response.truncated || response.impacted_symbols.length > 1,
+    }, { maxNames: cap });
+  }
   const results = (response.edges || [])
     .filter((e) => e.path && e.line && e.from_symbol)
     .map((e) => ({
@@ -206,8 +229,8 @@ function renderLookup(lookup, body, response, repo) {
   return renderPack(
     { results },
     {
-      cap: TOP_K,
-      header: `Loom code.callers returned indexed relationships (showing at most ${TOP_K}); ${precision}${bounded}:`,
+      cap,
+      header: `Loom code.callers returned indexed relationships (showing at most ${cap}); ${precision}${bounded}:`,
     },
   ).text;
 }
@@ -248,7 +271,8 @@ async function main() {
   const started = Date.now();
   // Under Codex and the generic wiring the payload still holds the switch line.
   const prompt = stripSwitch(String(payload.prompt || ""));
-  const lookup = codeLookup(prompt, token);
+  // Memory hooks share the prompt classifier and keep their own recall policy.
+  const lookup = codeLookup(prompt, token, { compact: process.env.LOOM_PROMPT_PLAN === "compact" });
   if (!lookup) {
     scheduleExit(0);
     return;
@@ -285,8 +309,13 @@ async function main() {
   const res = await requestLookup(lookup.op, body, options);
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
-    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
+    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: lookup.compact ? 1 : TOP_K, minConfidence: MIN_CONF }) : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
+  if (lookup.compact) {
+    scheduleExit(0);
+    return text && Buffer.byteLength(text) <= 480 && text.split(/\r\n|\r|\n/u).length <= 2 ? packPayload(text) : undefined;
+  }
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
   const context = [text, check].filter(Boolean).join("\n");

@@ -175,6 +175,11 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
     # Keep only files of these languages by extension (cpp, c, python/py, js, ts, go, rust,
     # java, sql, md, ...); an unknown name is a 422 listing the known ones. At most 8.
     langs: list[str] = Field(default_factory=list, max_length=8)
+    # Rank by connections between independent query matches using support counts,
+    # uniform PageRank or tier-weighted PageRank, off by default.
+    connectivity: Literal["off", "support", "pagerank", "weighted"] = Field(
+        default="off", json_schema_extra=MCP_HIDDEN
+    )
     # Leg ablation for A/B: None/"hybrid" = both legs; "lexical" skips the vector leg
     # AND the embedding call; "vector" skips the lexical leg. A per-request field only —
     # there is no deployment setting, served defaults do not change. Routes read
