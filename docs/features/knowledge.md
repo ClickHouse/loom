@@ -2518,10 +2518,17 @@ only the quoted text, since the original holds the item alone, and a hidden-text
 quoted pages as they are. A person erasure's
 keep-out reads each page as fetched: a page that writes a form of a person an erasure
 erased the document for is not quoted and counts `failed`, and the item is written
-without it, as its own text allows. A change of the option applies to each item the next
-time it changes: items already stored keep their quotes, and an item whose own text did
-not change is not written again. An item written again quotes only the pages it links then,
-so with the option off, or its link gone, its copy keeps none. An edit of the copy keeps
+without it, as its own text allows.
+
+Changing the option leaves stored quotes in place until the source rewrites the item.
+A sync that skips an unchanged item makes no page requests. If the source sends a new
+revision with the same text and tags, a single upload can keep the existing chunks and
+quotes. A batch rewrites the item and fetches its links under the current option.
+With the option off, or its link gone, the rewritten item has no quote from that link.
+In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
+under the same heading. Only the imported item carries `synced_from`.
+
+An edit of the copy keeps
 a quoted page while the copy still names it, by a link in the item's own text or by the
 page's block still in place under its header line: an edit that drops the link alone
 keeps the page, and one that removes the block, or both its header and the link, drops
