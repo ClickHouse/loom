@@ -1867,8 +1867,9 @@ or `absent`. Loom retires those copies before it records the commit, and the ans
 `retired` counts them. `absent` is accepted only from a full turn whose listing
 completed and listed at least one document, so a listing that failed or came back empty
 removes nothing. A turn that ends with `access_revoked` retires every copy of the
-source. `knowledge.source.list` shows how many copies the last turn retired as
-`sync.removed`.
+source once its last commit is recorded, the observed ones among them, so legal holds
+that cannot be read delay neither the commit nor its `revoked` status.
+`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`.
 
 A full turn that would retire more than a share of the source holds the retirement. When
 the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
@@ -4331,6 +4332,9 @@ clocks allow. While a source Loom syncs itself is paused:
 - No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
   turn backfill reaches it, and its change notification channels are not renewed, so
   they lapse.
+- Its [media jobs](#transcribed-audio-and-video) wait `source_busy`: a run reads no media
+  from the store, sends nothing to the transcriber and writes no copy, and spends no
+  attempt. The first run after the resume goes on.
 - `sync_now` answers 409 `SOURCE_PAUSED`. A verified change notification, a fresh read
   that found an item changed, an item update or an archive import records its sync
   request as for any source, and the request waits.
@@ -4357,11 +4361,13 @@ clocks allow. While a source Loom syncs itself is paused:
 
 Some calls still reach the upstream of a paused source. A turn already running runs to
 its end, and a probe, store check or backfill pass that read the registry before the
-pause landed may still ask the source once. An act that names the source calls the
-upstream as it does for any other source: an item update's probe, `check`,
-`push_configure` and a credential rotation's probe. So does a speaker erasure's preview
-(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused
-Slack source's token, since an erasure must not miss a person's messages for a pause.
+pause landed may still ask the source once. A media job's read of its media that opened
+before the pause streams it to its end; the job's write then waits for the resume. An act
+that names the source calls the upstream as it does for any other source: an item
+update's probe, `check`, `push_configure` and a credential rotation's probe. So does a
+speaker erasure's preview (`erasure.speaker_preview`), which looks up a person's chat
+member ids with a paused Slack source's token, since an erasure must not miss a person's
+messages for a pause.
 
 A resume changes nothing but the flag: the source's next turn goes on from the cursor
 its last turn stored, and a request that waited is served as a new request would be. A
@@ -4443,9 +4449,12 @@ one per engine, with its counts, to a caller shown the source's `sync`; where `p
 answers `admitted` it shows only the pass's codes and times, with every count 0.
 `sync.last_full_at` and `sync.first_full_at` say when a full listing last and first
 completed, for every source; a mirrored source answers them, as times, to every reader
-shown its `sync`. `knowledge.catalog` answers `progress` on each card when `fields`
-names `progress`, with the card's own `engine` word, and for a mirrored source the
-documents the caller may read.
+shown its `sync`. `knowledge.source.list_org` answers the same four on each synced row,
+as `first_full_at`, `last_full_at`, `progress` and `last_good_pass`, with the figures the
+source's `knowledge.source.list` entry answers the caller ([every source's
+health](#every-sources-health)). `knowledge.catalog` answers `progress` on each card when
+`fields` names `progress`, with the card's own `engine` word, and for a mirrored source
+the documents the caller may read.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text
@@ -4457,9 +4466,10 @@ orders       table   —                          —                          4
 A listing that runs reads `so far`; one that ended keeps its count until the next one
 begins. An answer whose sources carry no `progress`, from a server that does not report
 it, makes the command say so on standard error. The dashboard shows the same words in
-the source list's Progress column and under Coverage in a source's details, with the
-rate after them as `· 1,210/h`, and when the first and the last complete listing ended.
-The metric `loom.source.pass_records` counts the records by `result`.
+the source list's Progress column, under Coverage in a source's details and in Health →
+Sources' Progress column, with the rate after them as `· 1,210/h`, and when the first
+and the last complete listing ended; Health → Sources shows the first under **First
+complete**. The metric `loom.source.pass_records` counts the records by `result`.
 
 ### Change notifications
 
@@ -4947,6 +4957,15 @@ A document source's row holds:
 - `probe`: its last probe (`status`, `at`, `failures`, `reason`), as `knowledge.source.list`
   shows it; null before one and for a source not shown to every reader of its namespace
   (mirrored, connected, crawl or a worker's).
+- `first_full_at` and `last_full_at`, `progress` and `last_good_pass`: when its first and
+  its last complete listing ended, how far its current listing has come and its last good
+  passes, the figures the source's `knowledge.source.list` entry answers the same caller
+  ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
+  times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
+  not show the caller; a source whose counts not every reader of its namespace sees
+  answers `progress` scope `admitted` to anyone but a platform admin whose request is not
+  narrowed to an audience. A page reads the pass records of the rows it keeps, once for
+  each of their namespaces.
 
 Each page also carries `sync_concurrency`, the sync turns each process that runs them
 runs at once (`LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`), as the answering server reads it.
@@ -4978,22 +4997,28 @@ caller's reach leaves out, so a restricted namespace enters them only with a gra
 Later pages answer `totals` null, and so does a first page whose totals cannot be read,
 with `degraded` naming `totals_unread`. When the budgets cannot be read, every `rate` is
 null, and `degraded` names `rate_unread` when a row of the page would have shown one; when
+the pass records cannot be read, each row's `progress` keeps what its sync state holds,
+without `rate_per_hour`, its `last_good_pass` is `[]` and `degraded` names
+`passes_unread`; when
 the live rows cannot be read, the page holds none and `degraded` names `live_unread`. A
 failed read of the sync states fails the call.
 
 In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
 page at a time, and reads the page shown again every 30 seconds. Each row shows its last
 error under its state, the first 120 characters with the rest behind **Show all**, its
-success age against its bound ("2h 0m / 3h 0m"), its failed items by class, and its last
-probe with why it failed and when; an open breaker shows the failing outcome it most
-likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
+success age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last
+probe with why it failed and when, **First complete**, when its first complete listing
+ended ("—" until its first complete listing, and for a source whose sync you are not
+shown), and **Progress**, its current listing in the words the Library's Progress column
+gives a listing; an open breaker shows the failing outcome it most likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
 table while paging. The **State** filter lists the sources of one state from the first
 page; a page that matched none says so, and while `next` is set **Next** reads on. A
 namespace admin's tab reads the namespaces they administer five at a time with
 `knowledge.source.list` and `live.source.list`, refreshes the first five, and totals the
 rows it loaded. Those lists carry each source's kind, last sync, last error, rate, failed
-items and probe, its state, success age and bound when it is shown to every reader of the
-namespace, and each live source's engine, breaker and outcomes, up to 1,000 a namespace.
+items, probe, first complete listing and progress, its state, success age and bound when it
+is shown to every reader of the namespace, and each live source's engine, breaker and
+outcomes, up to 1,000 a namespace.
 
 ### A recording source
 
@@ -5347,11 +5372,13 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   hash. Results recorded for the listed hash release the item only when it transcribes
   to the same text, so in practice a held transcript is released when the suite stops
   covering its address.
-- **Waits.** A job waits while the store's rate limit holds (`rate_limited`), a sync
-  turn of the source holds its lease, or the source's governance gate cannot decide yet
-  (`source_busy`), and spends no attempt. The gate and the org's room are asked before
-  the stored transcript is read and before any request to the store; a `source_busy`
-  wait starts at a minute and doubles while the source stays busy, to an hour.
+- **Waits.** A job waits while the store's rate limit holds (`rate_limited`), a sync turn
+  of the source holds its lease, the source is paused or held by its [environment
+  tier](../architecture/security.md#environment-tiers), or the source's governance gate
+  cannot decide yet (`source_busy`), and spends no attempt; a paused or held source's job
+  reads no media and writes no copy. The gate and the org's room are asked before the
+  stored transcript is read and before any request to the store; a `source_busy` wait
+  starts at a minute and doubles while the source stays busy, to an hour.
 - **Turned off.** A job whose source no longer transcribes its media (`transcribe` off,
   or its kind removed from a Drive `include`) ends at its next run with nothing fetched
   or written.
@@ -5940,6 +5967,144 @@ loom knowledge source rotate --namespace eng --name tracker --credential-file ap
   (`reason: "rollout_incomplete"`) until every process runs the build that reads them,
   since an older one would send the JSON as an API key; a dry run does not wait
   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 661).
+
+## Entity catalogues
+
+An entity catalogue keeps the records of one
+[entity kind](../architecture/entity-identity.md#entity-kinds-and-records) current from a
+named operation of a [live source](live-queries.md). The source's spec declares it under
+`catalogues`, beside its operations, so it is reviewed and approved with them: a
+catalogue runs only once `live.source.approve` approved the spec that declares it, under
+the registration's service identity and upstream budget.
+
+```json
+{
+  "operations": [{ "id": "list_services", "...": "..." }],
+  "catalogues": [
+    {
+      "operation": "list_services",
+      "entity_kind": "service",
+      "columns": {
+        "key": "service_id",
+        "names": ["display_name"],
+        "aliases": ["former_id"],
+        "match_keys": { "repository": "repo_url" },
+        "attributes": { "tier": "tier" }
+      },
+      "partition_column": "region",
+      "identity_attributes": ["tier"]
+    }
+  ]
+}
+```
+
+| Field                 | Meaning                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `operation`           | An operation of the same spec, with no `audience` and no parameter without a default. One catalogue per operation. |
+| `entity_kind`         | A kind of the registration's namespace with an entity spec.                                                        |
+| `columns.key`         | The column of each row's record key.                                                                               |
+| `columns.names`       | The columns of its display names, at most 8.                                                                       |
+| `columns.aliases`     | The columns of other keys of the same kind that lead to the record, at most 8.                                     |
+| `columns.match_keys`  | The kind's match key to the column of its value, at most 8.                                                        |
+| `columns.attributes`  | The identity attribute to the column of its value, at most 32.                                                     |
+| `partition_column`    | The column that splits the rows into partitions, at most 1,000 over the runs; none keeps one partition.            |
+| `identity_attributes` | The attributes the catalogue stores: the keys of `columns.attributes`, each an identity or context field.          |
+
+A spec declares at most 8 catalogues. `live.source.set_spec` refuses a malformed one with the
+spec's other refusals (`spec_invalid`), and then checks each one against the spec and the
+namespace, answering 422 with the first problem's code as `reason`, every problem in
+`problems`, and a sentence per problem that names the operation:
+
+| `reason`                           | The catalogue                                                                                |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `catalogue_operation_unknown`      | names an operation the spec does not declare.                                                |
+| `catalogue_operation_parameters`   | names an operation with a parameter that has no default.                                     |
+| `catalogue_operation_audience`     | names an operation with an `audience`; every reader of the namespace reads its records.      |
+| `catalogue_needs_service_identity` | names an operation that runs as `connected` or `obo`, by its own mode or its registration's. |
+| `catalogue_kind_unknown`           | names a kind with no entity spec in the namespace.                                           |
+| `catalogue_attribute_not_identity` | stores an attribute that is not one of the kind's `identity_attributes` or `context`.        |
+| `catalogue_attribute_unmapped`     | lists different attributes in `identity_attributes` and `columns.attributes`.                |
+| `catalogue_match_key_unknown`      | maps a match key the kind does not declare.                                                  |
+| `catalogue_column_unknown`         | reads a column the operation does not declare.                                               |
+
+The answer's `catalogue_changes` lists, per operation, a catalogue the approval would add or
+remove with its whole declaration, and one it would change with the fields that differ before
+and after. A spec without `catalogues` keeps the digest it had.
+
+### A refresh
+
+The `entity_catalog` worker checks every minute which catalogues are due: never run, declared
+by a newly approved spec, or last attempted `knowledge_entity_catalog_refresh_s` (3,600) or
+more ago. A catalogue whose source approved another spec since the pass read the declarations
+is left to the next pass, which reads that spec's: an approval that drops the catalogue or
+changes its operation withdraws the read before it runs. A run calls the operation with no
+parameters, takes at most 50,000 rows and keeps only the declared columns of each: a column the
+declaration does not name is never kept in the answer Loom holds, counted against its size
+bound or copied. The upstream still runs the operation's own statement, so what it reads there
+is that statement's to bound. A mapped operation's source worker answers first, under the
+operation's own `max_rows` and `max_result_bytes` over every column it maps, so a catalogue of
+a mapped operation holds at most `max_rows` records. A run builds each record with the kind's
+own checks. Its records are owned by the origin `catalog:<source>/<operation>`, and are written
+as the entity records write path writes any batch: a key another origin owns is refused, and an
+unchanged record is left as it is. The first row of a key wins; a later one is counted as
+`duplicate_key`.
+
+A refresh adds and changes records, never retires one, and a partition a run did not return
+keeps its count, unless the run's declaration names another `partition_column` or `entity_kind`
+than the counts were taken under: its partitions then replace them all. A partition column
+whose values change from run to run therefore adds partitions until a run fails as
+`too_many_partitions`. A failed run is recorded with its code: more rows than the bound
+(`row_cap`), a read cut short of it by a bound of the operation's own, such as a mapped
+operation's `max_rows` (`operation_cap`), an answer past a size bound, the live answer's or a
+mapped operation's `max_result_bytes` (`too_large`), more than 1,000 partitions, counting those
+earlier runs left (`too_many_partitions`), an upstream refusal or a row estimate past the
+operation's `estimate_max_rows` (`refused`), an operation the upstream no longer has
+(`not_found`), a budget refusal (`rate_limited`), no answer (`unavailable`, `timeout`), a kind
+no longer registered (`kind_removed`), a record past a bound (`limit`) or a write held back by
+another write, a person erasure in the namespace or the rollout (`busy`). A run whose live call
+failed, or did not read the whole catalogue, changes no record. The records are written in
+chunks, so a write that fails part way may leave some new or changed records written while the
+counts stay as they were; the next accepted run writes the rest. A failed run waits for the
+next refresh like a successful one, and the second failure in a row makes the catalogue
+`stale`. A catalogue no approved spec declares any more, on two reads of the declarations a
+refresh interval apart, is `removed`; its records stay. Declared again, it waits for its first
+run (`first_run`).
+
+`live.source.list` shows each source's catalogues in `catalogues`: the operation, the kind,
+the state (`awaiting_approval`, `first_run`, `fresh`, `stale` or `removed`), the record count,
+the times of the last accepted run and the last run, and the failures in a row. A namespace
+admin, who reads the spec waiting for approval in place of the approved one, also sees the
+declared columns, each partition's count, the last failure's code with a sentence saying what
+to change, and the counts of what was left out: duplicate keys, refused records by reason and
+contacts kept out. No count names a value. The dashboard's live source page shows the same,
+and the spec review lists the catalogue changes; `loom live source set-spec` prints them under
+the operation changes.
+
+Until every process runs the build that reads catalogues, `live.source.set_spec` with
+`catalogues` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and no catalogue runs
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 863).
+
+### A live binding
+
+An entity kind's spec can name the live operation that reads a record's current state, as
+`live`: `registration`, a live source of the kind's namespace, `operation`, one of its
+approved operations, and `key_param`, the parameter the record's key is passed as. When a
+register sets or changes the binding, the operation must take that parameter as a `string` or
+an `enum`, since a record's key is a string, have no other without a default and have no
+`audience`, since every reader of a record is handed the binding; otherwise
+`namespace.register_ontology` answers 422 `live_binding_invalid` with `field: "entity.live"`.
+A register that sends the stored binding again is not checked, so a binding gone stale since,
+its source removed or its operation changed, never stops an edit of the kind's other fields. A
+spec sent without `live` keeps the stored binding, and `live: null` clears it. Once a kind
+binds to an operation, `live.source.set_spec` and `live.source.approve` refuse a spec that
+gives it an `audience` with 422 `bound_operation_audience`. A binding's register and an
+approval hold one claim of the namespace across their check and their write, and a write the
+server has not answered keeps it until that write can no longer land, so the two never both
+pass. A read of a record carries its kind's binding as the call to make, with the record's key
+as `key_param`; Loom never runs it for the read. The same rollout gate holds a binding until
+every process keeps it. Settings → Structure shows a kind's binding in its entity kind form
+and leaves it out of a save, which keeps it; the binding itself is set through
+`namespace.register_ontology`.
 
 ## Searching
 
@@ -10354,10 +10519,11 @@ upload row keeps that neutral name whatever the query sends. The upload is refus
 `503 OVERLOADED` (reason `rollout_incomplete`, `Retry-After: 30`) before every live
 process takes originals, `503 BACKEND_UNAVAILABLE` (`Retry-After: 5`) for a mirrored
 source when the deployment's mirror latch, set before a mirror is written, cannot be set,
-and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (256 MiB by default). The file is stored where the source's copies live, the namespace or
-a mirrored source's mirror, and the answer names the request's namespace. A source
-worker's put in that same place that names the upload's `upload_id` reads it, and the id
-is answered to the uploader alone. The upload expires as any other.
+and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (256 MiB by default).
+The file is stored where the source's copies live, the namespace or a mirrored source's
+mirror, and the answer names the request's namespace. A source worker's put in that same
+place that names the upload's `upload_id` reads it, and the id is answered to the
+uploader alone. The upload expires as any other.
 
 `knowledge.source.worker.put` with `payload_kind` `original` names the file (`filename`,
 `media_type`, `content_sha256`, `size_bytes`). Without an `upload_id` it asks whether the
@@ -10381,16 +10547,17 @@ file or its row is fixed. The put's `labels` and `derived_from_run` label the co
 text put's: the probe that asks for the bytes refuses a declaration the put would refuse,
 and an audio or video file's copy is stored with the label computed when its put queued
 the transcription. Its `links` and `facets` are kept with the copy as a text put's are,
-and its answer counts what was left out the same way, once a document: the probe's
-`upload_required` counts none, nor does an answer that stores no copy, such as
-`no_extractor`, `extraction_failed` or `object_mismatch`, and the put that sends the bytes
-counts them; an audio or video file's copy is derived when its transcript is written, so
-its put counts only the declared values it left out. A source's
-open transcriptions count toward its `max_documents`, so a put past the cap answers
-`over_cap` before anything is transcribed. `payload_kind`
-`transcript` carries Loom's transcript JSON ([transcript uploads](#transcript-uploads)) in
-`payload`. A transcript's copy goes through the namespace's speaker suppression and
-attribution opt-out as a source's meeting does, and keeps no original
+and its answer counts what was left out the same way, once a document: only `stored`,
+`unchanged`, `queued`, `over_cap` and `over_budget` count them. `over_cap` and
+`over_budget` store no copy yet still count, and an original's `over_cap` is answered
+before extraction. The probe's `upload_required` counts none, and the put that sends the
+bytes counts them; an audio or video file's copy is derived when its transcript is
+written, so its `queued` put counts only the declared values it left out. A source's open
+transcriptions count toward its `max_documents`, so a put past the cap answers `over_cap`
+before anything is transcribed. `payload_kind` `transcript` carries Loom's transcript
+JSON ([transcript uploads](#transcript-uploads)) in `payload`. A transcript's copy goes
+through the namespace's speaker suppression and attribution opt-out as a source's meeting
+does, and keeps no original
 ([source worker boundary](../architecture/mcp-source-worker-boundary.md#the-sync-worker)).
 The transcription job of an audio or video original holds the copy's title, tags and
 metadata, its access list with the readers' email addresses, and the recording's

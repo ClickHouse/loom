@@ -3121,9 +3121,9 @@ def test_a_revocation_retires_outside_the_sources_lease(
         listing="partial",
         observations=[{"document_id": "page-0", "kind": "gone"}],
     )
-    # The observed copy goes before the checkpoint, under the sources lease; the rest
-    # once the state is written and that lease is left, under the turn's own.
-    assert seen == [(True, None, 0, True, ""), (False, "revoked", 1, True, "revoked")]
+    # Every copy, the observed one among them, goes once the state is written and that
+    # lease is left, under the turn's own.
+    assert seen == [(False, "revoked", 1, True, "revoked")]
     commit = OPERATIONS_BY_NAME["knowledge.source.worker.commit"]
     assert commit.shape_budgets_p99_ms["revoked"] > 1000 * turns.REVOKED_RETIRE_SECONDS
     assert answer.retired == 3 and library.copies(src.source_id) == []
@@ -3139,6 +3139,37 @@ def test_a_revocation_retires_outside_the_sources_lease(
     with pytest.raises(asyncio.CancelledError):
         _done(claim, error="access_revoked", listing="partial")
     assert world.detail()["status"] == "revoked" and len(world.queued) == 2
+    assert world.leases == {}
+
+
+def test_a_revoked_last_commit_lands_while_the_holds_are_unread(
+    world: _World, library: _Library, records: Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a last commit that reports revoked access is refused because the copies
+    its observations report gone cannot be retired while the legal holds are unread: the
+    `revoked` status, the retirement entry and a rolling source's purge would wait for the
+    holds. Fails too when it retires a copy those holds might keep: every copy stays, and
+    is counted, for the retirement worker, which reads the holds again."""
+    src = world.assign()
+    claim = _claim().claim
+    uris = {library.seed(src.source_id, f"page-{n}") for n in range(2)}
+
+    async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_documents", unread)
+    answer = _done(
+        claim,
+        error="access_revoked",
+        listing="partial",
+        observations=[{"document_id": "page-0", "kind": "gone"}],
+    )
+    assert (answer.status, answer.retired) == ("ok", 0)
+    assert (world.detail()["status"], world.detail()["retired"]) == ("revoked", 2)
+    ((entry, _),) = world.queued
+    assert (entry.source_id, entry.reason) == (src.source_id, "revoked")
+    assert world.purges == [(src.source_id, "access_revoked")]
+    assert uris <= set(library.docs) and library.deletes == [] and records.deferrals == []
     assert world.leases == {}
 
 

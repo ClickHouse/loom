@@ -4753,11 +4753,11 @@ the deployment's runs only on a namespace admin's recorded override
   a namespace admin, stores the tier it is sent, a mismatch included: the source is then
   held. A reason sent with it records an override for the new pair; a stored override for
   another pair goes.
-- **Holds.** A held source's sync turns, change-notification renewals, worker claims and
-  uploads stop before any upstream call or write ([a source of another environment
-  tier](document-sources.md#a-source-of-another-environment-tier)), and it reads `blocked`
-  with `tier_mismatch`. A change of `LOOM_ENVIRONMENT_TIER` rewrites nothing: every turn and
-  claim checks again.
+- **Holds.** A held source's sync turns, source media jobs, change-notification renewals,
+  worker claims and uploads stop before any upstream call or write ([a source of another
+  environment tier](document-sources.md#a-source-of-another-environment-tier)), and it
+  reads `blocked` with `tier_mismatch`. A change of `LOOM_ENVIRONMENT_TIER` rewrites
+  nothing: every turn and claim checks again.
 - **Who sees the reason.** List and inspect show every reader the check, both tiers and
   the override's actor and time; the reason itself only to an admin of the namespace. The
   source row keeps the reason until the source is retired, which clears it.
@@ -4767,6 +4767,33 @@ the deployment's runs only on a namespace admin's recorded override
   journal](../reference/governance-journal.md) records a change of a source's tier as both
   restrictive and widening, since its effect follows the deployment's tier, and an
   override recorded or dropped as widening or restrictive, without its reason.
+
+A [live source](../guides/live-clickhouse-registration.md#environment-tier) carries a tier
+the same way (`server/live/app/registration_tiers.py`):
+
+- **Adding.** `live.source.add` takes `tier` and `tier_override_reason` (the op is a
+  namespace admin's already, and MCP does not serve it): a tier that differs from the
+  deployment's is refused with 422 `tier_mismatch` without a reason, before the checklist
+  contacts the target. A re-add without `tier` keeps the stored tier and its override, and
+  `''` takes the deployment's.
+- **Holds.** A held live source serves no call. Each of its legs answers `unavailable`
+  with reason `tier_mismatch` (a `live.query` call, a search's live leg, a probe, a
+  catalogue refresh) before any budget draw, credential or upstream request, and a
+  search's leg takes no place under its source cap and no share of its rows; the
+  `live_registration_check` worker neither checks nor probes it, writes nothing for it and
+  counts it in `loom.live.registrations_tier_held` alone; a cards run reads no value; and
+  `live.source.check`, `live.source.rotate` and `live.source.approve`, whose checks would
+  reach the target, are refused with the same 422. Its catalogue card stays, its state
+  `not_syncing`: the card names what exists in the namespace, and each call says why it
+  serves nothing.
+- **One override per deployment.** A row holds one override, bound to one pair of tiers.
+  Two deployments of different tiers that share a store read the same row, so at most one
+  of them runs it on an override: register one live source per deployment instead.
+- **Who sees the reason, and audit.** `live.source.list` shows `tier` and `tier_check` as
+  for a document source, the reason to the namespace's admins only; the add's audit row
+  holds the tier before and after, and the reason as a SHA-256 and a length. A remove
+  writes the removed row without the override, so its reason goes with the source; a
+  namespace erasure deletes the rows.
 
 ## The SQL surface
 

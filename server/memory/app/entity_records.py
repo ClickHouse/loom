@@ -52,7 +52,7 @@ CHUNK_RECORDS: Final = 5_000
 FOREIGN_NAMED_MAX: Final = 100  # not a setting: the keys of other origins a result names
 # not a setting: a held lease is renewed, so its TTL is the takeover wait once a writer died
 _LEASE_TTL_S: Final = 60
-_LEASE_WAIT_S: Final = 30  # not a setting: a second write of the kind waits, then answers a retry
+LEASE_WAIT_S: Final = 30  # not a setting: a second write of the kind waits, then answers a retry
 _RECORD_REASONS: Final = frozenset({AliasReason.EXTERNAL_KEY, AliasReason.LOOKUP_FORM})
 
 
@@ -159,7 +159,7 @@ async def put_records(
         refused_rows.append(at)
     try:
         async with leases.cluster_lease(
-            lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S
+            lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
         ):
             written, unchanged, foreign = await _write(
                 org,

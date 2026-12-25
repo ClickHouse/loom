@@ -157,6 +157,7 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `budget`                  | The org ran too many live legs at once.                                         | no      |
 | `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |
 | `registration_refused`    | The live registration failed its checks.                                        | no      |
+| `tier_mismatch`           | The live source's environment tier does not match this deployment.              | no      |
 | `reach_unverified`        | The caller's access to the live source could not be verified.                   | no      |
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |

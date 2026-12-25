@@ -297,6 +297,7 @@ async def test_a_recovery_preview_verifies_the_exact_saved_change(
         "action": action,
         "version": "10",
         "saved_version": "11",
+        "version_source": "write",
         "reason": "Stale snapshot",
         "result": "applied",
     }
@@ -314,6 +315,7 @@ async def test_a_recovery_preview_verifies_the_exact_saved_change(
                 "expires_at": expiry,
                 "expire_reason": "another change",
             },
+            {"rows": [{"memory_id": "a", "version": 11}, {"memory_id": "a", "version": 10}]},
         ]
     )
     result = await review.run(
@@ -325,7 +327,179 @@ async def test_a_recovery_preview_verifies_the_exact_saved_change(
     (choice,) = result["items"]
     assert choice["result"] == ("check" if problem else "preview")
     assert problem in choice.get("detail", "")
-    assert [c.args[0] for c in call.await_args_list] == ["namespace.get", "memory.get_by_id"]
+    expected = ["namespace.get", "memory.get_by_id"]
+    if not problem:
+        expected.append("memory.history")
+    assert [c.args[0] for c in call.await_args_list] == expected
+
+
+@pytest.mark.parametrize("action", ["expire", "reject"])
+async def test_a_receipt_keeps_the_version_written_even_when_the_head_advances(action: str) -> None:
+    item: dict[str, Any] = {
+        "action": action,
+        "reason": "preference",
+        "memory_key": "clock",
+        "memory_id": "a",
+        "agent": "bot",
+        "version": "10",
+        "content_sha256": "a" * 64,
+    }
+    head = {
+        **item,
+        "version": 10,
+        "found": True,
+        "user_id": "-",
+        "session_id": "-",
+        "status": "active",
+        "expires_at": None,
+        "namespace": "ops",
+    }
+    later = {**head, "version": 12}
+    written = (
+        {
+            "rows": [
+                {
+                    "memory_id": "a",
+                    "status": "applied",
+                    "version": 11,
+                    "pinned": False,
+                    "verified": False,
+                    "has_files": False,
+                }
+            ]
+        }
+        if action == "expire"
+        else {"decided": 1, "results": [{"version_text": "11"}]}
+    )
+    call = AsyncMock(side_effect=[head, written, later])
+    await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)
+    assert item["saved_version"] == "11" and call.await_count == 2
+    assert item["version_source"] == "write"
+    if action == "reject":
+        payload = call.await_args_list[1].args[1]
+        assert payload["approved_rows"]["clock"] == {
+            "memory_id": "a",
+            "version": "10",
+            "content_sha256": "a" * 64,
+        }
+        assert "approved_sha256" not in payload
+
+
+@pytest.mark.parametrize("action", ["clear_expiry", "reopen"])
+async def test_recovery_requires_a_version_from_the_write(action: str) -> None:
+    # Another reviewer's version 12 may follow a write that history omits.
+    item = {
+        "action": action,
+        "reason": "preference",
+        "memory_key": "clock",
+        "memory_id": "a",
+        "agent": "bot",
+        "content_sha256": "a" * 64,
+        "version": "12",
+        "reviewed_version": "10",
+    }
+    head = {
+        **item,
+        "found": True,
+        "user_id": "-",
+        "session_id": "-",
+        "expires_at": "scheduled",
+        "expire_reason": "Team review - preference",
+        "namespace": "ops",
+    }
+    history = {"rows": [{"version": 12, "memory_id": "a"}, {"version": 10, "memory_id": "a"}]}
+    call = AsyncMock(side_effect=[head, history, AssertionError("unexpected write")])
+    with pytest.raises(ValueError, match="version from the write"):
+        await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)
+    call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["clear_expiry", "reopen"])
+@pytest.mark.parametrize("previous", [9, 10])
+async def test_recovery_sends_only_the_versioned_operation(action: str, previous: int) -> None:
+    item = {
+        "action": action,
+        "reason": "preference",
+        "memory_key": "clock",
+        "memory_id": "a",
+        "agent": "bot",
+        "version": "12",
+        "reviewed_version": "10",
+        "version_source": "write",
+        "content_sha256": "a" * 64,
+    }
+    head = {
+        **item,
+        "found": True,
+        "user_id": "-",
+        "session_id": "-",
+        "expires_at": "scheduled",
+        "expire_reason": "Team review - preference",
+        "namespace": "ops",
+    }
+    refused = review.LoomError("private body")
+    refused.status = 409
+    reply = (
+        refused if action == "clear_expiry" else {"decided": 0, "results": [{"code": "changed"}]}
+    )
+    # The reviewed revision can be an entity update that history omits.
+    history = {"rows": [{"version": 12, "memory_id": "a"}, {"version": previous, "memory_id": "a"}]}
+    call = AsyncMock(side_effect=[head, history, reply])
+    with pytest.raises(ValueError, match="changed"):
+        await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)
+    assert call.await_count == 3
+    op, payload = call.await_args_list[2].args
+    if action == "clear_expiry":
+        assert op == "memory.touch" and payload["clear_expiry_at_version"] == "12"
+        assert "clear_expiry" not in payload and "ttl_seconds" not in payload
+    else:
+        assert (
+            op == "memory.proposal_decide" and payload["approved_rows"]["clock"]["version"] == "12"
+        )
+        assert "approved_sha256" not in payload
+
+
+@pytest.mark.parametrize("action", ["clear_expiry", "reopen"])
+@pytest.mark.parametrize("problem", ["intervening", "hidden", "short", "another", "behind"])
+async def test_a_receipt_cannot_skip_over_a_second_write(action: str, problem: str) -> None:
+    item = {
+        "action": action,
+        "reason": "preference",
+        "memory_key": "billing",
+        "memory_id": "a",
+        "agent": "bot",
+        "version": "12",
+        "reviewed_version": "10",
+        "version_source": "write",
+        "content_sha256": "a" * 64,
+    }
+    current = {
+        **item,
+        "found": True,
+        "user_id": "-",
+        "session_id": "-",
+        "expires_at": "scheduled",
+        "expire_reason": "Team review - preference",
+        "namespace": "ops",
+    }
+    rows: list[dict[str, Any]] = [
+        {"version": 12, "memory_id": "a"},
+        {"version": 10, "memory_id": "a"},
+    ]
+    if problem == "intervening":
+        rows[1]["version"] = 11
+    elif problem == "hidden":
+        rows[1]["withheld"] = True
+    elif problem == "short":
+        rows.pop()
+    elif problem == "another":
+        rows[1]["memory_id"] = "other"
+    else:
+        rows[0]["version"] = 11
+    call = AsyncMock(side_effect=[current, {"rows": rows}])
+    with pytest.raises(ValueError, match="last two versions"):
+        await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)
+    assert [c.args[0] for c in call.await_args_list] == ["memory.get_by_id", "memory.history"]
 
 
 def _merge_head(member: dict[str, Any]) -> dict[str, Any]:
@@ -705,6 +879,55 @@ async def test_run_total_is_absent_on_full_later_pages(count: int) -> None:
     )
     assert await review._usage(SimpleNamespace(call=call), "key", NOW) == (count, count)
     assert call.await_count == (count + 199) // 200
+
+
+@pytest.mark.parametrize("state", ["match", "changed", "old", "wrong key", "wrong id"])
+async def test_a_structured_proposal_matches_the_full_revision(state: str) -> None:
+    listed: dict[str, Any] = {
+        "memory_id": "a",
+        "memory_key": "pricing",
+        "version_text": "8",
+        "sensitivity": "",
+        "memory_type": "preference",
+        "content_sha256": "b" * 64,
+        "graded_passes": 0,
+        "graded_fails": 0,
+    }
+    full = {
+        **listed,
+        "found": True,
+        "version": 8,
+        "content_sha256": "a" * 64,
+        "namespace": "pricing",
+        "agent": "ops",
+        "user_id": "-",
+        "session_id": "-",
+    }
+    if state == "changed":
+        full.update(version=9, content_sha256=listed["content_sha256"])
+    if state == "old":
+        del listed["version_text"]
+    if state == "wrong key":
+        full["memory_key"] = "changed"
+    if state == "wrong id":
+        full["memory_id"] = "changed"
+    agent = SimpleNamespace(
+        namespace="pricing", call=AsyncMock(side_effect=[{"proposals": [listed]}, full])
+    )
+    notes: list[str] = []
+    items = await review._proposals(agent, NOW, notes)
+    if state == "match":
+        assert not notes
+        (item,) = items
+        assert (item["action"], item["version"], item["content_sha256"]) == (
+            "reject",
+            "8",
+            "a" * 64,
+        )
+    else:
+        assert not items and notes
+        if state == "old":
+            assert "version" in notes[0] and agent.call.await_count == 1
 
 
 async def test_all_proposals_get_their_guide_opinion() -> None:

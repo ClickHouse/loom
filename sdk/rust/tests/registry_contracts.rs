@@ -2426,6 +2426,11 @@ fn memory_touch() {
         "memory.touch:version"
     );
     assert_eq!(
+        encoded["version_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.touch:version_text"
+    );
+    assert_eq!(
         encoded["expires_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.touch:expires_at"
@@ -2654,6 +2659,16 @@ fn memory_get_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:version"
+    );
+    assert_eq!(
+        encoded["version_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:version_text"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:audience"
@@ -2792,11 +2807,6 @@ fn memory_get_by_id() {
         encoded["confidence"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:confidence"
-    );
-    assert_eq!(
-        encoded["version"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:version"
     );
     assert_eq!(
         encoded["created_at"],
@@ -9637,6 +9647,11 @@ fn live_source_set_spec() {
         encoded["header"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "live.source.set_spec:header"
+    );
+    assert_eq!(
+        encoded["catalogue_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:catalogue_changes"
     );
     assert_eq!(
         encoded["hosts_added"],

@@ -145,7 +145,9 @@ lists and fetches on its own host, so retention applies in three places:
   the retention says then, since the upstream reported it gone. Every copy retires as
   reported when the controls, the copies' heads or the holds cannot be read, and holds
   that the reported path cannot read either refuse the commit before its checkpoint
-  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The
+  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last
+  commit that reports revoked access is recorded first: the funnel then removes its
+  reported copies past retention, and its revocation retires the rest. The
   commit reads the controls for this itself, not from the turn's cache: a retention
   cleared or lengthened is in force at once.
 
@@ -699,6 +701,11 @@ For each source, under its turn lease:
    that reaches the end marks the rule swept and drops its cursor, and the mark and
    cursor of a rule no longer active are dropped. Then each copy a turn or step 2 noted
    under a swept rule (`rule_stale`) is removed, and its entry leaves the sync state.
+   Under the Postgres authority, before an entry whose address holds no live copy of the
+   source leaves, the leg asks, in the read a list delete uses, whether that address has
+   a head above the row it read, or a head and no row; with one the source's pass fails
+   with 409 (`HeadMoved`) and every entry stays
+   ([storage authority](storage-authority.md#knowledge-documents)).
 4. On a recording source that follows the store, remove what Zoom deleted: the
    candidates of an applied `store_check` change and those of its follow sweeps
    ([follow-the-store](#follow-the-store)). With the switch off the leg removes nothing:
@@ -1403,8 +1410,12 @@ removes the candidates (step 4 of [the pass](#the-governance-pass)), decided on 
 document's head. A document whose head is gone is removed (the record closes, with no
 tombstone); a live head is removed only when it still carries the source's tag and, if the
 record names a document id, that id; any other is cancelled, since the sync writes a
-transcript again only when Zoom lists it. A controls version that moved between batches
-stops the leg until the next pass.
+transcript again only when Zoom lists it. Under the Postgres authority, before the leg
+cancels a candidate it asks, in the read a list delete uses, whether its address has a
+head above the row it read; with one the source's pass fails with 409 (`HeadMoved`) and
+the candidate stays a candidate
+([storage authority](storage-authority.md#knowledge-documents)). A controls version that
+moved between batches stops the leg until the next pass.
 
 Each verdict counts on `loom.knowledge.store_check.checked`, by `mode` (`check` or
 `follow`) and `verdict`; the pass's public counts are `checked`, `missing` and `failed`

@@ -1443,6 +1443,15 @@ type CatalogTable struct {
 	Columns []CatalogColumn `json:"columns"`
 }
 
+// CatalogueColumns is a model used by Loom operations.
+type CatalogueColumns struct {
+	Key        string             `json:"key"`
+	Names      *[]string          `json:"names,omitempty"`
+	Aliases    *[]string          `json:"aliases,omitempty"`
+	MatchKeys  *map[string]string `json:"match_keys,omitempty"`
+	Attributes *map[string]string `json:"attributes,omitempty"`
+}
+
 // CatchUpCaller is a model used by Loom operations.
 type CatchUpCaller struct {
 	Symbol string `json:"symbol"`
@@ -9008,14 +9017,15 @@ type EntityResolution struct {
 
 // EntitySpec is a model used by Loom operations.
 type EntitySpec struct {
-	KeyPattern         string          `json:"key_pattern"`
-	Names              *[]string       `json:"names,omitempty"`
-	MatchKeys          *[]MatchKeySpec `json:"match_keys,omitempty"`
-	Context            *[]string       `json:"context,omitempty"`
-	IdentityAttributes *[]string       `json:"identity_attributes,omitempty"`
-	TieRule            *TieRule        `json:"tie_rule,omitempty"`
-	SuggestMinScore    *float64        `json:"suggest_min_score,omitempty"`
-	Person             *bool           `json:"person,omitempty"`
+	KeyPattern         string                `json:"key_pattern"`
+	Names              *[]string             `json:"names,omitempty"`
+	MatchKeys          *[]MatchKeySpec       `json:"match_keys,omitempty"`
+	Context            *[]string             `json:"context,omitempty"`
+	IdentityAttributes *[]string             `json:"identity_attributes,omitempty"`
+	TieRule            *TieRule              `json:"tie_rule,omitempty"`
+	SuggestMinScore    *float64              `json:"suggest_min_score,omitempty"`
+	Person             *bool                 `json:"person,omitempty"`
+	Live               Optional[LiveBinding] `json:"live,omitempty"`
 }
 
 // EntitySuggestionsInput is the request to entity.suggestions.
@@ -16158,6 +16168,13 @@ type ListingDecision struct {
 	Retired       int64  `json:"retired"`
 }
 
+// LiveBinding is a model used by Loom operations.
+type LiveBinding struct {
+	Registration string `json:"registration"`
+	Operation    string `json:"operation"`
+	KeyParam     string `json:"key_param"`
+}
+
 // LiveCallEstimate is a model used by Loom operations.
 type LiveCallEstimate struct {
 	Rows           Optional[int64] `json:"rows,omitempty"`
@@ -16240,6 +16257,39 @@ type LiveCardView struct {
 	Operations  *[]LiveOperationView `json:"operations,omitempty"`
 	SchemaCards *[]string            `json:"schema_cards,omitempty"`
 	AdHocSQL    *bool                `json:"ad_hoc_sql,omitempty"`
+}
+
+// LiveCatalogueChange is a model used by Loom operations.
+type LiveCatalogueChange struct {
+	Operation string                               `json:"operation"`
+	Change    string                               `json:"change"`
+	Fields    *[]string                            `json:"fields,omitempty"`
+	Before    Optional[map[string]json.RawMessage] `json:"before,omitempty"`
+	After     Optional[map[string]json.RawMessage] `json:"after,omitempty"`
+}
+
+// LiveCataloguePartition is a model used by Loom operations.
+type LiveCataloguePartition struct {
+	Name       string `json:"name"`
+	Rows       int64  `json:"rows"`
+	AcceptedAt string `json:"accepted_at"`
+}
+
+// LiveCatalogueState is a model used by Loom operations.
+type LiveCatalogueState struct {
+	Operation       string                     `json:"operation"`
+	EntityKind      string                     `json:"entity_kind"`
+	State           *string                    `json:"state,omitempty"`
+	Rows            *int64                     `json:"rows,omitempty"`
+	LastAcceptedAt  *string                    `json:"last_accepted_at,omitempty"`
+	LastRunAt       *string                    `json:"last_run_at,omitempty"`
+	Failures        *int64                     `json:"failures,omitempty"`
+	Partitions      *[]LiveCataloguePartition  `json:"partitions,omitempty"`
+	LastError       *string                    `json:"last_error,omitempty"`
+	LastErrorText   *string                    `json:"last_error_text,omitempty"`
+	Dropped         *map[string]int64          `json:"dropped,omitempty"`
+	Columns         Optional[CatalogueColumns] `json:"columns,omitempty"`
+	PartitionColumn *string                    `json:"partition_column,omitempty"`
 }
 
 // LiveCheckItem is a model used by Loom operations.
@@ -16472,6 +16522,8 @@ type LiveSourceAddInput struct {
 	ProfileDigest        Optional[string]            `json:"profile_digest,omitempty"`
 	AccountProfileDigest Optional[string]            `json:"account_profile_digest,omitempty"`
 	PlacementValues      Optional[[]string]          `json:"placement_values,omitempty"`
+	Tier                 Optional[string]            `json:"tier,omitempty"`
+	TierOverrideReason   Optional[string]            `json:"tier_override_reason,omitempty"`
 	IncludePerItem       json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -16598,6 +16650,8 @@ type LiveSourceRow struct {
 	PendingSpec          *string                       `json:"pending_spec,omitempty"`
 	Operations           *[]LiveOperationCard          `json:"operations,omitempty"`
 	AdHocSQL             *bool                         `json:"ad_hoc_sql,omitempty"`
+	Tier                 Optional[string]              `json:"tier,omitempty"`
+	TierCheck            Optional[TierCheckView]       `json:"tier_check,omitempty"`
 	Checks               Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
 	Host                 Optional[string]              `json:"host,omitempty"`
 	Login                Optional[string]              `json:"login,omitempty"`
@@ -16624,6 +16678,7 @@ type LiveSourceRow struct {
 	Outcomes24H          Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
 	OrgCap               Optional[int64]               `json:"org_cap,omitempty"`
 	Rate                 Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Catalogues           *[]LiveCatalogueState         `json:"catalogues,omitempty"`
 }
 
 // LiveSourceRowHTTPResponse is a model used by Loom operations.
@@ -16649,6 +16704,8 @@ type LiveSourceRowHTTPResponse struct {
 	PendingSpec          *string                       `json:"pending_spec,omitempty"`
 	Operations           *[]LiveOperationCard          `json:"operations,omitempty"`
 	AdHocSQL             *bool                         `json:"ad_hoc_sql,omitempty"`
+	Tier                 Optional[string]              `json:"tier,omitempty"`
+	TierCheck            Optional[TierCheckView]       `json:"tier_check,omitempty"`
 	Checks               Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
 	Host                 Optional[string]              `json:"host,omitempty"`
 	Login                Optional[string]              `json:"login,omitempty"`
@@ -16675,6 +16732,7 @@ type LiveSourceRowHTTPResponse struct {
 	Outcomes24H          Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
 	OrgCap               Optional[int64]               `json:"org_cap,omitempty"`
 	Rate                 Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Catalogues           *[]LiveCatalogueState         `json:"catalogues,omitempty"`
 }
 
 // LiveSourceSetSpecInput is the request to live.source.set_spec.
@@ -16688,28 +16746,30 @@ type LiveSourceSetSpecInput struct {
 
 // LiveSourceSetSpecOutput is the response from live.source.set_spec.
 type LiveSourceSetSpecOutput struct {
-	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                      `json:"mirrored,omitempty"`
-	Degraded    *[]string                  `json:"degraded,omitempty"`
-	Name        string                     `json:"name"`
-	Digest      string                     `json:"digest"`
-	State       string                     `json:"state"`
-	Added       *[]string                  `json:"added,omitempty"`
-	Changed     *[]string                  `json:"changed,omitempty"`
-	Removed     *[]string                  `json:"removed,omitempty"`
-	Changes     *[]LiveOpChange            `json:"changes,omitempty"`
-	Header      Optional[LiveHeaderChange] `json:"header,omitempty"`
-	HostsAdded  *[]string                  `json:"hosts_added,omitempty"`
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	Name             string                     `json:"name"`
+	Digest           string                     `json:"digest"`
+	State            string                     `json:"state"`
+	Added            *[]string                  `json:"added,omitempty"`
+	Changed          *[]string                  `json:"changed,omitempty"`
+	Removed          *[]string                  `json:"removed,omitempty"`
+	Changes          *[]LiveOpChange            `json:"changes,omitempty"`
+	Header           Optional[LiveHeaderChange] `json:"header,omitempty"`
+	CatalogueChanges *[]LiveCatalogueChange     `json:"catalogue_changes,omitempty"`
+	HostsAdded       *[]string                  `json:"hosts_added,omitempty"`
 }
 
 // LiveSpecDiff is a model used by Loom operations.
 type LiveSpecDiff struct {
-	Added   *[]string                  `json:"added,omitempty"`
-	Changed *[]string                  `json:"changed,omitempty"`
-	Removed *[]string                  `json:"removed,omitempty"`
-	Changes *[]LiveOpChange            `json:"changes,omitempty"`
-	Header  Optional[LiveHeaderChange] `json:"header,omitempty"`
+	Added            *[]string                  `json:"added,omitempty"`
+	Changed          *[]string                  `json:"changed,omitempty"`
+	Removed          *[]string                  `json:"removed,omitempty"`
+	Changes          *[]LiveOpChange            `json:"changes,omitempty"`
+	Header           Optional[LiveHeaderChange] `json:"header,omitempty"`
+	CatalogueChanges *[]LiveCatalogueChange     `json:"catalogue_changes,omitempty"`
 }
 
 // LostName is a model used by Loom operations.
@@ -18271,6 +18331,8 @@ type MemoryGetByIDOutput struct {
 	DidYouMean          *map[string]string          `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                       `json:"mirrored,omitempty"`
 	Degraded            *[]string                   `json:"degraded,omitempty"`
+	Version             Optional[int64]             `json:"version,omitempty"`
+	VersionText         Optional[string]            `json:"version_text,omitempty"`
 	Audience            Optional[string]            `json:"audience,omitempty"`
 	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin              Optional[string]            `json:"origin,omitempty"`
@@ -18300,7 +18362,6 @@ type MemoryGetByIDOutput struct {
 	MemoryType          Optional[string]            `json:"memory_type,omitempty"`
 	Value               json.RawMessage             `json:"value,omitempty"`
 	Confidence          Optional[float64]           `json:"confidence,omitempty"`
-	Version             Optional[int64]             `json:"version,omitempty"`
 	CreatedAt           Optional[string]            `json:"created_at,omitempty"`
 	ExpiresAt           Optional[string]            `json:"expires_at,omitempty"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
@@ -19317,6 +19378,7 @@ type MemoryPromoteOutput struct {
 type MemoryProposal struct {
 	MemoryKey      string                          `json:"memory_key"`
 	MemoryID       string                          `json:"memory_id"`
+	VersionText    *string                         `json:"version_text,omitempty"`
 	ContentSHA256  *string                         `json:"content_sha256,omitempty"`
 	Agent          *string                         `json:"agent,omitempty"`
 	Actor          *string                         `json:"actor,omitempty"`
@@ -19356,12 +19418,13 @@ type MemoryProposal struct {
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
 type MemoryProposalDecideInput struct {
-	Org            string             `json:"org"`
-	Namespace      string             `json:"namespace"`
-	MemoryKeys     []string           `json:"memory_keys"`
-	Decision       string             `json:"decision"`
-	ApprovedSHA256 *map[string]string `json:"approved_sha256,omitempty"`
-	Reason         *string            `json:"reason,omitempty"`
+	Org            string                       `json:"org"`
+	Namespace      string                       `json:"namespace"`
+	MemoryKeys     []string                     `json:"memory_keys"`
+	Decision       string                       `json:"decision"`
+	ApprovedSHA256 *map[string]string           `json:"approved_sha256,omitempty"`
+	ApprovedRows   *map[string]ReviewedProposal `json:"approved_rows,omitempty"`
+	Reason         *string                      `json:"reason,omitempty"`
 }
 
 // MemoryProposalDecideOutput is the response from memory.proposal_decide.
@@ -19382,6 +19445,7 @@ type MemoryProposalDecision struct {
 	Reason        *string                         `json:"reason,omitempty"`
 	Code          *string                         `json:"code,omitempty"`
 	MemoryID      *string                         `json:"memory_id,omitempty"`
+	VersionText   *string                         `json:"version_text,omitempty"`
 	SelfAccepted  *bool                           `json:"self_accepted,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
@@ -20685,18 +20749,19 @@ type MemoryTimelineOutput struct {
 
 // MemoryTouchInput is the request to memory.touch.
 type MemoryTouchInput struct {
-	Org          string          `json:"org"`
-	Namespace    string          `json:"namespace"`
-	Agent        string          `json:"agent"`
-	UserID       *string         `json:"user_id,omitempty"`
-	SessionID    *string         `json:"session_id,omitempty"`
-	RunID        *string         `json:"run_id,omitempty"`
-	MemoryKey    *string         `json:"memory_key,omitempty"`
-	MemoryKeys   *[]string       `json:"memory_keys,omitempty"`
-	TTLSeconds   Optional[int64] `json:"ttl_seconds,omitempty"`
-	ClearExpiry  *bool           `json:"clear_expiry,omitempty"`
-	OnExpire     *string         `json:"on_expire,omitempty"`
-	ExpireReason *string         `json:"expire_reason,omitempty"`
+	Org                  string          `json:"org"`
+	Namespace            string          `json:"namespace"`
+	Agent                string          `json:"agent"`
+	UserID               *string         `json:"user_id,omitempty"`
+	SessionID            *string         `json:"session_id,omitempty"`
+	RunID                *string         `json:"run_id,omitempty"`
+	MemoryKey            *string         `json:"memory_key,omitempty"`
+	MemoryKeys           *[]string       `json:"memory_keys,omitempty"`
+	TTLSeconds           Optional[int64] `json:"ttl_seconds,omitempty"`
+	ClearExpiry          *bool           `json:"clear_expiry,omitempty"`
+	ClearExpiryAtVersion json.RawMessage `json:"clear_expiry_at_version,omitempty"`
+	OnExpire             *string         `json:"on_expire,omitempty"`
+	ExpireReason         *string         `json:"expire_reason,omitempty"`
 }
 
 // MemoryTouchOutput is the response from memory.touch.
@@ -20705,8 +20770,9 @@ type MemoryTouchOutput struct {
 	DidYouMean       *map[string]string   `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                `json:"mirrored,omitempty"`
 	Degraded         *[]string            `json:"degraded,omitempty"`
-	Touched          bool                 `json:"touched"`
 	Version          Optional[int64]      `json:"version,omitempty"`
+	VersionText      Optional[string]     `json:"version_text,omitempty"`
+	Touched          bool                 `json:"touched"`
 	ExpiresAt        Optional[string]     `json:"expires_at,omitempty"`
 	Results          *[]MemoryTouchResult `json:"results,omitempty"`
 	TouchedCount     *int64               `json:"touched_count,omitempty"`
@@ -20715,10 +20781,11 @@ type MemoryTouchOutput struct {
 
 // MemoryTouchResult is a model used by Loom operations.
 type MemoryTouchResult struct {
-	MemoryKey string           `json:"memory_key"`
-	Touched   bool             `json:"touched"`
-	Version   Optional[int64]  `json:"version,omitempty"`
-	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Version     Optional[int64]  `json:"version,omitempty"`
+	VersionText Optional[string] `json:"version_text,omitempty"`
+	MemoryKey   string           `json:"memory_key"`
+	Touched     bool             `json:"touched"`
+	ExpiresAt   Optional[string] `json:"expires_at,omitempty"`
 }
 
 // MemoryUnlockInput is the request to memory.unlock.
@@ -23350,6 +23417,10 @@ type OrgSourceRow struct {
 	DependencyHold  Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
 	Probe           Optional[ProbeOut]                `json:"probe,omitempty"`
 	LastSuccessAgeS Optional[int64]                   `json:"last_success_age_s,omitempty"`
+	FirstFullAt     *string                           `json:"first_full_at,omitempty"`
+	LastFullAt      *string                           `json:"last_full_at,omitempty"`
+	Progress        Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
+	LastGoodPass    *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
 }
 
 // OrgSourceTotals is a model used by Loom operations.
@@ -25861,6 +25932,13 @@ type ReviewEntry struct {
 	Note        *string          `json:"note,omitempty"`
 	Withdraws   *string          `json:"withdraws,omitempty"`
 	SourceClass *string          `json:"source_class,omitempty"`
+}
+
+// ReviewedProposal is a model used by Loom operations.
+type ReviewedProposal struct {
+	MemoryID      string          `json:"memory_id"`
+	Version       json.RawMessage `json:"version"`
+	ContentSHA256 string          `json:"content_sha256"`
 }
 
 // RevisionView is a model used by Loom operations.

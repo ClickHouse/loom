@@ -690,8 +690,11 @@ longest gaps between readings have passed, ten minutes at least, so the series s
 between readings. Jobs in a mirror are left out. A job that waits is
 never dropped: it runs once a transcriber answers. A job of a namespace past its daily
 audio quota or its spend share waits on purpose, and keeps that wait while the route is
-down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
-the org. Neither is in the age, so a short route restart beside them pages no one.
+down. So does a source's media job whose source is paused or held by its environment tier
+(`source_busy`); one whose source's credential checkout did not answer waits `source_busy`
+until its next run. A job of an org the passes refuse (suspended, being deleted or
+deleted) waits for the org. None of them is in the age while it waits, so a short route
+restart beside them pages no one.
 
 First steps:
 
@@ -1860,8 +1863,13 @@ failing item with its fix. The `live.source.notice` audit rows name the sources 
 worker's runs turned refused. Fix the item on the target, then run `live.source.check` for
 the source, which answers the new verdict. A source that stays `stale` while its runs
 never finish within 40 seconds has a slow target or too many objects; the
-`loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
-should not serve any more with `live.source.remove`.
+`loom.live.check_failures` counter reads `reason="timeout"` for it. A source held for
+its environment tier (`tier_check.state` `mismatch`) is not counted here but in
+`loom.live.registrations_tier_held`: the hold is a namespace admin's to lift, by setting
+its tier or recording an override reason with `live.source.add`, or an operator's, when
+`LOOM_ENVIRONMENT_TIER` changed by mistake
+([environment tiers](../architecture/security.md#environment-tiers)).
+Remove a source that should not serve any more with `live.source.remove`.
 
 ## LoomLiveProbeFailing
 

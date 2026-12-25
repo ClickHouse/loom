@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from itertools import batched
@@ -10,6 +11,14 @@ from typing import Any
 from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.core.ch import statement_ceilings
+from server.core.ch_errors import (
+    MEMORY_LIMIT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
+    TOO_MANY_ROWS_CODE,
+    error_code,
+)
+
+logger = logging.getLogger("loom.code_index.dependents")
 
 PYTHON_EXTS = (".py", ".pyi")
 
@@ -24,6 +33,10 @@ _EDGE_KINDS = {
     "imports": ("includes",),
     "ambiguous": ("calls",),
 }
+# A read past its row, byte or memory ceiling, which a read of fewer targets can stay under.
+# The client answers the server or the user running short of memory as `OverloadedError`,
+# which carries no code, so a memory refusal that reaches the read is the read's own.
+_OVER_CEILING = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, MEMORY_LIMIT_EXCEEDED_CODE)
 
 
 @dataclass(frozen=True)
@@ -32,10 +45,50 @@ class Scan:
     keys: tuple[str, ...]
     after: str = ""
 
-    async def read(self, repo: Any, org: str, ns: str, limit: int) -> Page:
-        """Look ahead one path. A full last page needs no empty follow-up read."""
+    async def read(self, repo: Any, org: str, ns: str, limit: int) -> list[Page]:
+        """Look ahead one path. A full last page needs no empty follow-up read. A target
+        whose read alone is past the row, byte or memory ceiling gets a page of its own,
+        with no paths and more to read: its lookup stays saved in `dependents_scans`, which
+        makes graph answers lower bounds, and the drain reads it again in turn."""
         if self.kind == "retry":
-            return Page(self, list(self.keys[:limit]), len(self.keys) > limit)
+            return [Page(self, list(self.keys[:limit]), len(self.keys) > limit)]
+        paths, refused = await self._paths(repo, org, ns, self.keys, limit + 1)
+        held = [Page(Scan(self.kind, (key,), self.after)) for key in refused]
+        read = tuple(key for key in self.keys if key not in refused)
+        if not read:
+            return held
+        return [Page(Scan(self.kind, read, self.after), paths[:limit], len(paths) > limit), *held]
+
+    async def _paths(
+        self, repo: Any, org: str, ns: str, keys: tuple[str, ...], limit: int
+    ) -> tuple[list[str], list[str]]:
+        """The first `limit` paths after the cursor that reach `keys`, in path order, and
+        the keys the ceiling kept unread. A read past its row, byte or memory ceiling reads
+        each half of `keys` instead: the first `limit` of the halves' paths together are the
+        whole read's. One key whose read alone is past it is kept unread, and logged."""
+        try:
+            return await self._read(repo, org, ns, keys, limit), []
+        except Exception as e:  # raised again unless a size ceiling refused it
+            if error_code(e) not in _OVER_CEILING:
+                raise
+            if len(keys) == 1:
+                logger.warning(
+                    "code_ingest: dependents of %s target %s in %s/%s stay unread: "
+                    "its read alone is past the row, byte or memory ceiling",
+                    self.kind,
+                    keys[0],
+                    org,
+                    ns,
+                )
+                return [], [keys[0]]
+        half = len(keys) // 2
+        first, refused = await self._paths(repo, org, ns, keys[:half], limit)
+        second, more_refused = await self._paths(repo, org, ns, keys[half:], limit)
+        return sorted({*first, *second})[:limit], refused + more_refused
+
+    async def _read(
+        self, repo: Any, org: str, ns: str, keys: tuple[str, ...], limit: int
+    ) -> list[str]:
         # The sort key starts with the target. A path cursor alone cannot
         # bound the aggregation. A partial page must never advance the cursor.
         with statement_ceilings(
@@ -46,21 +99,21 @@ class Scan:
             max_result_bytes=16 * 1024 * 1024,
         ):
             if self.kind == "misses":
-                paths = await repo.live_miss_paths_for_names(
-                    org, ns, list(self.keys), after=self.after, limit=limit + 1
+                return list(
+                    await repo.live_miss_paths_for_names(
+                        org, ns, list(keys), after=self.after, limit=limit
+                    )
                 )
-            else:
-                rows = await repo.live_edges_to_symbols(
-                    org,
-                    ns,
-                    list(self.keys),
-                    edge_kinds=list(_EDGE_KINDS[self.kind]),
-                    max_confidence=0.65 if self.kind == "ambiguous" else None,
-                    after=self.after,
-                    limit=limit + 1,
-                )
-                paths = [str(row["path"]) for row in rows]
-        return Page(self, paths[:limit], len(paths) > limit)
+            rows = await repo.live_edges_to_symbols(
+                org,
+                ns,
+                list(keys),
+                edge_kinds=list(_EDGE_KINDS[self.kind]),
+                max_confidence=0.65 if self.kind == "ambiguous" else None,
+                after=self.after,
+                limit=limit,
+            )
+            return [str(row["path"]) for row in rows]
 
 
 @dataclass
@@ -124,8 +177,8 @@ async def first_pages(
             ):
                 pages.append(Page(scan))
                 continue
-            page = await scan.read(repo, org, ns, remaining)
-            pages.append(page)
-            remaining -= len(page.paths)
+            for page in await scan.read(repo, org, ns, remaining):
+                pages.append(page)
+                remaining -= len(page.paths)
             reads -= 1
     return pages
