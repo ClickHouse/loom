@@ -110,7 +110,12 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
     """The hashes among `address_sha256s` (each `removal_audit.address_sha256` of an
     address) whose document the namespace stores: its head, any owner's, is not deleted.
     A purged document leaves no row, so its hash is never among them. One statement finds
-    the addresses of every hash, then their heads are read as `head_facts` reads them."""
+    the addresses of every hash in ClickHouse (`uris_at_address_sha256`, which reads every
+    row of the namespace), then their heads are read as `head_facts` reads them. Left out
+    though stored: a copy in the namespace's mirror, which is not read, so the answer
+    shows no admin whether the mirror stores an item their access may not admit, and,
+    under the Postgres authority, a document stored again until its commit is published
+    to ClickHouse."""
     from server.knowledge.store import documents as documents_repo
 
     uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))

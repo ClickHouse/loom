@@ -707,7 +707,8 @@ class SuppressionEntryOut(BaseModel):
     retitle_later: bool
     # The documents it keeps out whole that Loom does not store: each added to its erasure
     # and left out while its source's version holds the person's identifiers or names. One
-    # stored again once a version held none is not counted.
+    # stored again once a version held none is not counted; a copy in the namespace's
+    # mirror, whose state is not read, counts while the entry holds it.
     documents_held_out: int = 0
     # Written in a namespace its erasure's preview did not search: it keeps the person out
     # only of the documents added from here, and `limited_line` says so.

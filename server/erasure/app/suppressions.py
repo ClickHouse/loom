@@ -182,8 +182,8 @@ async def _let_back(
         )
     if await _active_entry(input) is None:
         return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
-    address = await _held_whole(input.org, input.namespace, input.entry_id, given)
-    at = address_sha256(address)
+    address, tested = await _held_whole(input.org, input.namespace, input.entry_id, given)
+    at = address_sha256(tested)
     # Read again: the version is built from the entry as it stands after the reads above,
     # so an entry write that landed during them is carried, never overwritten.
     row = await _active_entry(input)
@@ -212,12 +212,13 @@ def _not_kept_out(entry_id: str) -> ValidationError:
     )
 
 
-async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> str:
-    """The one address `given` resolves to, as Check a link resolves it, when entry
-    `entry_id` keeps that document out whole. A match answered by its listing state alone
-    (an item the caller is not admitted to) carries no address, so a link with only such
-    matches is not recognised, in the words of one nothing resolves. More holders than
-    `erasure_keep_out_max_entries` answers 503: never a partial answer."""
+async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> tuple[str, str]:
+    """The one address `given` resolves to, as Check a link resolves it, and the address
+    the entries hold it at (`source_locate.tested_at`: a mirrored worker copy's without its
+    suffix), when entry `entry_id` keeps that document out whole. A match answered by its
+    listing state alone (an item the caller is not admitted to) carries no address, so a
+    link with only such matches is not recognised, in the words of one nothing resolves.
+    More holders than `erasure_keep_out_max_entries` answers 503: never a partial answer."""
     resolved = await source_locate.resolve_entry(org, namespace, given)
     addresses = sorted({a for _, a in resolved.addresses})
     if not addresses:
@@ -229,8 +230,9 @@ async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> st
             addresses=addresses,
         )
     [address] = addresses
+    tested = source_locate.tested_at(address)
     try:
-        holders = (await speaker_entries.holding(org, [namespace], addresses)).get(address, ())
+        holders = (await speaker_entries.holding(org, namespace, [tested])).get(tested, ())
     except ValueError as e:  # more holders than one read answers whole
         raise BackendUnavailableError(_HOLDERS_PAST) from e
     mine = next((h for h in holders if h.entry_id == entry_id), None)
@@ -240,18 +242,21 @@ async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> st
         raise ValidationError(
             keep_out.ADDRESS_KEEPS_UNITS, reason="address_keeps_units", entry_id=entry_id
         )
-    return address
+    return address, tested
 
 
 def remove_audit_subject(
     input: ErasureSuppressionsRemoveInput, response: Mapping[str, Any]
 ) -> dict[str, Any]:
     """What `erasure.suppressions_remove`'s audit row records: the entry id, and for one
-    document the hash of its address as stored, never the address or the link."""
+    document the hash the entry held it by (`source_locate.tested_at` of the address as
+    stored), never the address or the link."""
     subject: dict[str, Any] = {"entry_id": input.entry_id, "removed": response["removed"]}
     if input.address is not None:
         address = str(response.get("address") or "")
-        subject["address_sha256"] = address_sha256(address) if address else ""
+        subject["address_sha256"] = (
+            address_sha256(source_locate.tested_at(address)) if address else ""
+        )
     return subject
 
 

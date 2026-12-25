@@ -1772,12 +1772,12 @@ namespace and to the hash of `person_email`, so a cursor pages no other list. Fi
 email filters on `has(email_sha256, person_hash(org, 'email', email))`; the email is
 neither stored nor logged. Per page it reads:
 
-| Read                                  | From                                                    | What                                                                                                                                                                                                                                                                                                     |
-| ------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                    |
-| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop |
-| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester, its scope namespaces, none for a scope the parser refuses (`scopes.SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD`)                                                                                                              |
-| `document_state.stored_at`            | `loom.documents`, prefix `(org, namespace)`             | for the page's `added_sha256` hashes, which a live head stores: the addresses whose sha256 is among them, then their heads. An entry counts each of its hashes no live head stores as a document kept out whole (`documents_held_out`); a purged document leaves no row                                  |
+| Read                                  | From                                                    | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop                                                                                                                                                                                                                                            |
+| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester, its scope namespaces, none for a scope the parser refuses (`scopes.SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD`)                                                                                                                                                                                                                                                                                                                                                         |
+| `document_state.stored_at`            | `loom.documents`, prefix `(org, namespace)`             | for the page's `added_sha256` hashes, which a live head stores: the addresses whose sha256 is among them, a statement that hashes every row of the namespace (about 0.6 s for 1.9 million rows), then their heads. An entry counts each of its hashes no live head stores as a document kept out whole (`documents_held_out`); a purged document leaves no row. The namespace's mirror is not read, so a mirror copy counts while the entry holds it, and under the Postgres authority a document stored again counts until its commit is published |
 
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
@@ -1823,7 +1823,9 @@ handler refuses, each with 422 and in this order:
    each in `addresses`): a page with two copies is let back by the address of one;
 4. an address the entry does not hold (`address_not_kept_out`), from
    `speaker_entries.holding`, which answers 503 past `erasure_keep_out_max_entries`
-   holders;
+   holders. The holders are read, and the hash taken, at the address a write tests
+   (`source_locate.tested_at`), as Check a link reads them: a mirrored worker copy's
+   address without its suffix;
 5. an address the entry holds only in `unit_sha256` (`address_keeps_units`): removing it
    would let the person's words back.
 
@@ -1836,10 +1838,10 @@ every column carried but `added_sha256`, which loses the one hash, through
 entry holds in both `added_sha256` and `unit_sha256` is let back whole and its units
 stay out. A `limited` entry left with no address and no unit ends in the same version,
 `removed` as above. The document is stored at its next sync, as its source then has it,
-unless another entry holds it. The audit subject is the entry id and the address's
-sha256, never the address or the link. The dashboard (**Let a document back in…** on the
-entry, or beside a whole holder in Check a link) and `loom erasure suppressions remove
---address` show what letting it back does and the other entries that hold the address,
+unless another entry holds it. The audit subject is the entry id and the sha256 the
+entry held the address by, never the address or the link. The dashboard (**Let a
+document back in…** on the entry, or beside a whole holder in Check a link) and `loom
+erasure suppressions remove --address` show what letting it back does and the other entries that hold the address,
 from one `knowledge.source.locate` call, before the address is typed; each maps the
 older build's `CONFIRM_REQUIRED` to "This server cannot remove one document yet; nothing
 was removed." and never resends.

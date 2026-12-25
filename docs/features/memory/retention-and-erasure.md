@@ -2072,12 +2072,13 @@ upstream-account and comment counts read 0. `person_email` lists only the entry 
 person with that email, matched by the email's hash. An entry that keeps documents out
 whole (synced documents its erasure deleted as added rows) counts those Loom does not
 store, as "2 documents kept out whole" (`documents_held_out`); a document stored again
-once its source's version held none of the person's identifiers is not counted. An entry
-written in a namespace its erasure's preview did not search (`limited_to_added_rows`)
-keeps the person out only of the documents added from that namespace, and says so on its
-own line (`limited_line`). A page holds up to 200 entries, and `next_cursor` reads the
-next: the CLI's last line is the command for the next page, with its `--cursor`, and the
-dashboard has **Load more**.
+once its source's version held none of the person's identifiers is not counted, and a
+copy in the namespace's mirror is counted while the entry holds it, whether or not the
+mirror stores it again. An entry written in a namespace its erasure's preview did not
+search (`limited_to_added_rows`) keeps the person out only of the documents added from
+that namespace, and says so on its own line (`limited_line`). A page holds up to 200
+entries, and `next_cursor` reads the next: the CLI's last line is the command for the
+next page, with its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
