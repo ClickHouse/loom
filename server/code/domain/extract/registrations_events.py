@@ -210,21 +210,23 @@ def _conditional_child(parent: Any, child: Any) -> bool:
     if kind == "conditional_expression":  # Python: consequence, condition, alternative
         parts = [p for p in parent.named_children if p.type != "comment"]
         return len(parts) != 3 or child != parts[1]
-    if kind in ("boolean_operator", "binary_expression"):
+    if kind in ("boolean_operator", "binary_expression", "augmented_assignment_expression"):
         operator = parent.child_by_field_name("operator")
         return child == parent.child_by_field_name("right") and (
             kind == "boolean_operator"
             or operator is not None
-            and operator.type in ("&&", "||", "??")
+            and operator.type in ("&&", "||", "??", "&&=", "||=", "??=")
         )
     if kind in ("while_statement", "for_statement", "for_in_statement"):
-        return bool(child == parent.child_by_field_name("body"))
+        return child in (
+            parent.child_by_field_name("body"),
+            parent.child_by_field_name("increment"),
+        )
     return kind in ("switch_case", "switch_default", "case_clause")
 
 
-def _optional_member(emitter: Any) -> bool:
+def _optional_member(member: Any) -> bool:
     """An optional access before the registration can skip it, one on its result cannot."""
-    member = emitter.parent
     while member.type == "member_expression":
         if any(c.type in ("optional_chain", "?.") for c in member.children):
             return True
@@ -327,13 +329,22 @@ class _File:
         if method in _ON:
             key = self._literal(first) if len(arguments) > 1 else ""
             if key and (handler := self._function(arguments[1])):
-                yield self._event("on", key, line, handler, receiver)
+                yield self._event(
+                    "on", key, line, handler, receiver, optional=_optional_member(named.parent)
+                )
         elif method == "emit":
             if key := self._literal(first):
                 yield self._event("emit", key, line, self._caller(line), receiver)
         elif method in OBSERVER_METHODS:
             if handler := self._function(first):
-                yield self._event("on", f"{method}()", line, handler, receiver)
+                yield self._event(
+                    "on",
+                    f"{method}()",
+                    line,
+                    handler,
+                    receiver,
+                    optional=_optional_member(named.parent),
+                )
         elif method in _LIST_ADDS:
             # `insert` takes a position first
             for value in arguments if method in ("push", "unshift") else arguments[-1:]:
@@ -374,13 +385,15 @@ class _File:
             if emitter is not None:
                 yield self._event("on", key, line, handler, emitter)
 
-    def _event(self, role: str, key: str, line: int, symbol: str, emitter: Any) -> Registration:
+    def _event(
+        self, role: str, key: str, line: int, symbol: str, emitter: Any, *, optional: bool = False
+    ) -> Registration:
         # only the head is read: each call of a long chain has the whole text before it here
         start = emitter.start_byte
         head = self._source[start : min(emitter.end_byte, start + 8 * _MAX_CONTAINER)]
         written = " ".join(head.decode("utf-8", "ignore").split())[:_MAX_CONTAINER]
         receiver = self._tokens(emitter)
-        if role == "on" and (_optional_member(emitter) or self._conditional(emitter)):
+        if role == "on" and (optional or self._conditional(emitter)):
             receiver = CONDITIONAL_RECEIVER + receiver
         return Registration(role, key, line, symbol, written, receiver)
 

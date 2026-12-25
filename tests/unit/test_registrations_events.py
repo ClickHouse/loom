@@ -633,6 +633,29 @@ def test_only_an_optional_access_before_registration_can_skip_the_call() -> None
     source = """import * as api from './bus';
 function bill() {}
 api?.bus.on('paid', bill);
-api.bus.on('paid', bill)?.enable();
+(api.bus)?.on('paid', bill);
+(api.bus as Bus)?.on('paid', bill);
+(api.bus as Bus).on('paid', bill)?.enable();
 """
-    assert _receivers(source, "src/pay.ts") == [f"conditional:{BUS}", BUS]
+    assert _receivers(source, "src/pay.ts") == [f"conditional:{BUS}"] * 3 + [BUS]
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+def test_only_short_circuit_assignments_can_skip_a_handler(path: str) -> None:
+    source = """import {bus} from './bus';
+function bill() {}
+ready &&= bus.on('k', bill);
+ready ||= bus.on('k', bill);
+ready ??= bus.on('k', bill);
+total += bus.on('k', bill);
+"""
+    assert _receivers(source, path) == [f"conditional:{BUS}"] * 3 + [BUS]
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+def test_a_loop_can_skip_its_increment_after_evaluating_its_condition(path: str) -> None:
+    source = """import {bus} from './bus';
+function bill() {}
+for (bus.on('a', bill); bus.on('b', bill); bus.on('c', bill)) { break; }
+"""
+    assert _receivers(source, path) == [BUS, BUS, f"conditional:{BUS}"]
