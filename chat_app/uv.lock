@@ -420,7 +420,7 @@ requires-dist = [
     { name = "llama-index-core", marker = "extra == 'llamaindex'", specifier = ">=0.14,<0.15" },
     { name = "openai-agents", marker = "extra == 'openai-agents'", specifier = ">=0.24,!=0.25.*,!=0.26.*,!=0.27.*,!=0.28.*,!=0.29.*,<0.31" },
     { name = "opentelemetry-api", marker = "extra == 'agent-framework'", specifier = ">=1.39,!=1.46.0" },
-    { name = "pipecat-ai", marker = "extra == 'pipecat'", specifier = ">=1.16,<1.17" },
+    { name = "pipecat-ai", marker = "extra == 'pipecat'", specifier = ">=1.16,!=1.17.*,!=1.18.*,<1.20" },
     { name = "protobuf", marker = "extra == 'scip'", specifier = ">=7.35.1" },
     { name = "pydantic-ai-slim", marker = "extra == 'pydantic-ai'", specifier = ">=2.68,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'aws'", specifier = ">=2.8" },

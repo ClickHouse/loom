@@ -1698,7 +1698,8 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     )
 ```
 
-Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'` (`pipecat-ai` 1.16.x).
+Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `pipecat-ai` 1.16.x; later releases allow 1.16.x or 1.19.x.
 
 The [text-only example](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat_text_memory.py)
 uses a canned reply and requires the application's existing trusted session pointer.
