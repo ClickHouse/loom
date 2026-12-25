@@ -528,10 +528,10 @@ _STOPS = frozenset({"connect", "readonly", "grants"})
 
 
 class _Session:
-    """The statements of one turn, one at a time. Before the first, the password file
-    is read, the origin's name is resolved to the one address the turn asks, and the
-    table contract's checks run (`table_kit`): the session's `readonly` setting, the
-    user's grants, the mapped columns and the newest row's time. `scope` holds the
+    """The statements of one turn, one at a time. Before the first, the password file is
+    read, the origin's name is resolved to the one address the turn asks, and the table
+    contract's checks run (`table_kit`): the session's `readonly` setting, the user's
+    grants, the mapped and kept columns and the newest row's time. `scope` holds the
     statements' item, empty for a table without a container column. A failure raises
     `ReaderError`, and `kit` holds what the checks found once they ran."""
 

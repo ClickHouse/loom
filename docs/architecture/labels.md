@@ -1759,13 +1759,14 @@ Who may erase those rows is the requester's reach, read at request time since a 
 with no token: `begin_erasure` stores `labels.reach_plan` in the request row's `detail`.
 The plan admits every reached row with auth off or for an org-wide admin; otherwise, for
 each reached namespace whose target the requester administers, the label set ids of its
-rows the requester's label scope reads (0 for a target's own rows), at most
+rows the requester's label scope reads (0 for a target's own rows; of a shadow's sets, the
+first 50,000 the scope loads, `namespace_labels.SETS_READ_MAX`), at most
 `label_removals_max` of them. An admin check of a reached target that cannot be read
 refuses the erasure with a retryable 503 `grants_unread` before any saga starts, and so
 does a reached shadow whose label scope is `shadows_unread`: its label sets, or the grant
 of a namespace one names, could not be read, so the scope may lack a set the requester
-reads. Every run and replay of the saga erases by the plan, so a target the requester may
-administer, or a set it may read, is never left out as one it may not. Postgres's ledger
+reads. Every run and replay of the saga erases by the plan, so the plan never leaves out a
+target or a set because a read failed. Postgres's ledger
 row keeps the request row's `detail` as the saga registered it, so after a restore of
 either store `loom reconcile` runs the step again with the same plan, and the reached rows
 the restore brought back go again; the step marks nothing in the ledger row, since its

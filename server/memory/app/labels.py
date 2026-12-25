@@ -1396,12 +1396,14 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     saga step runs with no token: every row (`"org"`) with auth off or for an org-wide
     admin; else, for each reached namespace whose target the caller administers, the label
     set ids of its rows the caller's label scope admits (0 for a target's unlabelled rows,
-    a shadow's readable sets), at most `label_removals_max` of them. A row the plan leaves
-    out stays, counted as outside the erasure's scope. A retryable 503 `grants_unread`
-    when a target's admin check could not be read, or when a reached shadow's label scope
-    is not whole (`shadows_unread`: its sets, or the grant of a namespace one names, could
-    not be read): the saga keeps the plan for every run and replay, so a target the caller
-    may administer, or a set it may read, is never left out as one it may not."""
+    a shadow's readable sets, of which the label scope loads at most
+    `namespace_labels.SETS_READ_MAX`, 50,000), at most `label_removals_max` of them. A row
+    the plan leaves out stays, counted as outside the erasure's scope. A retryable 503
+    `grants_unread` when a target's admin check could not be read, or when the label scope
+    of a target's shadow is not whole (`shadows_unread`: its sets, or the grant of a
+    namespace one names, could not be read; `label_reached_rows` reaches a target only with
+    its shadow): the saga keeps the plan for every run and replay, so it never leaves out a
+    target or a set because a read failed."""
     from server.auth import authz
     from server.auth.context import current_auth
 
@@ -1421,7 +1423,7 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
         if not administers:
             continue
         scope = await label_scope.scope(org, [target])
-        if scope.shadows_unread and naming.shadow_of(target) in reached:
+        if scope.shadows_unread:
             raise BackendUnavailableError(
                 REACH_PLAN_UNREAD_TEXT, reason="grants_unread", retryable=True
             )

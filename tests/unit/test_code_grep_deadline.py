@@ -376,6 +376,23 @@ async def test_cursor_keeps_scan_coverage_and_recovers_from_page_deadline(
     assert second.contexts[0]["text"] == "before\ntarget\nafter\n"
 
 
+async def test_split_line_check_names_its_own_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The split-line check reads through the same verified read as the context recovery
+    and records its own cut, so `partial_reason` says which of the two stopped."""
+    from server.code.app import grep_source
+    from server.code.domain.symbol_body import CONTINUED_LINE_SUFFIX
+
+    clock = ManualClock(t=10)
+    monkeypatch.setattr(code_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    budget = code_deadline.Budget(200, started=9)
+    row = {**_chunk("src/a.py", 2, "", "x" + CONTINUED_LINE_SUFFIX), "indexed_commit": "a" * 40}
+    out = await grep_source.recover_split_lines(
+        _Repo(), "org", "ns", [row], max_chars=10_000, budget=budget
+    )
+    assert out == [row]
+    assert budget.cut == ["grep split line check skipped"]
+
+
 # --------------------------------------------------------------- message fallback
 
 
