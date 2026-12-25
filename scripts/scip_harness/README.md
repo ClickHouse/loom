@@ -79,7 +79,7 @@ member failed.
   only configures — no build)
 - `scip-clang` release binary on PATH (or `SCIP_CLANG=/path`); budget
   ~2–4 GB RAM per parallel job
-- `git`, `python3` with `pip install 'protobuf>=7.35.1' httpx`
+- `git`, `python3` with `pip install 'protobuf>=7.35.1' httpx 'tree-sitter>=0.25' 'tree-sitter-cpp>=0.23'`
   (harness-only deps — deliberately NOT loom server deps)
 - a loom WRITER token for the code namespace in `LOOM_API_KEY`
 
@@ -105,6 +105,22 @@ LOOM_API_KEY=... scripts/scip_harness/run_delta.sh ~/ClickHouse --full "" https:
 Hours on a 16-core/64 GB box; uploads in ≤8 MB parts; `code_scip_apply`
 drains them at its own pace. Progress: `loom code stats` or
 `POST /v1/code.scip_status {"batch_id": ...}`.
+
+## C++ caller ownership
+
+With the matching source, the converter parses each file with function references
+once. It matches the compiler's definitions to declarators and accepts a caller
+only inside that function's body or constructor initializers. A global initializer
+after a function, an unnamed lambda and a direct address of a function contribute
+no call from that function. The compiler still supplies the target and overload.
+A function reference can still describe an implicit call. The filter recognizes
+common uses of function values and does not resolve every indirect call.
+
+The converter uses byte columns when scip-clang leaves the encoding unset.
+An unalignable file or one over the 4 MiB parser limit follows the failed-document
+policy. Without source the converter uses compiler spans, then definition order.
+That estimate can assign a global initializer to the preceding function.
+Supply the matching checkout and reconvert affected files to correct existing edges.
 
 ## Constructor calls through factories
 

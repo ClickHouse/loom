@@ -1420,18 +1420,8 @@ def _document(payload: bytes, scip_pb2):
 
 
 def _read_typed_ranges(doc) -> None:
-    """In a document whose first occurrence has no untyped range, each occurrence's
-    typed range (`single_line_range`, `multi_line_range`) put in the `repeated int32`
-    range every reader here takes. scip-java writes only the typed form. A producer
-    writes one form for a whole document, so one whose first occurrence has an untyped
-    range is read as it is, at no cost per occurrence. A typed enclosing range is not
-    read: spans bind a call by line alone, so between two one-line methods they would
-    bind it to the wrong one, and the JVM fallback, which bounds a body by column,
-    stays the regime of scip-java's documents (`_jvm_fallback`)."""
-    occurrences = doc.occurrences
-    if not occurrences or occurrences[0].range:
-        return
-    for occ in occurrences:
+    """Normalize each position independently. A typed position wins over a packed one."""
+    for occ in doc.occurrences:
         which = occ.WhichOneof("typed_range")
         if which == "single_line_range":
             r = occ.single_line_range
@@ -1745,10 +1735,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #  - scip-python (and other modern emitters) attach enclosing_range
     #    to definitions -> attribute a reference to the INNERMOST
     #    containing definition span (exact).
-    #  - scip-clang 0.4.0 emits no enclosing_range -> fall back to
-    #    nearest-preceding-definition (correct for sequential C++ TUs,
-    #    noise only for globals between function bodies). Spans win when
-    #    present: the fallback misattributes calls between nested defs.
+    #  - scip-clang can omit enclosing ranges. Use the checkout's syntax to
+    #    distinguish bodies from initializers and callbacks from invocations.
     fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
     # every definition's (line, column), any kind — a barrier for the fallback
     all_defs: list[tuple[int, int]] = []
@@ -1853,6 +1841,16 @@ def _convert_document(doc, run: _Run) -> dict | None:
     body_lines = None if rel in run.src.unaligned else lines
     body_ends: dict[int, int] = {}
 
+    cpp_sites = None
+    if run.is_cxx and lines is not None and (refs or factory_refs):
+        if str(_HERE) not in sys.path:
+            sys.path.insert(0, str(_HERE))
+        from scip_cpp_sites import CppSites
+
+        if body_lines is None:
+            raise ValueError("cannot align C++ source lines to the index")
+        cpp_sites = CppSites(body_lines, getattr(doc, "position_encoding", 0), fn_defs)
+
     def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
         """The JVM fallback binds a reference only inside the preceding callable's
         body; a missing edge is the price of every doubt. A document whose callables
@@ -1900,11 +1898,19 @@ def _convert_document(doc, run: _Run) -> dict | None:
     edges = []
     for edge_kind, pending in (("calls", refs), ("uses_type", type_refs)):
         for ref_line, ref_col, sym in pending:
-            encl = _enclosing(ref_line, ref_col)
             target = _parse_symbol(sym)
-            if encl is None or target is None:
+            if target is None:
                 continue
             tq, _tkind, tsig = target
+            if cpp_sites is not None:
+                parts = tq.rsplit("::", 2)
+                encl = cpp_sites.caller(
+                    ref_line, ref_col, constructor=len(parts) >= 2 and parts[-1] == parts[-2]
+                )
+            else:
+                encl = _enclosing(ref_line, ref_col)
+            if encl is None:
+                continue
             # self-reference filter compares the OVERLOAD, not just the name:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
@@ -1917,7 +1923,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
     for line, col, cls in factory_refs:
-        encl = _enclosing(line, col)
+        encl = (
+            cpp_sites.caller(line, col, constructor=True)
+            if cpp_sites is not None
+            else _enclosing(line, col)
+        )
         if encl is None:
             continue
         sigs = ctors.get(cls, [])

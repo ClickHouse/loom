@@ -1,0 +1,120 @@
+"""Bind C++ reference positions to their enclosing definitions in the matching checkout."""
+
+from __future__ import annotations
+
+import tree_sitter_cpp
+from tree_sitter import Language, Node, Parser
+
+_CPP = Language(tree_sitter_cpp.language())
+_MAX_BYTES = 4 * 1024 * 1024
+
+
+class CppSites:
+    def __init__(
+        self, lines: list[str], encoding: int, definitions: list[tuple[int, int, str, str]]
+    ) -> None:
+        self.lines = lines
+        # scip-clang emits byte offsets with position_encoding unspecified.
+        self.encoding = encoding or 1
+        self.columns: dict[int, dict[int, int]] = {}
+        self.owners: dict[int, tuple[str, str] | None] = {}
+        if sum(map(len, lines)) + max(0, len(lines) - 1) > _MAX_BYTES:
+            raise ValueError("C++ source exceeds the 4 MiB parser limit")
+        source = "\n".join(lines).encode()
+        if len(source) > _MAX_BYTES:
+            raise ValueError("C++ source exceeds the 4 MiB parser limit")
+        self.root = Parser(_CPP).parse(source).root_node
+        for line, col, name, signature in definitions:
+            node = self._node(line, col)
+            while node is not None and node.type not in {
+                "function_definition",
+                "lambda_expression",
+                "ERROR",
+            }:
+                node = node.parent
+            if node is None or node.type != "function_definition":
+                continue
+            # Definitions in a body (including local prototypes) do not name its owner.
+            declarator = node.child_by_field_name("declarator")
+            point = self._point(line, col)
+            if (
+                declarator
+                and point is not None
+                and declarator.start_point <= point < declarator.end_point
+            ):
+                owner = (name, signature)
+                self.owners[node.id] = owner if self.owners.get(node.id, owner) == owner else None
+
+    def _point(self, line: int, col: int) -> tuple[int, int] | None:
+        if not 1 <= line <= len(self.lines) or col < 0:
+            return None
+        text = self.lines[line - 1]
+        if text.isascii():
+            return (line - 1, col) if col < len(text) else None
+        if self.encoding == 1:
+            raw = text.encode()
+            if col >= len(raw) or raw[col] & 0xC0 == 0x80 or "\ufffd" in text:
+                return None
+            return (line - 1, col)
+        if line not in self.columns:
+            units = offset = 0
+            mapping = {}
+            for char in text:
+                if char == "\ufffd" or (self.encoding not in (2, 3) and not char.isascii()):
+                    break
+                mapping[units] = offset
+                size = len(char.encode())
+                units += 2 if self.encoding == 2 and ord(char) > 0xFFFF else 1
+                offset += size
+            self.columns[line] = mapping
+        byte = self.columns[line].get(col)
+        return None if byte is None else (line - 1, byte)
+
+    def _node(self, line: int, col: int) -> Node | None:
+        point = self._point(line, col)
+        if point is None:
+            return None
+        return self.root.descendant_for_point_range(point, (point[0], point[1] + 1))
+
+    def caller(self, line: int, col: int, *, constructor: bool = False) -> tuple[str, str] | None:
+        node = self._node(line, col)
+        if node is None or node.is_missing:
+            return None
+        if not constructor and _function_value(node):
+            return None
+        while node.parent is not None:
+            parent = node.parent
+            if parent.type in {"lambda_expression", "ERROR"}:
+                return None
+            if parent.type == "function_definition":
+                if node == parent.child_by_field_name("body") or node.type in {
+                    "field_initializer_list",
+                    "try_statement",
+                }:
+                    return self.owners.get(parent.id)
+                return None
+            node = parent
+        return None
+
+
+def _function_value(node: Node) -> bool:
+    """Recognize direct references to function values without losing implicit calls."""
+    while node.parent and node.parent.type in {
+        "qualified_identifier",
+        "field_expression",
+        "parenthesized_expression",
+        "template_function",
+    }:
+        node = node.parent
+    parent = node.parent
+    if not parent:
+        return False
+    if parent.type == "pointer_expression" and parent.children[0].type == "&":
+        return True
+    return parent.type in {
+        "argument_list",
+        "initializer_list",
+        "init_declarator",
+        "assignment_expression",
+        "return_statement",
+    }
