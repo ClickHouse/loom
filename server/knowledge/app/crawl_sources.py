@@ -247,6 +247,8 @@ async def add(
     kind: str,
     config: dict[str, Any],
     items: list[dict[str, Any]],
+    tier: str,
+    tier_override: str,
 ) -> KnowledgeSourceAddOutput:
     set_query_tag("knowledge.crawl.add")
     if kind != "gdrive":
@@ -269,6 +271,8 @@ async def add(
             crawl_options=_options(input.crawl_options.model_dump()),
             discover_org_wide=bool(input.discover_org_wide),
             created_by=acting_subject(),
+            tier=tier,
+            tier_override=tier_override,
         )
         if not input.dry_run:
             # A shape an older build cannot list waits for the fleet, before the proof.

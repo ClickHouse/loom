@@ -779,8 +779,10 @@ The walk makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
 whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
-or change of index head leaves the search order intact and sets `partial`
-with a reason on every page.
+or pending dependency repair leaves the search order intact and sets `partial`
+with a reason on every page. The walk checks the versions of the indexed head,
+compiler watermarks, name table, shipment and repair counters at both ends.
+If any changed, even at the same commit, the page keeps the search order.
 `retrieval_work` gives the seed, node, edge and compiler edge counts, read
 attempts and elapsed milliseconds. A parser-only result can rank when the
 compiler tier is absent. The walk requires a live source extent and a call

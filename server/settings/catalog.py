@@ -8250,6 +8250,11 @@ class RuntimeSettings(BaseModel):
     # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and
     # shown in /v1/health. Empty in a source run.
     build_commit: str = ""
+    # This deployment's environment tier. A document source of another tier needs a
+    # namespace admin's override reason to be added, and does not sync while its tier and
+    # this one differ without an override for the pair. '' runs no check, which each
+    # source's tier_check reports (docs/architecture/security.md#environment-tiers).
+    environment_tier: Annotated[Literal["", "production", "staging", "development"], LIVE] = ""
 
     # Flush cadence of the loom.events queue (budget violations); also the
     # visibility delay of those rows and the loss window on a process crash.

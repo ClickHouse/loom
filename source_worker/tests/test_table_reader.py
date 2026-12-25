@@ -275,6 +275,7 @@ async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
             "the user holds INSERT ON feed.documents; a table source reads with SELECT only",
         ),
         ({"described": {"item_id": "String"}}, "mapping_changed", "columns", "title (title) is"),
+        ({"described": {}}, "mapping_changed", "columns", "none of the 5 mapped columns is"),
         ({"now_ms": START_MS - 600_000}, "protocol", "clock", "the newest updated_at"),
     ):
         table, loom = Table(_rows(2)), _Held()

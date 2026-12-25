@@ -92,6 +92,8 @@ _PY_LOOPS = re.compile(rb"for\s+(\w+)\s+in\s+[\w.]+\s*:")
 # no two matches share a line
 _PY_IMPORT = re.compile(r"import[^\S\n]*(?:\([^()]*\))?[^\n]*")
 
+_BLOCKS = frozenset({"block", "statement_block", "module", "program"})
+_EXITS = re.compile(rb"\b(?:return|throw|raise)\b")
 _JS_CALLED = "(call_expression function: (identifier) @called)"
 _PY_CALLED = "(call function: (identifier) @called)"
 # the names the functions of a tree bind: `@defined` where it can be a symbol of the file
@@ -222,7 +224,17 @@ def _conditional_child(parent: Any, child: Any) -> bool:
             parent.child_by_field_name("body"),
             parent.child_by_field_name("increment"),
         )
+    if kind == "try_statement":
+        return child.type in ("catch_clause", "except_clause", "else_clause")
     return kind in ("switch_case", "switch_default", "case_clause")
+
+
+def _catches_all(statement: Any) -> bool:
+    """A typed Python handler might let the exception through."""
+    return statement.child_by_field_name("handler") is not None or any(
+        child.type == "except_clause" and child.child_by_field_name("value") is None
+        for child in statement.named_children
+    )
 
 
 def _optional_member(member: Any) -> bool:
@@ -347,8 +359,9 @@ class _File:
                 )
         elif method in _LIST_ADDS:
             # `insert` takes a position first
+            optional = _optional_member(named.parent)
             for value in arguments if method in ("push", "unshift") else arguments[-1:]:
-                yield from self._list_add(receiver, value, line)
+                yield from self._list_add(receiver, value, line, optional=optional)
         elif method == "forEach":
             if _is_function_like(first) and (parameters := _parameters(_unwrap(first))):
                 yield from self._list_calls(receiver, parameters[0], _unwrap(first))
@@ -397,6 +410,39 @@ class _File:
             receiver = CONDITIONAL_RECEIVER + receiver
         return Registration(role, key, line, symbol, written, receiver)
 
+    @cached_property
+    def _first_exit(self) -> dict[int, int]:
+        """Block id to the end of its first statement that can skip later siblings."""
+        first: dict[int, int] = {}
+        # One walk per shared ancestor and kind of exit. A handler can catch a
+        # throw but never a return. A finally block runs before either escapes.
+        seen: set[tuple[int, bool]] = set()
+        node_at = self._root.descendant_for_byte_range
+        for match in _EXITS.finditer(self._source):
+            keyword = node_at(*match.span())
+            if keyword.type not in ("return", "throw", "raise"):
+                continue
+            node = keyword.parent
+            if node is None or node.type != f"{keyword.type}_statement":
+                continue
+            thrown = keyword.type != "return"
+            while (node.id, thrown) not in seen:
+                seen.add((node.id, thrown))
+                parent = node.parent
+                if parent is None or parent.type in self._scopes:
+                    break
+                if (
+                    thrown
+                    and parent.type == "try_statement"
+                    and node == parent.child_by_field_name("body")
+                    and _catches_all(parent)
+                ):
+                    break
+                if parent.type in _BLOCKS:
+                    first[parent.id] = min(first.get(parent.id, node.end_byte), node.end_byte)
+                node = parent
+        return first
+
     def _conditional(self, node: Any) -> bool:
         """A branch outside the function controls its creation, not the call inside it."""
         # Registrations in one block or call chain share the walk up the tree.
@@ -407,7 +453,10 @@ class _File:
             if parent is None or parent.type in self._scopes:
                 guarded = False
                 break
-            if _conditional_child(parent, node):
+            if _conditional_child(parent, node) or (
+                parent.type in _BLOCKS
+                and node.start_byte >= self._first_exit.get(parent.id, parent.end_byte)
+            ):
                 guarded = True
                 break
             node = parent
@@ -448,11 +497,15 @@ class _File:
         origin = self._origin(node, name)
         return (f"[]{origin[1]}", _token("module", "#".join(origin))) if origin else ("", "")
 
-    def _list_add(self, held: Any, value: Any, line: int) -> Iterator[Registration]:
+    def _list_add(
+        self, held: Any, value: Any, line: int, *, optional: bool
+    ) -> Iterator[Registration]:
         node, name = self._reference(value)
         key, token = self._list(held) if name else ("", "")
         if not key:
             return
+        if optional or self._conditional(held):
+            token = CONDITIONAL_RECEIVER + token
         if handler := self._function(value):
             yield Registration("list_add", key, line, handler, receiver=token)
         elif node.type == "identifier" and (taker := self._taker(node, name)):

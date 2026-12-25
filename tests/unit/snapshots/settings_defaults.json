@@ -637,6 +637,7 @@
  "entity_extract_pass_rows": 40,
  "entity_extract_recent_seconds": 7200,
  "entity_heal_interval_seconds": 900,
+ "environment_tier": "",
  "erasure_compaction_interval_hours": 24,
  "erasure_event_drain_timeout_s": 5.0,
  "erasure_export_conversation_max_bytes": 67108864,

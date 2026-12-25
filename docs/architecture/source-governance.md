@@ -143,9 +143,11 @@ lists and fetches on its own host, so retention applies in three places:
   pass would remove it. Every other reported copy retires as reported, a held one with
   the reported path's deferral, which retires it once the hold is released whatever
   the retention says then, since the upstream reported it gone. Every copy retires as
-  reported when the controls, the copies' heads or the holds cannot be read. The commit
-  reads the controls for this itself, not from the turn's cache: a retention cleared or
-  lengthened is in force at once.
+  reported when the controls, the copies' heads or the holds cannot be read, and holds
+  that the reported path cannot read either refuse the commit before its checkpoint
+  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The
+  commit reads the controls for this itself, not from the turn's cache: a retention
+  cleared or lengthened is in force at once.
 
 A worker that follows moves (a sitemap reader that follows redirects) is asked where a
 listed document it sent no put lives only when a full listing leaves a copy unnamed,
@@ -1029,7 +1031,9 @@ Both need a namespace admin.
 A served source whose governed state cannot be read is `blocked`: its sync state's
 `blocked` key lists the reasons, and `sync.status` reads `blocked` with the first reason
 as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
-reads again.
+reads again. A source of any kind whose environment tier differs from the deployment's
+is blocked the same way, first among the reasons
+([environment tiers](security.md#environment-tiers)).
 
 | Reason                       | Cause                                                                                | Remedy                                                               |
 | ---------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -1038,6 +1042,7 @@ reads again.
 | `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read                           | remove the unreadable rules, named with `confirm`; check again       |
 | `suppression_unreadable`     | reserved for the words kept out after erasures                                       | —                                                                    |
 | `optout_unreadable`          | a recording or Drive source's namespace's attribution opt-out list could not be read | check again (a sync request)                                         |
+| `tier_mismatch`              | the source's environment tier differs from the deployment's with no override         | set its tier, or a namespace admin records an override               |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
 at the first turn or pass that reads the state.

@@ -466,7 +466,7 @@ async def test_admission_keeps_no_handler_check_and_asks_a_bounded_few_at_once(
         authz.note_admitted(auth, ORG, "c", authz.Role.VIEWER)  # the handler's own check
         assert request_work.handler_checks() == {(ORG, "c"): ("VIEWER", int(authz.Role.VIEWER))}
     assert admit == _ctx(*(f"{n}#0" for n in names))
-    assert peak == namespace_labels._ADMISSION_AT_ONCE
+    assert peak == namespace_labels._GATE_CHECKS_AT_ONCE
 
 
 async def test_a_request_asks_the_gate_once_per_label_namespace(

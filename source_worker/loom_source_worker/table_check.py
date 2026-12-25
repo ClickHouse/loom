@@ -4,13 +4,14 @@ table it names and its database user meet the table contract.
     loom-source-sync table-check --profile FILE [--item ID]
 
 It reads the profile the way `spec-check` does, then connects to the profile's origin
-with the profile's user and password file, and runs every check of the contract in
-order (`readers.table_kit`): the profile, the connection, `readonly = 2`, the user's
-grants, the mapped columns' types, the access columns, the clock, unique ids, a
-snapshot table's row count and a per-document table's access freshness. It prints one
-line a check, `PASS <check>: <text>`, `FAIL <check>: <text>` or `INFO <check>: <text>`,
-then `table-check: <n> passed, <m> failed`. A failed profile, connection, `readonly` or
-grant check runs no further one: a later check would run as a user no turn reads with.
+with the profile's user and password file, and runs every check of the contract in order
+(`readers.table_kit`): the profile, the connection, `readonly = 2`, the user's grants,
+the mapped columns' types and the kept columns, the access columns, the clock, unique
+ids, a snapshot table's row count and a per-document table's access freshness. It prints
+one line a check, `PASS <check>: <text>`, `FAIL <check>: <text>` or
+`INFO <check>: <text>`, then `table-check: <n> passed, <m> failed`. A failed profile,
+connection, `readonly` or grant check runs no further one: a later check would run as a
+user no turn reads with.
 
 A table with a container column is checked over one item, `--item` or the profile's
 first. No line holds a row's value, a user's name or the password. Exit 0 when no check
