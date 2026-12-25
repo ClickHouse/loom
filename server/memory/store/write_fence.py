@@ -43,8 +43,8 @@ async def checked_write(
     rows: Sequence[Mapping[str, Any]],
     *,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
-    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     ch: _CHClient,
+    timer_sources: Mapping[IdentityKey, MemoryRow | None] | None = None,
     refuse_values: bool = False,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
@@ -61,15 +61,13 @@ async def checked_write(
     (`insert_memory_versions`), one insert each. It sees the sends of the client and its
     driver alone, so nothing between Loom and ClickHouse may send a request again by
     itself.
-    Expected heads cover every inserted key. Guard heads require a match only
-    for the keys they name. Both sets are fenced, as is every inserted key.
+    An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
         raise ValueError("expected heads must include every inserted key")
     checked_heads = dict(expected_heads or {})
-    checked_heads.update(guard_heads or {})
-    fenced_keys = keys.union(checked_heads)
+    fenced_keys = keys.union(checked_heads, timer_sources or {})
     from server.memory.store import refusals
 
     names = {lease_name(key) for key in fenced_keys}
@@ -108,6 +106,15 @@ async def checked_write(
             protection=rules.protection,
             suite=required,
         )
+        # A concurrent capture can start a timer where there was none, or
+        # replace it with an interval of the same length starting later. A
+        # concurrent sweep can end it. Unrelated keys keep their write rules.
+        for key, read in (timer_sources or {}).items():
+            live = current.get(key)
+            if (read is not None and read.capture_demote_days is not None) or (
+                live is not None and live.capture_demote_days is not None
+            ):
+                checked_heads[key] = read
         if checked_heads:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

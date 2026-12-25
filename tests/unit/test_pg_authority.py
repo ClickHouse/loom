@@ -6338,7 +6338,7 @@ async def test_a_clickhouse_restore_whose_document_fails_is_announced_once_and_l
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(restore, "_restore_landed", _reread)
-    row = {"version": 7, "memory_key": "k", "memory_type": "semantic", "sensitivity": ""}
+    row = _row("k", version=7, sensitivity="")
     await restore._insert_restore(
         None,
         row,
@@ -6378,7 +6378,7 @@ async def test_a_clickhouse_restore_that_lost_its_answer_still_announces_and_mir
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(restore, "_restore_landed", _landed)
-    row = {"version": 7, "memory_key": "k", "memory_type": "semantic", "sensitivity": ""}
+    row = _row("k", version=7, sensitivity="")
     await restore._insert_restore(
         None, row, None, ch=None, what="the restore", mirror=_mirror, landed=_announce
     )

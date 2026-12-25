@@ -61,10 +61,10 @@ def test_effective_action_defaults_to_tombstone() -> None:
 
 
 @pytest.mark.parametrize("bulk", [False, True])
-@pytest.mark.parametrize("swept", [False, True])
+@pytest.mark.parametrize("change", ["clear", "sweep", "replay", "schedule"])
 @pytest.mark.parametrize("postgres", [False, True])
-async def test_a_restatement_cannot_restart_a_canceled_timer(
-    monkeypatch: pytest.MonkeyPatch, bulk: bool, swept: bool, postgres: bool
+async def test_a_restatement_cannot_restore_an_old_timer(
+    monkeypatch: pytest.MonkeyPatch, bulk: bool, change: str, postgres: bool
 ) -> None:
     from unittest.mock import AsyncMock
 
@@ -74,15 +74,34 @@ async def test_a_restatement_cannot_restart_a_canceled_timer(
     from tests.unit.bulk_stubs import StubCH
 
     read = _row(
-        memory_type="episodic", expires_at=None, capture_demote_days=7, content_sha256="ab" * 32
+        memory_type="episodic",
+        expires_at=None,
+        capture_demote_days=None if change == "schedule" else 7,
+        content_sha256="ab" * 32,
     )
-    # The read saw the timer. Before this higher version lands, a sweep or
-    # an explicit clear commits and removes the timer from the same text.
+    # The text is unchanged. A replay starts another interval of the same
+    # length but with a different creation date.
     repeated = build_revision_row(read, {"version": 104, "tags": ["notes"]})
-    assert repeated["capture_demote_days"] == 7
-    changes = X.plan(read, now=_NOW, cfg=X.ExpiryConfig()) if swept else {"expires_at": None}
-    cleared = build_memory_version_row(read, version=102, **changes)
-    assert cleared["capture_demote_days"] is None
+    assert repeated["capture_demote_days"] == read.capture_demote_days
+    if change in ("replay", "schedule"):
+        replay = read.model_copy(
+            update={
+                "memory_id": "33333333-3333-3333-3333-333333333333",
+                "created_at": _NOW,
+                "capture_demote_days": 7,
+            }
+        )
+        current = build_memory_version_row(replay, version=102)
+        assert X._still_expired(read, _NOW) == (change == "replay")
+        assert not X._still_expired(_hydrate(current), _NOW)
+    else:
+        changes = (
+            X.plan(read, now=_NOW, cfg=X.ExpiryConfig())
+            if change == "sweep"
+            else {"expires_at": None}
+        )
+        current = build_memory_version_row(read, version=102, **changes)
+        assert current["capture_demote_days"] is None
     key = identity_key(read)
     batch = SimpleNamespace(
         memory_rows=[repeated],
@@ -95,15 +114,15 @@ async def test_a_restatement_cannot_restart_a_canceled_timer(
         if bulk:
             recheck = bulk_set._batch_recheck(batch)
             with pytest.raises(pg_memory.HeadMoved):
-                recheck(key, cleared)
+                recheck(key, current)
         else:
             with pytest.raises(pg_memory.HeadMoved):
-                pg_memory.write_recheck(read, repeated, restates=True)(cleared)
+                pg_memory.write_recheck(read, repeated, restates=True)(current)
         return
     monkeypatch.setattr(
         write_fence,
         "memory_rows_by_identity_keys",
-        AsyncMock(return_value={key: _hydrate(cleared)}),
+        AsyncMock(return_value={key: _hydrate(current)}),
     )
     ch = StubCH(lookup_rows=[])
     insert = AsyncMock(side_effect=AssertionError("wrote a stale timer"))
@@ -123,8 +142,10 @@ async def test_a_restatement_cannot_restart_a_canceled_timer(
     insert.assert_not_awaited()
 
 
-async def test_marking_a_capture_ready_cannot_restore_a_consumed_timer(
+@pytest.mark.parametrize("new_timer", [False, True])
+async def test_marking_a_capture_ready_keeps_the_current_timer(
     monkeypatch: pytest.MonkeyPatch,
+    new_timer: bool,
 ) -> None:
     from unittest.mock import AsyncMock
 
@@ -134,22 +155,24 @@ async def test_marking_a_capture_ready_cannot_restore_a_consumed_timer(
     from tests.unit.bulk_stubs import StubCH
 
     old = _row(memory_type="episodic", expires_at=None, capture_demote_days=0)
-    consumed = _hydrate(
+    current = _hydrate(
         build_memory_version_row(old, version=102, **X.plan(old, now=_NOW, cfg=X.ExpiryConfig()))
     )
+    if new_timer:
+        old, current = current, old.model_copy(update={"version": 104})
     monkeypatch.setattr(
         write_fence,
         "memory_rows_by_identity_keys",
-        AsyncMock(return_value={identity_key(old): consumed}),
+        AsyncMock(return_value={identity_key(old): current}),
     )
     ch = StubCH(lookup_rows=[])
     with pytest.raises(pg_memory.AdmissionContendedError):
         await insert_versions_over_heads([_ready_version(old)], [old], ch=ch)
     assert not ch.rows_for("loom.memory")
-    await insert_versions_over_heads([_ready_version(consumed)], [consumed], ch=ch)
+    await insert_versions_over_heads([_ready_version(current)], [current], ch=ch)
     (saved,) = ch.rows_for("loom.memory")
-    assert saved["capture_demote_days"] is None
-    assert saved["confidence"] == consumed.confidence
+    assert saved["capture_demote_days"] == current.capture_demote_days
+    assert saved["confidence"] == current.confidence
 
 
 def test_capture_timer_cannot_delete_or_override_expiry() -> None:

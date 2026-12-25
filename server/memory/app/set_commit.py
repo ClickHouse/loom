@@ -816,12 +816,12 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
         w.pending = w.pending or error
 
 
-def _timer_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None] | None:
-    """A restatement carries the old timer. A sweep or a clear between
-    the read and the insert must not give the timer a second turn."""
-    if w.memory_row.get("capture_demote_days") is None:
-        return None
-    return {identity_key(w.memory_row): w.head, **_other_name_guard(w)}
+def _timer_sources(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
+    """The source can be served under a different name from the target."""
+    heads = {identity_key(w.memory_row): w.head}
+    if w.existing is not None and w.existing is not w.head:
+        heads[identity_key(w.existing)] = w.existing
+    return heads
 
 
 async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
@@ -853,7 +853,7 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
                 await insert_memory_versions(
                     [memory_row],
                     ch=ch,
-                    expected_heads=_timer_heads(w),
+                    timer_sources=_timer_sources(w),
                     on_send=mark_sent,
                     on_inserted=mark_inserted,
                 )
@@ -1398,7 +1398,7 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
             await insert_memory_versions(
-                [memory_row], ch=ch, expected_heads=_timer_heads(w), on_inserted=mark_inserted
+                [memory_row], ch=ch, timer_sources=_timer_sources(w), on_inserted=mark_inserted
             )
 
     async def _insert_embedding() -> None:
