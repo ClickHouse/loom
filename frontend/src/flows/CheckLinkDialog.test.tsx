@@ -7,8 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { axeViolations } from "../test/axe";
 import { act, cleanup, render, screen, within } from "../test/rtl";
-import { KINDS_NOT_READING, LOCATE_STATE_WORDS, NOT_ADMITTED } from "../lib/sourceLocate";
-import { CHECK, CheckLinkDialog, ENTRIES_LABEL, NOT_SERVED, TOO_MANY } from "./CheckLinkDialog";
+import { ENTRY_MAX_CHARS, KINDS_NOT_READING, LOCATE_STATE_WORDS, NOT_ADMITTED } from "../lib/sourceLocate";
+import {
+  CHECK,
+  CheckLinkDialog,
+  ENTRIES_LABEL,
+  entriesProblem,
+  NOT_SERVED,
+  TOO_LONG,
+  TOO_MANY,
+} from "./CheckLinkDialog";
 
 const PLACE = { org: "acme", namespace: "docs" };
 const LOCATE = "/v1/knowledge.source.locate";
@@ -175,5 +183,13 @@ describe("Check a link", () => {
     expect(screen.getByText(TOO_MANY)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: CHECK })).toBeDisabled();
     expect(sent()).toEqual([]);
+  });
+
+  // Fails when a line is measured in UTF-16 units: an emoji is two of them, one code point.
+  it("measures a line in code points, as the server does", () => {
+    const emoji = "\u{1F600}";
+    expect(entriesProblem([emoji.repeat(ENTRY_MAX_CHARS)])).toBeNull();
+    expect(entriesProblem([emoji.repeat(ENTRY_MAX_CHARS + 1)])).toBe(TOO_LONG);
+    expect(entriesProblem(["x".repeat(ENTRY_MAX_CHARS + 1)])).toBe(TOO_LONG);
   });
 });

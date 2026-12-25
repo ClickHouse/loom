@@ -10,13 +10,14 @@ copy per source (`SourceForms.suffixed`) gets the forms as it stores them (`mirr
 the plain forms stay, owned by no one source, for a kind with any other source or none.
 A call about one source reads that source's forms alone, so a link of a kind it does not
 read names nothing of it. Any other entry is a stored address, owned by the source whose
-address form it is. The documents whose stored `source_link` equals the link are found by
-the store, not here.
+address form it is; in a call about one source, an address in another source's form (its
+copy address, or a copy stored under its suffix) is that source's. The documents whose
+stored `source_link` equals the link are found by the store, not here.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Literal, cast
@@ -111,16 +112,29 @@ class Resolution:
     link: str
     placed: tuple[Placed, ...]
     kinds_not_reading: tuple[str, ...]
+    # In a call about one source: an address in another source's form, which names
+    # nothing of this one.
+    other_source: bool = False
 
 
-def resolve(entry: str, sources: Sequence[SourceForms], *, narrowed: bool = False) -> Resolution:
+def resolve(
+    entry: str,
+    sources: Sequence[SourceForms],
+    *,
+    narrowed: bool = False,
+    others: Collection[str] = (),
+) -> Resolution:
     """`entry` resolved against `sources`, with no I/O: the namespace's, or for a call about
     one source (`narrowed`) that source alone, which places no other kind's plain forms and
     says nothing of that kind. Anything but a web link (`source_links.web_link`) is read as
-    a stored address."""
+    a stored address; one none of `sources` owns that names one of `others`, the ids of
+    the namespace's other sources in such a call, is theirs (`other_source`)."""
     link = source_links.web_link(entry)
     if not link:
-        return Resolution("", (_address(entry, sources),), ())
+        stored = _address(entry, sources)
+        if not stored.source_id and _names_source(entry, others):
+            return Resolution("", (), (), other_source=True)
+        return Resolution("", (stored,), ())
     kind = source_links.link_kind(link)
     of_kind = [s for s in sources if s.kind == kind]
     reads = bool(kind) and (bool(of_kind) or not narrowed)
@@ -179,6 +193,13 @@ def _address(entry: str, sources: Sequence[SourceForms]) -> Placed:
     if owner is not None:
         return Placed(owner.source_id, (entry,), owner.kind)
     return Placed("", (entry,), "slack" if slack.parse_address(entry) else "")
+
+
+def _names_source(entry: str, source_ids: Collection[str]) -> bool:
+    """Whether the address `entry` names one of `source_ids`: a worker copy's address, or a
+    copy stored under a source's suffix (the text after its last `#`)."""
+    _, mark, suffix = entry.rpartition("#")
+    return copy_source_id(entry) in source_ids or (bool(mark) and suffix in source_ids)
 
 
 def _owners(entry: str, sources: Sequence[SourceForms]) -> Iterator[SourceForms]:

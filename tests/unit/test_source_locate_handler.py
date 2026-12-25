@@ -9,9 +9,9 @@ answer and reach no later read; keep-out entries are read from the home namespac
 mirror copy's included, as are exclusion lists, at the address a write tests; a copy in the
 namespace whose worker has not verified its source within the bound answers withheld, as
 does, to a platform admin, a live mirror copy whose source's listing, or own list, is past
-its bound; every list a read binds fits one parameter; every read but the mirror's copy
-stream is a decision read, under the tag the transport bound; a failed read or access plan
-answers 503 with nothing partial, and no upstream is called."""
+its bound; every list a read binds fits one parameter; every read, the mirror's copy
+stream included, is a decision read, under the tag the transport bound; a failed read or
+access plan answers 503 with nothing partial, and no upstream is called."""
 
 from __future__ import annotations
 
@@ -308,7 +308,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
     monkeypatch.setattr(app.access_store, "listings", listings)
     monkeypatch.setattr(app.access_store, "metadata", metadata)
     monkeypatch.setattr(app.copy_freshness, "stamps", stamps)
-    monkeypatch.setattr(app.pg, "enabled", lambda: False)
+    monkeypatch.setattr(app.source_access.pg, "enabled", lambda: False)
     monkeypatch.setattr(app, "current_auth", lambda: object())
     monkeypatch.setattr(app.authz, "is_platform_admin", lambda auth: s.platform_admin)
     # The worker source's registration: copies trusted an hour after their list was read.
@@ -410,6 +410,18 @@ def test_an_address_only_an_exclusion_list_holds_names_that_lists_source(stores:
     [entry] = locate("notion:listed")
     assert states(entry) == [("excluded", "wiki", "notion:listed", "excluded")]
     assert entry["matches"][0]["kind"] == "notion"
+
+
+def test_an_exclusion_on_a_later_link_form_answers_at_that_form(stores: Stores) -> None:
+    """A file link pasted with its query: the source's exclusion list holds the link with
+    no query, the second form, and no head, unread row or entry places any form. The
+    match answers at the listed form, excluded, never `not_seen` at the typed one."""
+    files = KnowledgeSource(org=ORG, namespace=NS, name="files", kind="gdrive", source_id="f")
+    stores.sources = [WIKI, files]
+    stores.exclusions = {"files": StoredList("f", encode([Exclusion(FILE, "listed", "")]))}
+    [entry] = locate(f"{FILE}?usp=sharing")
+    assert states(entry) == [("excluded", "files", FILE, "excluded")]
+    assert entry["matches"][0]["rule_id"] == EXCLUDE_LIST_RULE
 
 
 def test_a_turns_only_holder_leaves_a_live_document_indexed(stores: Stores) -> None:
@@ -640,6 +652,16 @@ def test_resolve_entry_answers_each_address_and_the_unrecognised_words(stores: S
     assert resolve_one(" notion:live ").addresses == (("wiki", "notion:live"),)
     nothing = resolve_one(CHAT)
     assert nothing.addresses == () and nothing.unrecognised.startswith("link not recognised")
+
+
+def test_resolve_entry_answers_an_entry_the_op_refuses_as_unrecognised(stores: Stores) -> None:
+    """An entry empty once trimmed, or longer than the op takes, names no document: the
+    unrecognised words, with nothing read."""
+    for refused in ("", "  ", "x" * (ENTRY_MAX_CHARS + 1)):
+        resolved = resolve_one(refused)
+        assert (resolved.addresses, resolved.listing_only) == ((), ())
+        assert resolved.unrecognised == UNRECOGNISED_WORDS
+    assert stores.reads == []
 
 
 def test_resolve_entry_answers_both_addresses_of_a_link_two_sources_store(stores: Stores) -> None:
@@ -997,6 +1019,29 @@ def test_a_call_about_one_source_drops_another_sources_address_and_link_form(
     ]
 
 
+def test_a_call_about_one_source_answers_an_address_in_another_sources_form(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy address under another source's suffix, held in the mirror, and a worker copy
+    address of another source: each is that source's, so the call about one source
+    answers the other-source words, as for an address held in the namespace, and reads no
+    head for them."""
+
+    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
+        return WIKI
+
+    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
+    stores.sources, stores.mirror = [WIKI, DRIVE, TASKS], MIRROR
+    mirrored, worker = copy("theirs"), assigned_uri(TASKS_ID, "item-1")
+    stores.heads = {(MIRROR, mirrored): head(tags=(f"source-id:{DRIVE_ID}",))}
+    for entry in locate(mirrored, worker, source="wiki"):
+        assert entry["matches"] == [] and entry["unrecognised"]["message"] == OTHER_SOURCE_WORDS
+    assert "heads" not in stores.reads
+    stores.listings = {DRIVE_ID: datetime.now(UTC)}
+    [whole] = locate(mirrored)
+    assert states(whole) == [("indexed", "drive", mirrored, "")]
+
+
 def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(
     stores: Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1022,10 +1067,9 @@ def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(
     assert whole_chat["unrecognised"]["kinds_not_reading"] == ["slack"]
 
 
-def test_every_read_but_the_copy_stream_is_a_decision_read(stores: Stores) -> None:
-    """The stream keeps the query condition cache, as mirror search's does: a copy it
-    yields shows only once the access check admits it. Every read that decides a match
-    or its state sends the cache off."""
+def test_every_read_is_a_decision_read(stores: Stores) -> None:
+    """Each read decides a match or its state, the copy stream included: a row the query
+    condition cache skipped would drop a copy from the answer."""
     stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
     _mirror_link(stores, [copy("doc")], [])
     stores.heads[(NS, "notion:live")] = head(tags=("source:wiki",))
@@ -1033,7 +1077,7 @@ def test_every_read_but_the_copy_stream_is_a_decision_read(stores: Stores) -> No
     assert {"sources", "link_copies", "by_link", "heads", "holders", "exclusions"} <= set(
         stores.reads
     )
-    assert stores.undecided == {"link_copies"}
+    assert stores.undecided == set()
 
 
 def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:

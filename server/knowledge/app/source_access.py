@@ -109,6 +109,18 @@ def copy_current(
     return fresh(listing_started, at, settings.knowledge_source_acl_stale_seconds)
 
 
+async def evidence_rows(
+    org: str, pairs: Sequence[tuple[str, str]]
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], store.ReadHead]]:
+    """The stored rows a copy's access evidence is read from, for its `(namespace,
+    source_uri)`: each head's row under the Postgres authority, with the heads, and each
+    copy's newest row otherwise, with no heads."""
+    if pg.enabled():
+        heads = await store.heads(org, list(pairs))
+        return [h.row for h in heads.values()], heads
+    return await store.metadata(org, list(pairs)), {}
+
+
 # One access list of a mirrored source's copies: (mirror, source id, the stored list).
 AccessSet = tuple[str, str, str]
 
@@ -717,12 +729,7 @@ class ReadPlan:
             return []
         reader = self.reader
         pairs = sorted({(r["namespace"], r["source_uri"]) for r in candidates})
-        heads = await store.heads(self.org, pairs) if pg.enabled() else {}
-        rows = (
-            [h.row for h in heads.values()]
-            if pg.enabled()
-            else await store.metadata(self.org, pairs)
-        )
+        rows, heads = await evidence_rows(self.org, pairs)
         docs = {
             (r["namespace"], r["source_uri"]): r
             for r in rows

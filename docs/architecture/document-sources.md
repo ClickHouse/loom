@@ -458,11 +458,14 @@ reached its bound.
 
 A match read per item, a mirrored source's document or a copy in the mirror, is shown to
 a namespace admin in full only when the admin's access check admits a live copy of it, as
-mirror search admits copies (`ReadPlan.check`). Otherwise it answers its source, its kind
-and its listing state alone (`catalog_card.visible_item`), the same whether or not Loom
-stores the item. A mirror copy named only by its stored link is taken only once the
-check admits it, so a copy the admin may not read changes neither the copies shown nor
-`more`. A platform admin sees every state and address; with sign-in off no caller is
+a fetch by address admits one (`ReadPlan.check`). Search also leaves out a copy shared
+org-wide or by link whose list does not name the reader (`ReadPlan.discoverable`); locate
+does not, since an exact link or address names the document as a fetch's address does.
+Otherwise it answers its source, its kind and its listing state alone
+(`catalog_card.visible_item`), the same whether or not Loom stores the item. A mirror copy
+named only by its stored link is taken only once the check admits it, checked 64 rows at
+a time as mirror search checks its candidates, so a copy the admin may not read changes
+neither the copies shown nor `more`. A platform admin sees every state and address; with sign-in off no caller is
 one, so a match read per item answers its listing state alone. Any other admin is shown
 the shared unread rows of the namespace alone, as the unread list shows them
 ([what Loom has not read](#what-loom-has-not-read)).
@@ -486,7 +489,8 @@ stored link once its delivery lands.
 A call about one source (`source`, the command's `--source`) resolves only that source's
 forms, so a link of a kind the source does not read names no document and no kind. It
 reads by stored link only that source's documents, and drops a match whose head names
-another source. An entry whose every match is dropped that way answers
+another source. An entry whose every match is dropped that way, or an address in another
+source's form (its copy address, or a copy stored under its suffix), answers
 `unrecognised` with words that say so. An entry that names nothing of the source answers
 words that speak of that source alone, since no other source's documents were read.
 `loom knowledge source locate ENTRY... [--source NAME] [--json]` prints a line per

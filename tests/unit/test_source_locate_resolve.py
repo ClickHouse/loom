@@ -4,13 +4,15 @@ looks up; a chat message link names its thread, its day and its channel's prefix
 workspace a chat source reads; a link no form of the namespace reads names the kind whose
 host it is on; a link pasted with no scheme on a native kind's host is a web link; a call
 about one source names nothing of a kind it does not read; anything else is a stored
-address, owned by the one source whose address form it is. Each unread reason answers a
+address, owned by the one source whose address form it is, and in a call about one source
+an address in another source's form is that source's. Each unread reason answers a
 state."""
 
 from __future__ import annotations
 
 from typing import get_args
 
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.source_links import link_kind, web_link
 from server.knowledge.domain.source_locate import (
     LOCATE_STATE,
@@ -126,3 +128,18 @@ def test_an_address_two_sources_could_own_is_owned_by_neither() -> None:
     ]
     assert resolve(THREAD, chats).placed == (Placed("", (THREAD,), "slack"),)
     assert resolve("notion:page:1", chats).placed == (Placed("", ("notion:page:1",), ""),)
+
+
+def test_a_call_about_one_source_answers_an_address_in_another_sources_form_as_theirs() -> None:
+    wiki = [SourceForms("s3", "wiki", "notion")]
+    worker_sid = "44444444-4444-4444-8444-444444444444"
+    for address in ("gdrive:abc#s1", assigned_uri(worker_sid, "item-1")):
+        r = resolve(address, wiki, narrowed=True, others={"s1", worker_sid})
+        assert (r.link, r.placed, r.kinds_not_reading, r.other_source) == ("", (), (), True)
+    # A suffix that names no source of the namespace stays a plain address.
+    plain = resolve("notion:page#s9", wiki, narrowed=True, others={"s1"})
+    assert (plain.placed, plain.other_source) == ((Placed("", ("notion:page#s9",), ""),), False)
+    # The source's own suffixed copy is its own.
+    drive = [SourceForms("s1", "drive", "gdrive", suffixed=True)]
+    own = resolve("gdrive:abc#s1", drive, narrowed=True, others={"s3"})
+    assert (own.placed, own.other_source) == ((Placed("s1", ("gdrive:abc#s1",), "gdrive"),), False)

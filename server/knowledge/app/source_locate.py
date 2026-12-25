@@ -5,9 +5,11 @@ Check a link).
 Each entry resolves with no I/O to the documents its link forms or its address name
 (`source_locate.resolve`), and the store adds the documents whose stored source link is
 the link: the home namespace's, at most `MATCHES_MAX + 1` a link, and the mirror's
-copies, streamed in order and checked `CHECK_BATCH` at a time until each link has
-`MATCHES_MAX + 1` the caller may read, as mirror search admits copies: a copy the caller
-may not read changes neither which copies show nor `more`. Each distinct address answers
+copies, streamed in order and checked `CHECK_BATCH` at a time, as mirror search checks
+them, until each link has `MATCHES_MAX + 1` the caller may read: a copy the caller may
+not read changes neither which copies show nor `more`. A copy is admitted as a fetch by
+address admits it (`ReadPlan.check`), with no `discoverable` filter as search adds: the
+entry names the document exactly, as an address does. Each distinct address answers
 once (`_state`): kept out whole by a person erasure's entry with no live head, else on
 its source's exclusion list, else its head's state, else its source's last listing's
 unread row, else `not_seen`. A live copy no reader is served answers `withheld`: one of a
@@ -21,13 +23,12 @@ named only by its stored link adds nothing for that admin. A platform admin sees
 state and address; with sign-in off the caller is no platform admin. Keep-out entries
 and exclusion lists are read for every address, a mirror copy's included, at the address
 a write tests against them (`_tested_at`), the entries from the home namespace, where an
-erasure writes them. Every read but the mirror's copy stream decides a match or its
-state, so each is a decision read, with the query condition cache off; the stream keeps
-the cache, as mirror search's does, since a copy it yields shows only once the access
-check, itself a decision read, admits it. A failed read, or an access plan that failed or
-could not be prepared, answers 503 with nothing partial: an unread keep-out list or plan
-would turn `excluded` into `not_seen`, or drop an admitted admin's mirror matches. Any
-other exception is a fault of this build and answers 500.
+erasure writes them. Every read decides a match or its state, so each is a decision
+read, with the query condition cache off: the mirror's copy stream included, since a row
+the cache skipped would drop a copy from the answer. A failed read, or an access plan
+that failed or could not be prepared, answers 503 with nothing partial: an unread
+keep-out list or plan would turn `excluded` into `not_seen`, or drop an admitted admin's
+mirror matches. Any other exception is a fault of this build and answers 500.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth import authz
 from server.auth.context import current_auth
-from server.core import ch_params, pg, request_work
+from server.core import ch_params, request_work
 from server.core.ch import current_query_tag, decision_reads, query_tag, sequential_reads
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
@@ -70,6 +71,7 @@ from server.knowledge.domain.document_access import source_id as tagged_source_i
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_locate import (
     CHECK_BATCH,
+    ENTRY_MAX_CHARS,
     MATCHES_MAX,
     Resolution,
     SourceForms,
@@ -86,6 +88,7 @@ from server.knowledge.domain.sources import (
     mirror_synced,
     mirror_uri_suffix,
     source_tag,
+    source_tags,
 )
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import source_access as access_store
@@ -127,6 +130,7 @@ class _View:
     plan: source_access.ReadPlan | None
     listings: tuple[tuple[str, str], ...]
     narrowed: KnowledgeSource | None = None  # the one source the call asks about
+    others: frozenset[str] = frozenset()  # with `narrowed`, the namespace's other source ids
 
     def name(self, source_id: str) -> str:
         src = self.by_id.get(source_id)
@@ -191,12 +195,11 @@ async def handle_knowledge_source_locate(
 async def _located(
     org: str, namespace: str, source: str, entries: Sequence[str]
 ) -> list[KnowledgeSourceLocateEntry]:
-    """The answer for `entries`, every read sequential. A failed read answers 503 with
-    nothing partial (`_READ_FAILED`)."""
+    """The answer for `entries`, every read sequential and a decision read. A failed read
+    answers 503 with nothing partial (`_READ_FAILED`)."""
     try:
-        with sequential_reads():
-            with decision_reads():
-                view = await _view(org, namespace, source)
+        with sequential_reads(), decision_reads():
+            view = await _view(org, namespace, source)
             return await _answer(view, entries)
     except _READ_FAILED as e:
         log.warning("knowledge.source.locate: a read failed", exc_info=True)
@@ -216,8 +219,13 @@ class Resolved:
 
 
 async def resolve_entry(org: str, namespace: str, entry: str) -> Resolved:
-    """`entry` resolved as the op answers it to the caller: every address, held or not."""
-    [answer] = await _located(org, namespace, "", [entry.strip()])
+    """`entry` resolved as the op answers it to the caller: every address, held or not. An
+    entry the op's input refuses, empty once trimmed or longer than `ENTRY_MAX_CHARS`,
+    names no document: it answers the unrecognised words, with nothing read."""
+    entry = entry.strip()
+    if not entry or len(entry) > ENTRY_MAX_CHARS:
+        return Resolved(addresses=(), unrecognised=domain.UNRECOGNISED_WORDS, listing_only=())
+    [answer] = await _located(org, namespace, "", [entry])
     return Resolved(
         addresses=tuple((m.source, m.address) for m in answer.matches if m.address),
         unrecognised=answer.unrecognised.message if answer.unrecognised else "",
@@ -227,7 +235,8 @@ async def resolve_entry(org: str, namespace: str, entry: str) -> Resolved:
 
 async def _view(org: str, namespace: str, source: str) -> _View:
     narrowed = await source_ops._source_or_404(org, namespace, source) if source else None
-    srcs = [narrowed] if narrowed else await source_store.list_sources(org, namespace)
+    listed = await source_store.list_sources(org, namespace)
+    srcs = [narrowed] if narrowed else listed
     # With sign-in off no caller is a platform admin: the plan is empty, and a match read
     # per item answers its listing state alone.
     viewer = catalog_card.Viewer(
@@ -254,6 +263,9 @@ async def _view(org: str, namespace: str, source: str) -> _View:
             if (summary := Summary.of(detail.get(SUMMARY_KEY))) is not None
         ),
         narrowed=narrowed,
+        others=frozenset(
+            s.source_id for s in listed if narrowed and s.source_id != narrowed.source_id
+        ),
     )
 
 
@@ -287,13 +299,12 @@ def _forms(src: KnowledgeSource, detail: Mapping[str, Any]) -> SourceForms:
 
 async def _answer(view: _View, entries: Sequence[str]) -> list[KnowledgeSourceLocateEntry]:
     narrowed = view.narrowed is not None
-    resolved = [domain.resolve(e, view.forms, narrowed=narrowed) for e in entries]
+    resolved = [
+        domain.resolve(e, view.forms, narrowed=narrowed, others=view.others) for e in entries
+    ]
     links = sorted({r.link for r in resolved if r.link})
-    # The copy stream keeps the query condition cache, as mirror search's does; every
-    # read after it decides a match or its state.
     pools = await _mirror_links(view, resolved, links)
-    with decision_reads():
-        return await _decided(view, entries, resolved, links, pools)
+    return await _decided(view, entries, resolved, links, pools)
 
 
 async def _decided(
@@ -304,7 +315,7 @@ async def _decided(
     pools: Mapping[str, Sequence[str]],
 ) -> list[KnowledgeSourceLocateEntry]:
     """The answer from the mirror's admitted copies (`pools`) and the reads that decide
-    every match and state."""
+    every other match and state."""
     # A call about one source reads only its documents, so no other source's rows take
     # the read's bound.
     tag = source_tag(view.narrowed.name) if view.narrowed else ""
@@ -318,10 +329,10 @@ async def _decided(
     ]
     found.heads = await _heads(view, [m for ms in candidates for m in ms])
     others: list[bool] = []  # by entry: every match it had is another source's
-    for matches in candidates:
+    for r, matches in zip(resolved, candidates, strict=True):
         standing = [m for m in matches if _stands(m, found.heads)]
         matches[:] = [m for m in standing if _owned(view, m, found.heads)]
-        others.append(bool(standing) and not matches)
+        others.append(r.other_source or (bool(standing) and not matches))
     await _admit(view, [m for ms in candidates for m in ms], found.heads)
     # A read that gave its full bound may have left matches out, whatever it confirmed.
     full = {
@@ -479,11 +490,11 @@ def _owned(view: _View, m: _Match, heads: Mapping[Pair, HeadFacts]) -> bool:
 
 def _foreign(own: KnowledgeSource, head: HeadFacts, address: str) -> bool:
     """Whether the head's tags name a source other than `own`, by name or by id."""
-    named = {
-        t.removeprefix(SOURCE_TAG_PREFIX) for t in head.tags if t.startswith(SOURCE_TAG_PREFIX)
-    }
-    tagged = tagged_source_id(address, list(head.tags))
-    return bool(named - {own.name}) or (bool(tagged) and tagged != own.source_id)
+    tags = list(head.tags)
+    tagged = tagged_source_id(address, tags)
+    return bool(source_tags(tags) - {source_tag(own.name)}) or (
+        bool(tagged) and tagged != own.source_id
+    )
 
 
 async def _admit(view: _View, matches: Sequence[_Match], heads: Mapping[Pair, HeadFacts]) -> None:
@@ -685,17 +696,15 @@ def _generation(view: _View, source_id: str) -> str | None:
 
 
 async def _access_lists(org: str, pairs: Sequence[Pair]) -> dict[str, access_list.AccessList]:
-    """By address, each stored copy's permission list, from its head under the Postgres
-    authority and from its newest row otherwise."""
-    if not pairs:
-        return {}
-    if pg.enabled():
-        rows = [h.row for h in (await access_store.heads(org, list(pairs))).values()]
-    else:
-        rows = [
-            r for part in ch_params.chunks(pairs) for r in await access_store.metadata(org, part)
-        ]
-    return {str(r["source_uri"]): access_list.from_json(r.get("access_json") or "") for r in rows}
+    """By address, each stored copy's permission list, read where the access check reads
+    it (`source_access.evidence_rows`), a bound list at a time."""
+    out: dict[str, access_list.AccessList] = {}
+    for part in ch_params.chunks(pairs):
+        rows, _heads = await source_access.evidence_rows(org, part)
+        out.update(
+            (str(r["source_uri"]), access_list.from_json(r.get("access_json") or "")) for r in rows
+        )
+    return out
 
 
 def _entry(
@@ -709,9 +718,10 @@ def _entry(
     found: _Found,
 ) -> KnowledgeSourceLocateEntry:
     """The entry's answer: its matches, else what to give instead, which says so when a
-    call about one source dropped every match as another source's (`other`), and that
-    nothing of the source names it when such a call found nothing. `more` holds either
-    way: a read that reached its bound may have left documents out."""
+    call about one source dropped every match as another source's, or was given an
+    address in another source's form (`other`), and that nothing of the source names it
+    when such a call found nothing. `more` holds either way: a read that reached its
+    bound may have left documents out."""
     shown = [_match(view, m, found) for m in matches[:MATCHES_MAX]]
     if shown:
         return KnowledgeSourceLocateEntry(entry=entry, matches=shown, more=more)
@@ -762,10 +772,15 @@ def _match(view: _View, m: _Match, found: _Found) -> KnowledgeSourceLocateMatch:
 
 
 def _placed_at(m: _Match, address: str, found: _Found) -> bool:
-    """Whether `address` is where Loom holds anything of the match: a head, an unread row
-    or a keep-out entry."""
+    """Whether `address` is where Loom holds anything of the match: a head, an unread row,
+    a keep-out entry or an exclusion list's entry."""
     pair = (m.namespace, address)
-    return pair in found.heads or address in found.unread or pair in found.holders
+    return (
+        pair in found.heads
+        or address in found.unread
+        or pair in found.holders
+        or _tested_at(address) in found.excluded
+    )
 
 
 def _state(
