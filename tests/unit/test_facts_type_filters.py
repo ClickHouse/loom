@@ -400,6 +400,52 @@ async def test_related_serves_the_neighbours_of_the_type_each_with_its_label(
     assert len(plain.related) == 3 and "entity_type" not in plain.model_dump()["related"][0]
 
 
+@pytest.mark.asyncio
+async def test_a_type_only_shown_is_read_apart_from_the_label_budget(
+    monkeypatch: pytest.MonkeyPatch, noted: list[str]
+) -> None:
+    # The budget holds one name, which the filter of `subject="checkout"` spends. Fails when
+    # the other ends' types, or the asked entity's, are read through the spent budget: they
+    # come back "" and the answer notes `entity_types_capped` though no row was left out.
+    from server.memory.api.models_facts import FactsRelatedInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.app import type_filter
+
+    monkeypatch.setattr(type_filter, "LABEL_NAMES_MAX", 1)
+    rows = [_stored("checkout", "depend_on", "postgres"), _stored("checkout", "depend_on", "x")]
+    out = await _list(
+        monkeypatch, TypedCH(rows), subject="checkout", subject_type="service", limit=1
+    )
+    assert [(r.subject_type, r.object_type) for r in out.rows] == [("microservice", "component")]
+    assert out.truncated is True and noted == []  # cut by its limit alone
+    ch = TypedCH([{"neighbor": "ledger", "role": "object", "co_occur": 2}])
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    asked = FactsRelatedInput(org="o", namespace="n", entity="checkout", neighbor_type="service")
+    related = await facts_handlers.handle_facts_related(asked)
+    assert [(r.entity, r.entity_type) for r in related.related] == [("ledger", "service")]
+    assert related.entity_type == "microservice" and noted == []
+
+
+@pytest.mark.asyncio
+async def test_labels_that_run_out_while_filtering_leave_the_served_ends_their_types(
+    monkeypatch: pytest.MonkeyPatch, noted: list[str]
+) -> None:
+    # The budget labels `checkout`, the first subject tested, and runs out on `payments`,
+    # whose row is left out. Fails when the kept row's object, which no filter tests, is
+    # served with no type, or when the filter spends the budget labelling it.
+    from server.memory.app import type_filter
+
+    monkeypatch.setattr(type_filter, "LABEL_NAMES_MAX", 1)
+    rows = [_stored("checkout", "depend_on", "postgres"), _stored("payments", "depend_on", "x")]
+    ch = TypedCH(rows)
+    out = await _list(monkeypatch, ch, subject_type="service")
+    assert [(r.subject, r.subject_type, r.object_type) for r in out.rows] == [
+        ("checkout", "microservice", "component")
+    ]
+    assert out.truncated is True and noted == ["entity_types_capped"]
+    assert [p["entities"] for _, p in ch.reads("WITH voting")] == [["checkout"], ["postgres"]]
+
+
 def _edge(src: str, dst: str, weight: int) -> dict[str, Any]:
     return {
         "src": src,
@@ -440,14 +486,25 @@ async def test_a_walk_keeps_the_nodes_of_its_types_and_reads_four_times_its_top_
 
 
 @pytest.mark.asyncio
-async def test_a_walk_keeps_at_most_top_k_nodes_of_its_types_a_parent(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("rank_by", "kept"),
+    [("co_occur", "ledger"), ("cosine", "postgres"), ("specificity", "postgres")],
+)
+async def test_a_walk_keeps_each_parents_top_k_of_its_types_in_the_hops_rank_order(
+    monkeypatch: pytest.MonkeyPatch, rank_by: str, kept: str
 ) -> None:
-    hop = [_edge("checkout", "ledger", 5), _edge("checkout", "postgres", 3)]
+    # `ledger` is co-mentioned most but is a hub, so `cosine` and `specificity` rank
+    # `postgres` first and the hop returns each parent's rows in that order. Fails when the
+    # walk keeps a parent's K by co-mentions instead of by the hop's order.
+    ledger, postgres = _edge("checkout", "ledger", 5), _edge("checkout", "postgres", 3)
+    ranked = rank_by != "co_occur"
+    ch = TypedCH([postgres, ledger] if ranked else [ledger, postgres])
     out = await _walk(
-        monkeypatch, TypedCH(hop), node_types=["component"], max_hops=1, top_k_per_hop=1
+        monkeypatch, ch, node_types=["component"], max_hops=1, top_k_per_hop=1, rank_by=rank_by
     )
-    assert [n.entity for n in out.nodes] == ["ledger"]
+    assert [n.entity for n in out.nodes] == [kept]
+    (hop, _), *_ = ch.reads("frontier")
+    assert ("rank_score DESC" in hop) is ranked
 
 
 @pytest.mark.asyncio

@@ -123,6 +123,18 @@ async def test_each_name_is_labelled_once_by_its_clusters_votes(noted: list[Any]
 
 
 @pytest.mark.asyncio
+async def test_a_budget_holds_the_labels_it_read_and_names_the_ones_it_did_not(
+    monkeypatch: pytest.MonkeyPatch, noted: list[Any]
+) -> None:
+    # `x` was read and has no type, `c` was not read. Fails when a name read with no type
+    # counts as unread, so its type is read twice.
+    monkeypatch.setattr(type_filter, "LABEL_NAMES_MAX", 2)
+    budget = _budget(VoteCH({"a": "service"}))
+    await budget.labels({n: (n,) for n in ("a", "x", "c")})
+    assert budget.held(["a", "x", "c"]) == ({"a": "service"}, ["c"])
+
+
+@pytest.mark.asyncio
 async def test_a_budget_reads_its_chunks_and_runs_out_past_its_names(
     monkeypatch: pytest.MonkeyPatch, noted: list[Any]
 ) -> None:

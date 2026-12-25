@@ -478,14 +478,16 @@ type always lies in the filter. An entity with no type passes no filter.
 - **`facts.related`.** Each neighbour kept carries `entity_type`. Like hidden names, neighbours of another type take
   places in the read, which is read again at up to four times `top_k`; `truncated: true` says the list may be short.
 - **`facts.traverse`.** Each hop reads four times `top_k_per_hop` a parent, keeps the nodes of the types asked and then
-  the strongest `top_k_per_hop` of them a parent. A node of another type is neither listed nor walked through; the seed
-  always is. Each node carries `entity_type`. A closure drops a node of another type the way it drops a hidden name.
+  the first `top_k_per_hop` of them a parent in the order the walk's `rank_by` ranks them. A node of another type is
+  neither listed nor walked through; the seed always is. Each node carries `entity_type`. A closure drops a node of
+  another type the way it drops a hidden name.
 - **The label budget.** A request reads the types of at most 4,000 stored names, a cluster's names counted, in at most
   4 reads of 1,000; a read binds a name once, however many of its entities share the cluster. Once the budget or a
   read's 2,000,000-row cap runs out, the read serves the rows it could check, never one it could not, sets
   `truncated: true` and lists `<op>: entity_types_capped` in `degraded`; a walk stops after the hop, and a closure's
   hop reads no more rows. `loom facts` prints "Type labels ran out, so some facts were left out: add subject, object
-  or entity" for a list.
+  or entity" for a list. Only the names a filter tests count: the type of a row's other end, or of `facts.related`'s
+  entity, is read apart, as a read with no filter reads it.
 - **Refusals.** A spelling that names no accepted type, or names a retired, hidden or ambiguous one, is refused with
   `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types. A
   filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,

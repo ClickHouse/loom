@@ -302,7 +302,7 @@ class _TypedList:
         )
         if own is None or raw is None:
             return []
-        # Each stored name on its own cluster, as `_page_types` labels a row's end: "repo"
+        # Each stored name on its own cluster, as `served_types` types a row's end: "repo"
         # and "repos" stored as two entities can be of two types.
         asked = params[bound]
         labels = await labels_of(self.budget, asked, identity)
@@ -354,20 +354,29 @@ class _TypedList:
     ) -> Keep:
         """`_visible`'s check of the rows read: each kept row's ends, as served, pass the
         filters by their labels. An oriented page's rows are read as served; another row is
-        served with its ends swapped when `serve_rows` swaps them."""
+        served with its ends swapped when `serve_rows` swaps them. Only the ends a filter
+        tests are labelled through the budget; `served_types` reads the others' types."""
 
         async def kept(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-            names = dict.fromkeys(str(r[side]) for r in rows for side in ("subject", "object"))
-            labels = await labels_of(self.budget, names, identity)
-            out = []
+            ends: list[tuple[str, str]] = []
+            tested: dict[str, None] = {}  # in row order, so a short budget labels the first
             for r in rows:
                 subject, obj = str(r["subject"]), str(r["object"])
                 if not oriented and relation_map.swapped(
                     str(r["relation"]), self.rmap, asked=asked, anchor=anchor
                 ):
                     subject, obj = obj, subject
-                if _admitted(self.subject, labels, subject) and _admitted(self.object, labels, obj):
-                    out.append(r)
+                ends.append((subject, obj))
+                if self.subject is not None:
+                    tested[subject] = None
+                if self.object is not None:
+                    tested[obj] = None
+            labels = await labels_of(self.budget, tested, identity)
+            out = [
+                r
+                for r, (subject, obj) in zip(rows, ends, strict=True)
+                if _admitted(self.subject, labels, subject) and _admitted(self.object, labels, obj)
+            ]
             return out, self.budget.exhausted
 
         return kept
@@ -482,7 +491,14 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     )
     page = rows[: input.limit]
 
-    types = await _page_types(ch, input, page, identity, typed)
+    types = await served_types(
+        ch,
+        input,
+        {str(r[side]) for r in page for side in ("subject", "object")},
+        identity,
+        budget=typed.budget if typed is not None else None,
+        op="facts.list",
+    )
     sources, status_of = await _page_sources(ch, input, page, supported=supported, asked=oriented)
 
     def _row(r: dict[str, Any]) -> FactRow:
@@ -522,21 +538,6 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         # first of them reads it.
         await _one_current_across_names(input, served, identity, probe=lambda r: r._stored[0])
     return FactsListOutput(rows=served, truncated=has_more or cut_short, identity=block)
-
-
-async def _page_types(
-    ch: Any,
-    input: FactsListInput,
-    page: list[dict[str, Any]],
-    identity: EntityIdentity,
-    typed: _TypedList | None,
-) -> dict[str, str]:
-    """The accepted type of each end of `page`: under a type filter from the labels its
-    budget holds or reads, else by `cluster_types`."""
-    names = {str(r[side]) for r in page for side in ("subject", "object")}
-    if typed is not None:
-        return await labels_of(typed.budget, names, identity)
-    return await cluster_types(ch, input, names, identity, op="facts.list")
 
 
 def _marked(row: FactRow, read: dict[str, Any], oriented: Forms | None) -> FactRow:
@@ -863,12 +864,16 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         keep=typed.keep(identity) if typed is not None else None,
     )
     # The type of the entity returned, from its cluster's votes: another spelling can be
-    # another entity ("mar").
-    if typed is None:
-        types = await cluster_types(ch, input, spellings[:1], identity, op="facts.related")
-    else:
-        named = [*spellings[:1], *(str(r["neighbor"]) for r in rows)]
-        types = await labels_of(typed.budget, named, identity)
+    # another entity ("mar"). Under `neighbor_type` each neighbour served shows its type too.
+    named = spellings[:1] if typed is None else [spellings[0], *(str(r["neighbor"]) for r in rows)]
+    types = await served_types(
+        ch,
+        input,
+        named,
+        identity,
+        budget=typed.budget if typed is not None else None,
+        op="facts.related",
+    )
     related = [
         _RelatedEntity(
             entity=str(r["neighbor"]),
@@ -959,6 +964,27 @@ async def cluster_types(
         degradations.partial(op, "entity_types_unread", e)
         log.warning("%s: entity types unread (%s); answering without them", op, e)
         return {}
+
+
+async def served_types(
+    ch: Any,
+    input: Any,
+    names: Collection[str],
+    identity: EntityIdentity,
+    *,
+    budget: LabelBudget | None,
+    op: str,
+) -> dict[str, str]:
+    """The type of each of `names`, the entities an answer serves, that has one: the labels
+    a type filter's `budget` read, and by `cluster_types` the names it did not read. Those
+    are read apart from the budget, so a served entity keeps its type when the filter's
+    labels ran out, and a type read only to be shown never cuts the answer."""
+    if budget is None:
+        return await cluster_types(ch, input, names, identity, op=op)
+    types, unread = budget.held(names)
+    if unread:
+        types |= await cluster_types(ch, input, unread, identity, op=op)
+    return types
 
 
 async def _needs_support(org: str, namespace: str) -> bool:
@@ -1240,16 +1266,18 @@ class NodeTypeGate:
                 kept[name] = names
         return kept
 
-    def trim(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """`rows`, strongest first, at most `per_parent` a parent: the K a walk with no
-        `node_types` keeps of each parent. A name cut here stays reachable from another
-        parent."""
+    def trim(self, rows: list[dict[str, Any]], admitted: Collection[str]) -> list[dict[str, Any]]:
+        """Of a hop's `rows`, in the order the hop read them (each parent's ranked by the
+        walk's `rank_by`, best first), those that reach an `admitted` name, at most
+        `per_parent` a parent: the K a walk with no `node_types` keeps of each parent, of
+        the types asked. A name cut here stays reachable from another parent."""
         taken: dict[str, int] = {}
         out: list[dict[str, Any]] = []
         for r in rows:
             parent = str(r["src"])
-            if taken.get(parent, 0) < self.per_parent:
-                taken[parent] = taken.get(parent, 0) + 1
+            n = taken.get(parent, 0)
+            if n < self.per_parent and str(r["dst"]) in admitted:
+                taken[parent] = n + 1
                 out.append(r)
         return out
 
@@ -1296,8 +1324,8 @@ async def _handle_facts_traverse_uncached(
     what `handle_facts_traverse` resolved its relation to (`facts_closure.closure_walk`).
 
     With `types` (`node_types`) a hop reads `NODE_TYPES_OVER_READ` times each parent's
-    top-K and keeps, per parent, the K strongest names of the types asked
-    (`NodeTypeGate`); the seed is never labelled. A hop the label budget cannot label
+    top-K and keeps, per parent, the first K names of the types asked in the hop's rank
+    order (`NodeTypeGate`); the seed is never labelled. A hop the label budget cannot label
     whole ends the walk, `truncated`.
     """
     ch = get_client()
@@ -1622,9 +1650,9 @@ async def _walk(
     again.
 
     `gate`, when given with `see` (`node_types`), keeps of the names `see` kept those of
-    the types asked, which a later hop does not reach again either, and of their rows the
-    K strongest a parent; once its label budget runs out the walk ends after the hop,
-    `truncated`."""
+    the types asked, which a later hop does not reach again either, and of the hop's rows
+    to them the first K a parent in its rank order; once its label budget runs out the
+    walk ends after the hop, `truncated`."""
 
     rows: list[dict[str, Any]] = await hop_fn(list(seed_spellings), list(seed_spellings))
     with_edges = {str(r["src"]) for r in rows}
@@ -1644,9 +1672,12 @@ async def _walk(
             if gate is not None:
                 names = await gate.admit(names)
             reached.visited.update(dict.fromkeys(n for n in dsts if n not in names))
-            new_rows = [r for r in new_rows if str(r["dst"]) in names]
-            if gate is not None:
-                new_rows = gate.trim(new_rows)
+            if gate is None:
+                new_rows = [r for r in new_rows if str(r["dst"]) in names]
+            else:
+                # Each parent's K are cut from the hop's rows in its own rank order, as the
+                # hop cuts a walk with no `node_types`; they then merge as its rows do.
+                new_rows = _new_nodes(gate.trim(rows, names), seen=())
         fresh, merged, capped = _by_cluster(new_rows, names, by_entity, max_nodes - len(nodes))
         capped = capped or (gate is not None and gate.budget.exhausted)
         held, degree_of = await _hubs_of(list(fresh.values()), hub_fn)

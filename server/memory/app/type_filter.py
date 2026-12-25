@@ -3,9 +3,10 @@
 A filter names a type by its name or an alias. It resolves in the namespace's ontology
 snapshot (`TypeTree.resolve`) and admits the type and its subtypes (`TypeTree.expand`), with
 no read. A read checks the label it serves, the vote of `entity_type_rows.entity_types`,
-against that set, so a served row's type always lies in it. The labels a request reads
-are bounded by its `LabelBudget`; past it, a read serves the rows it labelled and says the
-answer is cut, never a refusal and never an unfiltered row.
+against that set, so a served row's type always lies in it. The labels a request reads to
+filter are bounded by its `LabelBudget`; past it, a read serves the rows it labelled and
+says the answer is cut, never a refusal and never an unfiltered row. A type the answer only
+shows is read apart from the budget (`facts.served_types`).
 
 An unanchored `facts.list` has no name to start from: it reads the entities the type rows
 give the set (`entity_set`), up to `TYPE_SET_MAX`, and refuses a broader type.
@@ -162,6 +163,11 @@ class LabelBudget:
                 break
             await self._vote(chunk)
         return self._labels
+
+    def held(self, names: Collection[str]) -> tuple[dict[str, str], list[str]]:
+        """Of `names`, the labels the request's votes read, and the names no vote read."""
+        labels = {n: self._labels[n] for n in names if n in self._labels}
+        return labels, [n for n in names if n not in self._asked]
 
     def _next_chunk(self, pending: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
         """The next read's entities, taken from `pending`: as many as `LABEL_CHUNK` distinct
