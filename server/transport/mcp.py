@@ -930,11 +930,15 @@ async def _with_startup_recall(
 
 
 def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dict[str, Any] | None:
-    """Bind the connection's `?reply_chars=` for the request. A malformed value refuses a
-    tool call, whose reply it would bound, as invalid params; any other method runs with no
-    connection value."""
+    """Bind the connection's `?include_per_item=` and `?reply_chars=` for the request,
+    beside its `?toolset=` and `?schema_profile=` (`_listing_params`). An unread
+    `include_per_item` reads as none (`per_item_scope.connection_value`). A malformed
+    `reply_chars` refuses a tool call, whose reply it would bound, as invalid params; any
+    other method runs with no connection value."""
+    query = request.query_params
+    per_item_scope.bind_connection(per_item_scope.connection_value(query.get("include_per_item")))
     try:
-        chars = connection_reply_chars(request.query_params)
+        chars = connection_reply_chars(query)
     except InvalidConnectionParam:
         if method == "tools/call":
             return _err(req.get("id"), INVALID_PARAMS, CONNECTION_REFUSAL)

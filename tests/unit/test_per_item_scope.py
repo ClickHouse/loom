@@ -313,3 +313,65 @@ def test_the_dashboard_asks_for_per_item_content_where_a_read_would_serve_less()
     sent = set(re.findall(r'"([a-z_.]+)"', block.group(1)))
     narrower = {op for op, cls in CENSUS.items() if cls in (BULK, RECALL)}
     assert sent == (narrower | EARLIER_AUTOMATIC_READS) - {"namespace.snapshot"}
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        # A connection that names nothing reads the caller's own rows, as `own` does.
+        (None, (Items.NONE, OWN, frozenset(), True)),
+        ("own", (Items.NONE, OWN, frozenset(), True)),
+        (False, (Items.NONE, NONE, frozenset(), True)),
+        # The server reads the profile on its own: `true` takes the recall limit.
+        (True, (Items.ADMITTED, ADMITTED, frozenset({RECALL_LIMIT}), True)),
+    ],
+)
+def test_the_primers_profile_reads_as_its_connection_asks(
+    sent: per_item_scope.Sent, expected: tuple[Items, Rows, frozenset[str], bool]
+) -> None:
+    scope = per_item_scope.primer_scope(sent, RequestFacts(op="profile.render", transport="mcp"))
+    assert (scope.items, scope.rows, scope.clamp, scope.counts) == expected
+
+
+def test_no_limit_bounds_the_primer_of_a_dashboard_session() -> None:
+    facts = RequestFacts(op="profile.render", transport="mcp", caller_kind="dashboard")
+    scope = per_item_scope.primer_scope(True, facts)
+    assert (scope.rows, scope.clamp, scope.counts) == (ADMITTED, frozenset(), False)
+
+
+@pytest.mark.parametrize(
+    ("raw", "sent"),
+    [
+        ("own", "own"),
+        (" OWN ", "own"),
+        ("true", True),
+        ("Yes", True),
+        ("on", True),
+        ("1", True),
+        ("false", False),
+        ("NO", False),
+        ("off", False),
+        ("0", False),
+        # Nothing, and a value that is none of them, read as a URL that names none.
+        (None, None),
+        ("", None),
+        ("mine", None),
+        ("2", None),
+    ],
+)
+def test_a_connections_value_reads_as_the_fields(
+    raw: str | None, sent: per_item_scope.Sent
+) -> None:
+    assert per_item_scope.connection_value(raw) == sent
+
+
+async def test_a_value_another_message_binds_leaves_this_ones() -> None:
+    """Each message, in its own task, reads the value bound for it."""
+    per_item_scope.bind_connection(False)
+
+    async def elsewhere() -> per_item_scope.Sent:
+        per_item_scope.bind_connection("own")
+        return per_item_scope.connection()
+
+    assert await asyncio.create_task(elsewhere()) == "own"
+    assert per_item_scope.connection() is False

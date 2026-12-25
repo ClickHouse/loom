@@ -573,9 +573,10 @@ neither, so the server's defaults apply to them.
 Set it with the option, with `"automatic_per_item": "<value>"` in `~/.loom/config.json`,
 which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, which
 outranks both. Name the same value as `include_per_item` in `server_url`, beside `toolset`,
-for the MCP connection: the plugin cannot change the URL Claude Code connects to, so where
-`server_url` names another value than the option (none counts as `own`), the SessionStart
-primer says so.
+for the MCP connection, whose startup instructions outside `code` mode inline your
+profile as it says ([MCP reference](../../reference/mcp.md#endpoint)): the plugin cannot
+change the URL Claude Code connects to, so where `server_url` names another value than
+the option (none counts as `own`), the SessionStart primer says so.
 
 **The session rule.** An answer that served per-item content carries `mirrored: true`, and
 one that served only your own rows does not. Once a session has seen such an answer, from

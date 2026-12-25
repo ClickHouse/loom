@@ -23,7 +23,7 @@ from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
 from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
-from server.core import cut_deadline, shielded
+from server.core import cut_deadline, per_item_scope, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
@@ -843,7 +843,16 @@ async def run(
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
-    tools = Tools(org, namespace, token, state.run_id, repeat_results=clearing)
+    # The answer's tool calls read per-item content as its request asked: an `assistant.ask`
+    # that sent `include_per_item` binds it in the scope its gate resolved.
+    tools = Tools(
+        org,
+        namespace,
+        token,
+        state.run_id,
+        repeat_results=clearing,
+        include_per_item=per_item_scope.current().requested,
+    )
     state.receipts, state.calls = tools.receipts, tools.calls
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))

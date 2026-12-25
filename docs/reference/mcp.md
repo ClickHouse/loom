@@ -25,8 +25,9 @@ and others) with `loom install` or by hand is in
 
 The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
-Query parameters on the URL select what `tools/list` shows for that connection, and one
-bounds its replies:
+Query parameters on the URL select what `tools/list` shows for that connection, one
+bounds its replies, and one says what the server's own reads for the connection ask of
+per-item content:
 
 - `?toolset=` picks the roster that is listed ([Toolsets](#toolsets)). Default:
   `LOOM_MCP_TOOLSET` (`core`).
@@ -34,6 +35,13 @@ bounds its replies:
   number from 1 to 1,000,000; a call's own `reply_chars` can lower it, never raise it
   ([reply budget](read-envelope.md#reply-budget)). A `tools/call` on a URL whose value is
   not such a number is refused `INVALID_PARAMS`.
+- `?include_per_item=` is what the profile the session primer inlines reads of per-item
+  content (documents read through their own access lists, and rows derived from them):
+  `own` (the default) the rows the token wrote, `false` none, `true` every one the
+  caller's per-item check admits within each collection's `recall_per_item`. The value
+  is read in any case, `on`, `yes` and `1` as `true` and `off`, `no` and `0` as `false`;
+  any other value reads as none named. A tool call on the connection reads its own
+  `include_per_item`, except on the [assistant toolset](#the-assistant-toolset).
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`, which an answer's `structuredContent` validates
@@ -165,6 +173,13 @@ user's sections and the ones written for the namespace under no user. A token wh
 read scope needs a user or a session the handshake cannot name (`own_user` with no
 pin, or `own_session`) gets no profile section, and reads its profile with
 `profile.render` or `context.pack` on a call that names them.
+
+The primer reads the profile on its own, as a `recall` read that serves per-item content
+only as the connection's `?include_per_item=` asks: with none named, a section that
+carries per-item content is inlined only when the token wrote it
+([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
+When the read leaves out sections the caller may read, the profile ends with one line that
+counts them and names `profile.render`, which serves them.
 
 Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
@@ -1384,6 +1399,11 @@ that serves it, and give it a `viewer` token in any case. On it:
   a `memory.ask` consistency row under deferred consistency; and the model response
   cache. An assistant call opens no MCP session run, and its `initialize` and `loom`
   prompt write no profile-read row: its primer inlines no profile.
+- **Per-item content follows the connection's `?include_per_item=`.** Every call reads the
+  URL's value in place of its own `include_per_item`, since each serves the one answer the
+  connection was opened for, and with none named a call reads its own field. An
+  `assistant.ask` that sends `include_per_item` sends it on the URL of the connection its
+  tool calls use, so an answer asked with `false` reads no per-item content.
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
   with `explain: false`, so its hits carry no per-hit score breakdown. A

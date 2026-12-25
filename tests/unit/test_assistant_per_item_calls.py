@@ -1,0 +1,165 @@
+"""An assistant answer's tool calls read per-item content as the answer's request asked.
+
+`assistant.ask` takes `include_per_item`, and its tool calls are requests of their own on
+the in-process MCP connection of the assistant toolset. The answer sends the value its
+request's scope was resolved from on that connection's URL, and every call on the
+assistant's connection reads the URL's value in place of its own field. A call on any
+other connection keeps its own: there the value is the primer's alone.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from server.assistant.app import agent, service, tools
+from server.core import per_item_scope
+from server.core.per_item_scope import CensusClass, Items, RequestFacts, Rows, resolve
+from server.operations.base import Role
+from server.settings import settings
+from server.transport import mcp, mcp_call
+from tests.unit._assistant_script import tool_call
+from tests.unit.mcp_probe import _Out, serve_probe
+
+ASKED: list[per_item_scope.Sent] = [None, False, "own", True]
+
+
+@pytest.mark.parametrize(
+    ("asked", "path"),
+    [
+        (None, "/mcp?toolset=assistant"),
+        (False, "/mcp?toolset=assistant&include_per_item=false"),
+        ("own", "/mcp?toolset=assistant&include_per_item=own"),
+        (True, "/mcp?toolset=assistant&include_per_item=true"),
+    ],
+)
+def test_the_answers_connection_carries_what_it_asked(
+    asked: per_item_scope.Sent, path: str
+) -> None:
+    assert tools.Tools("acme", "n", "alice", "answer", include_per_item=asked).mcp_path == path
+    assert per_item_scope.connection_value(path.partition("include_per_item=")[2] or None) == asked
+
+
+async def test_an_answer_asks_what_its_request_was_resolved_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ask's gate bound its scope; the chat route, outside the op endpoint, bound none."""
+    asked: list[per_item_scope.Sent] = []
+
+    class Built(Exception):
+        """Stops the answer once its tools are built."""
+
+    def built(*_a: Any, include_per_item: per_item_scope.Sent, **_k: Any) -> tools.Tools:
+        asked.append(include_per_item)
+        raise Built
+
+    monkeypatch.setattr(agent, "Tools", built)
+    monkeypatch.setattr(
+        service, "current_definition", lambda: service.Definition("fake", "claude-haiku-4-5")
+    )
+
+    async def answer() -> None:
+        history = [{"role": "user", "content": "our deployment policy"}]
+        run = agent.run("acme", "n", "t", "viewer", history, agent.State(), reader_digest="r")
+        with pytest.raises(Built):
+            await anext(run)
+
+    facts = RequestFacts(op="assistant.ask", transport="http")
+    for sent in ASKED:
+        with per_item_scope.bound(resolve(CensusClass.READ, sent, facts)):
+            await answer()
+    await answer()
+    assert asked == [*ASKED, None]
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]:
+    """The server's own MCP endpoint, as the answer's calls reach it: `memory.get`, a read,
+    keeping the per-item scope each call ran under."""
+    probe = serve_probe(monkeypatch)
+    answer_token = replace(
+        probe["tokens"]["alice"], consumer="loom-assistant", token_id="assistant-answer-scope"
+    )
+    seen: list[per_item_scope.PerItemScope] = []
+
+    async def handler(_inp: Any) -> _Out:
+        seen.append(per_item_scope.current())
+        return _Out()
+
+    op = replace(
+        mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
+        name="memory.get",
+        handler=handler,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    )
+
+    async def readable(*_a: Any) -> tuple[bool, bool]:
+        return True, False
+
+    async def unscreened(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_get", op)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(return_value=answer_token))
+    monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
+    monkeypatch.setattr(mcp, "_screen_tool_call", unscreened)
+    app = FastAPI()
+    mcp.attach(app)
+    monkeypatch.setattr(tools, "_app", app)
+    return seen
+
+
+def test_each_call_of_an_answer_reads_as_the_answer_asked(
+    served: list[per_item_scope.PerItemScope],
+) -> None:
+    async def calls() -> None:
+        for asked in ASKED:
+            native = tools.Tools("acme", "n", "alice", "answer-scope", include_per_item=asked)
+            record = await tool_call(
+                native, "loom_memory_get", {"memory_key": "k"}, origin="model_tool"
+            )
+            assert record.outcome == "ok", record
+
+    asyncio.run(calls())
+    assert [(s.items, s.rows, s.requested) for s in served] == [
+        (Items.ADMITTED, Rows.ADMITTED, None),
+        (Items.NONE, Rows.NONE, False),
+        (Items.NONE, Rows.OWN, "own"),
+        (Items.ADMITTED, Rows.ADMITTED, True),
+    ]
+
+
+def test_a_call_on_another_connection_keeps_its_own_field(
+    served: list[per_item_scope.PerItemScope],
+) -> None:
+    async def call() -> dict[str, Any]:
+        transport = httpx.ASGITransport(app=tools._app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            response = await client.post(
+                "/mcp?toolset=core&include_per_item=false",
+                headers={"Authorization": "Bearer alice", "Accept": "application/json"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "loom_memory_get",
+                        "arguments": {"org": "acme", "namespace": "n", "memory_key": "k"},
+                    },
+                },
+            )
+        return response.json()
+
+    answer = asyncio.run(call())
+    assert not answer["result"]["isError"], answer
+    assert [(s.items, s.rows, s.requested) for s in served] == [
+        (Items.ADMITTED, Rows.ADMITTED, None)
+    ]

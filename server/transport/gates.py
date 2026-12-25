@@ -1185,16 +1185,18 @@ def per_item(
     transport: Literal["http", "mcp"],
     sdk: str | None = None,
     read: str | None = None,
+    asked: per_item_scope.Sent = None,
 ) -> None:
     """Resolve the call's per-item scope and bind it for the request
     (`server.core.per_item_scope`): from the op's census class, the `include_per_item` the
-    call sent and the call's facts (`per_item_facts.request_facts`): the client build `sdk`
-    names (`X-Loom-SDK`) and whether the client made the read on its own (`read`,
-    `X-Loom-Read: automatic`), neither of which an MCP tool call passes. Reads no store."""
+    call sent, or `asked` in its place when that is not None, and the call's facts
+    (`per_item_facts.request_facts`): the client build `sdk` names (`X-Loom-SDK`) and
+    whether the client made the read on its own (`read`, `X-Loom-Read: automatic`), neither
+    of which an MCP tool call passes. Reads no store."""
     from server.identity.app.per_item_facts import request_facts
 
     facts = request_facts(op.name, auth, input_obj, transport=transport, sdk=sdk, read=read)
-    sent = getattr(input_obj, per_item_scope.FIELD, None)
+    sent = asked if asked is not None else getattr(input_obj, per_item_scope.FIELD, None)
     per_item_scope.bind(per_item_scope.resolve(op.census_class, sent, facts))
 
 

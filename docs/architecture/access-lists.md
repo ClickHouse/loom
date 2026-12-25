@@ -325,6 +325,17 @@ Two request headers change how a call resolves:
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
 
+The profile the MCP session primer inlines is a read the server makes on its own, in
+every surface that serves the primer (`initialize` and `server/discover` instructions, the
+`loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
+(`per_item_scope.primer_scope`): a `recall` read marked automatic, which sends the
+connection's `?include_per_item=` (`per_item_scope.connection`), or `"own"` when the URL
+names none. So `true` takes the `recall_per_item` limit, and a counted section the scope
+left out is named in one line that ends the profile, which points at `profile.render`. On
+the assistant's connection the URL's value is the answer's: `assistant.ask` sends the
+value its scope was resolved from on the URL of the in-process connection its tool calls
+use, and each call there reads it in place of its own field.
+
 Each entry is the first version of its client past every release tag: the next minor
 above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
 written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
@@ -335,7 +346,8 @@ the tag run's `check`; until that release a build from `main` names the release 
 out and is served as an earlier client, which serves less.
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
-resources and prompts, a worker), a read serves no per-item content and counts nothing.
+resources and prompts apart from the profile they inline, a worker), a read serves no
+per-item content and counts nothing.
 `GET /v1/knowledge.download` binds the `read` class beside its read scope, from the same
 caller facts the op endpoint resolves, so a mirrored copy is downloaded under its list,
 as `knowledge.get` reads it.

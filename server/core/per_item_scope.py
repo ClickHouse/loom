@@ -37,7 +37,12 @@ that it left out, 0 when none, so an answer reads the same whether or not unread
 content matched (`applied_entry`), and no number when a count failed or a read that
 counts did not finish (`note_uncounted`, `counting`).
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
-resources and prompts, a worker), `current()` serves neither and counts nothing.
+resources and prompts, a worker), `current()` serves neither and counts nothing. The
+profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
+server makes on its own, under the field the connection names on its URL
+(`?include_per_item=`, read by `connection_value` and bound for each message by
+`bind_connection`). On the assistant's connection every call reads that value in place of
+its own field.
 
 No I/O.
 """
@@ -47,7 +52,7 @@ from __future__ import annotations
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final, Literal
 
@@ -185,6 +190,15 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
     if cls is CensusClass.READ and _earlier_client(facts):
         return scope(Items.ADMITTED, Rows.OWN, counts=True)
     return scope(Items.ADMITTED, Rows.ADMITTED, counts=False)
+
+
+def primer_scope(sent: Sent, facts: RequestFacts) -> PerItemScope:
+    """The scope of the profile the MCP primer inlines, for a connection that names
+    `include_per_item` as `sent`: a recall read the server makes on its own, so `true` is
+    bounded by `recall_per_item`, and one whose connection names nothing serves the
+    caller's own rows, as `"own"` does."""
+    asked: Sent = "own" if sent is None else sent
+    return resolve(CensusClass.RECALL, asked, replace(facts, automatic=True))
 
 
 def _earlier_client(facts: RequestFacts) -> bool:
@@ -335,3 +349,38 @@ def applied_entry() -> Applied | None:
         reason="clamped" if setting else "left_out",
         left_out=None if held.uncounted else len(held.left_out),
     )
+
+
+# The words a connection's `?include_per_item=` spells `true` and `false` with, in any case.
+_TRUE_WORDS: Final = frozenset({"true", "on", "yes", "1"})
+_FALSE_WORDS: Final = frozenset({"false", "off", "no", "0"})
+
+# The connection's `?include_per_item=`, bound for each message it sends.
+_connection: ContextVar[Sent] = ContextVar("loom_per_item_connection", default=None)
+
+
+def connection_value(raw: str | None) -> Sent:
+    """A connection's `?include_per_item=` as the field's value: `"own"`, true (`true`,
+    `on`, `yes`, `1`) or false (`false`, `off`, `no`, `0`), in any case. None for no value
+    and for any other, so a typo reads as a URL that names none, neither wider nor
+    narrower."""
+    word = (raw or "").strip().lower()
+    if word == "own":
+        return "own"
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    return None
+
+
+def bind_connection(sent: Sent) -> None:
+    """Bind the connection's `?include_per_item=` (`connection_value`) for the rest of the
+    message."""
+    _connection.set(sent)
+
+
+def connection() -> Sent:
+    """The connection's `?include_per_item=` bound for the message; None when it names
+    none, and outside an MCP message."""
+    return _connection.get()

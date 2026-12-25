@@ -26,7 +26,7 @@ from server.assistant.domain.repeat import (
 )
 from server.assistant.domain.searched import page_handle
 from server.clients._http import new_client
-from server.core import request_work, shielded
+from server.core import per_item_scope, request_work, shielded
 from server.core.errors import (
     AssistantUpstreamError,
     AuthInsufficientError,
@@ -184,12 +184,27 @@ class Refusal:
 # What a tool answers a request with: its structured result, or its refusal.
 Reply = dict[str, Any] | Refusal
 
+# The in-process MCP connection the answer's tool calls are sent on.
+_ASSISTANT_PATH: Final = "/mcp?toolset=assistant"
+
 
 class Tools:
     def __init__(
-        self, org: str, namespace: str, token: str, run_id: str, *, repeat_results: bool = False
+        self,
+        org: str,
+        namespace: str,
+        token: str,
+        run_id: str,
+        *,
+        repeat_results: bool = False,
+        include_per_item: per_item_scope.Sent = None,
     ) -> None:
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
+        # The connection every tool call is sent on. The answer's `include_per_item`, when
+        # its request sent one, rides its URL, which every call reads in place of its own.
+        self.mcp_path = _ASSISTANT_PATH + (
+            "" if include_per_item is None else f"&include_per_item={str(include_per_item).lower()}"
+        )
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
@@ -497,7 +512,7 @@ class Tools:
         answer: an oversized result never enters its context."""
         async with self._client() as client:
             response = await client.post(
-                "/mcp?toolset=assistant",
+                self.mcp_path,
                 json={
                     "jsonrpc": "2.0",
                     "id": next(self._ids),
