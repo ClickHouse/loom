@@ -3,7 +3,8 @@ name: a link with an end at a key the caller reads no row of is left out, and so
 whose parent key the caller reads no row of, or one of whose writer's rows of that key the
 caller does not read, even while another user's row of the key is read; a chunk names only
 the linked keys the caller reads a row of, and a digest any of whose source rows the
-caller's label scope leaves out is left out. Chunks and digests are read inside the
+caller's label scope leaves out is left out, as is a link to the session of a digest the
+export does not serve. Chunks and digests are read inside the
 request's read scope, so under a scope bound to one user none of another user's is read,
 even at a key both users hold. A key is hidden when a live row of the namespace or of its
 derived shadow holds it and the request's label scope and read scope admit none of those
@@ -224,6 +225,64 @@ async def test_a_link_naming_a_hidden_row_is_left_out_and_the_page_moves_past_it
     empty = await page(1)
     assert empty.edges == [] and empty.has_more
     assert evidence_transfer._decode_edge_cursor(empty.next_cursor) == ("a", "secret", "supports")
+
+
+async def test_a_link_to_a_session_digest_the_export_leaves_out_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: None,
+    hidden: list[set[Any]],
+    no_blacklisted_values: None,
+) -> None:
+    """Fails when a link names a session whose digest the export does not serve: the link
+    would tell the caller the session's id and its place in the chain of digests."""
+    identity = {"org": "o", "namespace": "team", "agent": "a", "user_id": "u1"}
+    digests = [
+        {**identity, "session_id": "s1", "summary_text": "short answers", "derived_from": ["p"]},
+        {**identity, "session_id": "s2", "summary_text": "the old plan", "derived_from": ["q"]},
+    ]
+    seed_summary_sources(monkeypatch, digests)
+    seeded = summary_sources.memory_rows_by_identity_keys
+
+    async def heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        # The source of `q` carries a removal the caller does not hold.
+        found = await seeded(keys, **kw)
+        lapsed = {"reach_removed": [_LAPSED]}
+        return {k: h.model_copy(update=lapsed) if k[-1] == "q" else h for k, h in found.items()}
+
+    monkeypatch.setattr(summary_sources, "memory_rows_by_identity_keys", heads)
+    asked: list[list[str]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            assert "loom.session_summaries" in sql
+            asked.append(params["sessions"])
+            return [d for d in digests if d["session_id"] in params["sessions"]]
+
+    stored = [
+        _edge("summary:s1", "a"),
+        _edge("summary:s1", "summary:s2"),
+        _edge("summary:s1", "summary:s3"),
+        _edge("summary:s1", "secret"),
+    ]
+
+    async def list_live(_org: str, _ns: str, *, limit: int, **_: Any) -> list[dict[str, Any]]:
+        return stored[:limit]
+
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(operator_edges, "list_live", list_live)
+    page = await evidence_transfer._export_edges(
+        MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
+    )
+    # s2's digest repeats a row the caller does not read, and s3 has none.
+    assert [(e.from_key, e.to_key) for e in page.edges] == [("summary:s1", "a")]
+    assert asked == [["s1", "s2", "s3"]]
+    # A page that names no session digest reads none.
+    stored[:] = [_edge("a", "b")]
+    page = await evidence_transfer._export_edges(
+        MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
+    )
+    assert [(e.from_key, e.to_key) for e in page.edges] == [("a", "b")]
+    assert asked == [["s1", "s2", "s3"]]
 
 
 def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:
