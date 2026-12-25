@@ -2652,7 +2652,9 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The readers of the graph beside the `facts` operations in a namespace the relink
     pass has gone past: the expansion hop of a search now and at the query's date, its
     triple match, the entities a summary and an outline verify, the pairs of the
-    communities pass, the export and the memories a backlink lists."""
+    communities pass, the export, the memories a backlink lists and the classes of their
+    keys."""
+    from server.memory.app.curation import _key_classes
     from server.memory.store import graph_reads
 
     params = {"org": ORG, "ns": NS}
@@ -2685,6 +2687,7 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     sharing = graph_reads.sharing_memories_sql(supported=True)
     await ch.query_all(sharing, params={**params, "k": "k1", "lim": 20})
+    await _key_classes(ch, ORG, NS, ["k1", "k2"])
 
 
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
