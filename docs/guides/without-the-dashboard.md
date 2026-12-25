@@ -675,7 +675,12 @@ umask 077
 loom curator run --namespace support --choose --apply --json > receipt.json
 ```
 
-The first command prints a preview. The second shows the guide, then the text of
+The first command prints a preview. Check its notes for memories the command
+cannot check by key. Expiry needs a key, and a key that starts with `chunk:`
+opens a passage. Read each listed memory with `memory.get_by_id` before deciding
+what to do with it.
+
+The second command shows the guide, then the text of
 each candidate and the reason for the change in the terminal. Enter skips a
 change. Answer yes only after reading it. Check for secrets and personal data
 before accepting a fact. The command checks your choices again, then writes a

@@ -1194,13 +1194,14 @@ reads a shadow as an ordinary namespace.
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
-`namespace.register` takes `label_person_writes`
+`namespace.register` and `collection.settings_set` take `label_person_writes`
 ([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
 follow from builds that predate them:
 
 - Turn `label_person_writes` on only once every replica runs this release. An older
-  replica ignores the setting and stores a person's write in that namespace without what
-  their run read.
+  replica ignores the setting and stores a person's write in that namespace or
+  collection without what their run read. An older replica names `label_person_writes`
+  in the `ignored_args` of a `collection.settings_set` and stores nothing for it.
 - Once every replica runs this release, run again each user erasure that ran during the
   rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
   a label set that holds the user's entry in a bot's form, and its census does not count
@@ -3616,9 +3617,9 @@ Follow its lines:
 
 - `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
   at least the longest write a bot runs), each write's age read from ClickHouse's clock.
-  It reads the request ledger and the audit rows of the window, so it waits up to
-  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds), and the newest 100 writers
-  of each; a count past what it read says "at least". Stop the named bots' writing jobs,
+  It reads the newest 100 writers of each of the request ledger and the audit rows of the
+  window, waiting up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds) for
+  each read; a count past what it read says "at least". Stop the named bots' writing jobs,
   wait, and run the check again.
 - `rollback_registered_writers` warns with every registered bot that can write (a
   platform admin, or a bot with `writer` or `admin` on a namespace that is neither

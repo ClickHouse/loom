@@ -4570,6 +4570,7 @@ export interface CollectionEntry {
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
+  label_person_writes?: boolean | null;
 }
 
 export interface OptOutEntryOut {
@@ -4619,6 +4620,8 @@ export interface CollectionSettingsSetInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
+  label_person_writes?: boolean | null;
 }
 
 export interface AttributionPreview {
@@ -4648,6 +4651,8 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
+  label_person_writes?: boolean | null;
 }
 
 export interface ComplianceExportInput {
@@ -7242,6 +7247,15 @@ export interface SpeakerIdentifiersInput {
   left_out_slack_user_ids?: string[];
 }
 
+export interface AddedRowsPage {
+  /** The namespace of the page's documents; null for memory ids from memory.list answers, each found in the one namespace holding it that you read. */
+  namespace?: string | null;
+  /** Document addresses (source_uri) a knowledge.grep answer listed. Default []. */
+  documents?: string[];
+  /** Memory ids a memory.list answer listed. Default []. */
+  memories?: string[];
+}
+
 export interface ErasureSpeakerPreviewInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -7257,6 +7271,16 @@ export interface ErasureSpeakerPreviewInput {
   earlier?: Record<string, Record<string, string[]>>;
   /** Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. Default {}; at most 2,000 a namespace. */
   earlier_revisions?: Record<string, Record<string, number>>;
+  /** An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the  */
+  preview_id?: string | null;
+  /** Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered miss */
+  added_rows?: AddedRowsPage[];
+  /** added_next's cursor: the next page of the added rows listed. Default null. */
+  added_cursor?: string | null;
+  /** A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows an */
+  from_erasure?: string | null;
+  /** carried_next's cursor: carry the next added rows of the completed erasure from_erasure named into preview_id's record. Default null. */
+  carried_cursor?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7402,6 +7426,36 @@ export interface SpeakerOutsideRow {
   basis: "quotes" | "names";
 }
 
+export interface SpeakerAddedRow {
+  namespace: string;
+  key: string;
+  kind: "document" | "memory";
+  label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "erased_whole";
+  words: string;
+  erases?: boolean;
+  synced?: boolean;
+  held?: boolean;
+  repo_file?: boolean;
+  not_searched?: boolean;
+  lines?: SpeakerAddedLine[];
+  lines_gone?: number;
+  gone_line?: string;
+  value_withheld?: boolean;
+}
+
+export interface SpeakerAddedLine {
+  line: number;
+  text: string;
+  kind: "identifier" | "display_name" | "name";
+}
+
+export interface SpeakerAddedUnrecorded {
+  namespace?: string;
+  key: string;
+  reason: "missing" | "no_match";
+  words: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -7417,6 +7471,15 @@ export interface ErasureSpeakerPreviewOutput {
   outside_rows?: SpeakerOutsideRow[];
   outside_rows_more?: number;
   outside_line?: string;
+  continued?: boolean;
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: NextCall | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  added_left_out?: string[];
+  carried_next?: NextCall | null;
+  not_searched_line?: string;
+  follow_up_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -7448,6 +7511,18 @@ export interface SpeakerReceiptMirror {
 export interface HeldDerived {
   namespace: string;
   source_uri: string;
+}
+
+export interface AddedOutcome {
+  namespace: string;
+  key: string;
+  kind: string;
+  label: string;
+  outcome: string;
+  words: string;
+  repo_file?: boolean;
+  follow_up?: string;
+  source?: string;
 }
 
 export interface ErasureStatusOutput {
@@ -7501,6 +7576,11 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
   held_sentence?: string | null;
   derived_line?: string | null;
   reached_namespaces?: string[] | null;
@@ -13153,7 +13233,7 @@ export interface KnowledgeSourceTranscription {
   files_counted?: number;
   /** Some lengths were estimated from file size, or were not given. */
   estimated?: boolean;
-  /** The listing stopped at its bound or at the probe's time limit, or a recording scope's count was scaled from the people listed; the hours are a floor. */
+  /** The hours are not exact: a floor when the count stopped at its bound, the probe's time limit, a rate limit, a store search or listing that did not finish or a r */
   cut?: boolean;
   /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
   backfill_hours: number;
@@ -13675,7 +13755,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone bu */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace; null for anyone else. */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
   hold_ids?: string[] | null;
 }
 
@@ -18837,6 +18917,7 @@ export interface DemonstrationRow {
   text: string;
   label: string;
   similarity: number;
+  source_class?: string;
 }
 
 export interface MemoryDemonstrateOutput {
@@ -18849,6 +18930,7 @@ export interface MemoryDemonstrateOutput {
   abstain?: boolean;
   abstain_reason?: string;
   few_shot_block?: string;
+  source_class?: string;
   examined?: number;
   labelled?: number;
 }
@@ -21635,6 +21717,7 @@ export interface Suggestion {
   target_set_aside?: string;
   reason: string;
   quote?: string;
+  source_class?: string;
   said_by: "user" | "assistant" | "mixed";
   said_by_person?: string;
   said_by_you?: boolean;
@@ -21926,6 +22009,7 @@ export interface UserCorrectionEvent {
   msg_id?: string;
   dismissed?: boolean;
   offer_id: string;
+  source_class?: string;
 }
 
 export interface UserCorrectionOffer {
@@ -21937,6 +22021,7 @@ export interface UserCorrectionOffer {
   stated_key?: string;
   sessions?: UserCorrectionSession[];
   reopened_at?: string | null;
+  source_class?: string;
 }
 
 export interface UserCorrectionSession {
@@ -22468,6 +22553,7 @@ export interface NamespaceGetOutput {
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
+  label_person_writes?: boolean | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -23035,7 +23121,7 @@ export interface NamespaceRegisterInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
-  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off). */
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
   label_person_writes?: boolean | null;
 }
 
@@ -29922,7 +30008,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes"} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

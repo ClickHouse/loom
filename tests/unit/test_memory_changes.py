@@ -1,7 +1,8 @@
 """memory.changes with a stubbed store: the bounds, the cursor, the erasure fence, and
 that a statement, a barrier or a ledger that fails fails the request with no partial
-answer. One case runs the store's statements on clickhouse-local: a key stored again
-as it was. Each case names the defect that fails it."""
+answer. Two cases run the store's statements on clickhouse-local: the head check a read
+by key applies, and a key stored again as it was. Each case names the defect that fails
+it."""
 
 from __future__ import annotations
 
@@ -765,10 +766,13 @@ def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() ->
 
 def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> None:
     """The aggregate reads past the lives begun by `until`, and the narrow pass keeps
-    that bound. With a retention window in force the deadline is the head's, and the
-    statement tests the life of the version that counts at `until` too. Fails when the
-    head is read from the lives begun by `until`: a key written again later is then
-    judged by a life that is not its head's."""
+    that bound. With a retention window in force the deadline is that of the head a read
+    by key serves, tested in the outer `WHERE` after the join and not in the heads leg,
+    below its pick of one head a key, and the aggregate's `HAVING` tests the life of the
+    version that counts at `until`. Fails when the head is read from the lives begun by
+    `until`: a key written again later is then judged by a life that is not its head's;
+    or when a head term is tested in the heads leg, below `LIMIT 1 BY`, which then passes
+    over a due head to another."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import _changes
 
@@ -785,7 +789,9 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     }
     label = LabelScope(targets=("n",))
     plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
-    assert "AS head," not in plain and "after_born" not in plain
+    expiry = "AND (head_expires_at IS NULL OR head_expires_at > "
+    assert "after_born" not in plain and "head_created_at +" not in plain
+    assert expiry not in plain
     kept, _ = _changes(
         ChangeQuery(**asked, retention_days=30),
         scope=WHOLE_NAMESPACE,
@@ -795,8 +801,13 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     for sql in (plain, kept):
         aggregate, narrow_pass, heads_pass = sql.split(" IN (\n")
         assert bound not in aggregate and bound in narrow_pass and bound in heads_pass
-    assert "argMax((expires_at, created_at), version) AS head" in aggregate
-    assert "AND after_born + toIntervalDay({n:UInt32}) > " in kept
+    _, rest = kept.split("HAVING ")
+    having, rest = rest.split(") AS changed")
+    heads_leg, outer_where = rest.split(") AS heads USING")
+    assert "AND after_born + toIntervalDay({n:UInt32}) > " in having
+    assert "toIntervalDay" not in heads_leg
+    assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in outer_where
+    assert expiry in outer_where
 
 
 async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> None:
