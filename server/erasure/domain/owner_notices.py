@@ -17,6 +17,7 @@ Pure and I/O-free.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -44,7 +45,7 @@ CUT_KEY: Final = "owner_notices_cut"
 MAX_NOTICES: Final = 1000  # not a setting: bounds the ledger row's detail
 # The build whose delivery worker sends a notice's outbox row as a notice: an older one
 # reads it as a memory event, so a webhook notice waits until every live process runs it.
-OWNER_NOTICE_MIGRATION: Final = 378
+OWNER_NOTICE_MIGRATION: Final = 421
 
 _CHANNELS: frozenset[str] = frozenset(get_args(Channel))
 _STATES: frozenset[str] = frozenset(get_args(NoticeState))
@@ -171,6 +172,20 @@ def with_notices(
     if cut:
         out[CUT_KEY] = dict(sorted(cut.items()))
     return out
+
+
+def without_notices(detail: str) -> str:
+    """A ledger row's `detail` without its notices and its cut count, as the Postgres
+    ledger keeps it for a replay after a restore, which sends no notice again. '' when
+    nothing else is left; a `detail` that holds neither, or does not decode, as it is."""
+    try:
+        parsed = json.loads(detail) if detail else None
+    except ValueError:
+        return detail
+    if not isinstance(parsed, dict) or not (DETAIL_KEY in parsed or CUT_KEY in parsed):
+        return detail
+    kept = {k: v for k, v in parsed.items() if k not in (DETAIL_KEY, CUT_KEY)}
+    return json.dumps(kept) if kept else ""
 
 
 def cut_of(detail: Mapping[str, Any]) -> dict[str, int]:

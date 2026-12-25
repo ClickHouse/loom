@@ -14,6 +14,7 @@
   batch, and writes the row only while it reads as it did, counting it once it landed;
 - the receipt lists the notices a reader's view shows, a mirror receipt without counts,
   and the CLI prints them;
+- the Postgres ledger keeps a namespace erasure's detail without its notices;
 - the email names the source, the count and the erasure, and nothing else.
 """
 
@@ -33,14 +34,16 @@ from typing import Any
 import pytest
 from loom.cli_erasure_saga import status_lines
 
+from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView
 from server.erasure.api.erasure import ErasureStatusInput
-from server.erasure.app import handlers
+from server.erasure.app import handlers, label_reach
 from server.erasure.app import owner_notices as app
-from server.erasure.app.handlers import _detail_notices
+from server.erasure.app.handlers import _detail_notices, _detail_of
 from server.erasure.domain import owner_notices as domain
 from server.erasure.domain.owner_notices import NoticeRecord
 from server.erasure.domain.receipts import codes_only
-from server.erasure.store import census
+from server.erasure.store import census, pg_ledger
 from server.erasure.store import ledger as erasure_ledger
 from server.identity.app import admin_mail, mail
 from server.knowledge.app import owner_sources
@@ -56,6 +59,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as sources_store
 from server.memory.app import webhooks
 from server.memory.store import webhooks as webhook_store
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit import speaker_world as sw
 from tests.unit.ch_fake import RecordingCH
@@ -158,8 +162,14 @@ def _row(detail: str = "") -> dict[str, Any]:
     return {"id": "e-1", "org": ORG, "detail": detail}
 
 
+def _recorded(detail: str) -> tuple[list[NoticeRecord], dict[str, int]]:
+    """The notices, and the sources past their bound, the receipt reads from a ledger
+    row's `detail`."""
+    return _detail_notices(_detail_of({"detail": detail}))
+
+
 def _notices(detail: str) -> dict[str, NoticeRecord]:
-    return {n.source: n for n in _detail_notices(detail)[0]}
+    return {n.source: n for n in _recorded(detail)[0]}
 
 
 def _saver(row: dict[str, Any], saved: list[str]) -> Callable[[], Any]:
@@ -262,11 +272,11 @@ async def test_capture_records_at_most_its_bound_and_counts_the_rest_by_namespac
     monkeypatch.setattr(app, "MAX_NOTICES", 2)
     row = _row()
     assert await app.capture_namespace(ORG, "handbook", row) == 2
-    notices, cut = _detail_notices(row["detail"])
+    notices, cut = _recorded(row["detail"])
     assert len(notices) == 2 and cut == {"handbook": 1}
     # The cut stays through notify's rewrite.
     await _notify(row)
-    assert _detail_notices(row["detail"])[1] == {"handbook": 1}
+    assert _recorded(row["detail"])[1] == {"handbook": 1}
 
 
 # ------------------------------------------------------------ notify
@@ -375,7 +385,7 @@ async def test_a_namespace_with_no_owner_source_sends_nothing(world: World) -> N
     row = _row()
     assert await app.capture_namespace(ORG, "handbook", row) == 0
     assert await _notify(row) == 0
-    assert _detail_notices(row["detail"]) == ([], {}) and world.announced == []
+    assert _recorded(row["detail"]) == ([], {}) and world.announced == []
 
 
 # ------------------------------------------------------------ a person erasure
@@ -522,11 +532,11 @@ async def test_settle_writes_a_row_only_when_a_notice_moved(ledger: Ledger) -> N
     assert ledger.events == [[(ORG, "ev-1"), (ORG, "ev-2"), (ORG, "ev-3"), (ORG, "ev-4")]]
     (first, last) = ledger.written
     assert first[:2] == ("e-1", moved) and last[:2] == ("e-3", old)
-    assert [(n.state, n.reason) for n in _detail_notices(first[2])[0]] == [
+    assert [(n.state, n.reason) for n in _recorded(first[2])[0]] == [
         ("delivered", ""),
         ("failed", "webhook_missing"),
     ]
-    assert [n.reason for n in _detail_notices(last[2])[0]] == ["webhook_unknown"]
+    assert [n.reason for n in _recorded(last[2])[0]] == ["webhook_unknown"]
     assert app._OPEN[0] not in first[2]
 
 
@@ -565,7 +575,7 @@ async def test_a_notice_the_pass_sent_late_is_kept_from_its_enqueue(
     pending = NoticeRecord(TABLE.source_id, "handbook", "pages", 3, "webhook", webhook_id="wh1")
     ledger.rows = [_completed("e-1", [pending], old)]
     assert await app.settle() == 1
-    (sent,) = _detail_notices(ledger.written[-1][2])[0]
+    (sent,) = _recorded(ledger.written[-1][2])[0]
     assert sent.state == "enqueued"
 
     ledger.rows = [{**ledger.rows[0], "detail": ledger.written[-1][2]}]
@@ -646,7 +656,22 @@ def test_a_record_entry_that_does_not_parse_is_left_out() -> None:
     assert domain.notices_of(detail) == [_enqueued("ev-1")]
     assert domain.cut_of(detail) == {"handbook": 2}
     assert domain.notices_of({}) is None and domain.cut_of({domain.CUT_KEY: [1]}) == {}
-    assert _detail_notices("not json") == ([], {}) and _detail_notices("") == ([], {})
+    assert _recorded("not json") == ([], {}) and _recorded("") == ([], {})
+
+
+def test_the_postgres_ledger_keeps_a_namespace_erasures_detail_without_its_notices() -> None:
+    """Fails when the Postgres ledger keeps the notices of a namespace erasure's `detail`:
+    a replay after a restore writes the row again from it, and the recovery pass would
+    send a notice still pending there again."""
+    plan = {label_reach.PLAN_KEY: "org"}
+    noticed = app._dumps(domain.with_notices(plan, [_enqueued("ev-1")], cut={"handbook": 2}))
+    assert (
+        json.loads(pg_ledger._kept_detail({"scope_type": "namespace", "detail": noticed})) == plan
+    )
+    alone = app._dumps(domain.with_notices({}, [_enqueued("ev-1")]))
+    assert pg_ledger._kept_detail({"scope_type": "namespace_list", "detail": alone}) == ""
+    assert pg_ledger._kept_detail({"scope_type": "namespace", "detail": "not json"}) == "not json"
+    assert pg_ledger._kept_detail({"scope_type": "speaker", "detail": noticed}) == ""
 
 
 def test_a_mirror_receipt_names_the_notices_without_their_counts() -> None:
@@ -690,18 +715,23 @@ async def test_a_person_receipt_names_a_notice_only_where_the_reader_sees_its_na
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a person receipt lists, or counts in its cut, a source of a namespace
-    the reader's view hides, when it leaves out one in its scope or in a namespace the
-    view shows, when it reads no view for a receipt whose only names past its scope are
-    the notices', or when a mirror-marked receipt shows a count to a reader who is no
-    platform admin."""
+    the view its read was decided on hides, when it leaves out one in its scope or in a
+    namespace the view shows, or when a mirror-marked receipt shows a count to a reader
+    who is no platform admin."""
     row = _speaker_row()
-    wanted: list[bool] = []
+    reader = AuthInfo(
+        subject="dana@acme.com",
+        org=sw.ORG,
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
 
     async def fetch(*_: Any, **__: Any) -> dict[str, Any]:
         return row
 
-    async def allowed(*_: Any, **__: Any) -> bool:
-        return True
+    async def view(*_: Any, **__: Any) -> OrgWideView:
+        return OrgWideView(hidden=frozenset({"vault"}), readable=None)
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None
@@ -709,15 +739,11 @@ async def test_a_person_receipt_names_a_notice_only_where_the_reader_sees_its_na
     async def no_holds(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
-    async def shows(auth: Any, org: str, want: bool) -> Callable[[str], bool]:
-        wanted.append(want)
-        return lambda ns: ns != "vault"
-
     monkeypatch.setattr(handlers.erasure_ledger, "fetch_request_status", fetch)
-    monkeypatch.setattr(handlers, "_authorize_status_read", allowed)
+    monkeypatch.setattr(handlers, "_authorize_status_read", view)
+    monkeypatch.setattr(handlers.auth_context, "current_auth", lambda: reader)
     monkeypatch.setattr(handlers, "_set_derived_fields", nothing)
     monkeypatch.setattr(handlers, "_set_added_fields", nothing)
-    monkeypatch.setattr(handlers, "_reader_shows", shows)
     monkeypatch.setattr(handlers, "_hold_fields", no_holds)
 
     out = await handlers.handle_erasure_status(ErasureStatusInput(erasure_id=row["id"]))
@@ -725,7 +751,7 @@ async def test_a_person_receipt_names_a_notice_only_where_the_reader_sees_its_na
         (sw.NS, "pages", 3),
         ("open", "pushed", 2),
     ]
-    assert out.owner_notices_cut == 3 and wanted == [True]
+    assert out.owner_notices_cut == 3
     assert "zqcanary" not in out.model_dump_json()
 
     row = _speaker_row(mirror_marked=True)
