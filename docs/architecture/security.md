@@ -1383,7 +1383,8 @@ registration and collection ops name one the caller may not hold yet. They decla
 its own role, and a namespace-scoped token on its best namespace role in its own org.
 The handler then decides. A token with a role map (`ns_roles`) is its own ceiling: the
 handler acts for it only on a namespace its map reaches, and a grant its subject holds
-widens none of it.
+widens none of it. `code.repo.add_branch` passes the gate on the entry it names, and its
+handler checks the branch's new namespace the same way.
 
 | Op                                                                                     | What a namespace-scoped token needs                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1392,6 +1393,7 @@ widens none of it.
 | `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered, by a call that sends neither `attribution_opt_out_add` nor `attribution_opt_out_remove`; writer on a new name, which the map must therefore name |
 | `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                                                                                                         |
 | `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                                                                                                            |
+| `code.repo.add_branch`                                                                 | admin on the entry; writer on the branch's new namespace, which the map must name                                                                                                                                                                         |
 | `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                                                                                                            |
 
 The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
@@ -1417,9 +1419,10 @@ to it the same way: `namespace.register` and `namespace.restore` take a new name
 inside the claim, as `collection.create` does. So do `code.repo.add` and
 `tracker.source.add`, which make namespaces and name none for the gate, and
 `code.repo.add_branch` for the branch's new namespace, which a role map must name too:
-each refuses a name outside the token's reach before it checks whether the name is taken,
-with the answer to a name in use. A join writes a grant for the token's subject and
-leaves the token as it was: its map stays its ceiling.
+each refuses a name outside the token's reach with 403 `AUTH_INSUFFICIENT` before it
+checks whether the name is taken, so a free name and a taken one get the same answer. A
+join writes a grant for the token's subject and leaves the token as it was: its map stays
+its ceiling.
 
 ### Presence across namespaces
 

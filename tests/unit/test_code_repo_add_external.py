@@ -241,7 +241,7 @@ async def test_a_write_claim_adds_an_external_entry_only_under_a_name_it_names(
     receiving: Any,
 ) -> None:
     """As a local add: a name outside the token's write claim is refused before the
-    taken-name check, with the answer to a name in use, whether it is free or taken."""
+    taken-name check, so a free and a taken name answer alike."""
     receiving.ch.taken.add("widgets-dev")
     taken = _external(branch="dev", index_namespace="widgets-dev")
     assert (await _add_refusal(taken, "widgets-dev"))["code"] == "REPO_EXISTS"
@@ -250,7 +250,8 @@ async def test_a_write_claim_adds_an_external_entry_only_under_a_name_it_names(
         await _add_refusal(_external(), "widgets-main"),
         await _add_refusal(taken, "widgets-dev"),
     ]
-    assert answers[0]["code"] == "AUTH_INSUFFICIENT" and answers[0] == answers[1]
+    assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+    assert answers[0] == answers[1]
     assert receiving.ch.inserted == []
     set_current_auth(_writing_to("widgets-main"))
     assert (await admin.handle_code_repo_add(_external())).namespace == "widgets-main"

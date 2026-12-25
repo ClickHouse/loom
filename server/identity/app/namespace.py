@@ -1034,11 +1034,17 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def reaches_new_name(org: str, namespace: str) -> bool:
+    """Whether the caller may make `namespace` as a new name: a scoped token only where it
+    writes (`scoped_token_reaches`)."""
+    return await scoped_token_reaches(org, namespace, Role.WRITER)
+
+
 async def refuse_unreached_name(org: str, namespace: str, caller: str) -> None:
-    """Refuse a new name a scoped token does not write (`scoped_token_reaches`) with the
-    answer to a name in use, so the refusal does not tell whether the name is taken. Every
-    path that makes a namespace for its caller asks this before its taken-name check."""
-    if not await scoped_token_reaches(org, namespace, Role.WRITER):
+    """Refuse a new name the caller does not reach (`reaches_new_name`) with 403
+    `AUTH_INSUFFICIENT`. A path that asks this before its taken-name check gives a free
+    name and a taken one outside the token's reach the same answer."""
+    if not await reaches_new_name(org, namespace):
         raise await registration.not_admin_error(org, namespace, caller)
 
 

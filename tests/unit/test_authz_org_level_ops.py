@@ -127,9 +127,9 @@ def test_a_scoped_token_adds_no_repository() -> None:
 
 def test_a_write_claim_passes_the_gate_of_an_add_that_names_no_namespace() -> None:
     """The adds that make new namespaces name none for the gate. A token with a role map
-    is refused there; one with a write claim (`ns_write`) and no map passes on its own
-    role, and the handler holds the names it makes to the claim
-    (`namespace.scoped_token_reaches`)."""
+    is refused there, as `code.repo.add` refuses it above; one with a write claim
+    (`ns_write`) and no map passes on its own role, and the handler holds the names it
+    makes to the claim (`namespace.reaches_new_name`)."""
     claimed = AuthInfo(
         subject="bob@x",
         org="acme",
@@ -140,8 +140,8 @@ def test_a_write_claim_passes_the_gate_of_an_add_that_names_no_namespace() -> No
     )
     for name in ("code.repo.add", "tracker.source.add"):
         _gate(name, claimed)
-        with pytest.raises((IdentityIncompleteError, PermissionError)):
-            _gate(name, _scoped("acme"))
+    with pytest.raises((IdentityIncompleteError, PermissionError)):
+        _gate("tracker.source.add", _scoped("acme"))
 
 
 def test_no_viewer_starts_an_index_or_changes_who_reads_one() -> None:

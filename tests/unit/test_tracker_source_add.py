@@ -817,9 +817,9 @@ async def test_add_refusals_name_what_to_fix(_cfg, monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_a_write_claim_adds_a_source_only_under_names_it_names(_cfg, monkeypatch) -> None:
     """A token whose write claim leaves a namespace of the source out is refused before
-    the taken-name check and the probe, with the answer to a name in use, so a free and
-    a taken name answer alike; nothing is written. Within its claim the add goes
-    through, and the dry run answers as the add does."""
+    the taken-name check and the probe, so a free and a taken name answer alike, and the
+    dry run refuses as the add does; nothing is written. Within its claim the add goes
+    through."""
     ch = _cfg
 
     def _writing_to(*namespaces: str) -> AuthInfo:
@@ -839,13 +839,18 @@ async def test_a_write_claim_adds_a_source_only_under_names_it_names(_cfg, monke
     token = current_auth_var.set(_writing_to("team-a"))
     try:
         answers = [await refusal("tracker-free"), await refusal(PUB)]
-        assert answers[0]["code"] == "AUTH_INSUFFICIENT" and answers[0] == answers[1]
+        assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+        assert answers[0] == answers[1]
         assert "not an admin of 'clickhouse/NS'" in answers[0]["message"]
+        current_auth_var.set(_writing_to("tracker-clickstack"))  # not its second namespace
+        dry_and_wet = []
+        for dry_run in (True, False):
+            with pytest.raises(AuthInsufficientError) as ei:
+                await handle_tracker_source_add(_add_input(dry_run=dry_run))
+            dry_and_wet.append(ei.value.to_detail())
+        assert dry_and_wet[0] == dry_and_wet[1]
         assert ch.inserted == {}
         monkeypatch.setattr(ob, "probe_credential", _probe())
-        current_auth_var.set(_writing_to("tracker-clickstack"))
-        with pytest.raises(AuthInsufficientError):  # its second namespace is outside the claim
-            await handle_tracker_source_add(_add_input(dry_run=True))
         current_auth_var.set(_writing_to("tracker-clickstack", "tracker-stack-private"))
         out = await handle_tracker_source_add(_add_input())
     finally:

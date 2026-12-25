@@ -921,8 +921,8 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
     """Refuse a namespace in use, and a standard one over a soft-deleted restricted name:
     the name keeps its restriction (`take_back.kept_join_rule`), and a tracker
     namespace's restriction also decides what its source reads. A name a scoped token does
-    not write is refused first, with the answer to a name in use
-    (`namespace.refuse_unreached_name`). Returns the soft-deleted row the add takes the
+    not write is refused first (`namespace.refuse_unreached_name`), so a free and a taken
+    one outside its reach answer alike. Returns the soft-deleted row the add takes the
     name back from, or None."""
     from server.identity.app.registration import namespace_row
     from server.identity.domain.take_back import kept_join_rule, soft_deleted
