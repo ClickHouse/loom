@@ -5045,6 +5045,52 @@ describe("ReviewQueue", () => {
       vi.mocked(useRestates).mockReturnValue(NO_RESTATES);
     });
 
+    it.each(["refill", "refresh", "later page", "settled version"])(
+      "checks an off-screen peer's exact one-sided flag on %s",
+      async (stage) => {
+        const a = { ...conflict("a"), conflict_with: ["id-deploy_schedule_note"] };
+        const prior = String(FLAG_VERSION);
+        const later = String(BigInt(prior) + 1n);
+        const b = { ...restater([a.memory_id, SUCCESSOR]), version_text: stage === "settled version" ? prior : later };
+        expect(Number(later)).toBe(Number(prior));
+        const remaining = stage === "later page" ? pairOf("d", "e", 4) : [];
+        vi.mocked(listConflicts).mockResolvedValueOnce({ rows: [a, ...remaining], next_before_version: 5 });
+        if (stage === "refresh")
+          vi.mocked(listConflicts).mockResolvedValueOnce({
+            rows: [{ ...b, version_text: prior }],
+            next_before_version: null,
+          });
+        vi.mocked(listConflicts).mockResolvedValue({ rows: [b], next_before_version: null });
+        vi.mocked(resolveConflict).mockResolvedValueOnce({
+          resolved: true,
+          affected_memory_ids: [a.memory_id, b.memory_id],
+          affected_versions: { [a.memory_id]: "1", [b.memory_id]: prior },
+          total: stage === "settled version" ? 0 : remaining.length + 1,
+          open_conflicts: stage === "settled version" ? 0 : remaining.length ? 2 : 1,
+        });
+        seed("ns-a", "admin");
+        const user = userEvent.setup();
+        render(<ReviewQueue />);
+        const allow = await screen.findByRole("button", { name: "Allow all" }, WAIT);
+        vi.mocked(useRestates).mockReturnValue(flagged(false, b.conflict_with));
+        await user.click(allow);
+        if (stage === "settled version") {
+          expect(screen.getByText("No conflicts")).toBeVisible();
+          expect(screen.queryByRole("button", { name: "Keep this restatement" })).toBeNull();
+          return;
+        }
+        if (stage === "refresh") await user.click(screen.getByRole("button", { name: "Refresh conflicts" }));
+        if (stage === "later page") {
+          await user.click(screen.getByRole("button", { name: "Load more" }));
+          await user.click(screen.getByRole("button", { name: b.memory_key }));
+        }
+        expect(screen.getByRole("button", { name: "Keep this restatement" })).toBeVisible();
+        expect(screen.getByRole("button", { name: "Remove this restatement" })).toBeVisible();
+        expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+        expect(resolveConflict).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it("never promises a missing replacement will remain active when keeping a restatement", async () => {
       vi.mocked(listConflicts).mockResolvedValue({ rows: [restater([SUCCESSOR])], next_before_version: null });
       vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));

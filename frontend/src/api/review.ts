@@ -94,6 +94,8 @@ export async function resolveConflict(
 ): Promise<{
   resolved: boolean;
   affected_memory_ids: string[];
+  /** Decimal versions the write settled, including peers on pages not yet read. */
+  affected_versions?: Record<string, string>;
   /** The namespace's conflicted rows, and its open conflicts as a person counts them, after the
    *  writes (`openConflicts`); null when nothing was resolved or the count failed. */
   total?: number | null;

@@ -66,6 +66,8 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     # The row's value; null for a high row, whose value is read by key (memory.get).
     value: dict[Any, Any] | list[Any] | str | int | float | bool | None
     version: int
+    # The same version as decimal text for clients whose JSON numbers lose precision.
+    version_text: str = ""
     pinned: bool
     created_at: datetime
     conflict_with: list[str]
@@ -192,6 +194,8 @@ class ConflictsResolveOutput(BaseModel):
     # Every memory id this call superseded, tombstoned or reactivated; empty for an allow
     # of two definitions and for a confirm, which change no memory.
     affected_memory_ids: list[str]
+    # The conflicted version the write settled for each affected memory ID, as decimal text.
+    affected_versions: dict[str, str] = Field(default_factory=dict)
     # When the resolve ran (UTC); null when nothing was resolved.
     resolved_at: datetime | None = None
     # The namespace's conflicted rows under the caller's read scope, counted after the

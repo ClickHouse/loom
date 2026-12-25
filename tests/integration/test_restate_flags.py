@@ -303,8 +303,10 @@ async def test_contract_on_a_restater_removes_only_it(
         o_id, r_id, u_id = await _settled_restater(a, ns, session=None)
         await _replace(a, "update_by_id", o_id)
         await _marked(a)
+        flagged = await _conflicts(a)
         out = await a.conflicts.resolve(r_id, "contract", reason="restates the old day")
         assert out["resolved"] is True and out["affected_memory_ids"] == [r_id]
+        assert out["affected_versions"] == {r_id: flagged[r_id]["version_text"]}
         rows = await _stored(ns, o_id, r_id, u_id)
         assert rows[r_id]["tombstoned"]
         assert [rows[i]["status"] for i in (o_id, u_id)] == ["active", "active"]

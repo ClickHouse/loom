@@ -101,9 +101,17 @@ function sameIds(a: string[], b: string[]): boolean {
 
 /** An empty page needs no audit read. On the first page with rows, wait for
  *  their flags before offering decisions. A failed read gives none. */
-export function useRestates(org: string, namespace: string, reload: number, hasRows: boolean): Restates | null {
+export function useRestates(
+  org: string,
+  namespace: string,
+  reload: number,
+  hasRows: boolean,
+  newFlags = 0,
+): Restates | null {
   const [restates, setRestates] = useState<{ scope: string; restates: Restates } | null>(null);
-  const scope = `${org}/${namespace}`;
+  // A newly flagged revision can require different actions even when the
+  // rest of the page was already loaded. Wait for its evidence.
+  const scope = `${org}/${namespace}/${newFlags}`;
   useAbortableEffect(
     (signal, live) => {
       if (!hasRows) {

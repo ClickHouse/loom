@@ -156,6 +156,7 @@ Settle a conflict for one `memory_id`: `revise` keeps it and supersedes the peer
 | `resolved` | `bool` | False when the memory or the peer named in `peer_id` is unknown, is not in `namespace`, or is not one side of an unresolved conflict (a memory that is not flagged, or a proposal awaiting review), also when a row the resolve would write… |
 | `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | The decision, echoed. |
 | `affected_memory_ids` | `list[str]` | Every memory id this call superseded, tombstoned or reactivated; empty for an allow of two definitions and for a confirm, which change no memory. |
+| `affected_versions` | `dict[str, str]` | The conflicted version the write settled for each affected memory ID, as decimal text. |
 | `resolved_at` | `datetime \| None` | When the resolve ran (UTC); null when nothing was resolved. |
 | `total` | `int \| None` | The namespace's conflicted rows under the caller's read scope, counted after the writes; null when nothing was resolved or the count failed, and for an allow of two definitions or a confirm. |
 | `open_conflicts` | `int \| None` | The open conflicts as `conflicts.list` counts them in `open_conflicts`, from the same count; null when `total` is. |

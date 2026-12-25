@@ -227,6 +227,19 @@ describe("useRestates", () => {
     expect(result.current).toBeNull();
   });
 
+  it("waits for current evidence when a previously decided peer has a new flag", async () => {
+    vi.mocked(listAuditLog).mockResolvedValueOnce({ rows: [] });
+    const { result, rerender } = renderHook((flag: number) => useRestates("acme", "ops", 0, true, flag), {
+      initialProps: 0,
+    });
+    await waitFor(() => expect(result.current?.size).toBe(0));
+    vi.mocked(listAuditLog).mockResolvedValueOnce({ rows: [event(S, "staging_deploy_day", [item()])] });
+    rerender(1);
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
+    expect(listAuditLog).toHaveBeenCalledTimes(2);
+  });
+
   it("gives NO_RESTATES when the read fails", async () => {
     vi.mocked(listAuditLog).mockRejectedValue(new Error("403"));
     const { result } = renderHook(() => useRestates("acme", "ops", 0, true));

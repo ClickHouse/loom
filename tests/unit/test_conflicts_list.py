@@ -49,6 +49,17 @@ async def _listed(
 
 
 @pytest.mark.asyncio
+async def test_conflict_revisions_one_apart_keep_their_exact_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    version = 1_790_000_000_000_000_000
+    out = await _listed(
+        monkeypatch, [_located(version + 1, '"new"'), _located(version, '"old"')], 2
+    )
+    assert [row.version_text for row in out.rows] == [str(version + 1), str(version)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fresh", [False, True])
 async def test_fresh_conflict_pages_read_after_a_decision(
     monkeypatch: pytest.MonkeyPatch, fresh: bool
