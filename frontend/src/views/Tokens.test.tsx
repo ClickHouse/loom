@@ -571,6 +571,46 @@ describe("the token form", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled(), WAIT);
   });
 
+  // Holds the read of the name; the form has acted on the answer once the returned promise resolves.
+  const heldNameRead = () => {
+    let settle!: (answer: NamespaceInfo | null) => void;
+    vi.mocked(getNamespace).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    return (answer: NamespaceInfo | null) =>
+      act(async () => {
+        settle(answer);
+        await new Promise((done) => setTimeout(done));
+      });
+  };
+
+  it("only what you choose: a keystroke the field strips leaves the create waiting on its read", async () => {
+    const answer = heldNameRead();
+    render(<Setup />);
+    await createNamespaceNamed("ns-b");
+    const field = screen.getByLabelText("New namespace name");
+    await userEvent.type(field, " ");
+    expect(field).toHaveValue("ns-b");
+    await answer(storedNs("ns-b"));
+    // The name is the one that was read, so its answer stands.
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
+    expect(toast).toHaveBeenCalledExactlyOnceWith("ns-b already exists: ticked it", "info");
+    expect(registerNamespace).not.toHaveBeenCalled();
+  });
+
+  it("only what you choose: a control the person moved to while the name was read keeps the focus", async () => {
+    const answer = heldNameRead();
+    render(<Setup />);
+    await createNamespaceNamed("ns-b");
+    const tokenName = screen.getByLabelText("Name");
+    await userEvent.click(tokenName);
+    await answer(storedNs("ns-b"));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
+    expect(tokenName).toHaveFocus();
+  });
+
   it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
     const failure = new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
     vi.mocked(getNamespace).mockRejectedValueOnce(failure);

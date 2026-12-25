@@ -674,6 +674,12 @@ function TokenForm({
     read: readNewNs,
     forget: forgetNewNs,
   } = useNameTaken();
+  // The button that held the focus is disabled over the emptied field. A control the person
+  // moved to meanwhile keeps the focus.
+  const focusNewNs = () => {
+    const held = document.activeElement;
+    if (!held || held === document.body || held.matches(":disabled")) newNsField.current?.focus();
+  };
   const newNsError = useId();
   const touch = useMedia(COARSE_POINTER);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -828,8 +834,7 @@ function TokenForm({
     setMoved("");
     setPickNote("");
     setNewNs("");
-    // The button that held the focus stays disabled over an empty field.
-    newNsField.current?.focus();
+    focusNewNs();
     toast(selectedNs.includes(ns) ? `${ns} already exists and is ticked` : `${ns} already exists: ticked it`, "info");
   };
 
@@ -864,8 +869,7 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
-      // As for a ticked name: the button stays disabled over an empty field.
-      newNsField.current?.focus();
+      focusNewNs();
       // A name registered since the read, or one the server refused to read and lets the caller
       // update: its settings were written, which stays until read.
       if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
@@ -1181,7 +1185,9 @@ function TokenForm({
                   aria-label="New namespace name"
                   value={newNs}
                   onChange={(value) => {
-                    setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""));
+                    const name = value.replace(/[^a-zA-Z0-9_-]/g, "");
+                    if (name === newNs) return;
+                    setNewNs(name);
                     forgetNewNs();
                   }}
                   placeholder="A namespace of its own, e.g. nightly-bot"

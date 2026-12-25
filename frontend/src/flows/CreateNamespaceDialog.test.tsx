@@ -180,6 +180,34 @@ describe("CreateNamespaceDialog", () => {
     },
   );
 
+  it("keeps a second create going when the first read answers during it", async () => {
+    const first = heldRead();
+    const second = heldRead();
+    render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    await submit();
+    await userEvent.type(nameField(), "-2");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await first(stored());
+    // The first read's answer shows no reason and leaves the second create waiting.
+    expect(nameField()).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+    expect(registerNamespace).not.toHaveBeenCalled();
+    await second(null);
+    await waitFor(() => expect(useStore.getState().identity?.namespace).toBe("fresh-ns-2"));
+    expect(vi.mocked(registerNamespace).mock.calls.map(([place]) => place.namespace)).toEqual(["fresh-ns-2"]);
+  });
+
+  it("sends nothing when the read answers after the dialog left the page", async () => {
+    const answer = heldRead();
+    const { unmount } = render(<CreateNamespaceDialog open onOpenChange={() => {}} />);
+    await submit();
+    unmount();
+    await answer(null);
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    expect(useStore.getState().identity?.namespace).toBe("team");
+  });
+
   // A 403 that does not say the caller holds no role there stops the create too.
   const unchecked = { category: "dependency", retryable: true };
   it.each([
