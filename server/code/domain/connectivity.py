@@ -27,11 +27,16 @@ def support(n: Neighborhood) -> dict[str, float]:
                 best[v] = max(best.get(v, 0), weight * second / 3)
         for v, score in best.items():
             scores[v].append(score)
-    return {
-        v: sum(parts) * (1.25 if v in n.bridges else 1) / sqrt(1 + n.degree[v])
-        for v, parts in scores.items()
-        if len(parts) > 1
+    values = {
+        v: sum(parts) / sqrt(1 + n.degree[v]) for v, parts in scores.items() if len(parts) > 1
     }
+    # Put supported connectors above incidental shared neighbors on the graph
+    # signal alone. The caller still blends this with the original retrieval order.
+    shared = values.keys() - n.bridges - set(n.seeds)
+    ceiling = max((values[v] for v in shared), default=0.0)
+    for v in values.keys() & n.bridges:
+        values[v] += ceiling
+    return values
 
 
 def personalized(n: Neighborhood, *, weighted: bool) -> dict[str, float]:
@@ -98,17 +103,33 @@ def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: i
 def _bridges(
     seeds: list[str], adjacent: dict[str, dict[str, float]], calls: dict[tuple[str, str], str]
 ) -> set[str]:
-    return {
-        u
-        for u, neighbors in adjacent.items()
-        if any(
-            a != b and (a, u) in calls and (u, b) in calls
-            for a in seeds
-            if a in neighbors
-            for b in seeds
-            if b in neighbors
-        )
-    }
+    """Interior nodes of shortest directed routes in the two-hop neighborhoods."""
+    roots = set(seeds)
+    bridges: set[str] = set()
+    for root in seeds:
+        # Record all equal-length predecessors. A cycle cannot earn credit
+        # by returning to its seed, or extend a path beyond a nearer match.
+        parents: dict[str, set[str]] = defaultdict(set)
+        seen = {root}
+        frontier = {root}
+        ends: set[str] = set()
+        for _ in range(4):  # at most two hops on either side of a meeting
+            following: set[str] = set()
+            for u in frontier:
+                for v in adjacent[u]:
+                    if v not in seen and (u, v) in calls:
+                        parents[v].add(u)
+                        following.add(v)
+            ends.update(following & roots)
+            seen.update(following)
+            frontier = following - roots
+            if not frontier:
+                break
+        # Traverse the predecessor DAG once, without enumerating paths.
+        while ends:
+            ends = {u for v in ends for u in parents[v] if u != root}
+            bridges.update(ends)
+    return bridges
 
 
 def blend(

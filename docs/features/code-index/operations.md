@@ -787,8 +787,10 @@ when starting a new task or rechecking without this preference.
 
 For a question about several functions, try `connectivity: "support"` on
 `code.search`. It counts independent matches that reach each candidate through
-one or two calls in either direction. It discounts hubs and favors a function on
-a directed route between two matches. A result with `via: "connectivity"` came
+one or two calls in either direction. It discounts hubs. Before blending with
+search rank, it favors supported functions on the shortest directed routes
+between matches over a shared neighbor such as a logging helper. Routes use
+only the sampled graph and span at most four calls. A result with `via: "connectivity"` came
 from the graph alone. Its rank is a relevance signal. Use `code.callers` or
 `code.callees` to check the direction and sites.
 
@@ -805,7 +807,8 @@ The walk starts from at most eight definitions. It admits at most 256 nodes,
 1,024 call sites and 32 neighbors per node. When callers and callees together
 exceed 32 neighbors, the walk samples them, favoring query matches and
 connecting functions. Every page reports `partial` with the sampling reason.
-The walk makes at most 16 read attempts through Loom's ClickHouse client,
+The walk reads callers and callees concurrently only when both per-symbol
+limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
 whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
