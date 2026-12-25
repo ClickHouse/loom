@@ -21,6 +21,7 @@ from typing import Any, Final
 from server.core.ch import get_client, query_step_tag
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.listed_names import quoted_name
 from server.identity.domain.type_tree import TypeTree
 from server.memory.store import entity_type_rows
 from server.observability import degradations
@@ -88,16 +89,17 @@ def resolve(types: TypeTree, namespace: str, spelling: str) -> TypeFilter:
         below = sorted(names - {found.name})
         return TypeFilter(found.name, names, below[0] if below else "")
     listed = _accepted_list(types)
+    where = quoted_name(namespace)
     if found.state == "pending":
-        text = f"{found.name} is pending in {namespace}; an admin accepts it before it can filter."
+        text = f"{found.name} is pending in {where}; an admin accepts it before it can filter."
         if listed:
             text += f" Accepted types: {listed}; {_LISTING}."
         raise ValidationError(text, reason="entity_type_pending", entity_type=spelling)
     if listed:
-        text = f"No entity type {spelling} in {namespace}. Accepted types: {listed}; {_LISTING}."
+        text = f"No entity type {spelling} in {where}. Accepted types: {listed}; {_LISTING}."
     else:
         text = (
-            f"{namespace} has no accepted entity types; an admin adds them with "
+            f"{where} has no accepted entity types; an admin adds them with "
             "namespace.register_ontology."
         )
     raise ValidationError(text, reason="entity_type_unknown", entity_type=spelling)
@@ -113,7 +115,8 @@ def _accepted_list(types: TypeTree) -> str:
 def too_broad(f: TypeFilter, namespace: str) -> ValidationError:
     """The refusal of an unanchored read whose type covers more than `TYPE_SET_MAX`
     entities, naming a subtype when the type has one."""
-    text = f"{f.asked} covers more than {TYPE_SET_MAX:,} entities in {namespace}; add subject, "
+    where = quoted_name(namespace)
+    text = f"{f.asked} covers more than {TYPE_SET_MAX:,} entities in {where}; add subject, "
     text += "object or entity"
     if f.subtype_hint:
         text += f", or name a subtype ({f.subtype_hint})"
@@ -123,7 +126,8 @@ def too_broad(f: TypeFilter, namespace: str) -> ValidationError:
 def _set_unread(f: TypeFilter, namespace: str) -> ValidationError:
     """The refusal of an unanchored read whose type set passed its row cap: the read scans
     the namespace's type rows of every type, so a subtype would not fit either."""
-    text = f"Could not read the entities of {f.asked} in {namespace} within the read's row "
+    where = quoted_name(namespace)
+    text = f"Could not read the entities of {f.asked} in {where} within the read's row "
     text += "cap; add subject, object or entity"
     return ValidationError(text, reason="entity_type_too_broad", entity_type=f.asked)
 

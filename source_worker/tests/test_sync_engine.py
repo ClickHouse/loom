@@ -1532,6 +1532,20 @@ async def test_a_binding_that_no_longer_holds_stops_the_turn_before_a_put() -> N
     assert report.error == "reconnect_required" and server.commits[-1]["done"]
 
 
+async def test_a_reader_that_does_not_say_whether_absence_retires_stops_before_the_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reader without `absence_retires` is found out only once the turn
+    listed and put: the worker would stop after redoing that work at every restart."""
+    upstream, server = _four(), _Server()
+    monkeypatch.delattr(_Upstream, "absence_retires")
+
+    with pytest.raises(AttributeError):
+        await _turn(server, upstream)
+
+    assert upstream.started == [] and [name for name, _ in server.requests] == ["claim"]
+
+
 async def test_over_cap_and_over_budget_are_counts_and_never_a_turn_error() -> None:
     upstream, server = _four(), _Server()
     server.hold("d", "r-before", "text d")

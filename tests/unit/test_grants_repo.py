@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
 from server.identity.store.grants import find_active_grant, insert_row, list_active, with_classes
 
 
@@ -42,6 +43,8 @@ async def test_insert_row_forces_synchronous_visibility() -> None:
             "granted_at": datetime(2026, 5, 17, tzinfo=UTC),
             "granted_by": "admin",
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": 1,
         },
         ch=ch,
@@ -119,7 +122,7 @@ async def test_lineage_reach_reads_each_subjects_best_live_grant_in_clickhouse()
     reach = await lineage_reach("acme", ["team/docs", "team"], ch=ch)
     assert reach == {"user:ada@example.com": 2}
     sql, params = ch.query_all_calls[0]
-    assert "FINAL" in sql and "revoked_at IS NULL AND status = 'active'" in sql
+    assert "FINAL" in sql and LIVE_GRANT in sql
     assert params == {"org": "acme", "nss": ["team/docs", "team"]}
     assert seen == [True]
 
@@ -146,8 +149,8 @@ async def test_lineage_reach_reads_the_postgres_head(monkeypatch: pytest.MonkeyP
 @pytest.mark.asyncio
 async def test_a_row_without_classes_keeps_its_live_rows_and_a_revocation_lists_none() -> None:
     """A grant row is written whole: one that does not name its field classes takes those
-    of its key's live row (none for a new grant) from one read, a revocation lists none,
-    and a row that names them keeps them."""
+    of its key's live row (none for a new grant, nor over an expired one) from one read, a
+    revocation lists none, and a row that names them keeps them."""
     ch = StubCH()
     ch.query_all_returns = [[{"namespace": "ns", "subject": "alice", "field_classes": ["contact"]}]]
     base = {"org": "acme", "namespace": "ns", "role": "writer", "revoked_at": None, "version": 2}
@@ -163,7 +166,7 @@ async def test_a_row_without_classes_keeps_its_live_rows_and_a_revocation_lists_
     )
     assert [r["field_classes"] for r in rows] == [["contact"], [], ["customer_id"], []]
     ((sql, params),) = ch.query_all_calls
-    assert "revoked_at IS NULL" in sql and "FINAL" in sql
+    assert UNENDED_GRANT in sql and "FINAL" in sql
     assert params["org"] == "acme" and sorted(params["keys"]) == [("ns", "alice"), ("ns", "bob")]
 
 
