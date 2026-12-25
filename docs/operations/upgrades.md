@@ -1201,10 +1201,12 @@ stored in a shadow: a build below it keeps only its own text when it appends to 
 block, so the block's earlier text is lost
 ([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
 names those blocks ([rolling back below the label
-releases](#rolling-back-below-the-label-releases)). A previous build's instance export reads no shadow: it leaves a labelled row
-behind without refusing, so run `loom instance export` or `instance.export` once every
-replica runs this build ([consolidation](./consolidation.md#procedure), step 3). Do not roll back below migration 350
-once a labelled row is stored: a build before it reads a shadow as an ordinary namespace.
+releases](#rolling-back-below-the-label-releases)). A previous build's instance export
+reads no shadow: it leaves a labelled row behind without refusing, so run
+`loom instance export` or `instance.export` once every replica runs this build
+([consolidation](./consolidation.md#procedure), step 3). Do not roll back below migration
+350 once a labelled row is stored: a build before it reads a shadow as an ordinary
+namespace.
 
 ## Person entries and people's writes
 
