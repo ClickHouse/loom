@@ -773,8 +773,10 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
         _retired = run.retired + run.old_late
         _retired += await superseded_rows_for_pool(search_input, run.memories)
         # The current row can be one a later leg found, one the window leaves out or one
-        # a cut took from the pool.
-        _known = [*run.memories, *run.ranked, *run.first_pool]
+        # a cut took from the pool. Most rows are in two of the three lists, and the rows
+        # just retired are still in the last two.
+        _found = {id(m): m for m in [*run.memories, *run.ranked, *run.first_pool]}
+        _known, _ = resolve_templated_conflicts(list(_found.values()))
         _masks = stale_masks(_known, _retired, str(search_input.namespace))
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(

@@ -60,9 +60,9 @@ def _word_kind(c: str) -> str:
     return "unspaced" if unspaced(c[0]) else "spaced"
 
 
-def _stale_tokens(text: str) -> set[str]:
-    """The words a statement is compared by, in any script. A script written
-    without spaces shows no words, so its text reads as its pairs of
+def _stale_words(text: str) -> list[str]:
+    """The words a statement is compared by, in order and in any script. A script
+    written without spaces shows no words, so its text reads as its pairs of
     neighbouring characters. A vowel sign is part of its letter and adds
     nothing to the length of a word."""
     text = _statement_text(text)
@@ -70,17 +70,22 @@ def _stale_tokens(text: str) -> set[str]:
     if not any(unspaced(c) or unicodedata.category(c)[0] == "M" for c in set(folded)):
         # With no such script or sign, a word is a run of letters and digits: one
         # pattern finds them all, faster than a walk over the characters.
-        return {w for w in _WORD_RE.findall(folded) if _is_content(w, len(w))}
-    words: set[str] = set()
+        return [w for w in _WORD_RE.findall(folded) if _is_content(w, len(w))]
+    words: list[str] = []
     for kind, run in groupby(joined_chars(folded), key=_word_kind):
         if kind == "unspaced":
-            words.update(a + b for a, b in pairwise(run))
+            words += [a + b for a, b in pairwise(run)]
         elif kind:
             chars = list(run)
             word = "".join(chars)
             if _is_content(word, len(chars)):
-                words.add(word)
+                words.append(word)
     return words
+
+
+def _stale_tokens(text: str) -> set[str]:
+    """Those words, each once."""
+    return set(_stale_words(text))
 
 
 def _excerpt(h: Any) -> str:
@@ -234,16 +239,15 @@ def _write_order(h: Any) -> tuple[str, int]:
     return (str(getattr(h, "created_at", "") or ""), int(getattr(h, "version", 0) or 0))
 
 
-def templated_conflict(a_text: str, b_text: str) -> bool:
-    """True when two statements are one single-valued attribute of one
-    subject with two values: the ordered content tokens agree up to a common
+def templated_conflict(ta: list[str], tb: list[str]) -> bool:
+    """True when two statements, each read by `_ordered_tokens`, are one single-valued
+    attribute of one subject with two values: the tokens agree up to a common
     prefix that names both the attribute (a noun from `_ATTRIBUTE_NOUNS`) and
     the subject (a token that is not such a noun), and the remainders are two
     short, disjoint values. "Hal Needham is a citizen of the USA" and "Robert
     Heinlein is a citizen of the USA" share no prefix; "The CEO of Apple is
     Tim Cook" and "The CEO of Twitter is Bernard Arnault" share only the
     attribute; neither is a conflict. Pure."""
-    ta, tb = _ordered_tokens(a_text), _ordered_tokens(b_text)
     if not ta or not tb or ta == tb:
         return False
     p = 0
@@ -284,10 +288,11 @@ def resolve_templated_conflicts(hits: list[Any]) -> tuple[list[Any], list[Any]]:
     # Newest first. Reversed, not `reverse=True`: of two rows with one write order the
     # later in the pool wins.
     facts = sorted(facts, key=_write_order)[::-1]
+    said = [_ordered_tokens(_excerpt(h)) for h in facts]
     retired: dict[int, str] = {}
     for i, older in enumerate(facts):
-        for newer in facts[:i]:
-            if templated_conflict(_excerpt(newer), _excerpt(older)):
+        for j, newer in enumerate(facts[:i]):
+            if templated_conflict(said[j], said[i]):
                 # A retired row retires too; the row that stands succeeds both.
                 retired[id(older)] = retired.get(id(newer), _excerpt(newer))
                 break
@@ -358,6 +363,7 @@ class StaleMask(NamedTuple):
     new: set[str]  # those only a later row has: the current value
     need: int  # how many of `words` a sentence that restates the row holds
     need_old: int  # and how many of `old`
+    places: dict[str, int]  # the place of each of `words` in the row
 
     def hides(self, sentence: set[str]) -> bool:
         """Whether a sentence of these words states the retired value and not
@@ -370,24 +376,35 @@ class StaleMask(NamedTuple):
 
     def restated_across(self, phrases: list[set[str]]) -> list[int]:
         """The phrases, by index, that restate the row together: the fewest neighbours
-        that do, each of which says little but what the row says. "He lives with his
-        mother" and "she works in Bangkok" hold the words of "he lives in Bangkok",
+        that do, in the order of the row, each of which says little but what the row
+        says. "He lives with his mother" and "she works in Bangkok" hold the words of
+        "he lives in Bangkok", as "it is in Bangkok" and "he lives in Chiang Mai" do,
         and both can be true."""
         found: list[int] = []
-        if len(self.words & set().union(*phrases)) < self.need:
-            return found  # nor do fewer of them
         start = 0  # the first neighbour a phrase can join
+        run: set[str] = set()  # the words from there on
+        before = 0.0  # the place in the row of the phrase before
         for i, phrase in enumerate(phrases):
-            if len(phrase & self.words) < _most(len(phrase)) or not phrase.isdisjoint(self.new):
-                start = i + 1
+            shared = phrase & self.words
+            if len(shared) < _most(len(phrase)) or not phrase.isdisjoint(self.new):
+                start, run = i + 1, set()
+                continue
+            if shared:
+                # The mean, because a row can say a word of its end at its start too.
+                place = sum(self.places[w] for w in shared) / len(shared)
+                if place <= before:
+                    start, run = i, set()
+                before = place
+            run |= phrase
+            if not self.hides(run):
                 continue
             said: set[str] = set()
             for j in range(i, start - 1, -1):
                 said |= phrases[j]
                 if self.hides(said):
                     found += range(j, i + 1)
-                    start = i + 1
                     break
+            start, run = i + 1, set()
         return found
 
 
@@ -407,16 +424,22 @@ def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[Sta
             if names_row(h):
                 current[_fact_key(h, namespace)].append(_excerpt(h))
     # A successor is often a retired row too, and one current row serves many.
-    read = functools.cache(_stale_tokens)
+    read, in_order = functools.cache(_stale_words), functools.cache(_ordered_tokens)
     masks: list[StaleMask] = []
     for o in retired:
-        words = read(_excerpt(o))
+        said = read(_excerpt(o))
+        words = set(said)
         later = [str(getattr(o, "successor_text", "") or "")]
         if keys := getattr(o, "fact_keys", None) or (names_row(o) and [_fact_key(o, namespace)]):
             for key in keys:
                 later += current.get(key, ())
         else:  # retired by a statement under another key, as its successor can be in turn
-            later += [text for text in stated if templated_conflict(text, _excerpt(o))]
+            its = in_order(_excerpt(o))
+            later += [
+                text
+                for text in stated
+                if read(text) == said or templated_conflict(in_order(text), its)
+            ]
         succ = set[str]().union(*map(read, later))
         # The old value is what the retired row says and none of these does. A
         # row restated word for word by its successor (a same-key
@@ -434,7 +457,8 @@ def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[Sta
         whole = not succ or any(unspaced(w[0]) for w in words)
         need = max(3, _most(len(words))) if whole else 3
         need_old = len(old) // 2 + 1 if whole else 1
-        masks.append(StaleMask(words, old, succ - words, need, need_old))
+        places = {w: i for i, w in enumerate(dict.fromkeys(said))}
+        masks.append(StaleMask(words, old, succ - words, need, need_old, places))
     return masks
 
 

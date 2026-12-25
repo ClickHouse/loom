@@ -13,11 +13,14 @@ import pytest
 
 from server.memory.app.ask import pool
 from server.memory.app.ask.supersession import (
+    StaleMask,
+    _ordered_tokens,
     mask_stale_sentences,
     resolve_templated_conflicts,
     split_pool_by_state,
     stale_masks,
     superseded_rows_for_pool,
+    templated_conflict,
 )
 from server.memory.app.chunk_projection import _conversation_text
 from server.memory.app.key_supersession import strip_variant_suffix
@@ -36,6 +39,10 @@ def _hit(key, text, source="fact", status="active", user="u"):
 
 def _mask(hits, retired):
     return mask_stale_sentences(hits, stale_masks(hits, retired, "n"))
+
+
+def _conflict(a, b):
+    return templated_conflict(_ordered_tokens(a), _ordered_tokens(b))
 
 
 def test_superseded_rows_leave_the_pool_and_chunks_stay() -> None:
@@ -149,33 +156,28 @@ def test_templated_conflicts_resolve_to_the_later_row_on_single_valued_attribute
 
 
 def test_same_value_for_different_subjects_is_not_a_conflict() -> None:
-    from server.memory.app.ask.supersession import (
-        resolve_templated_conflicts,
-        templated_conflict,
-    )
-
     # Two subjects sharing a long value must not retire each other
     # (MemoryAgentBench single-hop abstains on rows the pool dropped).
-    assert not templated_conflict(
+    assert not _conflict(
         "Hal Needham is a citizen of United States of America.",
         "Robert A. Heinlein is a citizen of United States of America.",
     )
-    assert not templated_conflict(
+    assert not _conflict(
         "The chief executive officer of Apple Inc. is Tim Cook.",
         "The chief executive officer of Twitter is Bernard Arnault.",
     )
-    assert not templated_conflict(
+    assert not _conflict(
         "The headquarters of The University of the Arts is located in the city of Philadelphia.",
         "The headquarters of University of California, Berkeley is located in the city of Berkeley.",
     )
     # One subject, one attribute, two values — with the value at the end, in
     # the middle, or sharing a token.
-    assert templated_conflict("The capital of France is Paris.", "The capital of France is Harare.")
-    assert templated_conflict(
+    assert _conflict("The capital of France is Paris.", "The capital of France is Harare.")
+    assert _conflict(
         "Robert Parish plays the position of center.",
         "Robert Parish plays the position of quarterback.",
     )
-    assert templated_conflict(
+    assert _conflict(
         "The author of Our Mutual Friend is Charles Dickens.",
         "The author of Our Mutual Friend is Charles Darwin.",
     )
@@ -269,11 +271,6 @@ def test_mask_does_not_drop_an_update_the_extractor_missed() -> None:
 
 
 def test_write_order_breaks_a_created_at_tie_by_version_and_long_values_still_conflict() -> None:
-    from server.memory.app.ask.supersession import (
-        resolve_templated_conflicts,
-        templated_conflict,
-    )
-
     # Two rows from one extraction batch carry the same created_at date; the
     # ReplacingMergeTree version (nanosecond write stamp) says which came later.
     hits = [
@@ -298,22 +295,22 @@ def test_write_order_breaks_a_created_at_tie_by_version_and_long_values_still_co
     assert [h.memory_key for h in retired] == ["christianity_foundation_jerusalem"]
     assert kept[0].memory_key == "christianity_foundation_taipei"
     # A titled value ("Tony Hall, Baron Hall of Birkenhead") is still one value.
-    assert templated_conflict(
+    assert _conflict(
         "The director of British Broadcasting Corporation is Tony Hall, Baron Hall of Birkenhead.",
         "The director of British Broadcasting Corporation is Narendra Modi.",
     )
 
 
 def test_the_key_tag_on_an_ask_excerpt_is_not_part_of_the_statement() -> None:
-    from server.memory.app.ask.supersession import _stale_tokens, templated_conflict
+    from server.memory.app.ask.supersession import _stale_tokens
 
     # Live pool rows read `"<statement>" (#<key>)`; the resolver must not go
     # inert on them because the tags' tokens overlap.
-    assert templated_conflict(
+    assert _conflict(
         '"Christianity was founded in the city of Jerusalem." (#christianity_foundation_jerusalem)',
         '"Christianity was founded in the city of Taipei." (#christianity_foundation_taipei)',
     )
-    assert templated_conflict(
+    assert _conflict(
         '"The capital of France is Paris." (#capital_france)',
         '"The capital of France is Harare." (#capital_france_harare)',
     )
@@ -447,9 +444,9 @@ def test_what_a_longer_value_pushed_past_an_excerpt_is_not_retired(monkeypatch) 
     assert _masked_from_store(monkeypatch, rows, opening, text) == (notes, 1)
 
 
-async def _settled(monkeypatch, rows, ranked, *, first=()):
-    """The rows the final pass leaves in a window of two of the `ranked` ones, which
-    joined the `first` rows that the search of the ask found."""
+async def _settled(monkeypatch, rows, ranked, *, first=(), window=2):
+    """The rows the final pass leaves in a window of the `ranked` ones, which joined
+    the `first` rows that the search of the ask found."""
 
     async def search(_):
         return SimpleNamespace(results=first)
@@ -461,12 +458,13 @@ async def _settled(monkeypatch, rows, ranked, *, first=()):
         search_input=SimpleNamespace(org="o", namespace="n"),
         question="which port?",
         settings=SimpleNamespace(memory_ask_exclude_unverified_external=False),
-        target_k=2,
-        window=2,
+        target_k=window,
+        window=window,
         recency_weight=0.0,
     )
     await pool._retrieve(run)
-    run.ranked, run.synth_pool = [*ranked, *run.ranked], ranked[:2]
+    run.ranked = [*ranked, *run.ranked]
+    run.synth_pool = run.ranked[:window]
     await pool._settle_window(run, token_budget=None)
     return run.memories
 
@@ -505,6 +503,31 @@ async def test_the_final_pass_reads_a_current_value_a_later_search_found(
         fact.version = version
     memories = await _settled(monkeypatch, [], late, first=first)
     assert [m.content_excerpt for m in memories] == [statement(new), moved]
+
+
+def _capitals(*cities):
+    """The facts that each of `cities` is the capital of France, in write order."""
+    said = '"The capital of France is {}." (#{})'.format
+    facts = [_hit(f"k{i}", said(city, f"k{i}")) for i, city in enumerate(cities)]
+    for version, fact in enumerate(facts):
+        fact.version = version
+    return facts
+
+
+async def test_the_final_pass_keeps_a_value_that_a_later_search_found_set_back(monkeypatch) -> None:
+    *first, paris = _capitals("Paris", "Harare", "Paris")
+    text = "The capital of France is Paris. Lint is clean."
+    late = [paris, _hit("c", text, source="chunk", status="")]
+    assert await _settled(monkeypatch, [], late, first=first) == late
+
+
+@pytest.mark.parametrize("window", [3, 4], ids=["past-the-window", "in-the-window"])
+async def test_a_statement_that_a_later_search_outdated_is_not_current(monkeypatch, window) -> None:
+    paris, harare, taipei = _capitals("Paris", "Harare", "Taipei")
+    text = "The capital of France moved from Paris to Harare. Lint is clean."
+    late = [paris, taipei, _hit("c", text, source="chunk", status="")]
+    [fact, chunk] = await _settled(monkeypatch, [], late, first=[harare], window=window)
+    assert (fact, chunk.content_excerpt) == (taipei, "Lint is clean.")
 
 
 async def test_a_retired_row_that_joined_the_pool_late_does_not_state_a_current_value(
@@ -730,6 +753,15 @@ def test_a_restatement_that_holds_a_space_is_masked_whole(old, new, text, left) 
     assert _masked(old, new, text) == (left, 2)
 
 
+def test_a_phrase_that_says_a_word_of_an_earlier_one_again_still_follows_it() -> None:
+    # The user is an employee, in sales, at the Bangkok office: the first and the last
+    # phrase share the word for work.
+    office = "ผู้ใช้เป็นพนักงาน ฝ่ายขาย ที่สำนักงาน{}".format
+    likes = "ผู้ใช้ชอบกาแฟ"
+    old, new = office("กรุงเทพ"), office("เชียงใหม่")
+    assert _masked(old, new, f"{old} {likes}") == (likes, 3)
+
+
 @pytest.mark.parametrize(
     ("old", "new", "text"),
     [
@@ -737,9 +769,27 @@ def test_a_restatement_that_holds_a_space_is_masked_whole(old, new, text, left) 
         (*HOME, "ผู้ใช้อาศัยอยู่กับแม่ แม่ทำงานที่กรุงเทพ"),
         # The user works at the bank. It opened a new branch in Bangkok.
         (*BRANCH, "ผู้ใช้ทำงานที่ธนาคาร ธนาคารเปิดสาขาใหม่ในกรุงเทพ"),
+        # The company is in Bangkok. The user lives in Chiang Mai.
+        (*HOME, "บริษัทอยู่ที่ กรุงเทพ ผู้ใช้อาศัยอยู่ที่ เชียงใหม่"),
         # An end mark parts two sentences, whatever they share.
         (*BRANCH, "ผู้ใช้ทำงานที่ธนาคาร! สาขากรุงเทพ"),
     ],
 )
 def test_neighbours_that_only_together_hold_the_old_words_stay(old, new, text) -> None:
     assert _masked(old, new, text) == (text, 0)
+
+
+def test_a_line_of_many_phrases_is_read_once(monkeypatch) -> None:
+    calls = 0
+    hides = StaleMask.hides
+
+    def counted(mask, sentence):
+        nonlocal calls
+        calls += 1
+        return hides(mask, sentence)
+
+    monkeypatch.setattr(StaleMask, "hides", counted)
+    # The one phrase that holds the old value says other things too.
+    text = f"{'อยู่ ' * 300}กรุงเทพกับเพื่อนของแม่ ผู้ใช้อาศัยอยู่ที่"
+    assert _masked(*HOME, text) == (text, 0)
+    assert calls < 3 * 302
