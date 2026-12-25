@@ -134,8 +134,9 @@ describe("the left-out warning", () => {
       ["OnceReader", { type: "LoomPerItemWarning" }],
       ["OtherReader", { type: "LoomPerItemWarning" }],
     ]);
-    expect(String(emit.mock.calls[0][0])).toContain("left out 2 documents");
+    expect(String(emit.mock.calls[0][0])).toContain("left out 2 documents you may read");
     expect(String(emit.mock.calls[0][0])).toContain("automaticPerItem: true");
+    expect(String(emit.mock.calls[1][0])).toContain("left out 1 document you may read");
     expect(log.warn).not.toHaveBeenCalled();
   });
 

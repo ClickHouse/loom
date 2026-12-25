@@ -14,12 +14,15 @@ import asyncio
 import json
 import warnings
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from loom import Agent, Datapack, LoomError, LoomPerItemWarning, SyncAgent, per_item
+from loom.knowledge import _search_body, _search_hits
+from loom.memory import _recall_body
 
 ROOT = Path(__file__).resolve().parents[2]
 INTEGRATIONS = ROOT / "sdk/python/loom/integrations"
@@ -337,6 +340,66 @@ def test_another_setting_is_refused_when_the_client_is_built(setting: object) ->
         _agent(automatic_per_item=setting)
 
 
+def _typed_and_automatic(op: str, typed: Any, body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The bodies `typed(agent)` and `agent.automatic_read(op, body)` send."""
+
+    async def go() -> list[httpx.Request]:
+        agent = _agent()
+        sent = _wired(agent.transport)
+        await typed(agent)
+        await agent.automatic_read(op, body, user_id="alice" if op == "memory.search" else None)
+        await agent.close()
+        return sent
+
+    return [json.loads(request.content) for request in asyncio.run(go())]
+
+
+def test_a_recall_body_is_what_the_typed_search_sends() -> None:
+    """A recall callback's `memory.search` sends the typed client's wire defaults, so
+    neither a namespace's retrieval defaults nor the server's choice of mode changes it."""
+    knobs: dict[str, Any] = {"top_k": 3, "tags": ["travel"], "namespace_scope": "this"}
+    typed, automatic = _typed_and_automatic(
+        "memory.search",
+        lambda agent: agent.memory.search(
+            "seat", user_id="alice", bodies="full", explain=False, **knobs
+        ),
+        _recall_body("seat", **knobs),
+    )
+    assert automatic.pop("include_per_item") == "own"
+    # The identity's unset session and run, which the server reads as unset.
+    assert automatic == {**typed, "session_id": "-", "run_id": "-"}
+    pinned = ("search_mode", "alpha", "scope", "auto_touch", "bodies", "explain")
+    assert [automatic[k] for k in pinned] == ["rrf", 0.5, "private", True, "full", False]
+
+
+def test_a_knowledge_reader_body_is_what_the_typed_search_sends() -> None:
+    """A knowledge reader's `search_kwargs` take the typed search's arguments: a datetime
+    is sent as its ISO text, `order="recent"` with its search mode, and `tags` always."""
+    since = datetime(2026, 1, 2, 9, 30, tzinfo=UTC)
+    kwargs: dict[str, Any] = {"top_k": 2, "since": since, "order": "recent", "rerank": "builtin"}
+    typed, automatic = _typed_and_automatic(
+        "knowledge.search",
+        lambda agent: agent.knowledge.search("refunds", **kwargs),
+        _search_body("refunds", **kwargs),
+    )
+    assert {k: automatic[k] for k in typed} == typed
+    assert (automatic["since"], automatic["search_mode"], automatic["tags"]) == (
+        since.isoformat(),
+        "lexical",
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("cursor", "c-2"), ("match", "all"), ("contains", "E42")]
+)
+def test_a_knowledge_reader_refuses_an_answer_that_ignored_a_filter(field: str, value: str) -> None:
+    sent = _search_body("refunds", **{field: value})
+    assert _search_hits(sent, {"results": [], "ignored_args": ["machine_authored"]}) == []
+    with pytest.raises(LoomError, match="this server does not"):
+        _search_hits(sent, {"results": [], "ignored_args": [field]})
+
+
 # ---------------------------------------------------------------- the warning
 
 
@@ -377,5 +440,6 @@ def test_a_reader_warns_once_per_process_for_its_class(monkeypatch: pytest.Monke
         per_item.warn_left_out(Other(), _applied(reason="left_out", left_out=1))
     assert [w.category for w in caught] == [LoomPerItemWarning, LoomPerItemWarning]
     first, second = (str(w.message) for w in caught)
-    assert first.startswith("Reader left out 2 documents") and "automatic_per_item=True" in first
-    assert second.startswith("Other left out 1 documents")
+    assert first.startswith("Reader left out 2 documents you may read")
+    assert "automatic_per_item=True" in first
+    assert second.startswith("Other left out 1 document you may read")

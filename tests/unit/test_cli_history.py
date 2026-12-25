@@ -346,10 +346,11 @@ def _per_item(left_out: int | None, reason: str = "left_out") -> dict[str, Any]:
 def test_history_list_counts_the_keys_it_left_out_and_lists_them_when_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The keys every page left out because the list was not sent `--include-per-item`
-    are summed on one line before the coverage sentence; `--include-per-item` sends the
-    field, a page that left out none or whose count failed prints no line, and `--json`
-    prints the answers alone. A list that hid the count, or never sent the field, fails."""
+    """The keys every page left out of its own window because the list was not sent
+    `--include-per-item` are summed on one line before the coverage sentence;
+    `--include-per-item` sends the field, a page that left out none or whose count failed
+    prints no line, and `--json` prints the answers alone. A list that hid the count, or
+    never sent the field, fails."""
     first = {
         "entries": [ENTRY],
         "next_cursor": "c-2",
@@ -366,10 +367,11 @@ def test_history_list_counts_the_keys_it_left_out_and_lists_them_when_asked(
     code, out, err = _run_list(capsys, *args)
     assert (code, err) == (0, "")
     assert out.splitlines()[-2:] == [
-        "left out: 3 keys drawn from documents read through their own access lists, "
-        "which you may read: --include-per-item lists them",
+        "left out: 3 keys you may read, drawn from documents read through their own access "
+        "lists (listed with --include-per-item)",
         COVERAGE["summary"],
     ]
+    assert cli_history.left_out_line(1).startswith("left out: 1 key you may read,")
     code, out, _ = _run_list(capsys, *args, "--json")
     assert code == 0 and [json.loads(line) for line in out.splitlines()] == [first, last]
 

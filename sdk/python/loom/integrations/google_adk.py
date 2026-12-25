@@ -70,8 +70,8 @@ except ImportError as e:  # the framework is an optional extra
 from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import _hit
-from loom.memory import _search_result
+from loom.knowledge import _search_body, _search_hits
+from loom.memory import _recall_body, _search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -183,22 +183,11 @@ class LoomMemoryService(BaseMemoryService):
             self._check_scope(app_name, user_id)
             if not query.strip():
                 return SearchMemoryResponse()
-            answer = await self._agent.automatic_read(
-                "memory.search",
-                {
-                    "query": query,
-                    "top_k": self._top_k,
-                    # Read the namespace this service writes to, whatever the deployment's
-                    # default.
-                    "namespace_scope": "this",
-                    # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                    # search defaults, and from a server a release behind too.
-                    "bodies": "full",
-                    "explain": False,
-                },
-                user_id=user_id,
+            # Read the namespace this service writes to, whatever the deployment's default.
+            body = _recall_body(query, top_k=self._top_k, namespace_scope="this")
+            result = _search_result(
+                await self._agent.automatic_read("memory.search", body, user_id=user_id)
             )
-            result = _search_result(answer)
             hits = [] if self._honour_abstain and result.abstain else list(result)
             if self._honour_abstain:
                 # A response that does not abstain can still carry rows below the floor.
@@ -222,16 +211,12 @@ class LoomMemoryService(BaseMemoryService):
                 for hit in hits[: self._top_k]
             ]
             if len(memories) < self._top_k:
-                found = await self._agent.automatic_read(
-                    "knowledge.search",
-                    {
-                        "query": query,
-                        "top_k": min(100, self._top_k - len(memories)),
-                        "namespace_scope": "this",
-                    },
+                sent = _search_body(
+                    query, top_k=min(100, self._top_k - len(memories)), namespace_scope="this"
                 )
+                found = await self._agent.automatic_read("knowledge.search", sent)
                 warn_left_out(self, found)
-                documents = [_hit(r) for r in found.get("results", [])]
+                documents = _search_hits(sent, found)
                 memories.extend(
                     MemoryEntry(
                         content=types.Content(role="user", parts=[types.Part(text=hit.content)]),
