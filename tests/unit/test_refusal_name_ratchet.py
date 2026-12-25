@@ -131,7 +131,6 @@ BASELINE = {
     "server/memory/app/extraction_policy.py": 1,
     "server/memory/app/instructions_plan.py": 1,
     "server/memory/app/ops.py": 2,
-    "server/memory/app/pg_admission.py": 1,
     "server/memory/app/procedure_evolve.py": 1,
     "server/memory/app/promote.py": 1,
     "server/memory/app/records.py": 1,
