@@ -415,7 +415,8 @@ async def test_recovery_requires_a_version_from_the_write(action: str) -> None:
 
 
 @pytest.mark.parametrize("action", ["clear_expiry", "reopen"])
-async def test_recovery_sends_only_the_versioned_operation(action: str) -> None:
+@pytest.mark.parametrize("previous", [9, 10])
+async def test_recovery_sends_only_the_versioned_operation(action: str, previous: int) -> None:
     item = {
         "action": action,
         "reason": "preference",
@@ -441,7 +442,8 @@ async def test_recovery_sends_only_the_versioned_operation(action: str) -> None:
     reply = (
         refused if action == "clear_expiry" else {"decided": 0, "results": [{"code": "changed"}]}
     )
-    history = {"rows": [{"version": 12, "memory_id": "a"}, {"version": 10, "memory_id": "a"}]}
+    # The reviewed revision can be an entity update that history omits.
+    history = {"rows": [{"version": 12, "memory_id": "a"}, {"version": previous, "memory_id": "a"}]}
     call = AsyncMock(side_effect=[head, history, reply])
     with pytest.raises(ValueError, match="changed"):
         await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)

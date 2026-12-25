@@ -721,9 +721,11 @@ Review that memory directly. A receipt records the version that each rejection o
 timer wrote. Recovery needs `version_source` set to `write` by the command. Review
 a receipt without it manually. A version read back later can belong to another
 reviewer. The server checks the version again when reopening a proposal or
-clearing an expiry. The command also checks the last two versions in the history.
-If another change came between the reviewed and saved versions, or the history is
-incomplete, it leaves the key alone. A decision with identical text still counts.
+clearing an expiry. The command needs two visible revisions of the same memory.
+The latest must match the receipt. The preceding revision must be the one you
+reviewed or an earlier one, since history can omit updates to extracted entities.
+A visible change between review and the saved version stops recovery even if
+the text stayed the same.
 
 Upgrade the server before using the updated command. It sends `approved_rows` to
 decide a proposal and `clear_expiry_at_version` to cancel a timer. An older server

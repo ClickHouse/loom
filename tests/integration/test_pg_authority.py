@@ -9916,23 +9916,28 @@ async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
 
 
 @pytest.mark.usefixtures("process_ch")
-async def test_a_parked_copy_holds_the_queue_only_for_readers_of_its_shadow(
-    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("parked", [True, False])
+async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, parked: bool
 ) -> None:
     """A copy rule can propose into the destination's shadow. A caller who
     cannot read that shadow must still be able to read the destination."""
     from server.core import label_scope, naming
     from server.memory.app import proposals_ops
     from server.memory.app.pg_admission import ProjectionBehindError
+    from server.settings import settings
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     shadow = naming.shadow_of(ns)
     await _commit(_written(org, shadow, "review", "A rotation", status="proposed", label_set_id=7))
     await own_pg.execute(
-        "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+        "UPDATE loom.memory_deliveries SET lease_until = "
+        "CASE WHEN $3 THEN 'infinity'::timestamptz ELSE now() + interval '1 minute' END, "
+        "fenced_until = now() "
         "WHERE org = $1 AND namespace = $2 AND NOT settled",
         org,
         shadow,
+        parked,
     )
     readable: dict[str, tuple[int, ...]] = {}
 
@@ -9943,8 +9948,11 @@ async def test_a_parked_copy_holds_the_queue_only_for_readers_of_its_shadow(
     monkeypatch.setattr(label_scope, "scope", scope)
     assert not await proposals_ops._admit_proposals(org, ns)
     readable[shadow] = (7,)
-    with pytest.raises(ProjectionBehindError, match="parked"):
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 10)
+    with pytest.raises(ProjectionBehindError) as refused:
         await proposals_ops._admit_proposals(org, ns)
+    assert shadow not in str(refused.value)
+    assert ("parked" if parked else repr(ns)) in str(refused.value)
 
 
 async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
