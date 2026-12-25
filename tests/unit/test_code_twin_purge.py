@@ -253,25 +253,30 @@ class _Statements:
 
 
 @pytest.mark.parametrize(
-    "engine, purged",
+    "engine, logged",
     [
-        ("ReplicatedReplacingMergeTree", False),
-        ("", False),
-        ("SharedReplacingMergeTree", True),
-        ("ReplacingMergeTree", True),
+        ("ReplicatedReplacingMergeTree", {logging.INFO}),
+        ("", {logging.WARNING}),
+        ("SharedReplacingMergeTree", None),
+        ("ReplacingMergeTree", None),
     ],
 )
 async def test_a_self_hosted_replicated_twin_or_one_of_no_engine_is_never_purged(
-    twin_configured: None, engine: str, purged: bool, caplog: pytest.LogCaptureFixture
+    twin_configured: None,
+    engine: str,
+    logged: set[int] | None,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Fails when a purge copies or deletes on a self-hosted replicated twin, where the copy
     can read a replica that has not fetched every part, or on one whose engine it did not
-    find, or skips one on shared storage or one server, or skips without a log line."""
+    find, or skips one on shared storage or one server; and when a skip is not logged at
+    info for a replicated engine, or at warning for a twin its lookup did not find."""
     ch = _Statements(engine=engine)
     with caplog.at_level(logging.INFO, logger=pt_store.__name__):
-        assert (await _purge(ch) is not None) == purged
-    assert len(ch.sent) == (3 if purged else 1)
-    assert ("not purged" in caplog.text) == (not purged)
+        assert (await _purge(ch) is None) == (logged is not None)
+    assert len(ch.sent) == (1 if logged else 3)
+    levels = {r.levelno for r in caplog.records if "not purged" in r.getMessage()}
+    assert levels == (logged or set())
 
 
 async def test_the_twin_is_looked_up_in_the_database_it_lives_in(
