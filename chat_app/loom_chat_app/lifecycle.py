@@ -69,10 +69,22 @@ from loom_chat_app.loom_client import (
     LoomFailure,
     Requeue,
     Retry,
+    Step,
     bounded,
     classify,
 )
 from loom_chat_app.loom_client import Final as FinalAnswer
+from loom_chat_app.progress import (
+    END_MARK,
+    QUEUED,
+    STREAM_CLOSE_WAIT_S,
+    EndMark,
+    Progress,
+    Run,
+    StopSource,
+    Waiting,
+    label_of,
+)
 from loom_chat_app.readiness import State as ReadinessState
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import REPLAYED, Store, StoreUnavailable, Turn, posted_item
@@ -130,6 +142,7 @@ class Runner:
         self.grants = identity.GrantCache()
         self.directory = directory or audience.Directory(adapter, cfg.audience)
         self.membership = audience.MembershipCheck(adapter, self.directory, loom, cfg.audience)
+        self.progress = Progress(self)
 
     def answer_target(self, turn: Turn) -> Target:
         """Where the turn's answer goes, and so where a resumed turn looks for it: the
@@ -189,6 +202,8 @@ class Runner:
         except Exception as e:  # noqa: BLE001 — one turn's failure must not stop the scheduler
             logs.error("turn_error", turn_id=turn.turn_id, error=type(e).__name__)
             await self._requeue(turn, "stored", counted=True, reason="internal")
+        finally:
+            self.progress.end(turn.turn_id)
 
     async def _attempt(self, turn: Turn) -> None:
         # One conversation lookup per pass, for the resume check and the checks alike: a
@@ -206,10 +221,19 @@ class Runner:
         turn = dataclasses.replace(turn, delivery=ctx.resolution.delivery)
         if turn.was == "stored":
             # The admission pass: no slot and no order rule; it never asks for an answer.
+            # The asker sees the first signals before the turn waits for anything.
+            await self.progress.begin(turn, ctx, waiting=await self._waiting(turn))
             if not await self.store.mark_admitted(turn.turn_id, self.holder):
                 metrics.TURNS.add(1, {"event": "lease_lost"})
             return
         await self._answer(turn, ctx)
+
+    async def _waiting(self, turn: Turn) -> Waiting:
+        """What the admitted turn waits for: the asker's earlier open turn in the thread,
+        a slot of this replica, or nothing."""
+        if await self.store.earlier_open(turn):
+            return "own_turn"
+        return "slot" if self.slots.full else "no"
 
     async def _checks(self, turn: Turn, info: ConversationInfo | None) -> TurnContext | None:
         """The turn's checks, in order, before any answer is asked for, starting from the
@@ -392,6 +416,12 @@ class Runner:
     async def _answer(self, turn: Turn, ctx: TurnContext) -> None:
         """The answering pass, under a slot, after the requester's earlier turns in the
         thread ended."""
+        if turn.stop_requested_at is not None:
+            # Stopped while it waited, or while the replica running it was lost.
+            await self.post_stopped(turn)
+            await self.finish(turn, "posted", "stopped", "remote")
+            return
+        await self.progress.begin(turn, ctx)
         res = ctx.resolution
         options: dict[str, Any] = {}
         if self.cfg.loom.namespaces:
@@ -400,9 +430,13 @@ class Runner:
             options["audience"] = res.audience
         req = AskRequest(ctx.question_text, (), turn.turn_id, turn.request_id, ctx.asker, options)
         try:
-            answer = await self._whole_answer(req)
+            answer = await self._unless_stopped(turn, req)
         except LoomFailure as f:
             await self._failed(turn, f, ctx.kind)
+            return
+        if not isinstance(answer, AnswerResult):
+            await self.post_stopped(turn)
+            await self.finish(turn, "posted", "stopped", answer)
             return
         failed = ""
         if not answer.text.strip():
@@ -492,11 +526,34 @@ class Runner:
     async def _pointer(self, turn: Turn, kind: ConversationKind | None) -> None:
         await self.post(turn, _thread(turn), "delivered_pointer", {}, part="pointer", kind=kind)
 
-    async def _whole_answer(self, req: AskRequest) -> AnswerResult:
-        """Loom's answer once its stream ended; nothing before that is posted."""
+    async def _unless_stopped(self, turn: Turn, req: AskRequest) -> AnswerResult | StopSource:
+        """Loom's answer, or who stopped it first. The stream runs as a task of its own
+        beside the turn's Stop: a Stop cancels it, which closes the response, so Loom
+        stops the answer and records it as cancelled. An answer whose stream ended first
+        posts whole, whatever Stop comes after."""
+        run = self.progress.runs[turn.turn_id] = Run()
+        stream = asyncio.create_task(self._whole_answer(turn, req))
+        stopped = asyncio.create_task(run.stopped.wait())
+        alive = asyncio.create_task(self.progress.keep_alive(turn))
+        try:
+            done, _ = await asyncio.wait({stream, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            return stream.result() if stream in done else run.source or "remote"
+        finally:
+            del self.progress.runs[turn.turn_id]
+            stopped.cancel()
+            alive.cancel()
+            if not stream.done():
+                stream.cancel()
+                await asyncio.wait({stream}, timeout=STREAM_CLOSE_WAIT_S)
+
+    async def _whole_answer(self, turn: Turn, req: AskRequest) -> AnswerResult:
+        """Loom's answer once its stream ended; nothing before that is posted. Each step
+        shows on the progress message."""
         answer = None
         async for event in self.loom.answer(req):
-            if isinstance(event, FinalAnswer):
+            if isinstance(event, Step):
+                self.progress.show(turn, label_of(event))
+            elif isinstance(event, FinalAnswer):
                 answer = event.answer
         if answer is None:
             raise LoomFailure.empty(req)
@@ -557,6 +614,8 @@ class Runner:
         if kept:
             metrics.TURNS.add(1, {"event": "requeued"})
             metrics.REQUEUED.add(1, {"reason": act.reason})
+            self.progress.show(turn, QUEUED)
+            await self.progress.flush(turn.turn_id)
             return
         await self._busy(turn, kind)
 
@@ -603,6 +662,28 @@ class Runner:
             await self.store.add_posted(turn.turn_id, _item(posted, part))
         return posted
 
+    def progress_place(self, turn: Turn) -> ir.Place | None:
+        """Where the turn's progress message and `Stopped.` go beside its answer: the
+        asker's direct conversation under `asker` delivery, else the question's thread."""
+        return "dm" if turn.delivery == "asker" else None
+
+    async def post_stopped(self, turn: Turn) -> None:
+        """`Stopped.` where the turn's answer would have gone."""
+        target, place = self.answer_target(turn), self.progress_place(turn)
+        await self.post(turn, target, "stopped", {}, part="stopped", place=place)
+
+    async def stop_unleased(self, turn: Turn, source: StopSource) -> None:
+        """End a turn no replica leases on its asker's Stop, with no Loom call: its post
+        takes the turn's lease through the fence, then the turn settles stopped. A pick
+        that leased the turn first leaves it to that pass, which sees the Stop."""
+        try:
+            await self.post_stopped(turn)
+        except LeaseLost:
+            return
+        except PlatformError as e:
+            logs.warning("stop_note_failed", turn_id=turn.turn_id, error=e.code)
+        await self.finish(turn, "posted", "stopped", source)
+
     async def finish(
         self,
         turn: Turn,
@@ -644,13 +725,28 @@ class Runner:
             request_id=turn.request_id,
             latency_ms=int((datetime.now(UTC) - turn.posted_at).total_seconds() * 1000),
         )
+        if settled:
+            # After the terminal write, so a turn resumed after a crash here is never
+            # answered twice; the sweep clears what this leaves.
+            await self._settle(turn, END_MARK[state])
         return settled
 
+    async def _settle(self, turn: Turn, end: EndMark) -> None:
+        """Clear the ended turn's signals, best effort: the sweep retries what is left."""
+        try:
+            await self.progress.settle(turn, end)
+        except StoreUnavailable as e:
+            logs.warning("store_unavailable", turn_id=turn.turn_id, error=str(e))
+
     async def maintain(self) -> None:
-        """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit."""
+        """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit, whose
+        signals are cleared; then the signals other ended turns left."""
         for turn_id, state in await self.store.reap(self.cfg.store.max_attempts):
             if state == "dead":
                 logs.warning("turn_dead", turn_id=turn_id, reason="max_attempts")
+                if (dead := await self.store.turn(turn_id)) is not None:
+                    await self._settle(dead, "failed")
+        await self.progress.settle_leftovers()
 
     async def _requeue(
         self,
@@ -680,6 +776,7 @@ class Runner:
             metrics.TURNS.add(1, {"event": "lease_lost"})
         elif state == "dead":
             logs.warning("turn_dead", turn_id=turn.turn_id, attempts=turn.attempts, reason=reason)
+            await self._settle(turn, "failed")
         else:
             metrics.TURNS.add(1, {"event": "requeued"})
 

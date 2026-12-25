@@ -23,6 +23,12 @@ State = Literal["stored", "admitted", "running", "posted", "failed", "dead"]
 PersonVerdict = Literal["ok", "notice", "mark"]
 EventKind = Literal["mention", "direct", "follow_up", "edit", "automation"]
 Delivery = Literal["thread", "asker"]
+# The platform signals a turn records in `marks.open` before or as it places them: the
+# start mark on the question, the session status, the progress message, and the end mark
+# still to place.
+MarkKey = Literal["start", "status", "progress", "end"]
+# The states a turn ends in, whose open signals the settle sweep clears.
+ENDED: tuple[State, ...] = ("posted", "failed", "dead")
 
 # The most posts `marks.posted` keeps for one turn.
 POSTED_MAX = 32
@@ -77,6 +83,7 @@ class Turn(NewTurn):
     dm_message_key: str
     created_at: datetime
     updated_at: datetime
+    stop_requested_at: datetime | None  # when a Stop was first asked for, on any replica
     was: State | None = None  # the state a pick took it from
 
 
@@ -142,6 +149,36 @@ class Store(Protocol):
         """Record a post in `marks.posted`: one item per key, at most `POSTED_MAX`."""
 
     async def turn(self, turn_id: str) -> Turn | None: ...
+
+    async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
+        """Record the signal `key` in `marks.open` unless it is there; True when this call
+        recorded it, so two callers never place two of one signal."""
+
+    async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
+        """Forget the signal `key`: it is cleared, or nothing is left to clear."""
+
+    async def request_stop(self, turn_id: str) -> State | None:
+        """Record a Stop on an open turn, keeping the first time asked; the turn's state,
+        or None when it ended or does not exist."""
+
+    async def stops_for(self, holder: str) -> list[str]:
+        """The running turns this holder leases whose Stop was asked for."""
+
+    async def open_in_session(
+        self, platform: str, workspace: str, conversation: str, thread: str, requester: str
+    ) -> Turn | None:
+        """The requester's oldest open turn whose open session status names `thread`."""
+
+    async def other_session_owner(self, turn: Turn, thread: str) -> bool:
+        """Whether another running turn's open session status names the same thread."""
+
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
+        """Ended turns with signals still open, at most `limit`, each counted as one more
+        settle attempt; a turn waits 5 seconds after its last change, doubling with each
+        attempt up to 10 minutes, and one at `max_attempts` is not taken."""
+
+    async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
+        """Forget the open signals of ended turns at `max_attempts`; their ids."""
 
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         """Give the turn `request_id` unless it has one; the id the turn holds."""

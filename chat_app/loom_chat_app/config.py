@@ -296,10 +296,17 @@ class LimitsConfig(_Strict):
     per_person: PerPersonConfig = PerPersonConfig()
 
 
+_MARK = r"^[a-z0-9_+-]{1,100}$"
+
+
 class MarksConfig(_Strict):
-    # The platform mark, such as a reaction name, on a question refused under
+    # The platform marks, such as reaction names, on a question: while it is answered,
+    # once it is answered or stopped, once it failed, and when it was refused under
     # `limits.per_person`.
-    limited: str = Field(default="hourglass", pattern=r"^[a-z0-9_+-]{1,100}$")
+    start: str = Field(default="eyes", pattern=_MARK)
+    done: str = Field(default="white_check_mark", pattern=_MARK)
+    failed: str = Field(default="x", pattern=_MARK)
+    limited: str = Field(default="hourglass", pattern=_MARK)
 
 
 class UiConfig(_Strict):
@@ -308,6 +315,8 @@ class UiConfig(_Strict):
     # one line, with no end mark of its own.
     help_pointer: str = Field(default="", max_length=200)
     marks: MarksConfig = MarksConfig()
+    # A Stop button on the progress message, which only the asker may use.
+    stop_button: bool = True
 
     @field_validator("help_pointer")
     @classmethod

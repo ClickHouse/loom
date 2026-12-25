@@ -33,6 +33,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    MarkKey,
     NewTurn,
     PersonVerdict,
     State,
@@ -46,7 +47,15 @@ T = TypeVar("T")
 # Fixed width, so comparing two of them as strings compares the times.
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _TIME_COLUMNS = frozenset(
-    {"posted_at", "next_attempt_at", "queued_since", "lease_until", "created_at", "updated_at"}
+    {
+        "posted_at",
+        "next_attempt_at",
+        "queued_since",
+        "lease_until",
+        "created_at",
+        "updated_at",
+        "stop_requested_at",
+    }
 )
 # STRICT tables need 3.37 (RETURNING, 3.35).
 _SQLITE_MIN = (3, 37)
@@ -126,6 +135,62 @@ WHERE platform = :platform AND workspace = :workspace AND conversation = :conver
 """
 
 _ORDER_KEY = "platform, workspace, conversation, thread_key, requester, posted_at, turn_id"
+
+_REQUEST_STOP = """
+UPDATE chat_turns SET stop_requested_at = coalesce(stop_requested_at, :now), updated_at = :now
+WHERE turn_id = :turn_id AND state IN ('stored', 'admitted', 'running')
+RETURNING state
+"""
+
+_STOPS_FOR = """
+SELECT turn_id FROM chat_turns
+WHERE state = 'running' AND lease_holder = :holder AND stop_requested_at IS NOT NULL
+"""
+
+_OPEN_IN_SESSION = """
+SELECT * FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
+  AND requester = :requester AND state IN ('stored', 'admitted', 'running')
+  AND json_extract(marks, '$.open.status.thread') = :thread
+ORDER BY posted_at, turn_id
+LIMIT 1
+"""
+
+_OTHER_SESSION_OWNER = """
+SELECT 1 FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
+  AND state = 'running' AND turn_id <> :turn_id
+  AND json_extract(marks, '$.open.status.thread') = :thread
+LIMIT 1
+"""
+
+# As the Postgres store picks: the predicate is the partial index's, and a turn waits 5
+# seconds after its last change, doubling with each attempt up to 10 minutes.
+_UNSETTLED_DUE = """
+SELECT turn_id FROM chat_turns
+WHERE state IN ('posted', 'failed', 'dead') AND json_extract(marks, '$.open') <> '{}'
+  AND coalesce(json_extract(marks, '$.settle_attempts'), 0) < :max_attempts
+  AND (julianday(:now) - julianday(updated_at)) * 86400
+      > min(600, 5 * (1 << coalesce(json_extract(marks, '$.settle_attempts'), 0)))
+ORDER BY updated_at
+LIMIT :limit
+"""
+
+_CLAIM_UNSETTLED = """
+UPDATE chat_turns
+   SET marks = json_set(marks, '$.settle_attempts',
+                        coalesce(json_extract(marks, '$.settle_attempts'), 0) + 1),
+       updated_at = :now
+ WHERE turn_id = :turn_id
+RETURNING *
+"""
+
+_ABANDON_UNSETTLED = """
+UPDATE chat_turns SET marks = json_set(marks, '$.open', json('{}')), updated_at = :now
+WHERE state IN ('posted', 'failed', 'dead') AND json_extract(marks, '$.open') <> '{}'
+  AND coalesce(json_extract(marks, '$.settle_attempts'), 0) >= :max_attempts
+RETURNING turn_id
+"""
 
 _SET_REQUEST_ID = """
 UPDATE chat_turns SET request_id = :request_id, updated_at = :now
@@ -579,6 +644,84 @@ class EmbeddedStore:
     async def turn(self, turn_id: str) -> Turn | None:
         rows = await self._rows("SELECT * FROM chat_turns WHERE turn_id = :id", {"id": turn_id})
         return _turn(rows[0]) if rows else None
+
+    async def _change_open(self, turn_id: str, change: Callable[[dict[str, Any]], bool]) -> bool:
+        """Apply `change` to the turn's open signals in one transaction, written back when
+        it answers True; whether it did."""
+
+        def apply(db: sqlite3.Connection, now: datetime) -> bool:
+            row = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
+            found = row.fetchone()
+            if found is None:
+                return False
+            marks = json.loads(found[0])
+            opened = dict(marks.get("open") or {})
+            if not change(opened):
+                return False
+            db.execute(
+                "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
+                (json.dumps({**marks, "open": opened}), iso(now), turn_id),
+            )
+            return True
+
+        return await self._run(apply)
+
+    async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
+        def claim(opened: dict[str, Any]) -> bool:
+            if key in opened:
+                return False
+            opened[key] = dict(value)
+            return True
+
+        return await self._change_open(turn_id, claim)
+
+    async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
+        await self._change_open(turn_id, lambda opened: opened.pop(key, None) is not None)
+
+    async def request_stop(self, turn_id: str) -> State | None:
+        rows = await self._rows(_REQUEST_STOP, {"turn_id": turn_id})
+        return cast(State, rows[0]["state"]) if rows else None
+
+    async def stops_for(self, holder: str) -> list[str]:
+        return [row[0] for row in await self._rows(_STOPS_FOR, {"holder": holder})]
+
+    async def open_in_session(
+        self, platform: str, workspace: str, conversation: str, thread: str, requester: str
+    ) -> Turn | None:
+        args = {
+            "platform": platform,
+            "workspace": workspace,
+            "conversation": conversation,
+            "thread": thread,
+            "requester": requester,
+        }
+        rows = await self._rows(_OPEN_IN_SESSION, args)
+        return _turn(rows[0]) if rows else None
+
+    async def other_session_owner(self, turn: Turn, thread: str) -> bool:
+        args = {
+            "platform": turn.platform,
+            "workspace": turn.workspace,
+            "conversation": turn.conversation,
+            "turn_id": turn.turn_id,
+            "thread": thread,
+        }
+        return bool(await self._rows(_OTHER_SESSION_OWNER, args))
+
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
+        def claim(db: sqlite3.Connection, now: datetime) -> list[Turn]:
+            args = {"limit": limit, "max_attempts": max_attempts, "now": iso(now)}
+            due = [row[0] for row in db.execute(_UNSETTLED_DUE, args).fetchall()]
+            return [
+                _turn(db.execute(_CLAIM_UNSETTLED, {"turn_id": t, "now": iso(now)}).fetchone())
+                for t in due
+            ]
+
+        return await self._run(claim)
+
+    async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
+        rows = await self._rows(_ABANDON_UNSETTLED, {"max_attempts": max_attempts})
+        return [row[0] for row in rows]
 
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         def set_id(db: sqlite3.Connection, now: datetime) -> str:

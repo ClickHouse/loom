@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator, Mapping
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
@@ -18,8 +18,10 @@ from loom_chat_app.adapters.base import (
     Person,
     PlatformEvent,
     Posted,
+    SessionState,
     Target,
     ThreadMessage,
+    ThreadRef,
 )
 from loom_chat_app.adapters.slack import blocks, scopes
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
@@ -43,6 +45,12 @@ DIRECTORY_PAGES: Final = 1000
 HISTORY_PAGE: Final = 100
 # What `conversations.replies` answers for a message or thread that is gone.
 _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
+# The session states the platform takes for the neutral ones.
+_SESSION_STATES: Final[Mapping[SessionState, str]] = {"processing": "processing", "idle": "active"}
+# The platform caps a session title at this many characters.
+TITLE_MAX: Final = 200
+# The conversations whose threads show a session status.
+_SESSION_KINDS: Final[frozenset[ConversationKind]] = frozenset({"direct", "public", "private"})
 # The person cache's clock, apart from the event loop's so a test can move it alone.
 _now = time.monotonic
 
@@ -88,6 +96,15 @@ def _shared(channel: Mapping[str, Any]) -> bool:
 
 class SlackAdapter:
     name: Final = NAME
+    # A clearing call that finds the post, the reaction or the thread gone, or the
+    # reaction already there, left things as wanted.
+    SETTLED: ClassVar[frozenset[str]] = frozenset(
+        {"message_not_found", "no_reaction", "already_reacted", "thread_not_found"}
+    )
+    # The conversation is gone, the app is not in it, or it is archived.
+    GONE: ClassVar[frozenset[str]] = frozenset(
+        {"channel_not_found", "not_in_channel", "is_archived"}
+    )
 
     def __init__(self, web: WebApi) -> None:
         self._web = web
@@ -231,6 +248,17 @@ class SlackAdapter:
             body["thread_ts"] = target.thread_key
         await self._web.call("chat.postEphemeral", **body)
 
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
+            raise TypeError("only an inventory payload is posted")
+        # The metadata a post carries is kept when an update names none.
+        await self._web.call(
+            "chat.update", **payload.body, channel=posted.conversation, ts=posted.key
+        )
+
+    async def delete(self, posted: Posted) -> None:
+        await self._web.call("chat.delete", channel=posted.conversation, ts=posted.key)
+
     async def mark(self, ref: MessageRef, mark: str) -> None:
         try:
             await self._web.call(
@@ -239,6 +267,25 @@ class SlackAdapter:
         except PlatformError as e:
             if e.code != "already_reacted":
                 raise
+
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        await self._web.call(
+            "reactions.remove", channel=ref.conversation, timestamp=ref.key, name=mark
+        )
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        return kind in _SESSION_KINDS
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        args = {"channel_id": ref.conversation, "thread_ts": ref.thread_key}
+        args["status"] = _SESSION_STATES[state]
+        if title:
+            args["title"] = title[:TITLE_MAX]
+        if initiator:
+            args["initiator_user_id"] = initiator
+        await self._web.call("agents.sessions.setStatus", **args)
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:

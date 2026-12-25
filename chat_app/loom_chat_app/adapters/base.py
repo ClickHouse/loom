@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, Literal, Protocol
+from typing import ClassVar, Final, Literal, Protocol
 
 from loom_chat_app.renderer import ir
 
@@ -19,6 +19,8 @@ Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
 # A one-to-one conversation with the app, one with several people and the app, a channel
 # anyone in the workspace may join, or one only its members see.
 ConversationKind = Literal["direct", "group_direct", "public", "private"]
+# The platform's session status of a thread: working on an answer, or not.
+SessionState = Literal["processing", "idle"]
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,11 @@ class PlatformEvent:
     subtype: str
     delivery_tag: str  # what `ack` needs
     bot_id: str = ""  # the posting bot's id when `from_bot`
+    # A button click (kind "action"): the neutral action it asks for, such as "stop", and
+    # the value the button carries. `requester` is who clicked and `key` the message the
+    # button is on. A platform stop (kind "stop") names its thread in `thread_key`.
+    action: str = ""
+    value: str = ""
 
     @property
     def ref(self) -> MessageRef:
@@ -141,8 +148,22 @@ class PlatformError(Exception):
         self.retryable = retryable
 
 
+class PlatformRateLimited(PlatformError):
+    """The platform refused the call for now: asking again before `retry_after_s` is
+    refused too."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__("rate_limited", retryable=True)
+        self.retry_after_s = retry_after_s
+
+
 class Adapter(Protocol):
     name: str
+    # The error codes of a clearing call (`unmark`, `delete`, `set_status` idle) meaning
+    # it is already as wanted, and those meaning nothing is left to clear: the
+    # conversation is gone or the app left it.
+    SETTLED: ClassVar[frozenset[str]]
+    GONE: ClassVar[frozenset[str]]
 
     def scopes_used(self) -> frozenset[str]:
         """The platform permissions the adapter's calls and events need."""
@@ -198,9 +219,27 @@ class Adapter(Protocol):
         conversation and thread. It carries no metadata and is not kept: a later read of
         the conversation never returns it."""
 
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        """Show an inventory payload in place of a post's, keeping its metadata."""
+
+    async def delete(self, posted: Posted) -> None:
+        """Delete a post of the app."""
+
     async def mark(self, ref: MessageRef, mark: str) -> None:
         """Mark the message with the platform mark `mark`, such as a reaction; a mark
         the app already placed is kept."""
+
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        """Remove the app's mark `mark` from the message."""
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        """Whether the platform shows a session status in a conversation of this kind."""
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        """Set the thread's session status. `title` and `initiator`, the person who
+        asked, apply when the call starts the session; '' sends neither."""
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         """The app's posts in the target's thread, or at the top of its conversation,
