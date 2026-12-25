@@ -3556,11 +3556,16 @@
           "scope_value",
           "requester",
           "include_tombstoned",
-          "section_limit"
+          "section_limit",
+          "cursor",
+          "last_cursor"
         ],
         "export_namespace": [
           "namespace",
           "requester"
+        ],
+        "export_pages": [
+          "first"
         ],
         "export_user_id": [
           "user_id",
@@ -3609,7 +3614,11 @@
           "left_out_slack_user_ids",
           "selection",
           "earlier",
-          "earlier_revisions"
+          "earlier_revisions",
+          "preview_id",
+          "added_rows",
+          "added_cursor",
+          "from_erasure"
         ],
         "status": [
           "erasure_id"

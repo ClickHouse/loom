@@ -68,6 +68,7 @@ DELETE_SITES: dict[str, str] = {
     "server.core.jobs:withdraw": "store.settled",
     "server.erasure.store.hold_waits:delete_done": "store.settled",
     "server.erasure.store.org_scope:_batch_sql": "org.delete",
+    "server.erasure.store.outside_rows:delete_namespace": "erasure.request",
     "server.erasure.store.speaker_suppressions:delete_entries_by_namespace": "erasure.request",
     "server.erasure.store.stamped:_delete_user_stamped": "erasure.fence",
     "server.erasure.store.stamped:delete_stamped": "erasure.fence",
@@ -153,6 +154,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.decision_purge:delete_entity_rows": "decision.purge",
     "server.memory.store.decision_purge:delete_heads": "decision.purge",
     "server.memory.store.decision_purge:delete_links": "decision.purge",
+    # A person erasure's kept decision: its pending proposals that quote or link them.
+    "server.memory.store.decision_purge:delete_proposals": "erasure.request",
     "server.memory.store.decision_purge:delete_rows": "decision.purge",
     "server.memory.store.decision_purge:delete_versions": "decision.purge",
     "server.memory.store.decision_reviews:delete_by_memory_ids": "decision.purge",

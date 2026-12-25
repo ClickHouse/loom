@@ -66,10 +66,10 @@ DERIVED_LABEL_MIGRATION: Final = 376
 # Every build at or above it runs each item's check before it serves a row whose label set
 # carries items; no such row is written before every live build runs it.
 PER_ITEM_LABEL_MIGRATION: Final = 377
-# The migration that records per-item reads (schemas/migrations/400_run_read_items.sql): a
+# The migration that records per-item reads (schemas/migrations/409_run_read_items.sql): a
 # read records the mirrored items it serves once every live build runs it, and a bot is
 # declared to keep contexts apart only then.
-PER_ITEM_MIGRATION: Final = 400
+PER_ITEM_MIGRATION: Final = 409
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -1494,6 +1494,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_belief_sources",
                 "loom.memory_chunk_sources",
                 "loom.operator_edges",
+                "loom.speaker_outside_rows",
             ),
             _KEYS_OF_ROWS,
         ),

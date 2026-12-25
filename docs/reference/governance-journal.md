@@ -151,7 +151,7 @@ burst raised with the rate cut records both.
 | `loom.machine_identities` | `delegation` | `per_value` ('' restrictive, consented widening; another value unclassified) | org | `/v1/admin/bots.create` | 318 |
 | `loom.machine_identities` | `grants_only` | `flag_on_restrictive` | org | `/v1/admin/bots.create` | 318 |
 | `loom.machine_identities` | `grants_only_max_role` | `rank` ('' < writer) | org | `/v1/admin/bots.create` | 318 |
-| `loom.machine_identities` | `isolates_contexts` | `flag_off_restrictive` | org | `/v1/admin/bots.create` | 400 |
+| `loom.machine_identities` | `isolates_contexts` | `flag_off_restrictive` | org | `/v1/admin/bots.create` | 409 |
 | `loom.machine_identities` | `max_access_token_s` | `limit` (lower restricts) | org | `/v1/admin/bots.create` | 279 |
 | `loom.machine_identities` | `max_agents` | `limit` (lower restricts) | org | `/v1/admin/bots.create` | 279 |
 | `loom.machine_identities` | `max_token_s` | `limit` (lower restricts) | org | `/v1/admin/bots.create` | 279 |

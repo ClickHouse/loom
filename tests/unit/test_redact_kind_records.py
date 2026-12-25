@@ -352,6 +352,58 @@ async def test_a_failed_record_purge_fails_the_redaction(monkeypatch: pytest.Mon
     assert ch.bumps == []  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize(
+    ("keep", "seen_after"), [(True, ["derived rows"]), (False, ["records", "derived rows"])]
+)
+async def test_a_person_erasure_keeps_the_records_it_rewrote_itself(
+    monkeypatch: pytest.MonkeyPatch, keep: bool, seen_after: list[str]
+) -> None:
+    """A person erasure scrubs a kept decision's earlier version: it rewrote that version's
+    record in place and keeps it, so the redaction it runs purges no record table."""
+    seen: list[str] = []
+
+    async def head(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(
+            memory_id=_MEMORY,
+            version=20,
+            lock_mode="",
+            lock_until=None,
+            redacted_at=None,
+            content_sha256=_sha("new"),
+        )
+
+    async def nothing(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def derivatives(*_a: Any, **_k: Any) -> list[Any]:
+        seen.append("derived rows")
+        return []
+
+    async def purge(*_a: Any, **_k: Any) -> int:
+        seen.append("records")
+        return 1
+
+    _ch(monkeypatch).strict = False  # the reads after the scrub find nothing more
+    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "profile_keys_built_from", nothing)
+    monkeypatch.setattr(memory_repo, "redact_versions", nothing)
+    monkeypatch.setattr(memory_repo, "key_derivative_scrubs", derivatives)
+    monkeypatch.setattr(curation, "_purge_kind_records", purge)
+    monkeypatch.setattr("server.code.domain.index.repos.require_registry_read", lambda: None)
+
+    await curation.redact_version(
+        "acme",
+        _target(),
+        10,
+        memory_id=_MEMORY,
+        reason="person erasure",
+        redacted_by="ops",
+        gated=False,
+        keep_records=keep,
+    )
+    assert seen == seen_after
+
+
 async def test_under_postgres_the_journals_versions_bound_a_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

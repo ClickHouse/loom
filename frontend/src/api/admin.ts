@@ -4,7 +4,7 @@
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
 import type { PersonAlias } from "./aliases";
-import type { DocumentReview, DocumentRulesOut } from "./knowledge";
+import type { DocumentReview, DocumentRulesOut, NextCall } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
 export interface AgentSpendRow {
@@ -789,11 +789,25 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
    *  them; absent from a server a release behind. */
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  /** Its derived rows behind each mirror, as `ErasureStatus` answers them: for a platform
+   *  admin only. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SpeakerReceiptMirror`: a mirror line of a
+ *  person receipt, for a platform admin only. */
+export interface SpeakerReceiptMirror {
+  code: string;
+  /** The rows derived from the person's items behind the mirror that the erasure erased,
+   *  scrubbed or left outside its reach, which no other figure counts. */
+  derived?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -934,6 +948,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   titles_rewritten?: number | null;
   titles_kept?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   decisions_outside_scope?: number | null;
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
@@ -946,9 +962,45 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   derived_outside_scope?: number | null;
   /** Held derived documents still waiting for their hold's release, where you administer. */
   held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** Its derived rows behind each mirror: for a platform admin only. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The same words on every person receipt. */
   held_sentence?: string | null;
   derived_line?: string | null;
+  /** The namespaces its scope names, and each other one in your view where it erased or
+   *  scrubbed a decision or derived row. */
+  reached_namespaces?: string[] | null;
+  /** The decisions and derived rows it left outside its reach, each recorded so a later
+   *  preview lists it, and who erases them: the same words on every person receipt. */
+  outside_left?: number | null;
+  outside_line?: string | null;
+  /** A speaker erasure's rows its requester added from the identifier search: each one you
+   *  read (500 at most), how many it kept, those erased by kind, and the namespaces its
+   *  preview did not search where it erased one, under their label. */
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */
+export interface AddedOutcome {
+  namespace: string;
+  /** A document's address, or a memory's id. */
+  key: string;
+  kind: string;
+  /** The preview's label, or `head_clear`: a repository document whose head no longer names
+   *  the person, purged below it and recorded `erased` while its current text stays. */
+  label: string;
+  outcome: "erased" | "units_removed" | "head_kept" | "held" | "already_removed";
+  /** The outcome's fixed words, `head_clear`'s by its label: the same in the CLI. */
+  words: string;
+  repo_file: boolean;
+  /** Beside a repository's document whose current text keeps the person's forms. */
+  follow_up: string;
+  /** The source a synced document came from: it holds the item upstream. */
+  source: string;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */
@@ -1041,34 +1093,39 @@ export async function getExposureSummary(
   );
 }
 
-/** One section of an export: its rows, and whether `section_limit` cut it. */
+/** One page of a section of an export: its rows, and `next`, the call that reads the
+ *  section's next page (null on its last). */
 export interface ErasureExportSection {
   rows: Record<string, unknown>[];
   count: number;
   truncated: boolean;
+  next?: NextCall | null;
 }
 
-/** Mirrors `server/erasure/api/erasure.py::ErasureExportOutput`. */
+/** Mirrors `server/erasure/api/erasure.py::ErasureExportOutput`: one page. A first page
+ *  holds every section of its scope, a continuation only the section its cursor names. */
 export interface ErasureExport {
   exported_at: string;
+  as_of: string;
   counts: Record<string, number>;
-  memory: ErasureExportSection;
-  knowledge: ErasureExportSection;
-  conversations: ErasureExportSection;
-  conversation_threads: ErasureExportSection;
-  agent_events: ErasureExportSection;
-  audit_log: ErasureExportSection;
+  ignored_args?: string[] | null;
+  [section: string]: unknown;
 }
 
-/** POST /v1/erasure.export: what Loom holds for the scope, as one JSON object. */
+/** POST /v1/erasure.export: the first page of what Loom holds for the scope (a user id,
+ *  namespaces, or a person from a preview's request). */
 export async function exportErasureScope(
   org: string,
-  scope: ErasureScope,
+  scope: { scope_type: string; scope_value: string },
   requester: string,
-  sectionLimit: number,
   signal?: AbortSignal,
 ): Promise<ErasureExport> {
-  return post("/v1/erasure.export", { org, ...scope, requester, section_limit: sectionLimit }, signal);
+  return post("/v1/erasure.export", { org, ...scope, requester }, signal);
+}
+
+/** A section's next page: its `next` call sent as given. */
+export async function followErasureExport(org: string, call: NextCall, signal?: AbortSignal): Promise<ErasureExport> {
+  return post(`/v1/${call.op}`, { org, ...call.arguments }, signal);
 }
 
 // ===== Extraction Quality =====

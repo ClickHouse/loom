@@ -3487,7 +3487,7 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it."
+          "description": "Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it."
         },
         "erasure_keep_out_max_entries": {
           "default": 10000,

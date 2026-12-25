@@ -29,44 +29,52 @@ def across_namespaces(org: str) -> str:
     )
 
 
-async def saga_visible(auth: AuthInfo, org: str, namespaces: Sequence[str] | None) -> bool:
+Scope = tuple[str, ...]
+
+
+async def saga_visible(
+    auth: AuthInfo, org: str, namespaces: Sequence[str] | None, reached: Sequence[str] = ()
+) -> bool:
     """Whether the caller may read a speaker saga whose stored scope names `namespaces`
     (None: unparsable), in `erasure.status` and `erasure.list` alike: an org-wide admin, or
-    an admin of one of its namespaces, whose view reaches every one of them. An org-wide
-    admin is decided by its view alone: its org role passes `row_in_scope` on every
-    ordinary namespace, which would serve a scope that also names a hidden one."""
+    an admin of one of its namespaces or of one past them where it erased or scrubbed a
+    decision or derived row (`reached`, its receipt's), whose view reaches every namespace
+    of its scope. An org-wide admin is decided by its view alone: its org role passes
+    `row_in_scope` on every ordinary namespace, which would serve a scope that also names
+    a hidden one."""
     if namespaces is None:
         return authz.org_wide_admin(auth, org)
-    scope = tuple(namespaces)
-    return scope in await visible_scopes(auth, org, [scope])
+    saga = (tuple(namespaces), tuple(reached))
+    return saga in await visible_scopes(auth, org, [saga])
 
 
 async def visible_scopes(
-    auth: AuthInfo, org: str, scopes: Collection[tuple[str, ...]]
-) -> set[tuple[str, ...]]:
-    """The scopes of `scopes` whose sagas the caller may read by `saga_visible`'s rule,
-    decided together for a page of sagas: at most one `row_in_scope` per namespace, each
-    scope stopping at the first namespace it administers, and one view read, none when no
-    scope passed the admin test."""
+    auth: AuthInfo, org: str, sagas: Collection[tuple[Scope, Scope]]
+) -> set[tuple[Scope, Scope]]:
+    """The sagas of `sagas`, each (the namespaces its scope names, those past them it
+    reached), the caller may read by `saga_visible`'s rule, decided together for a page:
+    at most one `row_in_scope` per namespace, each saga stopping at the first namespace it
+    administers, and one view read, none when no saga passed the admin test."""
     org_wide = authz.org_wide_admin(auth, org)
     admin_of: dict[str, bool] = {}
 
-    async def administers(scope: tuple[str, ...]) -> bool:
-        for ns in scope:
+    async def administers(saga: tuple[Scope, Scope]) -> bool:
+        for ns in (*saga[0], *saga[1]):
             if ns not in admin_of:
                 admin_of[ns] = await authz.row_in_scope(org, ns, Role.ADMIN)
             if admin_of[ns]:
                 return True
         return False
 
-    admitted = [s for s in scopes if org_wide or await administers(s)]
+    admitted = [s for s in sagas if org_wide or await administers(s)]
     view = await org_wide_view(auth, org) if admitted else None
     if view is None:
         return set()
-    return {s for s in admitted if all(admits_org_wide(ns, view) for ns in s)}
+    return {s for s in admitted if all(admits_org_wide(ns, view) for ns in s[0])}
 
 
 __all__ = [
+    "Scope",
     "across_namespaces",
     "saga_visible",
     "visible_scopes",

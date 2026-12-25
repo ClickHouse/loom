@@ -9,6 +9,7 @@ every item it held and stores nothing new.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable
 from typing import Final
 
@@ -24,6 +25,13 @@ ON CONFLICT (org, item_set_id, mirror, source_uri) DO NOTHING
 """
 _HOLDING: Final = """
 SELECT DISTINCT s.item_set_id
+FROM loom.label_item_sets AS s
+JOIN unnest($2::text[], $3::text[]) AS i(mirror, source_uri)
+  ON s.mirror = i.mirror AND s.source_uri = i.source_uri
+WHERE s.org = $1
+"""
+_HELD: Final = """
+SELECT DISTINCT s.item_set_id, s.mirror, s.source_uri
 FROM loom.label_item_sets AS s
 JOIN unnest($2::text[], $3::text[]) AS i(mirror, source_uri)
   ON s.mirror = i.mirror AND s.source_uri = i.source_uri
@@ -58,6 +66,21 @@ async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
         _HOLDING, org, [i.mirror for i in wanted], [i.source_uri for i in wanted]
     )
     return sorted(u64(int(r["item_set_id"])) for r in rows)
+
+
+async def items_held(org: str, items: Iterable[ItemRef]) -> dict[int, frozenset[ItemRef]]:
+    """Each set that holds one of `items`, with those of `items` it holds, through the item
+    index. An item Postgres cannot store is held by no set."""
+    wanted = sorted({i for i in items if not pg.unstorable([i.mirror, i.source_uri])})
+    if not wanted:
+        return {}
+    rows = await pg.fetch_rows(
+        _HELD, org, [i.mirror for i in wanted], [i.source_uri for i in wanted]
+    )
+    held: defaultdict[int, set[ItemRef]] = defaultdict(set)
+    for r in rows:
+        held[u64(int(r["item_set_id"]))].add(ItemRef(str(r["mirror"]), str(r["source_uri"])))
+    return {set_id: frozenset(found) for set_id, found in held.items()}
 
 
 async def retired(org: str, item_set_id: int) -> bool:

@@ -392,9 +392,13 @@ def test_the_journal_files() -> None:
         "332_label_state.sql",
         "358_run_reads.sql",
         "363_person_erasure_derived_gate.sql",
+        "364_speaker_outside_rows.sql",
+        "365_person_added_rows_gate.sql",
         "376_derived_label_columns.sql",
         "377_label_item_sets.sql",
-        "400_run_read_items.sql",
+        "400_person_erasure_per_item_rows.sql",
+        "408_person_decision_versions_gate.sql",
+        "409_run_read_items.sql",
     ]
 
 

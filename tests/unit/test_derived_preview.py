@@ -27,12 +27,16 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
+from server.auth.namespace_labels import ShadowSet
+from server.core.label_scope import ItemRef
 from server.erasure.app import speaker_derived
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import title_token_sequences
 from server.erasure.store import derived_rows
 from server.knowledge.app import speaker_documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import labels as label_state
 from tests.unit.speaker_world import WHEN
 
 ORG = "acme"
@@ -55,6 +59,20 @@ class Fake:
         self.versions: dict[tuple[str, ...], list[derived_rows.MemoryVersion]] = {}
         self.caller: object | None = None
         self.shadow_ids: dict[str, tuple[int, ...]] = {}
+        # Per shadow, its label sets as `namespace_labels.shadow_sets` reads them; by
+        # default each label a row of it carries, with no item.
+        self.sets: dict[str, tuple[ShadowSet, ...]] = {}
+        # Per shadow, the sets this process's copy holds until it is dropped.
+        self.stale: dict[str, tuple[ShadowSet, ...]] = {}
+        self.dropped: list[str] = []
+        self.items: dict[int, tuple[ItemRef, ...]] = {}  # item set id -> its items
+        self.loads: list[list[int]] = []  # each load of item sets
+        self.admitted: set[ItemRef] = set()  # what the per-item check admits
+        self.checks: list[list[ItemRef]] = []  # each call of the check
+        # (shadow, label set id) -> the items its item set holds, as the reverse read
+        # from an item answers them
+        self.carried: dict[tuple[str, int], frozenset[ItemRef]] = {}
+        self.labelled_asks: list[list[tuple[str, int]]] = []  # each read of labelled rows
 
     def page(
         self,
@@ -160,6 +178,40 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     async def scope(org: str, namespaces: Sequence[str]) -> Any:
         return SimpleNamespace(shadows={s: frozenset(ids) for s, ids in f.shadow_ids.items()})
 
+    async def shadow_sets(org: str, shadows: Sequence[str]) -> dict[str, Any]:
+        def default(shadow: str) -> tuple[ShadowSet, ...]:
+            ids = sorted({h.label_set_id for h in f.heads if h.namespace == shadow})
+            return tuple(ShadowSet(i, ()) for i in ids if i)
+
+        return {s: f.stale[s] if s in f.stale else f.sets.get(s, default(s)) for s in shadows}
+
+    def drop_shadow_sets(org: str, shadow: str) -> None:
+        f.dropped.append(shadow)
+        f.stale.pop(shadow, None)
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        f.loads.append(sorted(ids))
+        return {i: f.items.get(i, ()) for i in ids}
+
+    async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
+        f.checks.append(list(items))
+        return frozenset(i for i in items if i in f.admitted)
+
+    async def sets_carrying(org: str, items: Any) -> dict[tuple[str, int], Any]:
+        wanted = set(items)
+        return {k: held & wanted for k, held in f.carried.items() if held & wanted}
+
+    async def labelled_keys(org: str, sets: Sequence[tuple[str, int]], **kw: Any) -> list[Any]:
+        f.labelled_asks.append(list(sets))
+        wanted = set(sets)
+        return [(h.key, h.label_set_id) for h in f.heads if (h.namespace, h.label_set_id) in wanted]
+
+    async def memory_heads_at(org: str, keys: Sequence[Any], **kw: Any) -> dict[Any, Any]:
+        return {h.key: h for h in f.heads if h.key in set(keys)}
+
+    monkeypatch.setattr(label_state, "sets_carrying", sets_carrying)
+    monkeypatch.setattr(derived_rows, "labelled_keys", labelled_keys)
+    monkeypatch.setattr(derived_rows, "memory_heads_at", memory_heads_at)
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(derived_rows, "memory_edges", memory_edges)
     monkeypatch.setattr(derived_rows, "memory_heads", memory_heads)
@@ -167,6 +219,10 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(derived_rows, "revisions_below", revisions_below)
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
     monkeypatch.setattr(speaker_derived.label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "drop_shadow_sets", drop_shadow_sets)
+    monkeypatch.setattr(namespace_labels, "item_sets", item_sets)
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
     monkeypatch.setattr(speaker_derived.auth_context, "current_auth", lambda: f.caller)
     return f
 
@@ -404,3 +460,433 @@ async def test_a_deleted_row_is_judged_on_every_version_it_still_stores(fake: Fa
     fake.memo("notes/other", "", PLANNING, gone=True, earlier=["Decided: tidy the backlog"])
     rows = await _finish(fake)
     assert rows.listed == [] and list(_states(rows).values()) == ["kept"]
+
+
+# ============================================================
+# Per-item rows: stored in a mirror, or with a label that carries items
+# ============================================================
+
+_ITEMS_ADMITTED = namespace_labels.items_admitted  # the real one, before any test patches it
+MIRROR = "acl-0123456789abcdef01234567"
+OTHER_MIRROR = "acl-fedcba9876543210fedcba98"
+ITEM = ItemRef(MIRROR, "drive://acme/thread-1")
+SHADOW = f"{WIKI}~derived"
+
+
+def _per_item(fake: Fake, key: str = "notes/ship", label: int = 9, *items: ItemRef) -> None:
+    """A shadow row quoting the person whose label set carries `items` (ITEM by default)."""
+    held = items or (ITEM,)
+    fake.memo(key, f"Decided: {SAID}", PLANNING, ns=SHADOW, label=label)
+    sets = [s for s in fake.sets.get(SHADOW, ()) if s.label_set_id != label]
+    fake.sets[SHADOW] = (*sets, ShadowSet(label, ("eng#0",), label * 10, len(held)))
+    fake.items[label * 10] = held
+    fake.shadow_ids[SHADOW] = (*fake.shadow_ids.get(SHADOW, ()), label)
+
+
+async def _finish_lines(
+    fake: Fake,
+    lines: Sequence[str] = (MIRROR,),
+    *,
+    in_reach: Callable[[str], bool] = _org_reach,
+    may_admin: Callable[[str], Any] = _admin,
+) -> speaker_derived.BlockRows:
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await finder.page(_runs(), [PLANNING])
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], {(NS, PLANNING)}, in_reach=in_reach, may_admin=may_admin, lines=lines
+    )
+    return rows[NS]
+
+
+def _recorded(rows: speaker_derived.BlockRows) -> dict[str, dict[str, Any]]:
+    return {key: json.loads(value) for _kind, _ns, key, value in rows.record}
+
+
+def _shown(rows: speaker_derived.BlockRows) -> tuple[Any, ...]:
+    """What a block answers its caller of its derived rows."""
+    return ([r.model_dump() for r in rows.listed], rows.more, rows.outside)
+
+
+async def test_a_per_item_row_the_check_hides_is_in_no_figure_and_counts_on_its_line(
+    fake: Fake,
+) -> None:
+    _per_item(fake)
+    fake.caller = object()
+    rows = await _finish_lines(fake)
+    assert _shown(rows) == ([], 0, 0)
+    assert rows.lines == {MIRROR: 1}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["per_item"], value["line"]) == ("per_item", True, MIRROR)
+    # One check for the page's distinct items.
+    assert fake.checks == [[ITEM]]
+
+
+async def test_a_hidden_per_item_row_outside_the_reach_adds_to_no_outside_figure(
+    fake: Fake,
+) -> None:
+    _per_item(fake)
+    rows = await _finish_lines(fake, in_reach=lambda ns: ns == NS)
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 1}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["reach"]) == ("per_item", False)
+
+
+async def test_a_block_reads_the_same_whether_it_hides_none_or_three_per_item_rows(
+    fake: Fake,
+) -> None:
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    fake.caller = object()
+    none = await _finish_lines(fake)
+    for i, label in enumerate((11, 12, 13)):
+        _per_item(fake, f"notes/{i}", label)
+    three = await _finish_lines(fake)
+    assert _shown(none) == _shown(three)
+    assert (none.lines, three.lines) == ({}, {MIRROR: 3})
+
+
+async def test_an_admitted_per_item_row_is_listed_with_its_basis(fake: Fake) -> None:
+    _per_item(fake)
+    fake.admitted = {ITEM}
+    fake.caller = object()
+    rows = await _finish_lines(fake)
+    [row] = rows.listed
+    assert (row.kind, row.namespace, row.basis) == ("shadow", WIKI, "quotes")
+    assert rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["per_item"], value["line"]) == ("listed", True, MIRROR)
+
+
+async def test_an_admitted_row_is_listed_only_when_every_item_is(fake: Fake) -> None:
+    second = ItemRef(MIRROR, "drive://acme/thread-2")
+    _per_item(fake, "notes/ship", 9, ITEM, second)
+    fake.admitted = {ITEM}
+    rows = await _finish_lines(fake)
+    assert rows.listed == [] and rows.lines == {MIRROR: 1}
+
+
+async def test_a_row_stored_in_a_mirror_is_never_listed(fake: Fake) -> None:
+    """Not even to a caller every namespace check admits, such as a platform admin: no
+    list admits a mirror's own item."""
+    fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, ns=MIRROR)
+    fake.page("drive://acme/copy", f"Copy: {SAID}", PLANNING, ns=MIRROR)
+    fake.admitted = {ITEM, ItemRef(MIRROR, "")}
+    rows = await _finish_lines(fake, may_admin=lambda _ns: _yes())
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 2}
+    assert {v["state"] for v in _recorded(rows).values()} == {"per_item"}
+    # The mirror's own item is never sent to the check.
+    assert fake.checks == []
+
+
+async def _yes() -> bool:
+    return True
+
+
+async def test_a_hidden_row_with_no_line_in_reach_is_recorded_and_counted_nowhere(
+    fake: Fake,
+) -> None:
+    _per_item(fake)
+    rows = await _finish_lines(fake, lines=(OTHER_MIRROR,))
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["line"]) == ("per_item", "")
+
+
+async def test_a_row_with_items_behind_two_lines_counts_once_on_the_first(fake: Fake) -> None:
+    _per_item(fake, "notes/ship", 9, ItemRef(OTHER_MIRROR, "drive://acme/a"), ITEM)
+    rows = await _finish_lines(fake, lines=(OTHER_MIRROR, MIRROR))
+    assert rows.lines == {MIRROR: 1}
+
+
+async def test_a_set_that_loads_short_or_a_label_set_not_found_admits_no_one(
+    fake: Fake,
+) -> None:
+    _per_item(fake)
+    fake.items[90] = ()  # its item lost to an erasure of its mirror
+    fake.admitted = {ITEM}
+    assert (await _finish_lines(fake)).listed == []
+    fake.memo("notes/other", f"Other: {SAID}", PLANNING, ns=SHADOW, label=44)
+    fake.sets[SHADOW] = ()
+    rows = await _finish_lines(fake)
+    assert rows.listed == [] and rows.more == 0
+    assert {v["state"] for v in _recorded(rows).values()} == {"per_item"}
+
+
+async def test_a_label_set_missing_from_this_processs_copy_is_read_again(
+    fake: Fake,
+) -> None:
+    """Another replica added the set after this process read the shadow: the row is
+    judged by the set read again, never taken as per-item for want of it."""
+    fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, ns=SHADOW, label=5)
+    fake.shadow_ids[SHADOW] = (5,)
+    fake.stale[SHADOW] = ()
+    rows = await _finish_lines(fake)
+    assert [r.key for r in rows.listed] == ["notes/ship"] and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert value["state"] == "listed" and "per_item" not in value
+    assert fake.dropped == [SHADOW]
+
+
+async def test_a_label_set_with_an_item_set_and_no_item_is_per_item(fake: Fake) -> None:
+    """A set that carries an item set is per-item whatever it loads: one that counts and
+    loads no item is never admitted, and never in `derived_more`."""
+    fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, ns=SHADOW, label=9)
+    fake.sets[SHADOW] = (ShadowSet(9, ("eng#0",), 90, 0),)
+    fake.shadow_ids[SHADOW] = (9,)
+    rows = await _finish_lines(fake)
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["per_item"]) == ("per_item", True)
+    assert fake.loads == []
+
+
+async def test_item_sets_past_the_load_bound_hide_their_rows_unloaded(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speaker_derived.label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
+    second = ItemRef(MIRROR, "drive://acme/thread-2")
+    _per_item(fake, "notes/a", 9)
+    _per_item(fake, "notes/b", 10, ITEM, second)
+    fake.admitted = {ITEM, second}
+    rows = await _finish_lines(fake)
+    # The set left unloaded names no item, so no line counts its row.
+    assert [r.key for r in rows.listed] == ["notes/a"] and rows.lines == {}
+    assert sorted(_states(rows).values()) == ["listed", "per_item"]
+    assert fake.loads == [[90]]
+
+
+async def test_the_preview_loads_item_sets_within_the_requests_bound(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preview charges its loads to the item rows the request has left, the bound its
+    label scope reads charge too: a request that loaded two of three loads one more."""
+    monkeypatch.setattr(speaker_derived.label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 3)
+    memo = namespace_labels.ItemMemo(loaded=2)
+    token = namespace_labels.items_memo.set(memo)
+    try:
+        second = ItemRef(MIRROR, "drive://acme/thread-2")
+        _per_item(fake, "notes/a", 9)
+        _per_item(fake, "notes/b", 10, ITEM, second)
+        fake.admitted = {ITEM, second}
+        rows = await _finish_lines(fake)
+    finally:
+        namespace_labels.items_memo.reset(token)
+    assert [r.key for r in rows.listed] == ["notes/a"]
+    assert fake.loads == [[90]] and memo.loaded == 3
+
+
+@pytest.mark.parametrize("unread", ["shadow_sets", "item_sets"])
+async def test_unread_label_or_item_sets_hide_their_rows_and_fail_no_preview(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    async def down(*_args: Any) -> Any:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(namespace_labels, unread, down)
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    _per_item(fake)
+    fake.admitted = {ITEM}
+    rows = await _finish_lines(fake)
+    assert [r.key for r in rows.listed] == ["wiki://acme/notes"]
+    assert (rows.more, rows.outside, rows.lines) == (0, 0, {})
+    assert sorted(_states(rows).values()) == ["listed", "per_item"]
+
+
+async def test_the_check_runs_once_a_page_of_rows(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speaker_derived, "BATCH", 1)
+    second = ItemRef(MIRROR, "drive://acme/thread-2")
+    _per_item(fake, "notes/a", 9)
+    _per_item(fake, "notes/b", 10, second)
+    rows = await _finish_lines(fake)
+    assert rows.lines == {MIRROR: 2}
+    assert (fake.loads, fake.checks) == ([[90], [100]], [[ITEM], [second]])
+
+
+async def test_an_unverifiable_check_hides_every_per_item_row(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no check that can verify, the real admission admits nothing: the preview fails
+    closed with no error."""
+    monkeypatch.setattr(namespace_labels, "items_admitted", _ITEMS_ADMITTED)
+    monkeypatch.setattr(speaker_derived.label_scope, "item_check", lambda: None)
+    _per_item(fake)
+    fake.admitted = {ITEM}
+    rows = await _finish_lines(fake)
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 1}
+
+
+async def test_a_none_ceiling_checks_no_item(fake: Fake) -> None:
+    _per_item(fake)
+    fake.admitted = {ITEM}
+    with speaker_derived.label_scope.per_item_ceiling("none"):
+        rows = await _finish_lines(fake)
+    assert rows.listed == [] and rows.lines == {MIRROR: 1} and fake.checks == []
+
+
+async def test_a_mirror_line_carries_its_derived_figure_for_a_platform_admin_alone(
+    fake: Fake,
+) -> None:
+    """The preview sums each block's hidden per-item rows on the mirror lines of its
+    answered blocks; only a caller who sees a line's count sees its figure."""
+    from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
+    from server.erasure.app import speaker_preview
+
+    _per_item(fake)
+    _per_item(fake, "notes/two", 10)
+
+    class Record:
+        def __init__(self) -> None:
+            self.rows: list[Any] = []
+
+        async def add(self, rows: Sequence[Any]) -> None:
+            self.rows += rows
+
+    async def answer(platform: bool) -> SpeakerPreviewNamespace:
+        block = SpeakerPreviewNamespace.model_construct(
+            namespace=NS,
+            documents=[],
+            mirrors=[SpeakerMirrorLine(code=MIRROR, sources=["Team Drive"])],
+        )
+        finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+        await finder.page(_runs(), [PLANNING])
+        ctx = SimpleNamespace(
+            input=SimpleNamespace(org=ORG),
+            may_admin=_admin,
+            record=Record(),
+            counts_mirrors=platform,
+        )
+        await speaker_preview._derived(ctx, [block], {NS: finder}, org_reach=True)  # type: ignore[arg-type]
+        return block
+
+    shown = await answer(platform=False)
+    assert shown.mirrors[0].derived is None
+    assert (shown.derived_rows, shown.derived_more, shown.derived_outside_scope) == ([], 0, 0)
+    assert (await answer(platform=True)).mirrors[0].derived == 2
+
+
+def test_the_preview_hash_covers_no_mirror_line_figure() -> None:
+    """A row added behind a mirror between a platform admin's preview and its
+    confirmation moves the line's figures, never the hash the confirmation checks."""
+    from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
+    from server.erasure.app import speaker_preview
+
+    def block(count: int, derived: int) -> SpeakerPreviewNamespace:
+        line = SpeakerMirrorLine(code=MIRROR, sources=["Team Drive"], count=count, derived=derived)
+        return SpeakerPreviewNamespace.model_construct(namespace=NS, documents=[], mirrors=[line])
+
+    assert speaker_preview._hash_parts(ORG, [block(1, 0)]) == speaker_preview._hash_parts(
+        ORG, [block(4, 40)]
+    )
+
+
+# ============================================================
+# Rows found through the person's items behind a mirror line
+# ============================================================
+
+COPY = ItemRef(MIRROR, "drive://acme/standup-copy")  # one of the person's items there
+OTHER_COPY = ItemRef(MIRROR, "drive://acme/retro-copy")
+
+
+def _hashes(*said: str) -> frozenset[str]:
+    return sm.quote_run_hashes(ORG, sm.quote_runs(list(said)))
+
+
+def _carrying(fake: Fake, key: str, label: int, *items: ItemRef, text: str = SAID) -> None:
+    """A shadow row quoting `text` whose label set carries `items`, found from them alone:
+    no `derived_from` edge names it."""
+    fake.memo(key, f"Decided: {text}", ns=SHADOW, label=label)
+    fake.sets[SHADOW] = (
+        *(s for s in fake.sets.get(SHADOW, ()) if s.label_set_id != label),
+        ShadowSet(label, ("eng#0",), label * 10, len(items)),
+    )
+    fake.items[label * 10] = items
+    fake.shadow_ids[SHADOW] = (*fake.shadow_ids.get(SHADOW, ()), label)
+    fake.carried[(SHADOW, label)] = frozenset(items)
+
+
+async def _finish_mirrored(
+    fake: Fake, mirrored: dict[str, frozenset[str]], *, listed: Sequence[str] = ()
+) -> speaker_derived.BlockRows:
+    """A block with `listed` items of its own and a page of the person's items behind its
+    mirror line (address there -> the run hashes of their words)."""
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await finder.page(_runs(), listed)
+    await finder.mirrored_page(MIRROR, mirrored)
+    own = {(NS, u) for u in listed}
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], own, in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
+    )
+    return rows[NS]
+
+
+async def test_a_row_whose_label_carries_a_mirrored_item_is_found_through_it(
+    fake: Fake,
+) -> None:
+    """Hidden and counted on the item's line for a requester its list does not admit,
+    listed for one it admits, and never with the item's address in its path."""
+    _carrying(fake, "notes/ship", 9, COPY)
+    hidden = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert _shown(hidden) == ([], 0, 0) and hidden.lines == {MIRROR: 1}
+    [value] = _recorded(hidden).values()
+    assert (value["state"], value["basis"], value["line"]) == ("per_item", "quotes", MIRROR)
+    assert value["sources"] == [[MIRROR, COPY.source_uri]]
+    fake.admitted = {COPY}
+    [row] = (await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})).listed
+    assert (row.kind, row.key, row.basis, row.path) == (
+        "shadow",
+        "notes/ship",
+        "quotes",
+        "derived_from",
+    )
+
+
+async def test_a_row_is_judged_against_the_mirrored_items_its_label_carries_alone(
+    fake: Fake,
+) -> None:
+    """The page's other copy holds the words the row quotes, but its label carries only
+    the copy that does not: it is kept."""
+    _carrying(fake, "notes/ship", 9, OTHER_COPY)
+    page = {COPY.source_uri: _hashes(SAID), OTHER_COPY.source_uri: _hashes(OTHER)}
+    rows = await _finish_mirrored(fake, page)
+    assert rows.listed == [] and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["sources"]) == ("kept", [[MIRROR, OTHER_COPY.source_uri]])
+
+
+async def test_a_document_built_from_a_mirrored_item_names_no_address_of_it(
+    fake: Fake,
+) -> None:
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", COPY.source_uri, item_ns=MIRROR)
+    [row] = (await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})).listed
+    assert (row.kind, row.key, row.basis, row.path) == (
+        "document",
+        "wiki://acme/notes",
+        "quotes",
+        "derived_from",
+    )
+
+
+async def test_a_mirrored_item_is_never_a_derived_row_of_its_own(fake: Fake) -> None:
+    """A copy of the person's that is also built from a listed item goes with its mirror
+    line, not with the derived rows."""
+    fake.page(COPY.source_uri, f"Copy: {SAID}", PLANNING, ns=MIRROR)
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[PLANNING])
+    assert [r.key for r in rows.listed] == ["wiki://acme/notes"] and rows.lines == {}
+    assert list(_recorded(rows)) == [derived_rows.document_key(WIKI, "wiki://acme/notes")]
+
+
+async def test_a_label_set_carrying_items_on_two_pages_is_read_once(fake: Fake) -> None:
+    """Its rows are judged against each page's items it carries: quoting only the copy on
+    the second page, the row is found there without reading its label set again."""
+    _carrying(fake, "notes/ship", 9, OTHER_COPY, COPY)
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await finder.mirrored_page(MIRROR, {OTHER_COPY.source_uri: _hashes(OTHER)})
+    await finder.mirrored_page(MIRROR, {COPY.source_uri: _hashes(SAID)})
+    fake.admitted = {COPY, OTHER_COPY}
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], set(), in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
+    )
+    assert [r.key for r in rows[NS].listed] == ["notes/ship"]
+    assert fake.labelled_asks == [[(SHADOW, 9)], []]

@@ -531,6 +531,14 @@ class OrgScopeFilter:
     label: LabelScope | None = None
     key: str | None = None
 
+    def collections(self) -> list[str]:
+        """The collections the filter admits, as its collection term binds them
+        (`collections_where`). A ValueError for a filter with no such term, which admits
+        every collection (a platform admin, auth off) or none outside its member list."""
+        if "col_prefix" not in self.params:
+            raise ValueError("collections: the org scope has no collection term")
+        return list(self.params["col_readable"])
+
     @property
     def names_where(self) -> str:
         """The filter over namespace names alone: ``key``, else ``where``."""

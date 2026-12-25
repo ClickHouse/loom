@@ -20,6 +20,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.ch_params import one_of
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.lineage import MemoryKey
@@ -34,8 +35,40 @@ PREVIEW_NAMESPACE = "preview_namespace"
 PREVIEW_DOC = "preview_doc"
 PREVIEW_RUNS = "preview_runs"
 PREVIEW_DERIVED = "preview_derived"
+# One row per namespace with the hashes of the upstream ids the preview matched there, each
+# with its kind and the step that found it: what an export lists, never an id in clear.
+PREVIEW_IDS = "preview_ids"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED)
+# The state of a `preview_doc` row of one of the person's items behind a mirror line,
+# filed under the mirror with its run hashes beside it: the words the preview judged the
+# rows found through it by. No namespace's marker covers it, and no saga copies it.
+PREVIEW_MIRRORED = "mirror"
+# Beside the namespaces: one row (namespace and key '') with the person's hashes, the
+# namespaces the preview answered and each one's part of its hash, which a later call
+# adding rows reads; and one row per row the requester added from the identifier search,
+# under the row's own namespace, keyed by its address or memory id. A saga copies them
+# before the first namespace's marker.
+PREVIEW_PERSON = "preview_person"
+PREVIEW_ADDED = "preview_added"
+# Beside the namespaces: one row (namespace and key '') with the sorted person keys of the
+# upstream ids the preview matched, `[]` when none matched. Every preview writes it, so a
+# record without it was written by an earlier build, which a confirmation refuses: only
+# the preview holds the matched ids in clear. A confirmation stores the keys in its scope
+# and no saga copies the row.
+PREVIEW_PERSON_KEYS = "preview_person_keys"
+# A person saga's decision items, each recorded before the writes it guards.
+# `decision_found`: each decision found through its sources or its stored people fields.
+# `decision_quote` (key: the decision key, a tab, a record or proposal id): a version or
+# pending proposal that quotes the person through an item the erasure removes, as the
+# page that found it read it, so the decision is judged on every page's quotes at once.
+# `decision_kept`: each kept decision the erasure changes, its value the earlier versions
+# it scrubs (record id -> the memory versions holding its text), the proposals it deletes
+# and whether its people fields lose the person's keys; a later judgement adds to it and
+# never drops an entry.
+DECISION_FOUND = "decision_found"
+DECISION_QUOTE = "decision_quote"
+DECISION_KEPT = "decision_kept"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -68,6 +101,14 @@ def key_of(text: str) -> MemoryKey:
 
 def decision_item(key: MemoryKey) -> Item:
     return ("decision", key[0], key_text(key), "")
+
+
+def quote_item(key: MemoryKey, version_id: str) -> Item:
+    return (DECISION_QUOTE, key[0], quote_key(key, version_id), "")
+
+
+def quote_key(key: MemoryKey, version_id: str) -> str:
+    return f"{key_text(key)}\t{version_id}"
 
 
 def dumps(value: Mapping[str, Any]) -> str:
@@ -338,10 +379,15 @@ class PreviewWriter(ItemBatch):
     namespace's marker holds it for a confirmation to judge the record's age. The answer
     waits for `close`."""
 
-    def __init__(self, org: str, preview_id: str) -> None:
+    def __init__(self, org: str, preview_id: str, *, at: datetime | None = None) -> None:
         super().__init__(self._insert)
         self._org, self._id = org, preview_id
-        self._at = naive_utc_now()
+        # A later call adding rows writes them with the record's own stamp.
+        self._at = at or naive_utc_now()
+
+    @property
+    def at(self) -> datetime:
+        return self._at
 
     def marker(self, namespace: str) -> Item:
         """The namespace's marker row: it tells a namespace answered with nothing listed
@@ -375,25 +421,31 @@ async def preview_holds(
     namespaces: Sequence[str],
     values_of: Sequence[str],
     *,
+    flag: str = "",
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether a preview record holds a row of `kind` in one of `namespaces` whose
-    value's own `kind` is one of `values_of`: one statement for every namespace."""
+    value's own `kind` is one of `values_of` and, with `flag`, whose value sets that key
+    true: one statement for every namespace."""
     if not namespaces or not values_of:
         return False
+    params: dict[str, Any] = {
+        "org": org,
+        "id": preview_id,
+        "kind": kind,
+        "nss": sorted(set(namespaces)),
+        "kinds": list(values_of),
+    }
+    flagged = ""
+    if flag:
+        flagged, params["flag"] = " AND JSONExtractBool(value, {flag:String})", flag
     with sequential_reads():
         found = await (ch or _default_client()).query_all(
             f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
             " AND erasure_id = {id:UUID} AND kind = {kind:String}"
             " AND namespace IN {nss:Array(String)}"
-            " AND JSONExtractString(value, 'kind') IN {kinds:Array(String)} LIMIT 1",
-            {
-                "org": org,
-                "id": preview_id,
-                "kind": kind,
-                "nss": sorted(set(namespaces)),
-                "kinds": list(values_of),
-            },
+            f" AND JSONExtractString(value, 'kind') IN {{kinds:Array(String)}}{flagged} LIMIT 1",
+            params,
         )
     return bool(found)
 
@@ -423,6 +475,85 @@ async def preview_marker(
     return rows[0] if rows and _younger(rows[0][3], younger_than) else None
 
 
+async def preview_markers(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    younger_than: timedelta,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `namespaces`, those whose marker row a preview record holds, written less than
+    `younger_than` ago: `preview_marker` of every one in one statement."""
+    if not namespaces:
+        return set()
+    term, params = one_of("namespace", sorted(set(namespaces)), "markers")
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT namespace, value FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            f" AND erasure_id = {{id:UUID}} AND kind = {{kind:String}} AND {term}",
+            {"org": org, "id": preview_id, "kind": PREVIEW_NAMESPACE, **params},
+        )
+    return {str(r["namespace"]) for r in found if _younger(str(r["value"]), younger_than)}
+
+
+async def preview_person(
+    org: str, preview_id: str, *, younger_than: timedelta, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The record's person row, its value read, written less than `younger_than` ago;
+    None when the record holds none (an earlier build's preview, or one past its TTL) or
+    is older."""
+    rows = await preview_page(org, preview_id, PREVIEW_PERSON, "", None, 1, ch=ch)
+    if not rows or not _younger(rows[0][3], younger_than):
+        return None
+    value = json.loads(rows[0][3] or "{}")
+    return value if isinstance(value, dict) else None
+
+
+async def preview_keys(
+    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `keys`, those a preview record holds as `kind` in any namespace."""
+    if not keys:
+        return set()
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT key FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
+            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+        )
+    return {str(r["key"]) for r in found}
+
+
+async def preview_holders(
+    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, set[str]]:
+    """key -> the namespaces under which a preview record holds `kind` rows of `keys`:
+    a derived row found from the person's items in several namespaces is recorded under
+    each."""
+    if not keys:
+        return {}
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace, key FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
+            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+        )
+    out: dict[str, set[str]] = {}
+    for r in found:
+        out.setdefault(str(r["key"]), set()).add(str(r["namespace"]))
+    return out
+
+
+async def items_page(
+    org: str, erasure_id: str, kind: str, after: After, limit: int, *, ch: _CHClient | None = None
+) -> list[Item]:
+    """One page of a saga's or a preview record's items of `kind`, every namespace, in
+    (namespace, key) order after `after`, read from ClickHouse alone, which every write
+    reaches: what a receipt or a preview lists, writing nothing back."""
+    return await _page_ch(org, erasure_id, kind, None, after, limit, ch or _default_client())
+
+
 async def read_preview(
     org: str, preview_id: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]] | None:
@@ -449,11 +580,20 @@ async def read_preview(
 
 
 __all__ = [
+    "DECISION_FOUND",
+    "DECISION_KEPT",
+    "DECISION_QUOTE",
     "KINDS",
+    "PREVIEW_ADDED",
+    "PREVIEW_CONFIRMABLE",
     "PREVIEW_COPYABLE",
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
+    "PREVIEW_IDS",
+    "PREVIEW_MIRRORED",
     "PREVIEW_NAMESPACE",
+    "PREVIEW_PERSON",
+    "PREVIEW_PERSON_KEYS",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
@@ -466,13 +606,20 @@ __all__ = [
     "decision_item",
     "dumps",
     "insert_items",
+    "items_page",
     "key_of",
     "key_text",
     "page",
+    "preview_holders",
     "preview_holds",
+    "preview_keys",
     "preview_marker",
+    "preview_markers",
     "preview_page",
+    "preview_person",
     "read_preview",
+    "quote_item",
+    "quote_key",
     "values",
     "write_preview",
 ]

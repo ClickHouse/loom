@@ -1006,6 +1006,22 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
     return set_id
 
 
+async def sets_carrying(
+    org: str, items: Collection[label_scope.ItemRef]
+) -> dict[tuple[str, int], frozenset[label_scope.ItemRef]]:
+    """(shadow, label set id) -> those of `items` its item set holds, for each live label
+    set whose item set holds one: the item sets that hold one (`items_held`, through their
+    item indexes), then the label sets that carry those sets, from Postgres under its
+    authority. What finds the rows whose label carries one of a person's items. Raises
+    what a read raises."""
+    on_pg = pg.enabled()
+    held = await (label_item_sets_pg if on_pg else label_item_sets).items_held(org, items)
+    if not held:
+        return {}
+    carried = await (label_sets_pg if on_pg else label_sets).carrying(org, held)
+    return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
+
+
 async def _nothing() -> None:
     return None
 
