@@ -220,6 +220,7 @@ _CONTENT_SHARD = frozenset(
     {
         "content.heads",
         "content.segments",
+        "content.document_blobs",
         "content.postings",
         "content.term_df",
         "content.vectors",

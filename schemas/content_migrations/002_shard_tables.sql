@@ -5,22 +5,21 @@
 -- vector_centres, access_principal_groups), which carry only their ids; postings and
 -- term_df carry no `ins_time` either.
 --
--- Every table keeps its primary index and marks in memory from when a part is written,
--- fetched or the service starts (`primary_key_lazy_load = 0`, `prewarm_mark_cache = 1`),
--- and only the tables a search scans, vector_codes and vector_centres, have the cache
--- warmer fetch their new parts. Merges stop at 4 GiB (heads at 1 GiB), and the runner
--- fills in `{free_entries_to_lower_merges}`, the member's merge pool entries less the
--- merges the cache's headroom holds at the ceiling, so that few merges run at the
+-- Every table keeps a loaded part's primary index in memory (`primary_key_lazy_load = 0`)
+-- and loads marks as reads need them. Merges stop at 4 GiB (heads at 8 GiB), and the
+-- runner fills in `{free_entries_to_lower_merges}`, the member's merge pool entries less
+-- the merges the cache's headroom holds at the ceiling, so that few merges run at the
 -- ceiling at once.
 
 -- One row per (document, content version), versioned by `head_version` (epoch << 32 |
 -- batch). Compact parts at granularity 256 with 4 KiB blocks: a key's check reads one
--- range in each part. Deletes write patch parts. `doc_key` is the first 16 bytes of the
--- SHA-256 of the source address; `wrapped_key` is the document key wrapped by the source
--- key numbered `key_no`; `enc` holds the sealed metadata, the hidden spans among it.
--- `hidden_visible` and `hidden_reviewed` hold passage ids (the first 8 bytes of the
--- SHA-256 of a passage); `erased_hashes` the revision and content hashes an erased head
--- keeps as evidence.
+-- range in each part, and the 8 GiB ceiling keeps a partition to a few big parts. A merge
+-- writes its part through the inserting member's cache, as for `vectors`. Deletes write
+-- patch parts. `doc_key` is the first 16 bytes of the SHA-256 of the source address;
+-- `wrapped_key` is the document key wrapped by the source key numbered `key_no`; `enc`
+-- holds the sealed metadata, the hidden spans among it. `hidden_visible` and
+-- `hidden_reviewed` hold passage ids (the first 8 bytes of the SHA-256 of a passage);
+-- `erased_hashes` the revision and content hashes an erased head keeps as evidence.
 CREATE TABLE IF NOT EXISTS heads
 (
     `org_id` UInt64,
@@ -72,12 +71,13 @@ CREATE TABLE IF NOT EXISTS heads
 ENGINE = ReplacingMergeTree(head_version)
 PARTITION BY ns_id % 64
 ORDER BY (org_id, ns_id, doc_key, content_version)
-SETTINGS index_granularity = 256, min_compress_block_size = 4096, max_compress_block_size = 4096, min_bytes_for_wide_part = 1099511627776, enable_block_number_column = 1, enable_block_offset_column = 1, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 1073741824, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 256, min_compress_block_size = 4096, max_compress_block_size = 4096, min_bytes_for_wide_part = 1099511627776, enable_block_number_column = 1, enable_block_offset_column = 1, merge_max_bytes_to_prewarm_cache = 8589934592, merge_total_max_bytes_to_prewarm_cache = 51539607552, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 8589934592, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- The sealed text of each chunk version (`enc`), with the chunk's plain hidden flag, the
--- id of the passage it holds (0 for none) and why its original hid it. The bloom filter
--- on `doc_key` lets a keyed read skip the parts of its namespace's partition that lack
--- the document.
+-- id of the passage it holds (0 for none) and why its original hid it. The key leads with
+-- the content version, as `vectors`' does: a version's segments are written once by its
+-- batch, so a merged part holds a run of versions and a key falls in the range of about
+-- one part; every statement names the versions it reads or deletes.
 CREATE TABLE IF NOT EXISTS segments
 (
     `org_id` UInt64,
@@ -94,13 +94,12 @@ CREATE TABLE IF NOT EXISTS segments
     `hidden` UInt8 DEFAULT 0,
     `hidden_passage` UInt64 DEFAULT 0,
     `hidden_reason` LowCardinality(String) DEFAULT '',
-    `ins_time` DateTime64(3) DEFAULT now64(3),
-    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 1
+    `ins_time` DateTime64(3) DEFAULT now64(3)
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64
-ORDER BY (org_id, ns_id, doc_key, content_version, chunk)
-SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+ORDER BY (content_version, org_id, ns_id, doc_key, chunk)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- The vector of record of each chunk version under a model, plaintext, since ClickHouse
 -- computes its distances: the int8 vector, its scale, and the embedding input's HMAC
@@ -129,7 +128,7 @@ CREATE TABLE IF NOT EXISTS vectors
 ENGINE = MergeTree
 PARTITION BY ns_id % 64
 ORDER BY (content_version, org_id, ns_id, doc_key, chunk, model)
-SETTINGS index_granularity = 8, min_bytes_for_wide_part = 1099511627776, enable_block_number_column = 1, enable_block_offset_column = 1, merge_max_bytes_to_prewarm_cache = 4294967296, merge_total_max_bytes_to_prewarm_cache = 25769803776, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 8, min_bytes_for_wide_part = 1099511627776, enable_block_number_column = 1, enable_block_offset_column = 1, merge_max_bytes_to_prewarm_cache = 4294967296, merge_total_max_bytes_to_prewarm_cache = 25769803776, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- What a search scans: per chunk version its 1,024 sign bits as sixteen 64-bit words, its
 -- version's access-group index and its IVF list, whose top 8 bits are the centres'
@@ -151,7 +150,7 @@ CREATE TABLE IF NOT EXISTS vector_codes
 ENGINE = ReplacingMergeTree(ins_time)
 PARTITION BY ns_id % 64
 ORDER BY (org_id, ns_id, model, list, doc_key, content_version, chunk)
-SETTINGS index_granularity = 256, cache_populated_by_fetch = 1, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- Per (namespace, model, generation) the namespace's IVF centres on the shard, int8 with
 -- their scale under a coarse level, and a row with `complete = 1` once the generation is
@@ -172,7 +171,7 @@ CREATE TABLE IF NOT EXISTS vector_centres
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, model, generation, level, list)
-SETTINGS cache_populated_by_fetch = 1, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- Per (namespace, principal, source) a bitmap of the dense indexes of the access groups
 -- that name the principal, with the code rows inserted under them. The principal of all
@@ -191,10 +190,11 @@ CREATE TABLE IF NOT EXISTS access_principal_groups
 ENGINE = AggregatingMergeTree
 PARTITION BY ns_id % 64
 ORDER BY (org_id, ns_id, principal, source)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- Term postings by the 64-bit hash of the normalised term and impact bucket: the chunk's
--- term count and length, and its plain hidden flag and passage id.
+-- term count and length, its version's access-group index, so the lexical leg filters
+-- while it scans, and its plain hidden flag and passage id.
 CREATE TABLE IF NOT EXISTS postings
 (
     `org_id` UInt64,
@@ -206,13 +206,14 @@ CREATE TABLE IF NOT EXISTS postings
     `chunk` UInt32,
     `term_count` UInt16,
     `chunk_length` UInt32,
+    `group_index` UInt32,
     `hidden` UInt8 DEFAULT 0,
     `hidden_passage` UInt64 DEFAULT 0
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64
 ORDER BY (org_id, ns_id, term, bucket, doc_key, content_version, chunk)
-SETTINGS index_granularity = 1024, min_compress_block_size = 4096, max_compress_block_size = 4096, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, min_compress_block_size = 4096, max_compress_block_size = 4096, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- Signed counts per (term, impact bucket): `chunks`, the chunks of namespace-wide
 -- documents with no hidden passage, summed over buckets for BM25; `postings`, every
@@ -228,7 +229,7 @@ CREATE TABLE IF NOT EXISTS term_df
 )
 ENGINE = SummingMergeTree((chunks, postings))
 ORDER BY (org_id, ns_id, term, bucket)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- An interned access list, one row per (group, writer bucket) with that bucket's dense
 -- index for the group. `access_group` is 128 bits of SHA-256 over (ns_id, source, the
@@ -251,7 +252,7 @@ CREATE TABLE IF NOT EXISTS access_groups
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, access_group, bucket)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- An access group's principals, each 128 bits of SHA-256 over its canonical key, with the
 -- group's source, so a group name seen in one source never narrows to another's.
@@ -271,7 +272,7 @@ CREATE TABLE IF NOT EXISTS access_members
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, access_group, principal)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- A source's per-document sync state, one row an entry, with the columns of the cell's
 -- `loom.cursor_entries`: `entry` is the hex SHA-256 of the entry's JSON key, `member` its
@@ -296,7 +297,7 @@ CREATE TABLE IF NOT EXISTS sync_entries
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, source_id, consumer, scope, map, entry)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- One row per chunk version waiting for a vector under a model; `ins_time` is when it was
 -- queued.
@@ -317,7 +318,7 @@ CREATE TABLE IF NOT EXISTS embed_queue
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, doc_key, content_version, chunk, model)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- A namespace's usage per hour and metric.
 CREATE TABLE IF NOT EXISTS metering
@@ -336,7 +337,7 @@ CREATE TABLE IF NOT EXISTS metering
 )
 ENGINE = SummingMergeTree(value)
 ORDER BY (org_id, ns_id, hour, metric)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- One row per (namespace, writer bucket, epoch): a writer that takes a bucket's lease
 -- starts the epoch above the highest one here.
@@ -355,7 +356,7 @@ CREATE TABLE IF NOT EXISTS writer_epochs
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, writer_bucket, epoch)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- A held version's document key, wrapped under the key of hold `hold_no`.
 CREATE TABLE IF NOT EXISTS held_keys
@@ -375,7 +376,34 @@ CREATE TABLE IF NOT EXISTS held_keys
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, doc_key, content_version, hold_no)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+
+-- An original's sealed bytes, one row a part of at most 64 MiB, so an original above that
+-- (a held recording) is consecutive parts read back in `part` order. An upload is sealed
+-- under its namespace's source-0 sealing subkey (`hold_no` 0), and a connector original a
+-- hold fetched under that hold's key. `sha256` is the hex SHA-256 of the whole original,
+-- and `size` its length in bytes.
+CREATE TABLE IF NOT EXISTS document_blobs
+(
+    `org_id` UInt64,
+    `ns_id` UInt64,
+    `sha256` FixedString(64),
+    `hold_no` UInt32,
+    `part` UInt32,
+    `data` String CODEC(ZSTD(3)),
+    `size` UInt64,
+    `created_at` DateTime64(3) DEFAULT now64(3),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `ins_time` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(created_at)
+PARTITION BY ns_id % 64
+ORDER BY (org_id, ns_id, sha256, hold_no, part)
+SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- Per namespace and pass: the masking and compaction passes' `ins_time` watermarks, the
 -- daily recount's mark, a running training's mark with the masking watermark read just
@@ -398,7 +426,7 @@ CREATE TABLE IF NOT EXISTS pass_marks
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, pass)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- One row per (hold, erasure, document) a step skipped because the hold kept the
 -- document, ids only. Its done version is a newer row with `done = 1`; the compaction pass
@@ -421,7 +449,7 @@ CREATE TABLE IF NOT EXISTS hold_waits
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, hold, erasure, doc_key)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 -- The keys a pass run's deletes name, ids only: a version, a head row below the newest
 -- one (`head_version`) or a sync entry (`source_id`, `entry`), by `kind`. A finished
@@ -448,11 +476,11 @@ ENGINE = MergeTree
 PARTITION BY run
 ORDER BY (org_id, ns_id, run, kind, doc_key, content_version, head_version)
 TTL toDateTime(ins_time) + toIntervalDay(30)
-SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
--- The `placement` table keeps its primary index and marks in memory and merges under the
--- ceilings, as the others do, and carries the identity tuple.
+-- The `placement` table keeps its primary index in memory and merges under the ceilings,
+-- as the others do, and carries the identity tuple.
 ALTER TABLE placement ADD COLUMN IF NOT EXISTS `agent` LowCardinality(String) DEFAULT '-';
 ALTER TABLE placement ADD COLUMN IF NOT EXISTS `user_id` String DEFAULT '-';
 ALTER TABLE placement ADD COLUMN IF NOT EXISTS `session_id` String DEFAULT '-';
-ALTER TABLE placement MODIFY SETTING primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+ALTER TABLE placement MODIFY SETTING primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};

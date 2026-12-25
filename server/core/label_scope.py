@@ -2053,6 +2053,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         **dict.fromkeys(
             (
                 "content.segments",
+                "content.document_blobs",
                 "content.postings",
                 "content.vectors",
                 "content.vector_codes",

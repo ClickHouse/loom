@@ -1289,6 +1289,8 @@ def _moved_row(cell: Substrate) -> Substrate:
 CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
     _content_row("segments", UID),
+    # Originals, sealed, with main's `loom.document_blobs` row: no user or person column.
+    _content_row("document_blobs", None),
     *(_content_row(t, _OF_USER_HEADS) for t in ("postings", "vectors", "vector_codes")),
     *(_content_row(t, None) for t in ("term_df", "vector_centres", "access_principal_groups")),
     *(_content_row(t, None) for t in ("access_groups", "access_members")),
