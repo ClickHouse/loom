@@ -24216,6 +24216,8 @@ pub struct CodeSymbolOutput {
 pub enum CodeEditContextInputSourceMode {
     #[serde(rename = "inline")]
     Inline,
+    #[serde(rename = "numbered")]
+    Numbered,
     #[serde(rename = "local_read")]
     LocalRead,
 }
@@ -34884,6 +34886,15 @@ impl CodeSettingFactsInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeSymbolInputSourceMode {
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "numbered")]
+    Numbered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeSymbolInputSortBy {
     #[serde(rename = "score")]
     Score,
@@ -34990,6 +35001,12 @@ pub struct CodeSymbolInput {
         deserialize_with = "present_value"
     )]
     pub include_body: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_mode: Option<CodeSymbolInputSourceMode>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -35147,6 +35164,7 @@ impl CodeSymbolInput {
             name: None,
             symbol_id: None,
             include_body: None,
+            source_mode: None,
             include_history: None,
             include_examples: None,
             test_examples_only: None,
@@ -35259,6 +35277,10 @@ impl CodeSymbolInput {
     }
     pub fn include_body(mut self, include_body: bool) -> Self {
         self.include_body = Some(include_body);
+        self
+    }
+    pub fn source_mode(mut self, source_mode: CodeSymbolInputSourceMode) -> Self {
+        self.source_mode = Some(source_mode);
         self
     }
     pub fn include_history(mut self, include_history: bool) -> Self {

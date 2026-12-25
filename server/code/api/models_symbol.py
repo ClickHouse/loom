@@ -79,9 +79,9 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
         default_factory=list,
         max_length=EDIT_CONTEXT_MAX_NAMES,
     )
-    source_mode: Literal["inline", "local_read"] = Field(
+    source_mode: Literal["inline", "numbered", "local_read"] = Field(
         default="inline",
-        description="Return bodies by default or locations for a required local read.",
+        description="Return raw bodies by default, numbered lines or local read locations.",
         json_schema_extra=MCP_HIDDEN,
     )
     # Set false to omit related bodies.
@@ -164,6 +164,11 @@ class CodeSymbolInput(_NamedNamespace, _WorkingTree, ReplyResume, PerItemInput, 
         default=True,
         description="Include retained implementation source when available; "
         "false returns metadata.",
+    )
+    source_mode: Literal["inline", "numbered"] = Field(
+        default="inline",
+        description="Return raw bodies by default or prefix source lines with their numbers.",
+        json_schema_extra=MCP_HIDDEN,
     )
     # Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition.
     include_history: bool = True
