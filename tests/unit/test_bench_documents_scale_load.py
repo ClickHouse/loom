@@ -705,3 +705,27 @@ def test_the_restart_row_counts_toward_the_run_only_when_asked(
     kept, keep = _kept()
     assert dsl.judge(restarted, driven, {}, {}, 0, keep) == "withheld"
     assert kept["rows.restart"]["reason"] == "the run stopped before the restart"
+
+
+async def test_the_mix_runs_a_legs_stream_beside_it_and_reports_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def measure(run: Any, plan: Any, mirrored: Any, keep: Any, extra: Any) -> str:
+        keep("rows.core", {"verdict": "pass"})
+        await extra()
+        keep("verdict", {"verdict": "pass", "reasons": []})
+        return "pass"
+
+    async def stream() -> int:
+        seen.append("stream")
+        return 7
+
+    monkeypatch.setattr(dsl, "_measure", measure)
+    report, got = await dsl.run_mix(_run(), None, "", stream)  # type: ignore[arg-type]
+    assert got == 7 and seen == ["stream"]
+    assert report == {
+        "rows": {"core": {"verdict": "pass"}},
+        "verdict": {"verdict": "pass", "reasons": []},
+    }

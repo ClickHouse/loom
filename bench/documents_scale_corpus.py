@@ -27,6 +27,10 @@ per group it is in:
   independent).
 
 A row's access set is its sorted, distinct list, and its `set_id` is `cityHash64` of it.
+
+The class run writes scopes of every vector class from a staged corpus (`load_scope`):
+documents as documents of five chunks, the other classes straight into their base
+tables, one namespace a scope (`SCOPE_LOADERS`).
 """
 
 from __future__ import annotations
@@ -217,6 +221,163 @@ def queries(ch: Any, spec: CorpusSpec, n: int) -> list[Query]:
     if len(rows) < n:
         raise SystemExit(f"corpus {spec.name} holds out {len(rows)} queries; the run asks for {n}")
     return [Query(str(i), str(t), [float(x) for x in v]) for i, t, v in rows]
+
+
+# --- scopes of every vector class -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ScopeLoader:
+    """How a scope of one vector class is written from a staged corpus: the class's base
+    table and vector column, the SQL of each column the load sets beside `org`,
+    `namespace`, `embedding_model` and `embedding_dim` (over the corpus row's number `r`
+    and `text`, and the scope's `{agent:String}`), and the SQL of a row's key as text,
+    which a read returns to compare its hits by."""
+
+    table: str
+    column: str
+    columns: dict[str, str]
+    key: str
+
+
+# Each class's base table, the table of its base column (`classes.columns_of`). A scope
+# is one namespace of the bench org; a row whose class keys by agent takes the scope's
+# agent, and its user and session are '-'.
+SCOPE_LOADERS: Final[dict[str, ScopeLoader]] = {
+    "documents": ScopeLoader(
+        "chunks",
+        "embedding",
+        {},
+        "concat(source_uri, '#', toString(chunk_idx))",
+    ),
+    "memory": ScopeLoader(
+        "memory_embeddings",
+        "embedding",
+        {
+            "agent": "{agent:String}",
+            "user_id": "'-'",
+            "session_id": "'-'",
+            "memory_key": "concat('scope-', toString(r))",
+            "memory_type": "'fact'",
+            "scope": "'shared'",
+            "content_excerpt": "substring(text, 1, 200)",
+        },
+        "memory_key",
+    ),
+    "code": ScopeLoader(
+        "code_chunks",
+        "embedding",
+        {
+            "path": "concat('src/f', toString(intDiv(r, 8)), '.py')",
+            "chunk_id": "reinterpretAsUUID(MD5(toString(r)))",
+            "content": "text",
+        },
+        "concat(path, '#', toString(chunk_id))",
+    ),
+    "conversations": ScopeLoader(
+        "conversation_embeddings",
+        "embedding",
+        {
+            "agent": "{agent:String}",
+            "user_id": "'-'",
+            "thread_id": "concat('t', toString(intDiv(r, 20)))",
+            "msg_id": "toString(r)",
+            "role": "'user'",
+            "content_excerpt": "substring(text, 1, 200)",
+        },
+        "concat(thread_id, '#', msg_id)",
+    ),
+    "entities": ScopeLoader(
+        "entity_vectors",
+        "entity_embedding",
+        {
+            "agent": "{agent:String}",
+            "user_id": "'-'",
+            "entity_text": "concat('entity ', toString(r))",
+            "memory_key": "concat('scope-', toString(r))",
+        },
+        "concat(entity_text, '#', memory_key)",
+    ),
+    "tracker": ScopeLoader(
+        "qa_item_embeddings",
+        "embedding",
+        {"kind": "'issue'", "number": "r + 1"},
+        "toString(number)",
+    ),
+    "other": ScopeLoader(
+        "categories",
+        "embedding",
+        {
+            "category_id": "toString(r)",
+            "name": "concat('category ', toString(r))",
+            "description": "''",
+            "summary": "substring(text, 1, 200)",
+        },
+        "name",
+    ),
+}
+
+
+def scope_rows(ch: Any, cls: str, org: str, namespace: str, model: str) -> int:
+    """The rows of class `cls` that the scope `namespace` of `org` holds for `model`."""
+    loader = SCOPE_LOADERS[cls]
+    return int(
+        ch.query(
+            f"SELECT count() FROM loom.{loader.table} WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND embedding_model = {em:String}",
+            parameters={"org": org, "ns": namespace, "em": model},
+        ).result_rows[0][0]
+    )
+
+
+def load_scope(
+    ch: Any, spec: CorpusSpec, cls: str, org: str, namespace: str, rows: int, *, agent: str
+) -> int:
+    """Write corpus rows 0 to `rows - 1` (outside the hold-out) into the scope
+    `namespace` of `org` as rows of class `cls`, unless it holds them already; the rows
+    it holds. Documents go in as documents of five chunks, through the documents
+    harness's loader; every other class straight into its base table in one
+    `INSERT … SELECT` from `spec.numbered`. A scope holding another count stops the run:
+    the bench never deletes rows to make room."""
+    held = scope_rows(ch, cls, org, namespace, spec.model)
+    if held == rows:
+        return held
+    if held:
+        raise SystemExit(
+            f"the {cls} scope {org}/{namespace} holds {held:,} rows, the run asks for "
+            f"{rows:,}: load another namespace"
+        )
+    require_rows(ch, spec, rows, f"a {rows:,}-row {cls} scope")
+    if cls == "documents":
+        # Imported here: the documents harness imports this module.
+        from bench import documents_scale as ds
+
+        if org != ds.ORG:
+            raise SystemExit(f"documents scopes load into {ds.ORG} alone, not {org}")
+        docs, rest = divmod(rows, ds.CHUNKS_PER_DOC)
+        if rest:
+            raise SystemExit(
+                f"a documents scope holds whole documents of {ds.CHUNKS_PER_DOC} chunks"
+            )
+        # A tenth of the documents under `src00/`: a source filter that keeps 10%.
+        ds.load_documents(ch, namespace, docs, largest=docs // 10, corpus=spec)
+        return scope_rows(ch, cls, org, namespace, spec.model)
+    loader = SCOPE_LOADERS[cls]
+    columns = {
+        "org": "{org:String}",
+        "namespace": "{ns:String}",
+        "embedding_model": "{em:String}",
+        "embedding_dim": str(spec.dims),
+        **loader.columns,
+        loader.column: "CAST(embedding AS Array(BFloat16))",
+    }
+    ch.command(
+        f"INSERT INTO loom.{loader.table} ({', '.join(columns)}) "
+        f"SELECT {', '.join(columns.values())} FROM {spec.numbered} WHERE r < {{rows:UInt64}}",
+        parameters={"org": org, "ns": namespace, "em": spec.model, "agent": agent, "rows": rows},
+        settings={"max_insert_threads": 2},
+    )
+    return scope_rows(ch, cls, org, namespace, spec.model)
 
 
 # --- access models ------------------------------------------------------------------------
