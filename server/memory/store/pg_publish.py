@@ -182,7 +182,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
             "build that keeps recheck times runs",
             retry_after_s=30,
         )
-    if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):
+    if not instances.every_row_at(live, recheck.MIGRATION):
         raise RecheckRolloutRefused(
             "a live process of a build that does not keep recheck times still serves; "
             "retry once the rollout is done (a write already answered may be in: read it "

@@ -1108,6 +1108,32 @@ def test_the_python_sdk_sends_the_recheck_fields_it_is_given() -> None:
     assert payload["recheck_at"] == _NOW.isoformat() and "clear_recheck" not in payload
 
 
+@pytest.mark.asyncio
+async def test_the_python_sdks_updates_send_the_recheck_fields_they_are_given() -> None:
+    """Fails when `update()` or `update_by_id()` drops a recheck field it was given, or
+    sends one it was not."""
+    from loom.memory import MemoryClient
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sent.append((path, payload))
+        return {}
+
+    memory = MemoryClient(
+        SimpleNamespace(org="o", namespace="ns", transport=SimpleNamespace(post=post))
+    )  # type: ignore[arg-type]
+    await memory.update("k", "v", recheck_after_seconds=_WEEK, recheck_at=_NOW)
+    await memory.update_by_id("m", "v", clear_recheck=True)
+    await memory.update("k", "v")
+    fields = ("recheck_after_seconds", "recheck_at", "clear_recheck")
+    assert [(path, {f: p[f] for f in fields if f in p}) for path, p in sent] == [
+        ("/v1/memory.update", {"recheck_after_seconds": _WEEK, "recheck_at": _NOW.isoformat()}),
+        ("/v1/memory.update_by_id", {"clear_recheck": True}),
+        ("/v1/memory.update", {}),
+    ]
+
+
 def test_a_moved_key_keeps_the_sources_recheck_time_none_included() -> None:
     from server.memory.api.models_move import MemoryMoveInput
     from server.memory.app import move

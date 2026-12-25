@@ -889,6 +889,12 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
     await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
+    # the recheck state of a passage of a key's chunks: the key's heads under every writer,
+    # of one user (memory.get) or of one agent too (a memory.ask bound to it)
+    for agent, user_id in ((None, None), (None, "u1"), (AGENT, "u1")):
+        await reads.key_recheck_heads(
+            ORG, NS, ["k1", "k2"], scope=WHOLE_NAMESPACE, agent=agent, user_id=user_id
+        )
     # memory.search's date window: the served rows' dates, read before the cut
     await reads.row_dates([(ORG, NS, AGENT, "-", "-", "k")])
     # memory.import's read of each key's newest version in every session of the identity
