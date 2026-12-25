@@ -43,8 +43,10 @@ Check the exit code and row count before comparing results.
 
 Supply an explicit gold file set or use the issue dataset fields `instance_id`,
 `repo`, `base_commit`, `problem_statement` and `patch`. The existing localization
-adapter derives the query and scores paths present at the base revision. A task
+adapter uses the first 2,000 characters of the stripped problem statement
+and scores paths present at the base revision. A task
 with only new files needs a different evaluation. The harness refuses empty gold.
+Supply the org and namespace without padding or default selectors.
 Keep task identifiers unique across repositories. Record the language of the
 expected change. Keep source tasks and recorded replies private.
 
@@ -80,6 +82,6 @@ Group prediction rows by repository and language to compare the same cohorts.
 
 The estimate is compact JSON characters divided by four per reply. Elapsed
 time includes the request and decoding. Scoring stops at a failed, late or
-oversized reply and keeps earlier predictions. The attempted reply costs count.
+oversized reply and keeps earlier predictions. The estimate includes JSON object error replies. An empty or undecodable error response has no measurable JSON cost. A degraded search counts as partial.
 The summaries give status counts. An incomplete or partial trace can be shorter
 than a complete answer. Never infer a latency win from that difference.

@@ -59,6 +59,9 @@ def task_from_row(row):
         for k in ("id", "language", "repo", "revision", "org", "namespace", "query")
     ):
         raise ValueError("missing task identity or query")
+    for key in ("org", "namespace"):
+        if row[key].strip() != row[key] or row[key] == "-":
+            raise ValueError("pin an explicit scope without padding")
     revision = row["revision"]
     if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
         raise ValueError("pin a full commit")
@@ -156,6 +159,7 @@ def score(task, steps, mode):
                 break
         if (
             reply.get("partial")
+            or reply.get("degraded")
             or reply.get("cut")
             or reply.get("truncated")
             or stamp.get("failing_tiers")
@@ -216,6 +220,14 @@ async def run_task(client, t):
             if not isinstance(data, dict):
                 raise ValueError("expected an object")
             failed = False
+        except httpx.HTTPStatusError as exc:
+            # Keep the same JSON cost as a replay of the failed request.
+            try:
+                body = exc.response.json()
+            except ValueError:
+                body = {}
+            data = body if isinstance(body, dict) else {}
+            failed = True
         except (httpx.HTTPError, ValueError, TimeoutError):
             data = {}
             failed = True

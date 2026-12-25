@@ -151,7 +151,10 @@ def test_read_costs_tokens_without_earning_credit_for_the_given_file():
     assert not score(task, steps, "interactive")["ranked_files"]
 
 
-def test_an_http_error_keeps_the_attempt_in_the_denominator(monkeypatch):
+@pytest.mark.parametrize(
+    "body", [None, {"error": {"message": "Service unavailable due to load, retry later."}}]
+)
+def test_an_http_error_keeps_the_attempt_in_the_denominator(monkeypatch, body):
     import httpx
 
     from bench.code_retrieval import run_task
@@ -161,7 +164,7 @@ def test_an_http_error_keeps_the_attempt_in_the_denominator(monkeypatch):
 
     def respond(req):
         assert "gold" not in json.loads(req.content) and "followups" not in json.loads(req.content)
-        return httpx.Response(503)
+        return httpx.Response(503, json=body) if body else httpx.Response(503)
 
     async def run():
         async with httpx.AsyncClient(
@@ -172,6 +175,15 @@ def test_an_http_error_keeps_the_attempt_in_the_denominator(monkeypatch):
     steps = asyncio.run(run())
     result = score(task, steps, "interactive")
     assert result["state"] == "failed" and result["rr"] == 0 and len(steps) == 1
+    assert result["estimated_tokens"] == len(json.dumps(body or {}, separators=(",", ":"))) // 4
+
+
+def test_degraded_search_is_partial_even_after_a_successful_followup():
+    task = query_fixture("python")
+    steps = task["recorded"]
+    steps[0]["reply"]["degraded"] = ["embedder: query_vector_dropped"]
+    for mode in ("static", "interactive"):
+        assert score(task, steps, mode)["state"] == "partial"
 
 
 def test_multi_file_recall_and_partial_results():
@@ -193,3 +205,12 @@ def test_local_mode_rejects_nonlocal_or_credentialed_servers(tmp_path):
         with pytest.raises(SystemExit):
             asyncio.run(main(["missing.jsonl", str(tmp_path / "out"), "--local", url]))
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("key", ["org", "namespace"])
+@pytest.mark.parametrize("value", ["-", "fixture ", " fixture"])
+def test_each_scope_has_one_spelling(key, value):
+    task = query_fixture("cpp")
+    task[key] = value
+    with pytest.raises(ValueError, match="explicit scope"):
+        task_from_row(task)
