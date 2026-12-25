@@ -1384,6 +1384,31 @@ def _preview(**fields: Any) -> tuple[int, dict[str, Any]]:
     return 200, {"enabled": True, "budget_tokens": 250, "preview": preview}
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_set_reports_listing_and_preview_notes_once_on_standard_error(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    server = wired(_term("customer"))
+    server.degraded = ["partial listing"]
+    server.tried = _preview()
+    server.tried[1].update(
+        ignored_args=["aliases"], degraded=["partial listing", "partial preview"]
+    )
+    flags = ["--json"] if as_json else []
+    code, out, err = _run(capsys, "set", "customer", "--add-alias", "client", *flags)
+    assert code == 0
+    assert err.splitlines() == [
+        "degraded: partial listing",
+        "not applied by the server: aliases",
+        "degraded: partial preview",
+    ]
+    if as_json:
+        assert json.loads(out)["preview"] == server.tried[1]
+    else:
+        assert out.splitlines()[-1] == APPLY_HINT
+        assert "partial preview" not in out
+
+
 def test_set_prints_the_line_agents_would_read_for_the_term_as_edited(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
