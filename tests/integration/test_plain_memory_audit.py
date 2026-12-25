@@ -69,7 +69,7 @@ async def test_plain_memory_write_has_hash_only_receipt(
     rows = await eventually(receipts, description="plain write audit receipt")
     assert len(rows) == 1
     event, actor, raw_subject, row_hash, row_request_id = rows[0]
-    # The receipt is a row of the request that wrote the memory, under either authority.
+    # The receipt is a row of the request that wrote the memory.
     assert row_request_id == request_id
     subject = json.loads(raw_subject)
     assert subject["memory_key"] == identity["memory_key"]

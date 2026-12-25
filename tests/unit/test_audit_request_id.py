@@ -1,5 +1,5 @@
-"""An audit row written inside a request carries the request's id without its caller
-passing one, and a row written outside a request carries none."""
+"""An audit row written where a request's id is bound carries it without its caller
+passing one, and a row written where none is bound carries none."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import pytest
 
 from server.core.background import create_deferred_task, detached_task
 from server.core.logging_config import request_id_var
-from server.observability import audit
 
 # Read at import: while a unit test runs, a fixture of every test holds a stand-in
 # that writes nothing under this name.
-from server.live.app.broker import _emit as _broker_emit  # isort: skip
+from server.live.app.broker import _emit as _broker_emit
+from server.observability import audit
 
 
 class _CH:

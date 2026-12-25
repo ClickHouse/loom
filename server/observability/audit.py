@@ -226,7 +226,8 @@ async def emit_unawaited(
     inserted in a task; with `_UNAWAITED_TASKS_MAX` tasks in flight the call waits for its
     row, so a stalled store grows no backlog. Never raises."""
     try:
-        # Built here, in the request, whose context gives the token and consumer stamps.
+        # Built here, in the request, whose context gives the token and consumer stamps
+        # and, when none is passed, the request's id.
         row = audit_row(event_type, org, namespace, actor, subject, request_id=request_id)
     except Exception as e:  # fail open: an audit write never fails the op it records
         count_dropped(event_type, 1)
@@ -581,9 +582,10 @@ def audit_row(
     cannot order (mixed str and int) raises TypeError to the caller.
 
     `request_id`: None reads the id the transport bound for the request this row is
-    written in (`request_ids.bind_request`), which a follow-up task of the request
-    keeps, and '' outside a request, as in a worker's loop. A value passed is kept as
-    it is, '' included: a caller that names another id, or none, says so."""
+    written in (`request_ids.bind_request`: an op call and the routes that bind one),
+    which a follow-up task of the request keeps, and '' where none is bound, as in a
+    worker's loop or a sign-in route. A value passed is kept as it is, '' included: a
+    caller that names another id, or none, says so."""
     if request_id is None:
         # Read before the canonical payload: the hash covers it.
         request_id = request_id_var.get() or ""
