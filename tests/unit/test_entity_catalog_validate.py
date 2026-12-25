@@ -71,6 +71,18 @@ def _parsed(*decls: dict[str, Any]) -> Spec:
     return parsed
 
 
+@pytest.fixture(autouse=True)
+def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, CatalogState]:
+    """The namespace's catalogue states, by `<source_name>:<operation>`."""
+    held: dict[str, CatalogState] = {}
+
+    async def namespace_states(org: str, ns: str) -> dict[str, CatalogState]:
+        return held
+
+    monkeypatch.setattr(catalog_app, "namespace_states", namespace_states)
+    return held
+
+
 @pytest.fixture
 def kinds() -> dict[str, EntitySpec]:
     """The namespace's entity kinds the catalogue checks are handed."""
@@ -172,11 +184,29 @@ def test_a_catalogue_reads_the_credential_mode_its_operation_runs_under(
     op = replace(parsed.operations["services"], credential_mode=own)
     found = catalogues.problems(
         kinds,
+        {},
         "team",
         source_row(clickhouse_registration(), credential_mode=registration),
         replace(parsed, operations={**parsed.operations, "services": op}),
     )
     assert [p.code for p in found] == (["catalogue_needs_service_identity"] if refused else [])
+
+
+async def test_a_catalogue_whose_records_are_of_another_kind_is_refused(
+    monkeypatch: pytest.MonkeyPatch, kinds: dict[str, EntitySpec], stored: dict[str, CatalogState]
+) -> None:
+    """Fails when a spec moves a catalogue to another kind while its records remain: a
+    run, a retirement and a removal each read one kind, so nothing would retire them."""
+    _fleet(monkeypatch, at=True)
+    head = source_row(clickhouse_registration())
+    stored["events:services"] = CatalogState(state="fresh", entity_kind="host", rows=3)
+    with pytest.raises(ValidationError) as e:
+        await live_sources._check_catalogues(kinds, "team", head, _parsed(DECL))
+    assert e.value.extra["reason"] == "catalogue_kind_changed"
+    assert str(e.value).startswith("catalogue services: its records are of entity kind host")
+    # Once its records are all gone, the operation may carry another kind.
+    stored["events:services"] = CatalogState(state="removed", entity_kind="host", purged=True)
+    await live_sources._check_catalogues(kinds, "team", head, _parsed(DECL))
 
 
 # ---- an entity kind's live binding

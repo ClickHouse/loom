@@ -4774,6 +4774,17 @@ settings:
   # a change applies at the next check; a failed run also waits this long. [live]
   # knowledge_entity_catalog_refresh_s: 3600
 
+  # A catalogue partition whose refreshed row count falls below this share of its last
+  # accepted count is held: its previous records stay current until a namespace admin
+  # confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never
+  # holds. [live]
+  # knowledge_entity_catalog_partition_keep_ratio: 0.5
+
+  # Later refreshes that agree with a held partition's proposed count (within 1% or one
+  # row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms.
+  # [live]
+  # knowledge_entity_catalog_auto_confirm_runs: 0
+
   # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
   # open suggestion is dropped and counted. [live]
   # knowledge_entity_suggestions_max: 10000

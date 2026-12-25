@@ -64,7 +64,8 @@ class Head:
     revision: int = 1
     deleted: bool = False
     reach_removed: tuple[str, ...] = ()
-    source_class: str = ""
+    # A writer's own document, unless a case gives it another class or none.
+    source_class: str = "asserted"
     actor: str = ""
 
     def row(self) -> dict[str, Any]:

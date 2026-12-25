@@ -4341,12 +4341,26 @@
           "type": "integer",
           "description": "Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600)."
         },
+        "knowledge_entity_catalog_auto_confirm_runs": {
+          "default": 0,
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Later refreshes that agree with a held partition's proposed count (within 1% or one row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms."
+        },
         "knowledge_entity_catalog_history_days": {
           "default": 180,
           "maximum": 3650,
           "minimum": 1,
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
+        },
+        "knowledge_entity_catalog_partition_keep_ratio": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "A catalogue partition whose refreshed row count falls below this share of its last accepted count is held: its previous records stay current until a namespace admin confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never holds."
         },
         "knowledge_entity_catalog_refresh_s": {
           "default": 3600,

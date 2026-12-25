@@ -2207,6 +2207,9 @@ type FamilySpec = wire.FamilySpec
 // FeedReference is a model used by Loom operations.
 type FeedReference = wire.FeedReference
 
+// FeedingSource is a model used by Loom operations.
+type FeedingSource = wire.FeedingSource
+
 // FetchItem is a model used by Loom operations.
 type FetchItem = wire.FetchItem
 
@@ -2356,6 +2359,9 @@ type HeldFor = wire.HeldFor
 
 // HeldItemOut is a model used by Loom operations.
 type HeldItemOut = wire.HeldItemOut
+
+// HeldView is a model used by Loom operations.
+type HeldView = wire.HeldView
 
 // HelpGetInput is the request to help.get.
 type HelpGetInput = wire.HelpGetInput
@@ -3734,6 +3740,12 @@ type LiveCardView = wire.LiveCardView
 // LiveCatalogueChange is a model used by Loom operations.
 type LiveCatalogueChange = wire.LiveCatalogueChange
 
+// LiveCatalogueConfirmInput is the request to live.catalogue.confirm.
+type LiveCatalogueConfirmInput = wire.LiveCatalogueConfirmInput
+
+// LiveCatalogueConfirmOutput is the response from live.catalogue.confirm.
+type LiveCatalogueConfirmOutput = wire.LiveCatalogueConfirmOutput
+
 // LiveCataloguePartition is a model used by Loom operations.
 type LiveCataloguePartition = wire.LiveCataloguePartition
 
@@ -5039,6 +5051,9 @@ type OpsHealthInput = wire.OpsHealthInput
 // OpsHealthOutput is the response from ops.health.
 type OpsHealthOutput = wire.OpsHealthOutput
 
+// OpsHeldCatalogue is a model used by Loom operations.
+type OpsHeldCatalogue = wire.OpsHeldCatalogue
+
 // OpsIncident is a model used by Loom operations.
 type OpsIncident = wire.OpsIncident
 
@@ -5668,6 +5683,15 @@ type ProtectedCounts = wire.ProtectedCounts
 
 // ProtectedPrefixOut is a model used by Loom operations.
 type ProtectedPrefixOut = wire.ProtectedPrefixOut
+
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts = wire.PublicGrantCounts
+
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened = wire.PublicGrantOpened
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview = wire.PublicGrantPreview
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
@@ -11784,6 +11808,17 @@ func (s LearningsService) Review(ctx context.Context, in LearningsReviewInput) (
 	return callOperation[LearningsReviewOutput](s.client, ctx, "learnings.review", in)
 }
 
+// CatalogueConfirm calls live.catalogue.confirm.
+func (s LiveService) CatalogueConfirm(ctx context.Context, in LiveCatalogueConfirmInput) (*LiveCatalogueConfirmOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveCatalogueConfirmOutput](s.client, ctx, "live.catalogue.confirm", in)
+}
+
 // Query calls live.query.
 // Use WithInput to supply additional request fields.
 func (s LiveService) Query(ctx context.Context, opts ...Option[LiveQueryInput]) (*LiveQueryOutput, error) {
@@ -16171,6 +16206,7 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.list":                         {idempotent: true, readOnly: true, replays: true},
 	"learnings.quality":                      {idempotent: true, readOnly: true, replays: true},
 	"learnings.review":                       {idempotent: true, readOnly: false, replays: true},
+	"live.catalogue.confirm":                 {idempotent: false, readOnly: false, replays: true},
 	"live.query":                             {idempotent: true, readOnly: true, replays: true},
 	"live.source.add":                        {idempotent: false, readOnly: false, replays: true},
 	"live.source.approve":                    {idempotent: false, readOnly: false, replays: true},

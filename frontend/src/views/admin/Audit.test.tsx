@@ -155,6 +155,21 @@ describe("Audit rows", () => {
     expect(summarize("grants.revoke", grant)).toBe("Revoked access for everyone on col-handbook");
   });
 
+  it("tells a public grant's dry run and its record from the grant", () => {
+    const grant = { subject: "public", role: "viewer", namespace: "col-handbook" };
+    expect(summarize("grants.create", { ...grant, dry_run: true })).toBe(
+      "Previewed granting viewer on col-handbook to public",
+    );
+    expect(summarize("grants.create", { ...grant, dry_run: false })).toBe("Granted viewer on col-handbook to public");
+    expect(summarize("grants.public_preview", { preview_hmac: "ab12", counts: { items_without_removals: 3 } })).toBe(
+      "Previewed granting a collection to public (3 documents with no removal entry)",
+    );
+    expect(summarize("grants.public_preview", { counts: { items_without_removals: 1 } })).toBe(
+      "Previewed granting a collection to public (1 document with no removal entry)",
+    );
+    expect(summarize("grants.public_preview", {})).toBe("Previewed granting a collection to public");
+  });
+
   it("builds a plain label from the type, with the group's dashboard name", () => {
     expect(eventLabel("memory.restore")).toBe("Memory restore");
     expect(eventLabel("grants.revoke")).toBe("Access revoke");

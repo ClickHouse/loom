@@ -196,13 +196,15 @@ def test_a_copied_outline_names_its_class_and_the_fence_leaves_its_headings(
 
 @pytest.mark.document_anchors
 @pytest.mark.parametrize("fenced", [True, False], ids=["mcp", "http"])
+@pytest.mark.parametrize("stored", ["imported", "", "mirrored"])
 def test_a_copied_repository_document_s_outline_marks_name_its_file_by_the_field_over_mcp(
-    monkeypatch: pytest.MonkeyPatch, fenced: bool
+    monkeypatch: pytest.MonkeyPatch, fenced: bool, stored: str
 ) -> None:
     """Over MCP (a budget that fences copied text), the open marks an outline serves of a
-    repository document the mirror wrote (`imported`) name its file by
-    `text_owner.repo_path`; over HTTP they name the path. Fails with the notes built from
-    the owner as it is."""
+    repository document the mirror wrote (`imported`), or one that stores no class or one
+    Loom does not know, name its file by `text_owner.repo_path`; over HTTP they name the
+    path. Fails with the notes built from the owner as it is, or from the stored class of
+    a document that names none."""
     from server.code.domain.index.repo_documents import KIND_TAG
     from server.core.read_envelope import ReplyBudget, bind_budget
     from server.knowledge.app import document_reads, document_rules, marks_read
@@ -221,7 +223,7 @@ def test_a_copied_repository_document_s_outline_marks_name_its_file_by_the_field
         version=1,
         ingested_at=datetime(2026, 1, 1),
         tags=[f"repo:{rid}", KIND_TAG],
-        source_class="imported",
+        source_class=stored,
     )
 
     async def marks_for(org: str, keys: list[Any], **_: Any) -> PageMarks:

@@ -1564,6 +1564,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
+          tests/integration/test_public_grant.py
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py

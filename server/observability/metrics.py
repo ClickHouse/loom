@@ -873,7 +873,8 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_pass_records = meter.create_counter(
         name="loom.source.pass_records",
         description="Records of document source passes, by result (written, waiting while "
-        "a replica runs an older build, or failed)",
+        "a replica runs an older build, failed, or unfolded: a lapsed worker turn whose "
+        "counts its claim could not fold into the listing)",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -3566,8 +3567,9 @@ def record_catalog_request(result: str) -> None:
 
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
-    """Add `count` records of document source passes. `result`: written, waiting or
-    failed. No org, namespace or source. Never raises."""
+    """Add `count` records of document source passes. `result`: written, waiting,
+    failed, or unfolded (a lapsed worker turn whose fold failed, so the listing misses its
+    counts and no record is written). No org, namespace or source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})

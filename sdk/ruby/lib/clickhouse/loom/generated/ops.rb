@@ -177,7 +177,7 @@ module ClickHouse
         "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze, false),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
-        "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace field_classes expires_at reason].freeze, %w[org namespace subject role].freeze),
+        "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace field_classes expires_at reason dry_run preview_sha256].freeze, %w[org namespace subject role].freeze),
         "grants.invite" => OpSpec.new("grants.invite", "grants", "invite", false, false, "admin", "experimental", %w[org namespace to role expires_at reason].freeze, %w[org namespace to role].freeze, false),
         "grants.list" => OpSpec.new("grants.list", "grants", "list", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace limit cursor fields].freeze, %w[org namespace].freeze),
         "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace limit cursor].freeze, %w[org namespace].freeze),
@@ -320,6 +320,7 @@ module ClickHouse
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace status limit source_kind include_per_item].freeze, %w[org namespace].freeze),
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
+        "live.catalogue.confirm" => OpSpec.new("live.catalogue.confirm", "live", "catalogue_confirm", false, false, "admin", "experimental", %w[org namespace source_name operation partition preview_sha256].freeze, %w[org namespace source_name operation].freeze),
         "live.query" => OpSpec.new("live.query", "live", "query", true, true, "viewer", "experimental", %w[audience reply_chars org calls handle offset limit format reduce handle_ttl_s deadline_ms max_age_s include_per_item].freeze, %w[org].freeze),
         "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql promql worker_id profile_digest account_profile_digest placement_values tier tier_override_reason include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.approve" => OpSpec.new("live.source.approve", "live", "source_approve", false, false, "admin", "experimental", %w[audience org namespace name digest include_per_item].freeze, %w[org namespace name digest].freeze),
@@ -3228,6 +3229,13 @@ module ClickHouse
 
       # The `live.*` operations.
       class LiveOps < OpGroup
+        # `live.catalogue.confirm` (admin, experimental).
+        # Confirm a held partition of a live source's entity catalogue.
+        # Required: org, namespace, source_name, operation.
+        def catalogue_confirm(body = nil, request_options: nil, **fields)
+          call_op("live.catalogue.confirm", body, fields, request_options)
+        end
+
         # `live.query` (viewer, read-only, experimental).
         # Required: org.
         def query(body = nil, request_options: nil, **fields)

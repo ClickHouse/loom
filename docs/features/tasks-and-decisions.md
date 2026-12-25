@@ -371,9 +371,9 @@ extract it again, which reads every row's stage afresh.
   namespace the caller took up prints on one capped line headed `Decision (namespace "<namespace>", by <author>, …)`.
 - **Source**: `source_resource_id` and `source_class` set those columns as on `memory.set`; `source_resource_id`
   cites the document the decision was taken from.
-- **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags. It drops the
-  `decision:proposed` tag, sets the `decision` tags again and works out the server's `sensitivity:` and `attribute:`
-  labels again.
+- **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags, and stores
+  `imported` over a row that stores no class or one Loom does not know. It drops the `decision:proposed` tag, sets
+  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again.
 
 A decision is identified by its key, not its text. The write-time conflict check never merges a decision into another
 decision's row, files it as a duplicate of one, lets one replace it or lets a pinned one refuse it, however alike they

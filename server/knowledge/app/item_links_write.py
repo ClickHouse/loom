@@ -100,6 +100,7 @@ from server.knowledge.domain.item_links import (
     passing,
     statements,
     stored_address,
+    tombstone,
 )
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
@@ -1050,6 +1051,33 @@ async def assert_aliases(
         p = await plan(org, namespace, entries, asserters=(), aliases=reasons, records=False)
         await _write(p, records=None)
     return p.counts
+
+
+async def retract_aliases(org: str, namespace: str, cuts: Mapping[str, int], *, actor: str) -> int:
+    """Tombstone each live alias an owner of `cuts` (owner address -> version) asserted
+    at or before its cut, read from the owner-keyed copy; an alias asserted after its cut,
+    by an owner written again, stays. `actor` is the remover. Answers the aliases
+    tombstoned. Raises as `assert_aliases` does."""
+    if not cuts:
+        return 0
+    if not await links_open():
+        raise not_ready()
+    with query_step_tag("knowledge.links.retract"):
+        live = await store.live_aliases(org, namespace, list(cuts))
+        now, now_ns = naive_utc_now_ms(), time.time_ns()
+        rows = [
+            store.owned_row(
+                org, namespace, owner, tombstone(row, actor=actor, now=now, now_ns=now_ns)
+            )
+            for owner, aliases in live.items()
+            for row in aliases.values()
+            if not row.removed and row.version <= cuts[owner]
+        ]
+        for statement in statements(
+            [(rows, [])], rows_max=STATEMENT_ROWS_MAX, bytes_max=STATEMENT_BYTES_MAX
+        ):
+            await store.insert_aliases(statement)
+    return len(rows)
 
 
 # ---- the document write's derive and retraction ----

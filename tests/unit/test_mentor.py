@@ -29,7 +29,9 @@ import pytest
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import ttl_cache
+from server.core import label_scope, ttl_cache
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
@@ -596,12 +598,20 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
 
 
 def _memory_row(
-    key: str, status: str, *, agent: str = "claude-code", created_at: str = "now()"
+    key: str,
+    status: str,
+    *,
+    agent: str = "claude-code",
+    created_at: str = "now()",
+    namespace: str = "ns",
+    label_set_id: int = 0,
+    removed: tuple[str, ...] = (),
 ) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, session_id, memory_key, memory_id, "
-        f"version, status, created_at) VALUES ('o', 'ns', '{agent}', '-', '{key}', "
-        f"generateUUIDv4(), 1, '{status}', {created_at})"
+        f"version, status, created_at, label_set_id, reach_removed) VALUES ('o', '{namespace}', "
+        f"'{agent}', '-', '{key}', generateUUIDv4(), 1, '{status}', {created_at}, "
+        f"{label_set_id}, {list(removed)})"
     )
 
 
@@ -629,6 +639,35 @@ def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
         _memory_row("team/elsewhere", "duplicate"),
     ]
     assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_late_duplicate_statement_takes_the_label_condition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pins the late-duplicate statement under a scope that leaves rows out. Fails when it
+    takes a row carrying a removal that lapsed for the scope, or a shadow row of a label set
+    the scope does not read, or leaves out a shadow row of a set it reads, whose write the
+    ledger files under the namespace. This is not the profile's served count: the profile's
+    agent read binds no caller, so it reads the plain namespace filter."""
+    entry = "finance#0:default_label"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": (entry,)}, shadows={shadow_of("ns"): (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    call = _ledger_call
+    keys = ("team/seen", "team/removed", "team/removed-among", "team/labelled", "team/unread")
+    rows = [
+        *(call("memory.set", key, out_conflict_verdict="pending") for key in keys),
+        _memory_row("team/seen", "duplicate"),
+        _memory_row("team/removed", "duplicate", removed=(entry,)),
+        _memory_row("team/removed-among", "duplicate", removed=("legal#0:default_label", entry)),
+        _memory_row("team/labelled", "duplicate", namespace=shadow_of("ns"), label_set_id=7),
+        _memory_row("team/unread", "duplicate", namespace=shadow_of("ns"), label_set_id=8),
+    ]
+    # `team/seen` and `team/labelled`; the namespace filter alone counts the first three.
+    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

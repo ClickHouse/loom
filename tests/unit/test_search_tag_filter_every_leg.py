@@ -65,7 +65,9 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "exclude_tags": [],
         "include_duplicates": None,
         "_serve_line": None,
+        "_follow_replaced": False,
         "_repo_tags": (),
+        "_follow_replaced": False,  # the model's default: no op that serves replaced facts sets it
     }
     base.update(kw)
     return SimpleNamespace(**base)

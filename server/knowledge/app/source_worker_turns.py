@@ -1130,8 +1130,9 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
     without its last commit, into its listing, where one runs, and record its pass as
     failed; the state then names no turn its counts are (`COUNTS_TURN`), so they are
     folded once. The new turn holds the lease, so that turn commits nothing more. Under
-    the sources lease, its state read again there. Never raises: the listing then misses
-    the turn's counts."""
+    the sources lease, its state read again there. Never raises: a fold that fails is
+    counted as an `unfolded` pass record, and the listing then misses the turn's counts,
+    so its documents and pages can fall."""
     src = found.src
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
@@ -1167,6 +1168,7 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a lapsed turn's progress must not fail the claim
         log.warning("source worker: folding a lapsed turn failed: %s", type(e).__name__)
+        metrics.record_source_pass_records("unfolded", 1)
         return
     await source_passes.record(recorded)
 
@@ -2321,12 +2323,13 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
 async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
     """Retire the copies at `uris` whose item time is past the source's retention, and
     that no legal hold keeps, through the retention funnel, for good, as the governance
-    pass would; answer the others. A held copy is answered too: the reported path's
-    deferral retires it once the hold is released, whatever the retention says then,
-    since the upstream reported it gone. Every copy is answered when the source takes no
-    retention, or its controls, the copies' heads or the holds cannot be read. The
-    controls are read here, not from the turn's cache: a retention cleared or lengthened
-    is in force at once."""
+    pass would; answer the others, left to the caller's retirement. A held copy is
+    answered too, and that retirement keeps it until the hold is released, then retires
+    it whatever the retention says then: the reported path's deferral, since the upstream
+    reported it gone, or a revoked commit's queue entry. Every copy is answered when the
+    source takes no retention, or its controls, the copies' heads or the holds cannot be
+    read. The controls are read here, not from the turn's cache: a retention cleared or
+    lengthened is in force at once."""
     src = turn.src
     if not domain.retention_governed(src):
         return uris
@@ -2353,8 +2356,12 @@ async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
         }
         if not past:
             return uris
-    except Exception as e:  # noqa: BLE001 — an unread state leaves every copy to the reported path
-        log.warning("source %s: retention unread, copies retired as reported: %s", src.source_id, e)
+    except Exception as e:  # noqa: BLE001 — an unread state leaves every copy to the caller's retirement
+        log.warning(
+            "source %s: retention unread, copies left to the caller's retirement: %s",
+            src.source_id,
+            e,
+        )
         return uris
     out = await document_removals.privacy_remove(
         src.org,
@@ -2419,7 +2426,9 @@ async def _retire_revoked(turn: Turn, before: int, observed: Sequence[str]) -> i
             left = await source_retirements.copies_left(item)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest
         log.warning(
-            "knowledge.source.worker: retiring revoked copies stopped: %s", type(e).__name__
+            "knowledge.source.worker: retiring revoked copies of source %s stopped: %s",
+            src.source_id,
+            type(e).__name__,
         )
     finally:
         await shielded(
@@ -2625,8 +2634,8 @@ def upload_counts(
 # The answers of a put, and the results of a put_batch entry, that count the declared links
 # and facet values of their upload (`upload_counts`): what the copy's write answered
 # (CopyStatus), or queued, for an audio or video original whose copy is derived when its
-# transcript is written. over_cap and over_budget store no copy yet still count, and an
-# original's over_cap is answered before extraction. Any other counts none: one that
+# transcript is written. `over_cap` and `over_budget` store no copy yet still count, and an
+# original's `over_cap` is answered before extraction. Any other counts none: one that
 # stores no copy for them, such as `too_large`, `no_extractor`, `extraction_failed` or
 # `object_mismatch`; one answered before the upload is checked, such as `access_missing`;
 # and one sent again, which counts them then: `failed`, `not_attempted`, `upload_required`
