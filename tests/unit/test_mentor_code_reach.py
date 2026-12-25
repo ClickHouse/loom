@@ -868,14 +868,13 @@ def test_the_tokens_part_runs_as_background_work(
     from server.core import ch as ch_mod
 
     ch = world.store(_CALLS)
-    seen: list[tuple[float, float, float]] = []
+    seen: list[tuple[float, float, float, float]] = []
     for name in ("query_all", "query_one"):
         sent = getattr(ch, name)
 
         async def noted(sql: str, params: Any = None, _sent: Any = sent) -> Any:
-            seen.append(
-                (ch_mod.class_timeout_s("read"), pg.acquire_wait_s(), cut_deadline.left_s())
-            )
+            timeouts = (ch_mod.class_timeout_s("read"), pg.acquire_wait_s())
+            seen.append((*timeouts, cut_deadline.left_s(), cut_deadline.fixed_at()))
             return await _sent(sql, params)
 
         monkeypatch.setattr(ch, name, noted)
@@ -892,7 +891,7 @@ def test_the_tokens_part_runs_as_background_work(
     asyncio.run(pack())
     assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
     background = (float(settings.ch_timeout_read_s), settings.pg_statement_timeout_ms / 1000)
-    assert set(seen[-2:]) == {(*background, math.inf)}
+    assert set(seen[-2:]) == {(*background, math.inf, math.inf)}
 
 
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(

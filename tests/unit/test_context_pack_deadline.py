@@ -1,6 +1,6 @@
 """`deadline_ms` on context.pack: the sections that finished by three quarters of it are
 served, and a section still running then is left out and named. With a deadline or
-without, the pack waits for its advice only while its other sections run."""
+without, a pack that runs other sections waits for its advice only while those run."""
 
 from __future__ import annotations
 

@@ -459,8 +459,9 @@ def _legs(out: Any) -> dict[str, tuple[str, str | None]]:
 async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_is_served_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The first pack of a namespace does not wait for its audit: the leg says the summary
-    is not ready, the pack is not partial, and the audit goes on for the packs after it."""
+    """The first pack of a namespace, whose other sections run, does not wait for its audit:
+    the leg says the summary is not ready, the pack is not partial, and the audit goes on
+    for the packs after it."""
     ch = _wire(monkeypatch, _SICK)
     _other_sections_off(monkeypatch)
     release = asyncio.Event()
