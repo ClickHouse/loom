@@ -38,7 +38,7 @@ _CONTROLS = (
     "wall_seconds",
 )
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,160}")
-_POINTER = re.compile(r"- .+?:[1-9]\d*(?:-\d+)?(?: .*|$)")
+_POINTER = re.compile(r"- .+?:\d+(?:-\d+)?(?: .*|$)")
 
 
 def _name(value: Any) -> str:
@@ -98,6 +98,8 @@ class Session:
             before = self.pointers
             for line in text.splitlines()[1:]:
                 if not _POINTER.fullmatch(line):
+                    if line.startswith("- "):
+                        self.include_hooks = False
                     break
                 self.pointers += 1
             if self.pointers == before:
@@ -128,7 +130,10 @@ class Session:
             self.spans.missing()
         elif not failed:
             self.spans.result(name, args, content)
-        elif name in ("Bash", "command_execution", "file_change"):
+        elif name in ("Bash", "command_execution"):
+            # A nonzero exit can still expose source or change the checkout.
+            self.spans.missing()
+        elif name == "file_change":
             self.spans.reset()
 
     def claude(self, event: Row, kind: str) -> None:

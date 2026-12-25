@@ -65,7 +65,8 @@ File and blob numbers are aliases valid only within one receipt.
   assistant message ids, terminal token categories, duration and total
   client dollars. The total includes any children covered by the client.
   Each successful prompt hook with a recognized pointer block contributes
-  its location bullets. Other hooks are marked `other`. A missing hook
+  its location bullets, including file pointers with a zero line placeholder.
+  Other hooks are marked `other`. A missing hook
   stream or an unfinished hook leaves pointer counts unknown.
 - `exec-json` counts completed and pending calls once by id. It subtracts
   cached input from total input and takes output once. A turn is not a
@@ -82,7 +83,7 @@ File and blob numbers are aliases valid only within one receipt.
   source. Supported local results are numbered `Read` output, a literal
   single-file `cat` or `sed -n` line range. A pointer alone is no source
   delivery. Compaction and edits clear earlier deliveries. Changed files,
-  ambiguous parallel reads, unsupported shell commands and spills make
+  ambiguous parallel reads, failed or unsupported shell commands and spills make
   coverage incomplete. Inspect `unknown_spans` and leave `rereads` null
   in that case. Zero is meaningful for a complete no-call stream.
 - A cut stream keeps any observed price and reports `stream_complete: false`.

@@ -313,3 +313,43 @@ def test_parallel_read_and_partial_hook_are_unknown(tmp_path: Path, context: Row
     row = collect(rows, context, tmp_path, codex=False, include_hooks=True)
     assert row["rereads"] is None and row["pointers_delivered"] is None
     assert row["dollars"] == 0.2
+
+
+@pytest.mark.parametrize("codex", [True, False])
+def test_failed_shell_may_still_show_source(tmp_path: Path, context: Row, codex: bool) -> None:
+    command = f"sed -n 1p {PATH}; false"
+    if codex:
+        item = dict(
+            id="f",
+            type="command_execution",
+            command=command,
+            exit_code=1,
+            status="failed",
+            aggregated_output="one\n",
+        )
+        rows = stream(*START, {"type": "item.completed", "item": item}, DONE)
+    else:
+        use, reply = call("f", "Bash", "one\n", command=command)
+        reply["message"]["content"][0]["is_error"] = True
+        rows = stream(INIT, *call("1", READ, answer(context)), use, reply, END)
+    row = collect(rows, context, tmp_path, codex=codex)
+    assert row["rereads"] is None and row["unknown_spans"] == 1
+    assert "private" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(("middle", "count"), [("defaults.ini:0", 3), ("unknown", None)])
+def test_pointer_without_a_line_does_not_hide_the_next_pointer(
+    tmp_path: Path, context: Row, middle: str, count: int | None
+) -> None:
+    text = f"Loom index pointers for this prompt, candidates:\n- a:3\n- {middle}\n- b:9 load"
+    hook = dict(
+        type="system",
+        subtype="hook_response",
+        hook_event="UserPromptSubmit",
+        exit_code=0,
+        stdout=json.dumps({"hookSpecificOutput": {"additionalContext": text}}),
+    )
+    row = collect(
+        stream(INIT, hook, MESSAGE, END), context, tmp_path, codex=False, include_hooks=True
+    )
+    assert row["pointers_delivered"] == count
