@@ -384,10 +384,14 @@ A source's own retention is not a table TTL, and is the setting to use beside ho
 Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 `knowledge.list`, `knowledge.source.list` and `knowledge.source.inspect` add `on_hold`,
 `hold_ids` and, for a source, `documents_on_hold` to a namespace admin's answer, and leave
-them out of anyone else's. In that admin's answer, a held document's `knowledge.list` row
-carries `on_hold` and `hold_ids` whatever `fields` the call names; a `knowledge.get` that
-names `fields` answers them only when it names them. A writer whose delete is refused
-learns that a namespace admin preserves the document, and nothing about the matter.
+them out of anyone else's. A read
+[narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
+source's `deferred_deletions` or the holds its revocation purge names, whoever the caller
+and the audience are, as the hold ops answer no such request. In any other answer to an
+admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
+`fields` the call names; a `knowledge.get` that names `fields` answers them only when it
+names them. A writer whose delete is refused learns that a namespace admin preserves the
+document, and nothing about the matter.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself, reads the

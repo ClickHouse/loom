@@ -195,6 +195,22 @@ def is_labelled(row: object) -> bool:
     return carried(row) != head_defaults()
 
 
+def copy_widens(row: object, into: str) -> bool:
+    """Whether a copy of `row` (as `carried` reads it) stored in `into` would be served to
+    readers `row` is not, or carry a label column into a namespace that holds none: `row`
+    is stored in a derived shadow, or holds a label set or entries, or carries a removal
+    and the copy leaves its namespace. A read tests a removal against the summary of the
+    namespace it reads, which lists only that namespace's removals, so only a copy into
+    the row's own namespace keeps a removal tested. Elsewhere every removal is refused,
+    the destination's own too: no reader of the destination needs it, and a row that
+    carries one makes the destination refuse a snapshot or an export."""
+    label = carried(row)
+    namespace = str(_getter(row)("namespace", "") or "")
+    if naming.is_shadow(namespace) or label["label_set_id"] or label["input_namespaces"]:
+        return True
+    return into != namespace and bool(label["reach_removed"])
+
+
 # --- Reading labelled rows ------------------------------------------------------------
 
 # Why a row's label dropped a namespace it read: the target's default label holds it, or

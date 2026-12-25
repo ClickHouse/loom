@@ -3996,7 +3996,8 @@ applies the drafts a person selected. What the apply can reach is fixed:
 
 Its ontology drafts (relation verbs, and entity types for an admin who asks with
 `draft_entity_types`) are applied by an admin's `namespace.register_ontology`, which the
-tune card calls on Accept or Reject. The entity types are the one draft a model writes:
+tune card calls on Accept or Reject and which refuses either once the namespace stores an
+entry of the drafted name. The entity types are the one draft a model writes:
 the server sends the namespace's untyped entity names and their relation profiles,
 framed as untrusted data, under the spend cap and the org's customer policy. It keeps a
 type only when its name is a plain name the server checks and no other entry holds it,
