@@ -23,7 +23,7 @@ from server.erasure.domain.scope_sentences import (
     SCOPE_SENTENCES,
     USER_ERASURE_SENTENCE,
 )
-from server.erasure.domain.speaker_match import ClearPerson, turn_sha256
+from server.erasure.domain.speaker_match import ClearPerson, HashedPerson, turn_sha256
 from server.erasure.store import derived_rows, speaker_items
 from server.knowledge.domain.discussion import Turn
 from server.operations.base import Role
@@ -67,7 +67,7 @@ class Record:
         self.person: speaker_added.PersonRecord | None = speaker_added.PersonRecord(
             at=SAID,
             digest="",
-            person=speaker_added.hashed_person(
+            person=HashedPerson.of_clear(
                 ORG, ClearPerson.of(["Ana@example.com"], ["U01ANA"], ["Ana"])
             ),
             forms={},
@@ -419,17 +419,17 @@ def added(monkeypatch: pytest.MonkeyPatch) -> None:
             if (ns, u) in TEXTS
         }
 
-    def head(ns: str, key: str, value: str, sensitivity: str = "") -> SimpleNamespace:
+    def head(ns: str, mid: str, key: str, value: str, sensitivity: str = "") -> SimpleNamespace:
         return SimpleNamespace(
-            namespace=ns, agent="bot", user_id="-", session_id="-", memory_key=key,
-            version=4, value_text=value, value=value, sensitivity=sensitivity,
-            redacted_at=None, status="active", reach_removed=[],
+            namespace=ns, agent="bot", user_id="-", session_id="-", memory_id=mid,
+            memory_key=key, version=4, value_text=value, value=value,
+            sensitivity=sensitivity, redacted_at=None, status="active", reach_removed=[],
         )  # fmt: skip
 
     memories = {
-        ("sales", HIGH): (head("sales", HIGH_KEY, "+1 555 0100", "high"), True),
-        ("sales", WITHHELD): (head("sales", "plan", LINE), False),
-        ("support", LOW): (head("support", "note", LINE), True),
+        ("sales", HIGH): (head("sales", HIGH, HIGH_KEY, "+1 555 0100", "high"), True),
+        ("sales", WITHHELD): (head("sales", WITHHELD, "plan", LINE), False),
+        ("support", LOW): (head("support", LOW, "note", LINE), True),
     }
 
     async def _heads_with_admission(org, ns, ids):

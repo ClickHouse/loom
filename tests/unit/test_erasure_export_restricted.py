@@ -181,11 +181,11 @@ async def test_an_export_leaves_out_a_namespace_with_a_default_label(
 
     hidden: list[tuple[str, ...]] = []
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         hidden.append(shown.hidden)
         rows = [{"namespace": STD, "value": "ok"}, {"namespace": "payroll", "value": "SECRET"}]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
     grant_cache.clear()
     monkeypatch.setattr(namespace_labels, "_load", load)

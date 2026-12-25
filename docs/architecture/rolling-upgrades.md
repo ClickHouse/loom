@@ -19385,7 +19385,7 @@ in ClickHouse as before.
      of its own. After a rollback, N-1's release leg has no runner for the held added
      documents' wait rows (scope types `speaker_added` and `speaker_added_below`) and
      leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
-598. **`erasure.export` pages every section, exports a person and holds the read
+808. **`erasure.export` pages every section, exports a person and holds the read
      receipts** (no migration, no stored form; wire change): N answers `as_of`,
      `read_receipts` and each section's `next`, reads `cursor` as the position a section's
      next page continues from and `last_cursor` as the cursor of the walk's call before,

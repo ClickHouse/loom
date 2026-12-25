@@ -859,7 +859,7 @@ async def exported(
             row |= {
                 "sensitivity": "high",
                 "memory_key": m.key[4],
-                "memory_id": key,
+                "memory_id": m.memory_id,
                 "version": m.version,
             }
         out.append(row)

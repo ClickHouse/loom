@@ -23,6 +23,7 @@ import pytest
 from server.core import pg
 from server.erasure.store import exports
 from server.erasure.store.exports import Key, Shown, page_cut
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG = "acme"
 # Hidden from the caller, and a collection it may not read: neither is served.
@@ -91,8 +92,8 @@ def _head(ns: str, agent: str, key: str) -> dict[str, Any]:
     row = {"memory_type": "fact", "value": f'"{ns}/{agent}/{key}"', "confidence": 1.0}
     return {
         "org": ORG, "namespace": ns, "agent": agent, "user_id": "u1", "session_id": "-",
-        "memory_id": f"id-{ns}-{agent}-{key}", "memory_key": key, "version": 1, "row": row,
-        "content_key": None,
+        "memory_id": f"id-{ns}-{agent}-{key}", "memory_key": key, "version": 1,
+        "row": sealed(row), "content_key": CONTENT_KEY,
     }  # fmt: skip
 
 
