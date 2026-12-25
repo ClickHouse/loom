@@ -12,9 +12,10 @@ store's rows have no control of their own and are left out.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
@@ -25,7 +26,8 @@ from server.core.repo_base import _CHClient
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import budget, methods, thresholds
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VECTOR_CLASSES, Method, VectorClass
+from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
+from server.core.vectors.index.domain import ReportSlot
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_method_report as report
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -45,9 +47,6 @@ LEASE_TTL_S: Final = 600.0
 MAX_PASS_SECONDS: Final = 200
 # The ledger window the rates and the conflict check's p95 are read over.
 WINDOW_S: Final = 3600
-# A scope's slots are written again at least this often while they exist, so their
-# `evaluated_at` says the watch still reads them.
-STALE_S: Final = 3600.0
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
 _CLASS_OF: Final[Mapping[str, VectorClass]] = {c: c for c in VECTOR_CLASSES}
@@ -173,11 +172,12 @@ def _estimate(rows: int, dims: int) -> reference.Estimate:
     )
 
 
-def _cost(method: Method, rows: int, dims: int) -> dict[str, int]:
-    """What a change to `method` takes: an HNSW index's estimate, nothing for a scan."""
-    if method == "hnsw":
+def _cost(j: report.Judgement, rows: int, dims: int) -> dict[str, int] | None:
+    """What a change to the first recommended method takes: an HNSW index's estimate;
+    None for a scan, which builds nothing, and with no recommendation."""
+    if j.listed and j.recommended and j.recommended[0] == "hnsw":
         return _estimate(rows, dims)._asdict()
-    return {"storage_bytes": 0, "memory_bytes": 0, "build_seconds": 0}
+    return None
 
 
 def _prev(rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str) -> report.Prev:
@@ -201,7 +201,7 @@ def _due(
     now: datetime,
 ) -> bool:
     """Whether the scope's slots are written this pass: its judgement changed, or its
-    slots exist and are `STALE_S` old. A scope never listed holds none."""
+    slots exist and are `report.REWRITE_S` old. A scope never listed holds none."""
     if (j.state, j.not_helping) != (prev.state, prev.not_helping):
         return True
     held = [
@@ -209,7 +209,7 @@ def _due(
         for k in (store.THRESHOLD, store.NOT_HELPING)
         if (r := rows.get(store.slot(k, cls, scope))) is not None
     ]
-    return any((now - r.written_at).total_seconds() >= STALE_S for r in held)
+    return any((now - r.written_at).total_seconds() >= report.REWRITE_S for r in held)
 
 
 class _Judged(NamedTuple):
@@ -237,6 +237,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
     owners = await mirrors.owners_of(keys, live_only=True, ch=ch)
     scopes = _scopes(sizes, owners)
     graphs = await store.graph_rows(ch=ch)
+    namespace_graphs = _namespace_graph_rows(graphs)
     reads = _reads(await store.ledger_legs(window_s=WINDOW_S, ch=ch), owners)
     conflicts = await store.conflict_p95(window_s=WINDOW_S, ch=ch)
     slots: dict[tuple[str, str], dict[str, store.SlotRow]] = defaultdict(dict)
@@ -269,7 +270,9 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             if (s.org, memory) not in loaded:
                 loaded[s.org, memory] = await _loaded(s.org, memory, ch)
             held = loaded[s.org, memory].get(s.namespace)
-            loaded_bytes = est.memory_bytes if held is None else _part_of(held, s, graphs)
+            loaded_bytes = (
+                est.memory_bytes if held is None else _part_of(held, s, graph, namespace_graphs)
+            )
         f = report.ScopeFacts(
             org=s.org,
             namespace=at.namespace,
@@ -298,28 +301,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             for i, j in enumerate(judged)
         }
     )
-    now = utc_now()
-    writes: list[store.SlotWrite] = []
-    for i, j in enumerate(judged):
-        s, f, verdict = j.scope, j.facts, j.judgement
-        rows_held = slots.get((s.org, s.at.slot_namespace), {})
-        if not _due(rows_held, s.cls, s.at.slot_scope, verdict, j.prev, now):
-            continue
-        detail = _detail(f, verdict, shares[i], j.dims, now)
-        for kind, value in (
-            (store.THRESHOLD, verdict.state),
-            (store.NOT_HELPING, report.OPEN if verdict.not_helping else report.CLEAR),
-        ):
-            writes.append(
-                store.SlotWrite(
-                    s.cls,
-                    s.org,
-                    s.at.slot_namespace,
-                    store.slot(kind, s.cls, s.at.slot_scope),
-                    value,
-                    detail,
-                )
-            )
+    writes = _writes(judged, shares, slots, utc_now())
     if writes:
         await store.write_slots(writes, ch=ch)
     thresholds.record_levels(_levels(judged))
@@ -330,18 +312,53 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
     }
 
 
-def _part_of(held: int, s: Scope, graphs: Mapping[ScopeKey, store.Graph]) -> int:
+def _writes(
+    judged: Sequence[_Judged],
+    shares: Mapping[int, float],
+    slots: Mapping[tuple[str, str], Mapping[str, store.SlotRow]],
+    now: datetime,
+) -> list[ReportSlot]:
+    """Both slots of each scope due this pass (`_due`), with the pass's detail."""
+    out: list[ReportSlot] = []
+    for i, j in enumerate(judged):
+        s, verdict = j.scope, j.judgement
+        held = slots.get((s.org, s.at.slot_namespace), {})
+        if not _due(held, s.cls, s.at.slot_scope, verdict, j.prev, now):
+            continue
+        detail = json.dumps(
+            _detail(j.facts, verdict, shares[i], j.dims, now), sort_keys=True, separators=(",", ":")
+        )
+        for kind, value in (
+            (store.THRESHOLD, verdict.state),
+            (store.NOT_HELPING, report.OPEN if verdict.not_helping else report.CLEAR),
+        ):
+            slot = store.slot(kind, s.cls, s.at.slot_scope)
+            out.append(ReportSlot(s.org, s.at.slot_namespace, s.cls, slot, value, detail))
+    return out
+
+
+def _namespace_graph_rows(
+    graphs: Mapping[ScopeKey, store.Graph],
+) -> dict[tuple[VectorClass, str, str], int]:
+    """The graph rows of each (class, org, namespace), its scopes summed."""
+    out: dict[tuple[VectorClass, str, str], int] = defaultdict(int)
+    for (cls, org, namespace, _), g in graphs.items():
+        out[cls, org, namespace] += g.rows
+    return out
+
+
+def _part_of(
+    held: int,
+    s: Scope,
+    graph: store.Graph,
+    namespace_graphs: Mapping[tuple[VectorClass, str, str], int],
+) -> int:
     """A memory scope's part of its namespace's loaded bytes, by its share of the
     namespace's graph rows: one build fills both scopes' partitions."""
     if s.cls != "memory":
         return held
-    mine = graphs.get((s.cls, s.org, s.namespace, s.scope))
-    total = sum(
-        g.rows
-        for (cls, org, ns, _), g in graphs.items()
-        if (cls, org, ns) == (s.cls, s.org, s.namespace)
-    )
-    return int(held * mine.rows / total) if mine is not None and total else held
+    total = namespace_graphs.get((s.cls, s.org, s.namespace), 0)
+    return held * graph.rows // total if total else held
 
 
 def _detail(
@@ -349,7 +366,6 @@ def _detail(
 ) -> dict[str, Any]:
     """What both of a scope's slots record of the pass. A mirror's method is fixed: it
     carries no recommendation and no cost."""
-    cost = _cost(j.recommended[0], f.rows, dims) if j.listed and j.recommended else None
     return {
         "vector_class": f.cls,
         "namespace": f.namespace,
@@ -367,7 +383,7 @@ def _detail(
         "scope_vectors": f.rows,
         "rate_source": f.rate_source,
         "scan_cpu_share": scan_share,
-        "cost": cost,
+        "cost": _cost(j, f.rows, dims),
         "evaluated_at": now.isoformat(),
     }
 

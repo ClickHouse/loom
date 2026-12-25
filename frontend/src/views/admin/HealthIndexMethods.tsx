@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -119,11 +119,15 @@ export default function HealthIndexMethods() {
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
   const [more, setMore] = useState(false);
+  // The Load more in flight: a new selection stops it, so no page of another one is appended.
+  const moreRead = useRef<AbortController | null>(null);
 
   useAbortableEffect(
     (signal, live) => {
+      signal.addEventListener("abort", () => moreRead.current?.abort());
       setPages(null);
       setError(null);
+      setMore(false);
       vectorSearchReport({ org: everyOrg ? null : identity.org, page_size: PAGE_SIZE }, { signal })
         .then((page) => live() && setPages([page]))
         .catch((e) => live() && setError(e));
@@ -132,11 +136,14 @@ export default function HealthIndexMethods() {
   );
 
   const loadMore = (cursor: string) => {
+    const ctl = new AbortController();
+    moreRead.current = ctl;
+    const live = () => !ctl.signal.aborted;
     setMore(true);
-    vectorSearchReport({ org: everyOrg ? null : identity.org, page_size: PAGE_SIZE, cursor })
-      .then((page) => setPages((shown) => [...(shown ?? []), page]))
-      .catch(setError)
-      .finally(() => setMore(false));
+    vectorSearchReport({ org: everyOrg ? null : identity.org, page_size: PAGE_SIZE, cursor }, { signal: ctl.signal })
+      .then((page) => live() && setPages((shown) => [...(shown ?? []), page]))
+      .catch((e) => live() && setError(e))
+      .finally(() => live() && setMore(false));
   };
 
   const toggle = platform && (

@@ -516,10 +516,10 @@ by its class and method: the share of `loom.vector.threshold_share`, which the v
 method threshold watch's lease holder reports from its last pass. A scan's threshold is
 the rows it scans (`vector_method_threshold_<class>`, `vector_method_threshold_exact_<class>`);
 a graph's is the largest of its loaded bytes against the org's share of the index memory,
-its parts against `vector_index_part_budget` and its rebuild time against 22 hours. A
-memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8 is the
-default of `vector_method_report_share`; a deployment that changes the setting reads the
-scopes listed at its own share in the report. The watch changes no method.
+its parts against `vector_index_part_budget` and its rebuild time against 22 hours. The
+private memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
+is the default of `vector_method_report_share`; a deployment that changes the setting
+reads the scopes listed at its own share in the report. The watch changes no method.
 
 First step: `loom knowledge vector-search report --every-org` lists each scope past the
 report share, ranked by its share of the scan CPU, with the methods that would bring it

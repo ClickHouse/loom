@@ -130,7 +130,7 @@ class MemoryLegPlan:
         reason the plan gave a short page, else `filtered`: the clock's terms and the
         heads' state filter what the graph proposes."""
         reason = self.leg.fallback or vi.SKIP_FILTERED
-        leg = LegPlan(self.leg.namespace, self.scan, reason, would_skip=self.leg.would_skip)
+        leg = LegPlan(self.leg.namespace, self.scan, reason, would_skip=reason)
         return MemoryLegPlan(leg, self.scan, scope=self.scope)
 
 

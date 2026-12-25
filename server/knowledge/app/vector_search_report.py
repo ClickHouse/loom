@@ -6,6 +6,10 @@ Every entry is named by the address an admin sets the scope by: a mirror's slots
 live under the mirror's own name, are reported under the namespace that owns it, with
 scope `mirror`, and a mirror the registry has written deleted is left out. So the
 restricted filter, the ranking, the cursor and the incidents never read a mirror's name.
+
+A scope whose slots are `EXPIRED_S` old reads as never evaluated: the watch rewrites the
+slots of every scope it judges each `REWRITE_S`, so it no longer judges this one (its
+rows are gone, or its org takes no work).
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchReportOutput,
     VectorSearchStatusOutput,
 )
+from server.knowledge.domain import vector_method_report as report
 from server.knowledge.store import mirrors
 from server.knowledge.store import vector_method_watch as store
 from server.observability import degradations
@@ -95,9 +100,12 @@ class _Held(NamedTuple):
     detail: dict[str, Any]
 
 
-def _held(held: Mapping[str, store.SlotRow]) -> _Held:
-    """Both slots carry the pass's detail; the newer row's is read."""
+def _held(held: Mapping[str, store.SlotRow], now: datetime) -> _Held | None:
+    """Both slots carry the pass's detail; the newer row's is read. None once it is
+    `EXPIRED_S` old."""
     newest = max(held.values(), key=lambda r: r.written_at)
+    if (now - newest.written_at).total_seconds() >= report.EXPIRED_S:
+        return None
     state = held[store.THRESHOLD].value if store.THRESHOLD in held else "clear"
     not_helping = store.NOT_HELPING in held and held[store.NOT_HELPING].value == "open"
     flags = (["method_threshold_passed"] if state != "clear" else []) + (
@@ -111,11 +119,12 @@ def _entry(
     namespace: str,
     slots: Mapping[str, store.SlotRow],
     labels: Mapping[tuple[str, str], str],
+    now: datetime,
 ) -> VectorSearchReportEntry | None:
-    """The entry of one scope's slots; None while both read clear, or for a detail this
-    release cannot read."""
-    h = _held(slots)
-    if h.state == "clear" and not h.not_helping:
+    """The entry of one scope's slots; None while both read clear or have expired, or
+    for a detail this release cannot read."""
+    h = _held(slots, now)
+    if h is None or (h.state == "clear" and not h.not_helping):
         return None
     d = h.detail
     label = labels.get((org, namespace), "") if d.get("vector_class") == "code" else ""
@@ -139,10 +148,10 @@ def _entry(
 
 def status_fields(slots: Mapping[str, store.SlotRow]) -> dict[str, Any]:
     """The status's threshold fields of one scope's slots; none before the watch
-    evaluated it, or for a detail this release cannot read."""
-    if not slots:
+    evaluated it, once its slots expired, or for a detail this release cannot read."""
+    h = _held(slots, utc_now()) if slots else None
+    if h is None:
         return {}
-    h = _held(slots)
     fields = {k: h.detail.get(k) for k in _STATUS_DETAIL}
     fields["evaluated_method"] = h.detail.get("serving")
     try:
@@ -186,29 +195,34 @@ async def rows(
     keys = sorted({(o, ns) for o, ns, _ in scopes if naming.is_mirror_name(ns)})
     owners = await mirrors.owners_of(keys, live_only=True, ch=ch)
     labels = await _labels({o for o, _, rest in scopes if rest.startswith("code/")})
+    now = utc_now()
     out: list[VectorSearchReportEntry] = []
     for (o, ns, _), held in scopes.items():
         namespace = owners.get((o, ns)) if naming.is_mirror_name(ns) else naming.target_of(ns)
         if namespace is None:
             continue
-        entry = _entry(o, namespace, held, labels)
+        entry = _entry(o, namespace, held, labels, now)
         if entry is not None and (cls is None or entry.vector_class == cls):
             out.append(entry)
     return out
 
 
-def rank_key(e: VectorSearchReportEntry) -> tuple[float, str, str, str, str]:
-    return (-e.scan_cpu_share, e.org, e.namespace, e.vector_class, e.scope)
+RankKey = tuple[float, float, str, str, str, str]
 
 
-def _after(cursor: str, scope: list[str]) -> tuple[float, str, str, str, str]:
+def rank_key(e: VectorSearchReportEntry) -> RankKey:
+    """Scan CPU share, then share, highest first, then the address."""
+    return (-e.scan_cpu_share, -e.share, e.org, e.namespace, e.vector_class, e.scope)
+
+
+def _after(cursor: str, scope: list[str]) -> RankKey:
     """The rank key of the last entry of the page before, from its cursor."""
     raw = decode_bound_key(cursor, scope)
     try:
-        share, org, namespace, cls, at = json.loads(raw)
-        if not isinstance(share, int | float):
+        cpu, share, org, namespace, cls, at = json.loads(raw)
+        if not all(isinstance(n, int | float) for n in (cpu, share)):
             raise ValueError(raw)
-        return float(share), str(org), str(namespace), str(cls), str(at)
+        return float(cpu), float(share), str(org), str(namespace), str(cls), str(at)
     except (TypeError, ValueError):
         raise not_issued() from None
 

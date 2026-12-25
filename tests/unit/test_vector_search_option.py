@@ -858,23 +858,8 @@ _THRESHOLD_FIELDS = (
 )
 
 
-@pytest.mark.parametrize("unread", [False, True])
-async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold_fields(
-    world: _World, unread: bool
-) -> None:
-    if unread:
-        world.threshold = RuntimeError("state down")
-    answer = await _status()
-    assert answer.recommended == [] and answer.flags == []
-    assert all(
-        getattr(answer, f) is None for f in _THRESHOLD_FIELDS if f not in ("recommended", "flags")
-    )
-
-
-async def test_the_status_carries_the_watchs_report_of_the_namespace(world: _World) -> None:
-    from datetime import UTC, datetime
-
-    at = datetime(2026, 1, 1, tzinfo=UTC)
+def _report_slots(at: Any) -> list[watch_store.SlotRow]:
+    """The namespace's threshold and not-helping rows, written at `at`: reported."""
     detail = {
         "vector_class": "documents",
         "serving": "codes_first",
@@ -889,10 +874,41 @@ async def test_the_status_carries_the_watchs_report_of_the_namespace(world: _Wor
         "rate_source": "ledger",
         "evaluated_at": at.isoformat(),
     }
-    world.threshold = [
+    return [
         watch_store.SlotRow(ORG, NS, "threshold/documents/", "report", detail, at),
         watch_store.SlotRow(ORG, NS, "not_helping/documents/", "clear", detail, at),
     ]
+
+
+@pytest.mark.parametrize("held", ["none", "unread", "expired"])
+async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold_fields(
+    world: _World, held: str
+) -> None:
+    """No slot, an unread one (named in `degraded`) and one the watch stopped rewriting
+    two hours ago answer the fields null."""
+    from datetime import UTC, datetime, timedelta
+
+    from server.observability import degradations
+
+    degradations.begin()
+    if held == "unread":
+        world.threshold = RuntimeError("state down")
+    elif held == "expired":
+        world.threshold = _report_slots(datetime.now(UTC) - timedelta(hours=2))
+    answer = await _status()
+    assert answer.recommended == [] and answer.flags == []
+    assert all(
+        getattr(answer, f) is None for f in _THRESHOLD_FIELDS if f not in ("recommended", "flags")
+    )
+    noted = "knowledge: threshold_unread" in degradations.current()
+    assert noted == (held == "unread")
+
+
+async def test_the_status_carries_the_watchs_report_of_the_namespace(world: _World) -> None:
+    from datetime import UTC, datetime
+
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = _report_slots(at)
     answer = await _status()
     assert (answer.threshold_state, answer.evaluated_method, answer.binding) == (
         "report",

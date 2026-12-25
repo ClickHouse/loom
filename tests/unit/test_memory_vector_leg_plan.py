@@ -367,6 +367,8 @@ async def test_filters_that_keep_enough_ask_for_more_candidates(
     base = vi.candidate_count(fact_limit(_q()))
     assert (plan.leg.method, plan.leg.fallback) == ("hnsw", vi.SKIP_FILTERED)
     assert world["reads"][0]["count"] == min(base * 2, settings.vector_index_candidate_ceiling)
+    # The graph serves the filtered read: nothing would keep it from a graph.
+    assert plan.leg.would_skip is None
 
 
 @pytest.mark.parametrize(
@@ -501,6 +503,8 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
         leg.record(got.plan)
     assert report.ranked == {NS: method}
     assert report.skipped == ({NS: skipped} if skipped else {})
+    # A page the filters left short is a read the graph does not serve.
+    assert got.plan.leg.would_skip == skipped
     assert [v.model_dump(exclude_none=True) for v in report.legs()] == [
         {"namespace": NS, "method": method, **({"skipped": skipped} if skipped else {})}
     ]

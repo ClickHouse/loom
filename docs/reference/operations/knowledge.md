@@ -2944,14 +2944,14 @@ Set a namespace's document vector search method.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
-| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not listed it. |
+| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not evaluated it, or no longer does. |
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
 | `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
 | `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
-| `projected_p95_ms` | `float \| None` | The p95 latency and the CPU time of one search, projected from `share`. |
-| `cpu_ms_per_search` | `float \| None` |  |
+| `projected_p95_ms` | `float \| None` | The p95 latency of one search, projected from `share`. |
+| `cpu_ms_per_search` | `float \| None` | The CPU time of one search, projected from `share`. |
 | `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
 | `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
 | `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
@@ -2996,14 +2996,14 @@ Read a namespace's document vector search method and the status of its index.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
-| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not listed it. |
+| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not evaluated it, or no longer does. |
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
 | `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
 | `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
-| `projected_p95_ms` | `float \| None` | The p95 latency and the CPU time of one search, projected from `share`. |
-| `cpu_ms_per_search` | `float \| None` |  |
+| `projected_p95_ms` | `float \| None` | The p95 latency of one search, projected from `share`. |
+| `cpu_ms_per_search` | `float \| None` | The CPU time of one search, projected from `share`. |
 | `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
 | `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
 | `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |

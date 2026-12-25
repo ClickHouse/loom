@@ -55,9 +55,13 @@ Flag = Literal["method_threshold_passed", "method_not_helping"]
 RateSource = Literal["ledger", "default"]
 ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
 # The words of a scope's threshold and not-helping slots.
-NotHelpingState = Literal["clear", "open"]
 CLEAR: Final = "clear"
 OPEN: Final = "open"
+# The watch writes a scope's slots again at least this often while it judges the scope.
+REWRITE_S: Final = 3600.0
+# Slots older than two rewrites are of a scope the watch no longer judges (its rows are
+# gone, or its org takes no work): they read as never evaluated.
+EXPIRED_S: Final = 2 * REWRITE_S
 
 # The fewest reads in the window that give a scope a measured rate and a filtered share.
 MIN_READS: Final = 100

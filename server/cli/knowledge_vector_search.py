@@ -261,8 +261,7 @@ def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
     if not recommended:
         return [head, figures, f"      {no_recommendation(e['scope'])}"]
     advice = f"      recommended {', '.join(recommended)}"
-    cost = e.get("cost") or {}
-    if cost.get("memory_bytes") or cost.get("build_seconds"):
+    if cost := e.get("cost"):
         minutes = max(1, round(cost["build_seconds"] / 60))
         advice += (
             f" ({recommended[0]}: {size(cost['memory_bytes'])} loaded, about {minutes:,} min "

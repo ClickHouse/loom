@@ -29,8 +29,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
+from server.core.input_bounds import ClosedModel
 from server.core.vectors.index import classes
 from server.knowledge.domain.vector_method_report import (
     Binding,
@@ -163,7 +164,8 @@ class VectorSearchStatusOutput(BaseModel):
     # conversations, entities, tracker, other. Deployment-wide: no namespace's data.
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
     # What the threshold watch last found of the namespace's whole document scope, each
-    # null (and `recommended` and `flags` empty) while the watch has not listed it.
+    # null (and `recommended` and `flags` empty) while the watch has not evaluated it,
+    # or no longer does.
     # `clear`, `report` (past vector_method_report_share of its method's threshold) or
     # `over` (past vector_method_check_share).
     threshold_state: ReportState | None = None
@@ -182,8 +184,9 @@ class VectorSearchStatusOutput(BaseModel):
     recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
     # The physical rows the serving method scans or its graph holds.
     scope_vectors: int | None = None
-    # The p95 latency and the CPU time of one search, projected from `share`.
+    # The p95 latency of one search, projected from `share`.
     projected_p95_ms: float | None = None
+    # The CPU time of one search, projected from `share`.
     cpu_ms_per_search: float | None = None
     # The share of the scope's vector reads in the last hour that were filtered,
     # key-range or version-resolved; null under 100 reads.
@@ -204,11 +207,10 @@ class VectorSearchSetOutput(VectorSearchStatusOutput):
     changed: bool = False
 
 
-class VectorSearchReportInput(BaseModel):
+class VectorSearchReportInput(ClosedModel):
     """List the vector scopes past their method's report share, or whose graph is not
     helping their searches, ranked by their share of the deployment's scan CPU."""
 
-    model_config = ConfigDict(extra="forbid")
     # The org whose scopes are listed; null lists every org's, for a platform admin only.
     org: str | None = Field(default=None, max_length=128)
     # Only this vector class's scopes; null lists every class.
@@ -253,8 +255,8 @@ class VectorSearchReportEntry(BaseModel):
     # share, cheapest first; empty for a mirror, whose method is fixed, and for a scope no
     # served method brings under it.
     recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
-    # What a change to the first recommended method takes: an HNSW index's estimate,
-    # nothing for a scan; null with no recommendation.
+    # What a change to the first recommended method takes: an HNSW index's estimate;
+    # null for a scan, which builds nothing, and with no recommendation.
     cost: VectorSearchEstimate | None = None
     flags: list[Flag] = Field(default_factory=list, max_length=2)
     evaluated_at: datetime

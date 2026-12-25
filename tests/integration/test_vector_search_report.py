@@ -1,5 +1,6 @@
-"""`knowledge.vector_search_report` over HTTP and MCP: who reads the threshold watch's
-list, and that a caller outside an org learns nothing of its scopes.
+"""`knowledge.vector_search_report` over HTTP: who reads the threshold watch's list, and
+that a caller outside an org learns nothing of its scopes. Its refusal over MCP is
+tests/unit/test_hidden_op_says_why.py's.
 
 The watch's rows are written straight to the memory state table (ClickHouse's under
 either authority), as a pass writes them, so no case waits for the worker. Who reads the

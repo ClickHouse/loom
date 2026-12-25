@@ -124,17 +124,6 @@ class SlotRow(NamedTuple):
     written_at: datetime
 
 
-class SlotWrite(NamedTuple):
-    """One state row the watch writes."""
-
-    cls: VectorClass
-    org: str
-    namespace: str
-    slot: str
-    value: str
-    detail: dict[str, Any]
-
-
 async def scope_rows(*, ch: _CHClient | None = None) -> list[Sized]:
     """The physical rows of every scope of every vector base table. A class of several
     tables takes the rows of its largest one: a search's scan reads one table at a time."""
@@ -252,21 +241,8 @@ async def scope_slots(
     return [_slot_row(r) for r in await (ch or _default_client()).query_all(sql, params)]
 
 
-async def write_slots(writes: Sequence[SlotWrite], *, ch: _CHClient | None = None) -> None:
+async def write_slots(rows: Sequence[ReportSlot], *, ch: _CHClient | None = None) -> None:
     """Write each slot row to its class's state table."""
-    for spec, cls_rows in (
-        (MEMORY_INDEX, [w for w in writes if w.cls == "memory"]),
-        (DOCUMENT_INDEX, [w for w in writes if w.cls != "memory"]),
-    ):
-        rows = [
-            ReportSlot(
-                w.org,
-                w.namespace,
-                w.cls,
-                w.slot,
-                w.value,
-                json.dumps(w.detail, sort_keys=True, separators=(",", ":")),
-            )
-            for w in cls_rows
-        ]
-        await index_state.write_report_slots(spec, rows, actor=WATCH_ACTOR, ch=ch)
+    for spec, memory in ((MEMORY_INDEX, True), (DOCUMENT_INDEX, False)):
+        mine = [r for r in rows if (r.vector_class == "memory") == memory]
+        await index_state.write_report_slots(spec, mine, actor=WATCH_ACTOR, ch=ch)

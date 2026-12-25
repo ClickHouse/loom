@@ -249,15 +249,19 @@ target, with scope `derived`). Its share is that of the method it serves now:
   index memory budget, its active parts over the part budget, and its rebuild time over
   22 hours.
 
-A memory scope below the report share reads its write-time conflict check's p95 over
-200 ms instead when that is larger: `binding` says which term binds. A scope is listed
+The private memory scope, below the report share, reads its write-time conflict check's
+p95 over 200 ms instead when that is larger: `binding` says which term binds. A scope is listed
 (`report`) at `LOOM_VECTOR_METHOD_REPORT_SHARE` of its threshold, reads `over` at
 `LOOM_VECTOR_METHOD_CHECK_SHARE`, and leaves the list only below
 `LOOM_VECTOR_METHOD_CLEAR_SHARE`, so a scope near one share does not flap. A built graph
 is reported as not helping when at least 100 of its reads in the last hour were filtered,
-key-range or version-resolved and they reach `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE`, or
-when its rows fall below half the index minimum. A namespace configured `hnsw` that never
-built its graph is never reported: it serves the scan, as it should.
+key-range or version-resolved past what the graph serves (sent to the scan, or left short
+by their filters) and they reach `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE`, or when its rows
+fall below half the index minimum. A read the graph serves under its filters counts as
+served. A namespace configured `hnsw` that never built its graph is never reported as not
+helping: it serves the scan, as it should. A scope the watch no longer measures (its rows
+are gone, or its org takes no work) leaves the list two hours after its last
+measurement.
 
 Each entry gives the scope's rows, its share, the term that binds it, its projected p95
 and CPU time per search at its read rate (measured over the last hour from 100 reads, else

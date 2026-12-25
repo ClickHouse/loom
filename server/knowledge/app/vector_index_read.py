@@ -165,8 +165,9 @@ class LegPlan:
     rescored: int = 0
     # Why a graph could not serve this read whatever the namespace's method: its filters
     # or label removals (`filtered`, `permission`) or a past record time
-    # (`version_resolved`); None when nothing would keep it from a graph. A scan runs no
-    # share count, so any filter counts.
+    # (`version_resolved`). None on a read its graph serves, post-filtered or not, and
+    # when nothing would keep the read from a graph. A scan runs no share count, so on a
+    # scan any filter counts.
     would_skip: str | None = None
 
 
@@ -212,21 +213,24 @@ def _scan_method() -> Method:
     return "exact"
 
 
-def _scanned(leg: LegPlan, reason: str) -> LegPlan:
-    """`leg` sent to its scan for `reason`."""
-    return LegPlan(leg.namespace, _scan_method(), reason, would_skip=leg.would_skip)
-
-
 # The skips that say a filter, label removals or a past record time keep the read from a
 # graph, whatever the namespace's method.
 FILTER_SKIPS: Final = frozenset({vi.SKIP_FILTERED, vi.SKIP_PERMISSION, vi.SKIP_VERSION_RESOLVED})
 
 
+def _scanned(leg: LegPlan, reason: str) -> LegPlan:
+    """`leg`, planned on its graph, sent to its scan for `reason`: a page its filters left
+    short is a read the graph does not serve, a failed read one it would."""
+    would = reason if reason in FILTER_SKIPS else None
+    return LegPlan(leg.namespace, _scan_method(), reason, would_skip=would)
+
+
 def with_would_skip(leg: LegPlan, would: str) -> LegPlan:
-    """`leg` with why a graph could not serve it: the filter its graph read falls back
-    for, the filter that sent it to its scan, else `would`, the request's own."""
-    skipped = leg.skipped if leg.skipped in FILTER_SKIPS else None
-    why = leg.fallback or skipped or would or None
+    """`leg` with why a graph could not serve it: nothing on a leg its graph reads; on a
+    scan, the filter that sent it there, else `would`, the request's own."""
+    why = None
+    if leg.method != "hnsw":
+        why = (leg.skipped if leg.skipped in FILTER_SKIPS else None) or would or None
     return leg if why == leg.would_skip else dataclasses.replace(leg, would_skip=why)
 
 

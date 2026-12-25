@@ -100,8 +100,32 @@ describe("HealthIndexMethods", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
     expect(await screen.findByText("billing")).toBeInTheDocument();
     expect(screen.getByText("support")).toBeInTheDocument();
-    expect(api.vectorSearchReport).toHaveBeenLastCalledWith({ org: "acme", page_size: 50, cursor: "c1" });
+    expect(api.vectorSearchReport).toHaveBeenLastCalledWith(
+      { org: "acme", page_size: 50, cursor: "c1" },
+      expect.anything(),
+    );
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("drops a page of the selection it left", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "p@example.com", org: "acme", roles: ["PLATFORM_ADMIN"] },
+    });
+    let late: (p: VectorSearchReport) => void = () => {};
+    vi.mocked(api.vectorSearchReport)
+      .mockResolvedValueOnce(page({ next_cursor: "c1" }))
+      .mockReturnValueOnce(new Promise((resolve) => (late = resolve)))
+      .mockResolvedValueOnce(page({ entries: [{ ...ENTRY, org: "globex", namespace: "ledger" }] }));
+    render(<HealthIndexMethods />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    const [, sent] = vi.mocked(api.vectorSearchReport).mock.calls[1];
+    fireEvent.click(screen.getByRole("button", { name: "Every organization" }));
+    expect(await screen.findByText("ledger")).toBeInTheDocument();
+    expect(sent?.signal?.aborted).toBe(true);
+    late(page({ entries: [{ ...ENTRY, namespace: "billing" }] }));
+    await Promise.resolve();
+    expect(screen.queryByText("billing")).toBeNull();
+    expect(screen.queryByText("support")).toBeNull();
   });
 
   it("shows the server's refusal", async () => {

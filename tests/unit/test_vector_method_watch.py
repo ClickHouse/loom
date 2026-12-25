@@ -22,6 +22,7 @@ from server.core.vectors.index.state import SlotValues
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.domain.vector_method_report import EXPIRED_S
 from server.knowledge.store import vector_method_watch as store
 from server.knowledge.workers import vector_method_watch as watch
 from server.settings import settings
@@ -40,7 +41,7 @@ class World:
         self.slots: list[store.SlotRow] = []
         self.owners: dict[tuple[str, str], str] = {}
         self.values: dict[bool, SlotValues] = {True: SlotValues(), False: SlotValues()}
-        self.written: list[store.SlotWrite] = []
+        self.written: list[ReportSlot] = []
         self.held = True
         self.leases: list[str] = []
 
@@ -49,7 +50,7 @@ class World:
         rows = {(r.org, r.namespace, r.slot): r for r in self.slots}
         for w in self.written:
             rows[w.org, w.namespace, w.slot] = store.SlotRow(
-                w.org, w.namespace, w.slot, w.value, w.detail, datetime.now(UTC)
+                w.org, w.namespace, w.slot, w.value, json.loads(w.detail), datetime.now(UTC)
             )
         return list(rows.values())
 
@@ -120,12 +121,17 @@ def run(w: World) -> dict[str, int]:
     return asyncio.run(watch.run_once())
 
 
-def written(w: World, kind: str = store.THRESHOLD) -> dict[tuple[str, str], store.SlotWrite]:
-    return {(x.namespace, x.slot): x for x in w.written if x.slot.startswith(f"{kind}/")}
+def written(w: World, kind: str = store.THRESHOLD) -> dict[tuple[str, str], Any]:
+    """The rows of `kind` the passes wrote, each detail read."""
+    return {
+        (x.namespace, x.slot): x._replace(detail=json.loads(x.detail))
+        for x in w.written
+        if x.slot.startswith(f"{kind}/")
+    }
 
 
-def leg(ns: str, cls: str, scope: str, method: str, would: str = "-") -> str:
-    return f"{ns}|{cls}|{scope}|{method}|-|{would}|search"
+def leg(ns: str, cls: str, scope: str, method: str, would: str = "-", skipped: str = "-") -> str:
+    return f"{ns}|{cls}|{scope}|{method}|{skipped}|{would}|search"
 
 
 def test_a_pass_writes_a_scope_past_the_report_share_and_again_only_on_a_change(
@@ -137,7 +143,7 @@ def test_a_pass_writes_a_scope_past_the_report_share_and_again_only_on_a_change(
     ]
     assert run(world) == {"scopes": 2, "listed": 1, "written": 1}
     row = written(world)["support", "threshold/memory/shared"]
-    assert row.value == "report" and row.cls == "memory"
+    assert row.value == "report" and row.vector_class == "memory"
     assert row.detail["share"] == 0.92 and row.detail["binding"] == "vector_rows"
     assert row.detail["recommended"] == ["hnsw"] and row.detail["cost"]["memory_bytes"] > 0
     assert (
@@ -151,6 +157,24 @@ def test_a_pass_writes_a_scope_past_the_report_share_and_again_only_on_a_change(
         r._replace(written_at=datetime.now(UTC) - timedelta(hours=2)) for r in world.slots
     ]
     assert run(world)["written"] == 1
+
+
+def test_a_listed_scope_the_watch_no_longer_judges_expires(world: World) -> None:
+    """A scope whose rows are gone, or whose org takes no work, is not judged and its
+    slots are not rewritten: two rewrites on, the report and the status read it as never
+    evaluated, as the gauges already do."""
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 1_123_500)]
+    run(world)
+    world.slots, world.written = world.slot_rows(), []
+    world.sizes = []
+    assert run(world) == {"scopes": 0, "listed": 0, "written": 0}
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    assert entry.threshold_state == "over"
+    world.slots = [
+        r._replace(written_at=r.written_at - timedelta(seconds=EXPIRED_S)) for r in world.slots
+    ]
+    assert asyncio.run(report_app.rows("acme", None)) == []
+    assert report_app.status_fields({r.slot.partition("/")[0]: r for r in world.slots}) == {}
 
 
 def test_a_scope_that_shrinks_below_the_clear_share_is_written_clear(world: World) -> None:
@@ -191,8 +215,9 @@ def test_a_graph_whose_reads_are_mostly_filtered_is_not_helping(world: World) ->
     world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
     world.sizes = [store.Sized("documents", "acme", "big", "", 900_000)]
     world.graphs = {("documents", "acme", "big", ""): store.Graph(900_000, 12)}
+    # The filtered reads the graph sent to the scan, and those it served.
     world.legs = [
-        ("acme", leg("big", "documents", "", "hnsw", "filtered"), 80),
+        ("acme", leg("big", "documents", "", "codes_first", "filtered", "filtered"), 80),
         ("acme", leg("big", "documents", "", "hnsw"), 20),
     ]
     run(world)
@@ -315,6 +340,21 @@ def test_the_report_ranks_by_scan_cpu_share_and_pages_with_a_bound_cursor(
         _report(world, org="acme", page_size=2, cursor=first.next_cursor, vector_class="code")
 
 
+def test_a_scan_cpu_tie_is_ranked_by_share(world: World, fresh_watch: None) -> None:
+    """Scopes whose scan CPU shares round down to one value rank by their share, highest
+    first, and the cursor carries both."""
+    world.sizes = [
+        store.Sized("memory", "acme", n, "shared", rows)
+        for n, rows in (("a", 900_000), ("b", 1_000_000), ("c", 950_000))
+    ]
+    world.legs = [("acme", leg("b", "memory", "shared", "codes_first"), 100_000_000)]
+    run(world)
+    first = _report(world, org="acme", page_size=2)
+    assert [(e.namespace, e.scan_cpu_share) for e in first.entries] == [("b", 0.9999), ("c", 0.0)]
+    rest = _report(world, org="acme", page_size=2, cursor=first.next_cursor)
+    assert [(e.namespace, e.scan_cpu_share) for e in rest.entries] == [("a", 0.0)]
+
+
 def test_the_report_hides_a_restricted_namespace_with_its_mirror(
     world: World, fresh_watch: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -393,10 +433,9 @@ class _Inserts:
         self.rows.setdefault(table, []).extend(rows)
 
 
-def _write(cls: Any, namespace: str = "support") -> store.SlotWrite:
-    return store.SlotWrite(
-        cls, "acme", namespace, store.slot(store.THRESHOLD, cls, ""), "report", {"share": 0.9}
-    )
+def _write(cls: Any, namespace: str = "support") -> ReportSlot:
+    slot = store.slot(store.THRESHOLD, cls, "")
+    return ReportSlot("acme", namespace, cls, slot, "report", '{"share":0.9}')
 
 
 def test_the_slots_go_to_each_class_state_table(monkeypatch: pytest.MonkeyPatch) -> None:

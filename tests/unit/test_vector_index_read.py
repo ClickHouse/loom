@@ -958,6 +958,31 @@ async def test_a_deeper_fetch_of_a_namespace_replaces_what_the_first_recorded(
     assert report.vector_index_skipped() == []
 
 
+async def test_the_ledger_names_a_would_skip_only_on_a_read_the_graph_does_not_serve(
+    clock: ManualClock,
+) -> None:
+    """A leg's ledger note names its would-skip on a filtered read the scan answered: one
+    whose filter keeps too few rows, or whose page its filter left short. A read the
+    graph served under its filter names none, nor does a graph read that failed."""
+    from server.core import request_work
+
+    async def noted(q: HybridSearchQuery, ch: _CH) -> list[str]:
+        bag = request_work.begin()
+        await _search(q, ch)
+        return bag.vector_legs
+
+    _hold(_state(detail={"rows": 1000}))
+    served = await noted(_q(tags=["policy"]), _filtered_index(live=1000))
+    assert served == ["docs|documents||hnsw|-|-|search"]
+    short = await noted(_q(tags=["policy"]), _filtered_index(live=3))
+    assert short == [f"docs|documents||{SCAN}|filtered|filtered|search"]
+    few = await noted(_q(tags=["draft"]), _CH(scan=[_scanned("doc://a", 0.4)], matches=299))
+    assert few == [f"docs|documents||{SCAN}|filtered|filtered|search"]
+    near = [_candidate(f"doc://{n:02d}", n / 100) for n in range(60)]
+    failed = await noted(_q(top_k=3), _CH(candidates=near, live=[], scan=[]))
+    assert failed == [f"docs|documents||{SCAN}|failed|-|search"]
+
+
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""
