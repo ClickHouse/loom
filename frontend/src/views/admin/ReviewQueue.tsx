@@ -446,7 +446,7 @@ function ReviewTasks({ onPick }: { onPick: (tab: QueueTab) => void }) {
   return (
     <details
       ref={guide}
-      className="min-w-0 text-sm open:w-full"
+      className="min-w-0 text-sm open:w-full max-sm:max-w-32 max-sm:open:max-w-none"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <Summary>Find a queue by task</Summary>
@@ -826,7 +826,7 @@ export function ReviewQueue() {
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
-      <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2">
+      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-5">
         <ButtonGroup
           aria-label="Review queue"
           options={GROUPS}
@@ -1341,7 +1341,7 @@ function ConflictsPanel() {
   const [index, setIndex] = useState(0);
   const [draft, setDraft] = useState<{ scope: string; text: string } | null>(null);
   const reasonField = useRef<HTMLTextAreaElement>(null);
-  const reasonScope = useRef("");
+  const comparisonNow = useRef<{ scope: string; stop: AbortController }>();
   const resumeTyping = useRef<{
     scope: string;
     start: number;
@@ -1357,7 +1357,7 @@ function ConflictsPanel() {
   const [reload, setReload] = useState(0);
   const [lastDecision, setLastDecision] = useState<"counted" | "uncounted" | null>(null);
   // The rows flagged for restating a value another row replaced: read with the queue.
-  const restates = useRestates(identity.org, identity.namespace, reload);
+  const restates = useRestates(identity.org, identity.namespace, reload, !!rows?.length);
   const rowsOnlyReload = useRef<number | null>(null);
   const queueSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
@@ -1380,6 +1380,9 @@ function ConflictsPanel() {
     resumeTyping.current = null;
     visit.current += 1;
     setQueueFor(queueKey);
+    setSwapped(null);
+    setPeerRead(null);
+    setDraft(null);
     setLastDecision(null);
     setRows(null);
     setTotal(null);
@@ -1439,7 +1442,7 @@ function ConflictsPanel() {
       const field = reasonField.current;
       if (field && field === document.activeElement) {
         resumeTyping.current = {
-          scope: reasonScope.current,
+          scope: comparisonNow.current?.scope ?? "",
           start: field.selectionStart,
           end: field.selectionEnd,
           direction: field.selectionDirection,
@@ -1611,24 +1614,35 @@ function ConflictsPanel() {
       .finally(() => countsOut.current.delete(countHere));
   };
 
+  // A late decision or the next page can replace a comparison while its
+  // confirmation is open. Only a decision already sent belongs to the queue.
+  let draftScope = "";
+  useLayoutEffect(() => {
+    const previous = comparisonNow.current;
+    if (previous?.scope === draftScope && !previous.stop.signal.aborted) return;
+    previous?.stop.abort();
+    comparisonNow.current = draftScope ? { scope: draftScope, stop: new AbortController() } : undefined;
+  });
+  useLayoutEffect(() => () => comparisonNow.current?.stop.abort(), [queueKey, reload]);
+
   // The skeleton replaces the reason field. Resume only if the reviewer
   // hasn't moved focus and the decision still means the same thing.
   useLayoutEffect(() => {
     const saved = resumeTyping.current;
-    if (!saved || (rows === null && !error)) return;
+    if (!saved || (!error && (rows === null || !restates))) return;
     resumeTyping.current = null;
     if (document.activeElement !== document.body) return;
     const field = reasonField.current;
-    if (field && !field.disabled && reasonScope.current === saved.scope) {
+    if (field && !field.disabled && comparisonNow.current?.scope === saved.scope) {
       field.focus();
       field.setSelectionRange(saved.start, saved.end, saved.direction);
     } else if (comparison.current) comparison.current.focus();
     else focusViewHeading();
-  }, [rows, error]);
+  }, [rows, error, restates]);
 
   useEffect(() => {
     const at = focusAdded.current;
-    if (at === null || loadingMore) return;
+    if (at === null || loadingMore || !restates) return;
     focusAdded.current = null;
     if (next !== null || document.activeElement !== document.body) return;
     const keys = queueBox.current?.querySelectorAll<HTMLElement>("tbody button") ?? [];
@@ -1708,7 +1722,7 @@ function ConflictsPanel() {
     );
   }
   // Emptied with more past it: the reload is reading them, so the queue is loading, not empty.
-  if (rows === null || refilling)
+  if (rows === null || refilling || !restates)
     return (
       <>
         <BacklogSummary backlog={backlog} />
@@ -1763,7 +1777,7 @@ function ConflictsPanel() {
     oldestVersion: Math.min(picked.row.version, picked.peer?.version ?? picked.row.version),
     limit: Math.max(CONFLICT_PAGE, rows.length),
   };
-  const flip = picked.peer !== undefined && swapped === picked.key;
+  const flip = picked.peer !== undefined && swapped === selection;
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
   const byId = new Map(rows.map((r) => [r.memory_id, r]));
@@ -1967,8 +1981,7 @@ function ConflictsPanel() {
   const allConflicts = multiple || unpaired;
   // A late reply, a page of peers or a swap can change what the next decision
   // means. Never record a reason written for another comparison.
-  const draftScope = JSON.stringify([selection, current.memory_id, peerId, allConflicts, !!restate]);
-  reasonScope.current = draftScope;
+  draftScope = JSON.stringify([selection, current.memory_id, peerId, allConflicts, !!restate]);
   const reason = draft?.scope === draftScope ? draft.text : "";
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
@@ -1990,7 +2003,9 @@ function ConflictsPanel() {
 
   const decide = async (decision: ResolveDecision) => {
     const signal = queueSignal.current;
-    if (decideReason || !signal || signal.aborted) return;
+    const active = comparisonNow.current;
+    if (decideReason || !signal || signal.aborted || active?.scope !== draftScope) return;
+    const confirming = active.stop.signal;
     const myVisit = visit.current;
     const myQueue = queueKey;
     // A contract deletes side A: it asks first, as every delete of a memory does.
@@ -2003,7 +2018,7 @@ function ConflictsPanel() {
           ? " Any memories still flagged against A since you opened this page become active."
           : "";
       const yes = await confirmAction({
-        signal,
+        signal: confirming,
         title: `Delete ${targetLabel}?`,
         // A peer keeps A in its conflict list: a restore brings A back conflicted while a
         // peer then in conflict names it, else active (`_standing` in memory.restore).
@@ -2015,7 +2030,7 @@ function ConflictsPanel() {
     } else if (allConflicts) {
       const keep = decision === "revise";
       const yes = await confirmAction({
-        signal,
+        signal: confirming,
         title: keep ? "Keep A in all its open conflicts?" : "Allow all related memories?",
         message: keep
           ? `Keeping ${targetLabel} retires every memory still flagged against it, including any outside this comparison.`
@@ -2029,14 +2044,14 @@ function ConflictsPanel() {
           ? " If both memories are active, Loom can save an exception for these two texts."
           : "";
       const yes = await confirmAction({
-        signal,
+        signal: confirming,
         title: "Keep this restatement?",
         message: `This keeps the repeated claim in ${targetLabel}. It does not restore an earlier version of ${peerLabel ?? restate.successorKey}.${exception} This also settles any new conflicts involving A since you opened this page.`,
         confirmLabel: "Keep this restatement",
       });
       if (!yes) return;
     }
-    if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
+    if (confirming.aborted || signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
     setBusy(true);
     try {
       const res = await resolveConflict(
@@ -2372,7 +2387,7 @@ function ConflictsPanel() {
             type="secondary"
             htmlType="button"
             className="mb-4"
-            onClick={() => setSwapped(flip ? null : picked.key)}
+            onClick={() => setSwapped(flip ? null : selection)}
           >
             Swap A and B
           </Button>
@@ -2391,7 +2406,7 @@ function ConflictsPanel() {
             restatement is kept or removed, not revised. */}
         {current.sensitivity !== "high" && !restate && (
           <RevisionHint
-            key={`${queueKey}/${current.memory_id}/${current.version}/${pair?.memory_id}/${suggestionsAsked}`}
+            key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
             memoryId={current.memory_id}
             peerId={pair?.memory_id}
             multiple={allConflicts}

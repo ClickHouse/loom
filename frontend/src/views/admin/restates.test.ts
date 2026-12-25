@@ -181,10 +181,25 @@ describe("useRestates", () => {
     vi.mocked(listAuditLog).mockReset();
   });
 
+  it("skips the audit read until a page has conflicts and clears the flags when it empties", async () => {
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [event(S, "staging_deploy_day", [item()])] });
+    const { result, rerender } = renderHook((hasRows) => useRestates("acme", "ops", 0, hasRows), {
+      initialProps: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(listAuditLog).not.toHaveBeenCalled();
+    rerender(true);
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
+    rerender(false);
+    expect(result.current).toBe(NO_RESTATES);
+    expect(listAuditLog).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the namespace's restate rows once", async () => {
     vi.mocked(listAuditLog).mockResolvedValue({ rows: [event(S, "staging_deploy_day", [item()])] });
-    const { result } = renderHook(() => useRestates("acme", "ops", 0));
-    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(S));
+    const { result } = renderHook(() => useRestates("acme", "ops", 0, true));
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
     expect(listAuditLog).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listAuditLog).mock.calls[0][0]).toEqual({ org: "acme", namespace: "ops" });
     expect(vi.mocked(listAuditLog).mock.calls[0][1]).toMatchObject({
@@ -196,25 +211,25 @@ describe("useRestates", () => {
 
   it("keeps the flags on screen while a reload reads, and drops them for another namespace", async () => {
     vi.mocked(listAuditLog).mockResolvedValueOnce({ rows: [event(S, "staging_deploy_day", [item()])] });
-    const { result, rerender } = renderHook(({ ns, reload }) => useRestates("acme", ns, reload), {
+    const { result, rerender } = renderHook(({ ns, reload }) => useRestates("acme", ns, reload, true), {
       initialProps: { ns: "ops", reload: 0 },
     });
-    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(S));
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(S));
     let answer: (page: { rows: AuditEntry[] }) => void = () => {};
     vi.mocked(listAuditLog).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     rerender({ ns: "ops", reload: 1 });
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2));
-    expect(result.current.get(R)?.successorId).toBe(S); // the reload has not answered
+    expect(result.current?.get(R)?.successorId).toBe(S); // the reload has not answered
     answer({ rows: [event(T, "release_day", [item()])] });
-    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(T));
+    await waitFor(() => expect(result.current?.get(R)?.successorId).toBe(T));
     vi.mocked(listAuditLog).mockReturnValueOnce(new Promise(() => {}));
     rerender({ ns: "dev", reload: 1 });
-    expect(result.current).toBe(NO_RESTATES);
+    expect(result.current).toBeNull();
   });
 
   it("gives NO_RESTATES when the read fails", async () => {
     vi.mocked(listAuditLog).mockRejectedValue(new Error("403"));
-    const { result } = renderHook(() => useRestates("acme", "ops", 0));
+    const { result } = renderHook(() => useRestates("acme", "ops", 0, true));
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(result.current).toBe(NO_RESTATES);

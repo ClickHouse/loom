@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { listAuditLog, parseAuditSubject, type AuditEntry, type ConflictRow } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
+import { queueReadSignal } from "./queueReadSignal";
 
 export const RESTATES_EVENT = "memory.restates_flagged";
 
@@ -98,15 +99,21 @@ function sameIds(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-/** The namespace's restate flags, read once per visit and reload. A reload keeps the
- *  flags on screen until it answers, as the queue keeps its rows; another namespace
- *  starts with none. A failed read gives none: the rows keep the generic decisions. */
-export function useRestates(org: string, namespace: string, reload: number): Restates {
+/** An empty page needs no audit read. On the first page with rows, wait for
+ *  their flags before offering decisions. A failed read gives none. */
+export function useRestates(org: string, namespace: string, reload: number, hasRows: boolean): Restates | null {
   const [restates, setRestates] = useState<{ scope: string; restates: Restates } | null>(null);
   const scope = `${org}/${namespace}`;
   useAbortableEffect(
     (signal, live) => {
-      listAuditLog({ org, namespace }, { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal })
+      if (!hasRows) {
+        if (live()) setRestates(null);
+        return;
+      }
+      listAuditLog(
+        { org, namespace },
+        { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal: queueReadSignal(signal) },
+      )
         .then((page) => {
           if (live()) setRestates({ scope, restates: restatesFrom(page.rows) });
         })
@@ -114,7 +121,8 @@ export function useRestates(org: string, namespace: string, reload: number): Res
           if (live()) setRestates({ scope, restates: NO_RESTATES });
         });
     },
-    [scope, reload],
+    [scope, reload, hasRows],
   );
-  return restates?.scope === scope ? restates.restates : NO_RESTATES;
+  if (!hasRows) return NO_RESTATES;
+  return restates?.scope === scope ? restates.restates : null;
 }
