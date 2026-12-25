@@ -20,8 +20,6 @@ SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
 # Every column of a summary row a write sets; `version` is its insert time.
 REMOVAL_COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
-# A waited insert: a majority of the replicas hold it before the row that needs it is written.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # One removal entry of a target: (removed namespace, its incarnation, the rule).
 RemovalKey = tuple[str, int, str]
 # not a setting: the entries one write's label may carry is far below it
@@ -36,9 +34,17 @@ LIMIT {_ENTRIES_MAX}
 
 
 async def insert_set(
-    org: str, shadow: str, label_set_id: int, entries: Sequence[str], *, actor: str
+    org: str,
+    shadow: str,
+    label_set_id: int,
+    entries: Sequence[str],
+    *,
+    actor: str,
+    item_set_id: int = 0,
+    item_count: int = 0,
 ) -> None:
-    """Store one label set of `shadow`: the entries `label_set_id` stands for, live."""
+    """Store one label set of `shadow`: the entries `label_set_id` stands for and the item
+    set it carries with its size (0 for none, `label_item_sets`), live."""
     row = {
         "org": org,
         "namespace": shadow,
@@ -46,8 +52,10 @@ async def insert_set(
         "input_namespaces": list(entries),
         "actor": actor,
         "removed": 0,
+        "item_set_id": item_set_id,
+        "item_count": item_count,
     }
-    await ch.get_client().insert(SETS, [row], settings=dict(_WRITE_SETTINGS))
+    await ch.get_client().insert(SETS, [row], settings=ch.waited_insert_settings())
 
 
 async def removal_entries(
@@ -110,4 +118,4 @@ async def insert_removals(
         for (namespace, incarnation, rule), est_rows in entries
     ]
     if rows:
-        await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))
+        await ch.get_client().insert(REMOVALS, rows, settings=ch.waited_insert_settings())

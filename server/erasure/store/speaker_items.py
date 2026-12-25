@@ -368,6 +368,36 @@ async def preview_page(
     return await _page_ch(org, preview_id, kind, namespace, at, limit, ch or _default_client())
 
 
+async def preview_holds(
+    org: str,
+    preview_id: str,
+    kind: str,
+    namespaces: Sequence[str],
+    values_of: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether a preview record holds a row of `kind` in one of `namespaces` whose
+    value's own `kind` is one of `values_of`: one statement for every namespace."""
+    if not namespaces or not values_of:
+        return False
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {nss:Array(String)}"
+            " AND JSONExtractString(value, 'kind') IN {kinds:Array(String)} LIMIT 1",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": kind,
+                "nss": sorted(set(namespaces)),
+                "kinds": list(values_of),
+            },
+        )
+    return bool(found)
+
+
 def _younger(marker: str, age: timedelta) -> bool:
     """Whether a marker's record was written less than `age` ago; a marker with no
     readable stamp was not."""
@@ -439,6 +469,7 @@ __all__ = [
     "key_of",
     "key_text",
     "page",
+    "preview_holds",
     "preview_marker",
     "preview_page",
     "read_preview",

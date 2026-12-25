@@ -208,6 +208,7 @@ Authentication, tokens and identity providers.
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 | `LOOM_DECLASSIFY_ROWS_MAX` | `int` | `100` | live | Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range. |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
+| `LOOM_LABELS_TOKEN_RUN_WINDOW_S` | `int` | `28800` | live | Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts. |
 | `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches); a person entry counts as one. A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches

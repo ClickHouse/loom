@@ -661,5 +661,5 @@ class World:
         monkeypatch.setattr(hold_waits.store, "write", write_waits)
         monkeypatch.setattr(hold_waits.store, "stored_rows", stored_rows)
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
-        monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
+        monkeypatch.setattr(speaker_saga, "drop_answer_caches", drop_caches)
         return w

@@ -23,7 +23,7 @@ from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, speaker_items
 from server.knowledge.app import legal_holds, person_directory, source_retirements
 from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
@@ -437,6 +437,13 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+
+    async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:
+        # No document or memory records a derived_from link here (test_derived_preview).
+        return []
+
+    for name in ("documents_from", "memory_edges", "memory_heads"):
+        monkeypatch.setattr(derived_rows, name, no_derived)
     return w
 
 

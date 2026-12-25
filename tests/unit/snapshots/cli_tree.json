@@ -64391,6 +64391,7 @@
             "redirect_uri",
             "companion_writer",
             "declares_derivation",
+            "isolates_contexts",
             "replace",
             "clear_flags"
            ]
@@ -64743,6 +64744,21 @@
            "type": null,
            "required": false,
            "help": "The bot declares what each of its writes derives from",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--isolates-contexts"
+           ],
+           "dest": "isolates_contexts",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "The bot's host keeps the people and audiences it reads for apart: each write is attributed to the per-item reads made for its own delegating person and audience",
            "metavar": null
           },
           {

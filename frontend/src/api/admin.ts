@@ -789,6 +789,11 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
+   *  them; absent from a server a release behind. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -933,6 +938,17 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  /** A speaker erasure's derived rows by kind (`document`, `memory`, `shadow`): erased with
+   *  every version, and kept with their earlier versions that quote the person scrubbed. A
+   *  held document counts erased once its hold is released, where you administer. */
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
+  /** Held derived documents still waiting for their hold's release, where you administer. */
+  held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** The same words on every person receipt. */
+  held_sentence?: string | null;
+  derived_line?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */

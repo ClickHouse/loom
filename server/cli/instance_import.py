@@ -29,7 +29,7 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -79,6 +79,7 @@ from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
 from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.grounding import CITED
+from server.memory.domain.labels import is_person_entry, ns_of, remap_entries
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
 from server.memory.domain.trust import fold_principal, subject_of
@@ -426,6 +427,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             )
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
+    await _load_labels(run, bump=False)
     # (target org, unit) → the live rows the apply writes there, each counted as new: a
     # merged row over a live key too, so the count may refuse one the limit would take.
     landing: Counter[tuple[str, str]] = Counter()
@@ -581,6 +583,12 @@ async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None
     if d.action == "merge":
         if not _live(row, now):
             return None  # left out
+        if row.input_namespaces or row.reach_removed:
+            return (
+                "it carries a label or removals, which a merge stores none of "
+                "(memory.bulk_set labels the import's own writes): land the namespace as a "
+                "created one, which keeps them"
+            )
         # The entry holds the parsed value: a text no read parses is refused first.
         snap.refuse_unreadable_value(row.value, memory_id=row.memory_id, memory_key=row.memory_key)
         _BulkSetEntry.model_validate(entry := _bulk_entry(row))
@@ -724,6 +732,9 @@ class _Run:
         self.held: dict[tuple[str, str], dict[KeyInNamespace, bool]] = {}
         self.reach: dict[tuple[str, str], set[tuple[str | None, str]]] = {}
         self.org_days: dict[str, int] = {}  # each target org's default retention, once read
+        # Per source org, each namespace its rows' labels name that the plan lands, as the
+        # label entry of its landing (`_load_labels`).
+        self.holders: dict[str, dict[str, str]] = {}
 
     def next_version(self) -> int:
         self.version += 1
@@ -1218,6 +1229,53 @@ async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
     )
 
 
+async def _label_names(bundle: Bundle, landing: Collection[tuple[str, str]]) -> dict[str, set[str]]:
+    """Per source org, the namespaces the label entries and removals of the rows of its
+    `landing` namespaces name; a person entry names none."""
+    names: dict[str, set[str]] = {}
+    async for m in bundle.arecords("memories"):
+        if (m["org"], m["namespace"]) not in landing:
+            continue
+        for entry in (*(m.get("input_namespaces") or ()), *(m.get("reach_removed") or ())):
+            if not is_person_entry(entry):
+                names.setdefault(str(m["org"]), set()).add(ns_of(entry))
+    return names
+
+
+async def _load_labels(run: _Run, *, bump: bool) -> None:
+    """The label holders of each source org (`_Run.holders`): a namespace the plan lands
+    is named as its landing at the target's incarnation of it, so the rows it labels are
+    read by its readers there (`labels.remap_entries`). An entry naming a namespace the
+    plan does not land keeps its name, which `check` refuses while the target org holds a
+    namespace of that name. With `bump` (the apply), each such name takes a fresh
+    incarnation at the target first, so no namespace made under it later reads the rows."""
+    from server.auth import namespace_labels
+
+    landings = {(d.source_org, d.source): d for d in run.plan.namespaces if d.action != "skip"}
+    unmapped: dict[str, set[str]] = {}
+    for org, names in (await _label_names(run.bundle, landings)).items():
+        holders = run.holders.setdefault(org, {})
+        for name in sorted(names):
+            if (d := landings.get((org, name))) is None:
+                unmapped.setdefault(run.plan.orgs.get(org, org), set()).add(name)
+                continue
+            facts = await namespace_labels.facts(d.target_org, [d.target])
+            holders[name] = f"{d.target}#{facts[d.target].incarnation}"
+    for target_org, names in unmapped.items():
+        held = set(run.targets[target_org].namespaces) & names
+        if not bump:
+            run.plan.problems.extend(
+                f"{target_org}: rows of the bundle are labelled with {name!r}, and the target "
+                f"has a namespace {name!r}: map {name!r} (rename or merge it), or skip the "
+                "namespaces those rows belong to"
+                for name in sorted(held)
+            )
+        elif names - held:
+            await namespace_labels.bump_incarnation(
+                target_org, sorted(names - held), time.time_ns()
+            )
+
+
 async def _memories(run: _Run) -> None:
     """Each source head the run keeps (`_kept`). A created namespace takes them as a
     restore does, the first head of a key landing; a merged one, of the rows one write
@@ -1237,7 +1295,8 @@ async def _memories(run: _Run) -> None:
         d, row = got
         k, t = (d.source_org, d.source), (d.target_org, d.target)
         if d.action == "create":
-            run.held[t][key_in_namespace(row)] = is_namespace_definition(row)
+            if not row.input_namespaces:
+                run.held[t][key_in_namespace(row)] = is_namespace_definition(row)
             await _batched(run, batch, d, row)
             continue
         merged[k] += 1
@@ -1285,6 +1344,10 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
     m["user_id"] = user
     for col in ("verified_by", "locked_by"):
         m[col] = _actor(run, d.source_org, m.get(col))
+    # A label names the landing of each namespace the plan lands (`_load_labels`).
+    holders = run.holders.get(d.source_org, {})
+    for col in ("input_namespaces", "reach_removed"):
+        m[col] = list(remap_entries(m.get(col) or (), holders))
     return _SnapshotMemoryRow.model_validate(
         {k: v for k, v in m.items() if k not in ("org", "namespace")}
     )
@@ -1317,7 +1380,11 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
         run.count(d, "memories_not_live")
         return None
     t = (d.target_org, d.target)
-    if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
+    # A labelled row lands in the target's derived shadow, beside the plain row of its key.
+    plain = not row.input_namespaces
+    if plain and _holds(
+        run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row
+    ):
         run.count(d, "memories_the_target_holds")
         return None
     # The text its writer checks: `memory.bulk_set` its entry's JSON, a restore its stored
@@ -1413,6 +1480,7 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         )
         run.version += len(rows)
         if rows := await _not_forgotten(run, d, rows, rows):
+            await snap.record_labels(d.target_org, d.target, rows, actor=run.actor)
             await snap.insert_version_rows(rows, ch=run.ch)
             # The alias map is the source's resolution, which the bundle leaves behind:
             # built again from the names the rows carry, as their writes built it.
@@ -1540,6 +1608,11 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
 
     t = (d.target_org, d.target)
     groups: dict[tuple[str, str, str], list[Any]] = {}
+    # `memory.bulk_set` labels the import's own writes, so a row that carries a label or
+    # removals is never merged (`check` names it as a problem).
+    if n := sum(1 for m in memories if m.input_namespaces or m.reach_removed):
+        run.count(d, "memories_labelled", n)
+        memories = [m for m in memories if not (m.input_namespaces or m.reach_removed)]
     # Each live at the run's start (`_kept`); at most _BATCH, one call per agent, user and
     # session.
     for m in memories:
@@ -2061,6 +2134,7 @@ async def _apply(
     if p.sso_same_issuer:
         await _links(run)
     await _await_clauses(run, landed, owns_store=owns_store)
+    await _load_labels(run, bump=True)
     await _memories(run)
     await _documents(run)
     await _deletion_refusals(run)

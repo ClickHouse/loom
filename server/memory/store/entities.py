@@ -10,7 +10,7 @@ import functools
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, org_registry
+from server.core import label_scope, naming, org_registry
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -64,6 +64,10 @@ async def find_unentitied_keys(
         params["ns_filter"] = namespace_filter
     # Orgs whose model calls are switched off, or that are not active, keep their rows.
     extra_where += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "exclude_orgs")
+    # A derived shadow holds labelled rows only, and no entity comes from one: its rows
+    # are never candidates, so they cannot hold the fresh read's slots pass after pass.
+    extra_where += " AND NOT endsWith(m.namespace, {shadow_suffix:String})"
+    params["shadow_suffix"] = naming.SHADOW_SUFFIX
     if since_seconds is not None and since_seconds > 0:
         extra_where += " AND m.created_at > now() - toIntervalSecond({since_s:UInt32})"
         params["since_s"] = int(since_seconds)
@@ -99,8 +103,8 @@ async def find_unentitied_keys(
 async def read_unentitied_rows(
     keys: list[dict[str, Any]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Phase two: type, value and writer (`actor`, whom the extraction's model
-    call is for) for the keys phase one found, under FINAL
+    """Phase two: type, value, label columns and writer (`actor`, whom the extraction's
+    model call is for) for the keys phase one found, under FINAL
     with the sort key in PREWHERE, the emptiness and liveness re-checked
     after the merge so a row entitied
     or tombstoned since the keys were read is not extracted again."""
@@ -112,7 +116,7 @@ async def read_unentitied_rows(
         SELECT org, namespace, agent, user_id, session_id, memory_key,
                memory_type, value, actor, version,
                toStringCutToZero(content_sha256) AS content_sha256,
-               redacted_at, created_at
+               redacted_at, created_at, label_set_id, reach_removed
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {keys:Array(Tuple(String, String, String, String, String, String))}

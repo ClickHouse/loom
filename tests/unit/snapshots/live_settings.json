@@ -219,6 +219,7 @@
  "knowledge_window_tokens_tables",
  "knowledge_window_tokens_transcript",
  "label_removals_max",
+ "labels_token_run_window_s",
  "langfuse_timeout_s",
  "live_breaker_cooldown_s",
  "live_breaker_failures",

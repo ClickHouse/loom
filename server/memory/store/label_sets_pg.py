@@ -17,8 +17,9 @@ from server.core.set_ids import pg_int64
 from server.memory.store.label_sets import RemovalKey
 
 _SET: Final = """
-INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, actor)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO loom.label_sets
+    (org, namespace, label_set_id, input_namespaces, actor, item_set_id, item_count)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (org, namespace, label_set_id)
 DO UPDATE SET removed = false WHERE loom.label_sets.removed
 """
@@ -38,13 +39,24 @@ async def insert_set(
     entries: Sequence[str],
     *,
     actor: str,
+    item_set_id: int = 0,
+    item_count: int = 0,
     conn: Any = None,
 ) -> None:
-    """Store one label set of `shadow`, live; on `conn`, the transaction of a row that
-    carries it, so the two commit together."""
+    """Store one label set of `shadow` with the item set it carries (0 for none), live; on
+    `conn`, the transaction of a row that carries it, so the two commit together."""
     pg.refuse_unstorable({"namespace": shadow, "actor": actor})
     execute = pg.execute if conn is None else conn.execute
-    await execute(_SET, org, shadow, pg_int64(label_set_id), list(entries), actor)
+    await execute(
+        _SET,
+        org,
+        shadow,
+        pg_int64(label_set_id),
+        list(entries),
+        actor,
+        pg_int64(item_set_id),
+        item_count,
+    )
 
 
 async def insert_removals(org: str, target: str, keys: Sequence[RemovalKey], *, actor: str) -> None:

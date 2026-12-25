@@ -19,9 +19,12 @@ Each page of a namespace block hands its rows of the preview record to one write
 (`speaker_items.PreviewWriter`), which inserts them before the answer: what it listed,
 under the answer's `preview_id`, as addresses, revisions, name, turn and run hashes and
 decision keys, never text. A confirmation reads the record, so its request carries only
-the admin's edits. The audit row holds hashed identifiers. One deadline bounds the whole
-call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
-it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
+the admin's edits. Once every block has ended, each also lists the documents, memories and
+shadow rows built from its listed documents that quote or name the person
+(`speaker_derived`), and the record holds every one found. The audit row holds hashed
+identifiers. One deadline bounds the whole call: the upstream lookups take at most
+LOOKUP_S of it, no namespace block starts after it, and a namespace not searched is
+answered in `unchecked_namespaces`, never dropped.
 Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
 one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many
 deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for
@@ -66,6 +69,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
+from server.erasure.app import speaker_derived
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
@@ -76,6 +80,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
     title_token_sequences,
 )
+from server.erasure.domain.scope_sentences import DERIVED_LINE
 from server.erasure.domain.scopes import (
     MAX_IDENTIFIERS,
     MAX_PREVIEW_DOCUMENTS,
@@ -561,6 +566,8 @@ async def speaker_preview(
         counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
     )
 
+    finders: dict[str, speaker_derived.PreviewFinder] = {}  # a full block's derived rows
+
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
         if clock() > deadline:
             return None
@@ -577,7 +584,7 @@ async def speaker_preview(
         else:
             try:
                 held = await legal_holds.held_set(org, ns)
-                block, rows = await _namespace_block(
+                block, rows, finders[ns] = await _namespace_block(
                     ctx, ns, person_ns, held, missed, resolved, matched
                 )
             except HoldsUnreadable as e:
@@ -590,8 +597,10 @@ async def speaker_preview(
         return block
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
-    await record.close()
     answered = [b for b in blocks if b is not None]
+    org_reach = caller is None or authz.org_wide_admin(caller, org)
+    await _derived(ctx, answered, finders, org_reach=org_reach)
+    await record.close()
     unchecked_ns = sorted(
         {ns for ns, b in zip(searched, blocks, strict=True) if b is None}
         | set(past_cap)
@@ -610,9 +619,11 @@ async def speaker_preview(
         preview_sha256=_preview_hash(org, answered),
         leads_with_unchecked=not matched_any and unchecked_any,
         as_of=naive_utc_now(),
-        truncated=any(b.documents_more or b.code_rows_more for b in answered) or bool(unchecked_ns),
+        truncated=any(b.documents_more or b.code_rows_more or b.derived_more for b in answered)
+        or bool(unchecked_ns),
         unchecked_namespaces=unchecked_ns,
         search_forms=_search_forms(input, ids.logins, answered),
+        derived_line=DERIVED_LINE,
     )
 
 
@@ -652,6 +663,35 @@ def _preview_hash(org: str, blocks: Sequence[SpeakerPreviewNamespace]) -> str:
     )
 
 
+async def _derived(
+    ctx: _Ctx,
+    answered: Sequence[SpeakerPreviewNamespace],
+    finders: Mapping[str, speaker_derived.PreviewFinder],
+    *,
+    org_reach: bool,
+) -> None:
+    """Each answered block's derived rows and their record rows, once every block has
+    ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
+    of every block, and the erasure's reach is the one the request will carry, the org for
+    an org admin, else the namespaces answered here."""
+    blocks = {b.namespace: b for b in answered}
+    rows = await speaker_derived.finish_blocks(
+        ctx.input.org,
+        [f for ns, f in finders.items() if ns in blocks],
+        {(b.namespace, d.source_uri) for b in answered for d in b.documents},
+        in_reach=lambda ns: org_reach or ns in blocks,
+        may_admin=ctx.may_admin,
+    )
+    for ns, found in sorted(rows.items()):
+        b = blocks[ns]
+        b.derived_rows, b.derived_more, b.derived_outside_scope = (
+            found.listed,
+            found.more,
+            found.outside,
+        )
+        await ctx.record.add(found.record)
+
+
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:
     """Whether the caller administers a decision's namespace: a namespace the preview
     authorized, else its gate's answer, asked once a namespace."""
@@ -685,6 +725,8 @@ class _Derived:
 class _Block:
     """One namespace block's lists as its pages fill them."""
 
+    # the documents, memories and shadow rows built from the listed documents
+    finder: speaker_derived.PreviewFinder
     documents: list[SpeakerPreviewDocument] = field(default_factory=list)
     derived: dict[str, _Derived] = field(default_factory=dict)  # memory id ->
     more: int = 0
@@ -757,11 +799,12 @@ async def _namespace_block(
     missed: Sequence[docs.SlackMiss],
     resolved: list[SpeakerResolved],
     matched: Sequence[sm.MatchedId],
-) -> tuple[SpeakerPreviewNamespace, list[Item]]:
-    """The namespace's answer, and its rows of the preview record its pages did not write:
-    the decisions found, whose state needs the whole block."""
+) -> tuple[SpeakerPreviewNamespace, list[Item], speaker_derived.PreviewFinder]:
+    """The namespace's answer, its rows of the preview record its pages did not write
+    (the decisions found, whose state needs the whole block), and its derived rows found,
+    which `_derived` answers and records once every block has ended."""
     live, gone, more, cut = await _candidates(ctx, ns, person)
-    block = _Block(more=more)
+    block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles), more=more)
     for deleted, uris in ((False, live), (True, gone)):
         for start in range(0, len(uris), PAGE):
             await _page(ctx, ns, person, held, block, uris[start : start + PAGE], deleted=deleted)
@@ -774,6 +817,7 @@ async def _namespace_block(
     quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
     titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in block.quoting.values()})
     beside = await _beside(ctx, ns, person, matched, block.labels_by_id)
+    block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=block.documents,
@@ -794,7 +838,7 @@ async def _namespace_block(
         mirrors=beside.mirrors,
     )
     listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
-    return answer, _derived_rows(ns, block, listed)
+    return answer, _derived_rows(ns, block, listed), block.finder
 
 
 def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
@@ -859,6 +903,7 @@ async def _page(
             include_naming=True,
         )
         await _keep_decisions(ctx, block, found)
+    await block.finder.page(facts.runs, facts.labels)
     await ctx.record.add(facts.rows)
 
 

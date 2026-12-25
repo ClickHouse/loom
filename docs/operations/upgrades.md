@@ -2306,12 +2306,14 @@ before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 
 ### Rolling back below the label releases
 
-Two releases are named by their migrations: the release that reads labels (migration 332)
-and the release that writes them (migration 358). A build below the writing release stores
-a bot's write without the label its reads call for; a build below the reading release
-serves labelled rows to every reader of the namespace. Before any rollback, run the check
-on the build you roll back from, with the target build's schema version (its `loom doctor
---json` prints `schema_version`):
+Three releases are named by their migrations: the release that reads labels (migration
+332), the release that writes them (migration 358) and the release that checks a label's
+per-item entries (migration 377). A build below the writing release stores a bot's write
+without the label its reads call for; a build below the reading release serves labelled
+rows to every reader of the namespace; a build below the per-item release serves a row
+whose label carries items to every reader its other entries admit. Before any rollback, run
+the check on the build you roll back from, with the target build's schema version (its
+`loom doctor --json` prints `schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -2332,6 +2334,26 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
 - `rollback_label_state`, below the reading release, fails while a shadow row, a row with
   removal entries or a namespace default label exists. Declassify or erase that state
   first, or roll forward instead.
+- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
+  set carries per-item entries. Under the Postgres memory authority it fails while any
+  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
+  Postgres committed. Erase those rows first, or roll forward instead.
+- `rollback_per_item_reads`, below the release that records per-item reads, warns while
+  any is held. Each names the person who read a mirrored document and the document's
+  address. In ClickHouse the older build purges a document without deleting its item
+  reads, and what it leaves expires `run_reads_retention_days` after its last read. Under
+  the Postgres memory authority none of its erasures, org deletions, document purges or
+  retention sweeps reads `loom.run_read_items`, so its rows stay until the deployment
+  rolls forward to a build that records per-item reads. Once no process of the newer
+  build serves, `DELETE FROM loom.run_read_items` removes them.
+- `rollback_isolating_bots`, below the release that records per-item reads, warns with
+  every active bot registered with `--isolates-contexts`. The tokens the newer build
+  minted for such a bot carry the flag, which the older build cannot read, so it refuses
+  them 503 `bot_flags_pending` until they expire. On the older build, restart the bot's
+  jobs so they mint new tokens from their proofs, which carry no flag, or re-create the
+  bot there with `loom bot create --replace`, which ends its earlier tokens. After the
+  roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
+  command the line prints plus the trust flags it was made with.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

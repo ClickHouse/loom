@@ -27,15 +27,11 @@ from server.memory.api.models_common import (
     _Identity,
 )
 from server.memory.api.models_crud import MemoryGetOutput
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
@@ -132,16 +128,10 @@ class _BulkSetEntry(LabelFields):
     grounding: str = ""
     # Sensitivity tier; '' = detect from the value.
     sensitivity: Sensitivity = ""
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this entry was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the "
-            "entry's label. Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
+    # Not on the wire: the label a labelled bulk write computed for the entry, which the
+    # call's audit row records; None for an in-process caller that computes none.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod
@@ -524,6 +514,10 @@ REVIEW_REQUIRED = "review_required"
 # The verdict of an extracted fact held for its writer's review (`proposed`) whose text
 # that writer dropped in review before: it is not proposed again.
 REJECTED_BEFORE = "rejected_before"
+# The verdict of an entry written alone for its label whose write refused it with a code
+# the batch answers for the whole call (a quota, a char limit, an invalid field): `next`
+# names the code and why.
+WRITE_REFUSED = "write_refused"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.
@@ -537,6 +531,7 @@ REFUSED = frozenset(
         CHECKS_REQUIRED,
         REVIEW_REQUIRED,
         REJECTED_BEFORE,
+        WRITE_REFUSED,
     }
 )
 
@@ -561,8 +556,12 @@ class _BulkSetResult(LabelReply):
     # the reason a write of the entry alone would be refused for its label
     # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
     # `label_too_wide`, `label_shadow`, `declares_derivation_required`,
-    # `person_entry_user`; version 0, `next` says why). Empty when the entry was not
-    # checked (non-searchable, past the cap).
+    # `person_entry_user`; version 0, `next` says why), or `labelled_entries_over_limit`
+    # (an entry to be written alone for its label past the first 200 of the call, and
+    # every later entry of its key; version 0, written when sent again in another call),
+    # or `write_refused` (an entry written alone for its label whose write refused it
+    # with another code; version 0, `next` names the code and why). Empty when the entry
+    # was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     next: str = ""
@@ -635,6 +634,10 @@ class MemoryBulkSetOutput(AudienceEcho):
     # carries the same content: entry key -> the keeper's key.
     # The keeper was reinforced instead.
     identity_duplicates: dict[str, str] = Field(default_factory=dict)
+    # memory.bulk_set: how many entries sent `labels` and had their label computed from
+    # them; 0 on memory.append_batch, whose entries take none. A server that does not take
+    # per-entry labels answers none.
+    labels_applied: int = 0
     # Wall time per phase of the write (existing_lookup, prepare, embed,
     # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.

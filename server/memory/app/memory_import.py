@@ -1,6 +1,7 @@
-"""memory.import: items another memory system distilled, written through
-`handle_memory_bulk_set` under keys derived from their text. What each entry answers is in
-docs/features/memory/writing.md#importing-from-another-memory-system.
+"""memory.import: items another memory system distilled, written under keys derived from
+their text through `bulk_labels.write_labelled`, which labels each entry from the request's
+reads and the entry's own declarations before the batch writes it. What each entry
+answers is in docs/features/memory/writing.md#importing-from-another-memory-system.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from collections import Counter
 from typing import Any, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import naming
+from server.core import label_scope, naming
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -24,6 +25,7 @@ from server.memory.api.models_bulk import (
     REJECTED,
     REVIEW_REQUIRED,
     UNCHECKED,
+    WRITE_REFUSED,
     MemoryBulkSetInput,
     _BulkSetEntry,
     _BulkSetResult,
@@ -38,6 +40,7 @@ from server.memory.api.models_import import (
 from server.memory.app import labels
 from server.memory.app.bulk_labels import write_labelled
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import labels as label_rules
 from server.memory.domain.import_keys import import_key
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_import import (
@@ -64,6 +67,7 @@ _CHECK_OF: dict[str, Reason] = {
     REJECTED: "pinned_peer",
     CHECKS_REQUIRED: "checks_required",
     REVIEW_REQUIRED: "review_required",
+    WRITE_REFUSED: "write_refused",
 }
 # The reason of a written entry whose verdict is not a plain write.
 _STORED_AS: dict[str, Reason] = {
@@ -74,11 +78,13 @@ _STORED_AS: dict[str, Reason] = {
 
 
 class _Answer(NamedTuple):
-    """An entry's outcome, its reason and, for an identity_duplicate, the key holding it."""
+    """An entry's outcome, its reason, for an identity_duplicate the key holding it, and
+    for a refused entry why, as its bulk result's `next` says it."""
 
     outcome: Outcome
     reason: Reason
     held_by: str = ""
+    message: str = ""
 
 
 async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
@@ -116,7 +122,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     answers, labelled = await _write(input, keys, first, skip)
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
-        outcome, reason, held_by = answers[key]
+        outcome, reason, held_by, message = answers[key]
         label = labelled.get(key) if first[key] == i else None
         if first[key] != i:
             outcome, reason = repeat_outcome(outcome, reason)
@@ -129,34 +135,58 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 held_by=held_by,
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
+                message=message,
                 **(labels.reply_fields(label) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
-    applied = sum(
-        e.labels is not None and k in labelled for e, k in zip(input.entries, keys, strict=True)
-    )
+    # Only the first entry of a key is labelled; a repeat is answered as it was.
+    applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
     return _output(input, results, labels_applied=applied)
 
 
 async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
-    """The newest version of each key across the identity's sessions, under the namespace
-    or, where it holds no live one, under its derived shadow: a labelled entry an earlier
-    run stored there is left as it is, as a plain one is."""
-    target, shadow = await asyncio.gather(
+    """The newest version of each key across the identity's sessions that the request is
+    served, under the namespace or its derived shadow (`label_rules.pair_of` under the
+    request's label scope of the namespace), as a keyed write compares against it. A key
+    with no live version the request is served answers the namespace's deleted head, if
+    any: a version the request is not served is never compared, so no entry is skipped
+    against text its writer cannot read. The derived shadow is read only when the scope
+    admits a label set there, since no version under it is served otherwise."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    shadow = naming.shadow_of(input.namespace)
+    names = [input.namespace, shadow] if label.shadows.get(shadow) else [input.namespace]
+    held = await asyncio.gather(
         *(
             memory_repo.key_heads_across_sessions(
                 input.org, ns, input.agent, input.user_id, keys, scope=scope
             )
-            for ns in (input.namespace, naming.shadow_of(input.namespace))
+            for ns in names
         )
     )
-    heads = {str(r["memory_key"]): r for r in target}
-    for r in shadow:
-        held = heads.get(str(r["memory_key"]))
-        if not r["deleted"] and (held is None or held["deleted"]):
-            heads[str(r["memory_key"])] = r
-    return list(heads.values())
+    versions: dict[str, list[dict[str, Any]]] = {}
+    for ns, found in zip(names, held, strict=True):
+        for r in found:
+            versions.setdefault(str(r["memory_key"]), []).append(_labelled_head(ns, r))
+    heads: list[dict[str, Any]] = []
+    for rows in versions.values():
+        served = label_rules.pair_of([r for r in rows if not r["deleted"]], label).served
+        own = next((r for r in rows if r["namespace"] == input.namespace), None)
+        head = served or (own if own is not None and own["deleted"] else None)
+        if head is not None:
+            heads.append(head)
+    return heads
+
+
+def _labelled_head(namespace: str, row: dict[str, Any]) -> dict[str, Any]:
+    """A key's head under `namespace` with the columns `label_scope.admits` reads."""
+    return {
+        **row,
+        "namespace": namespace,
+        "version": int(row.get("head_version") or 0),
+        "label_set_id": int(row.get("head_label_set_id") or 0),
+        "reach_removed": list(row.get("head_reach_removed") or ()),
+    }
 
 
 async def _write(
@@ -214,9 +244,9 @@ def _entry_outcome(
     if result.version:
         return _Answer("written", "proposed" if proposed else _STORED_AS.get(verdict, ""))
     if verdict in REFUSED:
-        return _Answer("refused", _CHECK_OF[verdict])
+        return _Answer("refused", _CHECK_OF[verdict], message=result.next)
     if verdict in LABEL_REFUSALS:
-        return _Answer("refused", cast("Reason", verdict))
+        return _Answer("refused", cast("Reason", verdict), message=result.next)
     if verdict == "merge":
         return _Answer("held", "merge")
     if held_by is not None and held_by != key:

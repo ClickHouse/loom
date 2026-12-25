@@ -314,6 +314,10 @@ PG_EXEMPT: dict[str, str] = {
     # deletes them with those rows.
     "loom.label_sets": "label state: set ids and label entries, no content",
     "loom.label_removals": "label state: removal entries, no content",
+    "loom.run_read_items": (
+        "read back only by run key (`reads_of`), so no read serves them to an owner of the "
+        "name; item addresses, no content, kept `run_reads_retention_days`"
+    ),
 }
 
 

@@ -1,0 +1,182 @@
+"""The reads a person erasure judges and counts derived rows by, run as real SQL on
+clickhouse-local: the unredacted versions of many memories and the revisions of many
+documents below their bounds, a page at a time, the census of an erased key bound to
+the version that ended its judged head, and the wait rows of held derived documents.
+
+A defect these fail on: a redacted version judged again, a document revision read at or
+past its bound, an older copy of a revision read instead of its newest, a key's bound
+paired with another key, a later write counted as residue, a judged head that is still
+live passing the census, or a wait row read through a text alias of its erasure id."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from server.erasure.store import derived_rows, hold_waits
+from server.memory.domain.lineage import MemoryKey
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+ORG = "acme"
+A: MemoryKey = ("wiki", "bot", "-", "-", "notes/a")  # erased: its judged head ended by a tombstone
+B: MemoryKey = ("wiki", "bot", "-", "-", "notes/b")  # its judged head still live
+C: MemoryKey = ("wiki", "bot", "-", "-", "notes/c")  # one version redacted
+D: MemoryKey = ("wiki", "bot", "-", "-", "notes/d")  # erased and redacted, then written again
+_IDS = {A: 1, B: 2, C: 3, D: 4}
+
+
+def _row(key: MemoryKey, version: int, value: str, *, tomb: bool, redacted: bool) -> str:
+    ns, agent, user_id, session_id, memory_key = key
+    memory_id = f"00000000-0000-4000-8000-00000000000{_IDS[key]}"
+    return (
+        f"('{ORG}', '{ns}', '{agent}', '{user_id}', '{session_id}', '{memory_key}',"
+        f" 'semantic', '{value}', [], {version}, '{memory_id}',"
+        f" '{'tombstoned' if tomb else 'active'}',"
+        f" {'now()' if tomb else 'NULL'}, {'now()' if redacted else 'NULL'})"
+    )
+
+
+_COLUMNS = (
+    "(org, namespace, agent, user_id, session_id, memory_key, memory_type, value, tags,"
+    " version, memory_id, status, tombstoned_at, redacted_at)"
+)
+_HISTORY = f"INSERT INTO loom.memory_versions {_COLUMNS} VALUES " + ", ".join(
+    [
+        _row(A, 100, '"Decided: ship"', tomb=False, redacted=False),
+        _row(A, 200, '"Decided: later"', tomb=False, redacted=False),
+        _row(C, 100, "", tomb=False, redacted=True),
+        _row(D, 100, "", tomb=False, redacted=True),
+        _row(D, 200, "", tomb=True, redacted=True),
+    ]
+)
+_HEADS = f"INSERT INTO loom.memory {_COLUMNS} VALUES " + ", ".join(
+    [
+        _row(A, 300, '"Decided: later"', tomb=True, redacted=False),
+        _row(B, 100, '"text b"', tomb=False, redacted=False),
+        _row(C, 200, '"text c"', tomb=False, redacted=False),
+        _row(D, 300, '"a new note"', tomb=False, redacted=False),
+    ]
+)
+# One insert each: a ReplacingMergeTree insert keeps only the newest row of a key it holds,
+# as a merge does later.
+_DOCUMENTS = [
+    "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version,"
+    f" revision) VALUES ('acme', '{ns}', '{uri}', 'Notes', '{text}', {version}, {revision})"
+    for ns, uri, text, version, revision in (
+        ("wiki", "wiki://acme/a", "one", 10, 1),
+        ("wiki", "wiki://acme/a", "one fixed", 11, 1),
+        ("wiki", "wiki://acme/a", "two", 20, 2),
+        ("wiki", "wiki://acme/a", "three", 30, 3),
+        ("wiki", "wiki://acme/b", "b one", 10, 1),
+        ("wiki", "wiki://acme/b", "b two", 20, 2),
+        ("other", "wiki://acme/a", "elsewhere", 10, 1),
+    )
+]
+
+
+@pytest.fixture
+def ch(tmp_path: Path) -> KeptCH:
+    """The rows above, kept apart: a merge would fold a key's versions into its newest
+    (a setting, as `SYSTEM STOP MERGES` ends with its local process)."""
+    tables = ("memory", "memory_versions", "documents")
+    return KeptCH(
+        tmp_path,
+        *(ddl(t) for t in tables),
+        *(
+            f"ALTER TABLE loom.{t} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+            for t in tables
+        ),
+        _HISTORY,
+        _HEADS,
+        *_DOCUMENTS,
+    )
+
+
+async def test_the_census_counts_an_erased_key_up_to_the_version_that_ended_it(
+    ch: KeptCH,
+) -> None:
+    # A: its three versions up to the tombstone still hold text. B: its live head holds
+    # text and is no tombstone. D: nothing up to its tombstone; its later write is not
+    # the erasure's.
+    ends = [(A, 300), (B, 100), (D, 200)]
+    assert await derived_rows.erased_left(ORG, ends, ch=ch) == 3 + 2  # type: ignore[arg-type]
+    assert await derived_rows.erased_left(ORG, [(D, 200)], ch=ch) == 0  # type: ignore[arg-type]
+    # Bound to its later write instead, D counts that write and its live head.
+    assert await derived_rows.erased_left(ORG, [(D, 300)], ch=ch) == 2  # type: ignore[arg-type]
+
+
+async def test_the_unredacted_versions_of_many_memories_are_read_a_page_at_a_time(
+    ch: KeptCH,
+) -> None:
+    pages = [p async for p in derived_rows.stored_versions(ORG, {A, C}, limit=2, ch=ch)]  # type: ignore[arg-type]
+    read = [(k[4], v.version, v.tombstoned) for p in pages for k, v in p]
+    assert read == [
+        ("notes/a", 100, False),
+        ("notes/a", 200, False),
+        ("notes/a", 300, True),
+        ("notes/c", 200, False),
+    ]
+    assert [len(p) for p in pages] == [2, 2]
+    assert pages[0][0][1].value == '"Decided: ship"'
+    # A key decided after its first page is read no further.
+    keys = {A, C}
+    decided: list[tuple[str, int]] = []
+    async for page in derived_rows.stored_versions(ORG, keys, limit=2, ch=ch):  # type: ignore[arg-type]
+        decided += [(k[4], v.version) for k, v in page]
+        keys.discard(A)
+    assert decided == [("notes/a", 100), ("notes/a", 200), ("notes/c", 200)]
+    # What superseded a judged head: the oldest version above it.
+    above = await derived_rows.version_above(ORG, A, 200, ch=ch)  # type: ignore[arg-type]
+    assert above is not None and (above.version, above.tombstoned) == (300, True)
+    assert await derived_rows.version_above(ORG, A, 300, ch=ch) is None  # type: ignore[arg-type]
+
+
+async def test_the_revisions_of_many_documents_are_read_below_each_bound(ch: KeptCH) -> None:
+    below = {"wiki://acme/a": 3, "wiki://acme/b": 2}
+    pages = [
+        p
+        async for p in derived_rows.revisions_below(ORG, "wiki", below, limit=2, ch=ch)  # type: ignore[arg-type]
+    ]
+    read = [(u, v.revision, v.texts) for p in pages for u, v in p]
+    assert read == [
+        ("wiki://acme/a", 1, ("Notes", "one fixed")),
+        ("wiki://acme/a", 2, ("Notes", "two")),
+        ("wiki://acme/b", 1, ("Notes", "b one")),
+    ]
+
+
+ERASURE = "00000000-0000-4000-8000-0000000000e1"
+OTHER = "00000000-0000-4000-8000-0000000000e2"
+_WAITS = f"""
+INSERT INTO loom.erasure_hold_waits
+  (org, namespace, erasure_id, source_uri, source_name, scope_type, reference, hold_ids,
+   turns, state, version, decision_keys)
+VALUES
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/a', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:3']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/b', '', 'speaker_derived', '', [7], 0,
+   'done', 1, ['kept', 'revision:2']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/c', '', 'speaker_derived_scrub', '', [7], 0,
+   'waiting', 1, ['revision:1']),
+  ('acme', 'eng', '{ERASURE}', 'zoom://acme/planning', '', 'speaker', '', [7], 2,
+   'waiting', 1, []),
+  ('acme', 'wiki', '{OTHER}', 'wiki://acme/d', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:1'])
+"""
+
+
+async def test_the_wait_rows_of_derived_documents_are_read_by_erasure(tmp_path: Path) -> None:
+    """The erasure ids bound are UUIDs and filter the column, not a text alias of it."""
+    ch = KeptCH(tmp_path, ddl("erasure_hold_waits"), _WAITS)
+    rows = await hold_waits.derived_waits(ORG, [ERASURE], ch=ch)  # type: ignore[arg-type]
+    assert [
+        (r["erasure_id"], r["source_uri"], r["scope_type"], r["state"], r["decision_keys"])
+        for r in rows
+    ] == [
+        (ERASURE, "wiki://acme/a", "speaker_derived", "waiting", ["revision:3"]),
+        (ERASURE, "wiki://acme/b", "speaker_derived", "done", ["kept", "revision:2"]),
+        (ERASURE, "wiki://acme/c", "speaker_derived_scrub", "waiting", ["revision:1"]),
+    ]

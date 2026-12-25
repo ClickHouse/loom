@@ -4,7 +4,7 @@ stable op stores instead, and what an unreadable or unverifiable item does."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
+from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -23,7 +24,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.label_scope import GrantFacts
+from server.core.label_scope import GrantFacts, ItemRef
 from server.knowledge.app import document_reads
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
@@ -31,13 +32,16 @@ from server.memory.app import labels, run_reads, write
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import BeginRow, RunReads, ServedEntry
 from server.observability import run_context
+from server.operations.base import Role
+from server.settings import settings
 
 ORG = "acme"
 BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 DELEGATED = principal_of(Claims("p1@example.com", token_id="jti-d", act="sa:x"))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-STABLE = SimpleNamespace(name="memory.set", maturity="stable")
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+STABLE = SimpleNamespace(name="memory.set", maturity="stable", ingest=False)
+EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental", ingest=False)
+INGEST = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental", ingest=True)
 MIRROR = "acl-0123456789abcdef01234567"
 
 
@@ -83,7 +87,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def reads_of(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         w.read_keys.append(key)
         if w.fail_records:
             raise run_reads.RunReadsUnavailable("down")
@@ -438,10 +444,8 @@ def test_audit_fields_carry_the_label_and_the_sent_references() -> None:
     assert labels.audit_fields(None, []) == {}
 
 
-@pytest.mark.parametrize("sent", [[], ["memory:r1/k"]], ids=["no references", "references"])
-async def test_the_memory_set_receipt_carries_the_label(
-    monkeypatch: pytest.MonkeyPatch, sent: list[str]
-) -> None:
+async def _receipt(monkeypatch: pytest.MonkeyPatch, body: MemorySetInput) -> dict[str, Any]:
+    """The audit row memory.set's receipt of `body` emits."""
     from server.memory.app import set_commit
     from server.observability import audit
 
@@ -452,12 +456,6 @@ async def test_the_memory_set_receipt_carries_the_label(
 
     monkeypatch.setattr(set_commit.pg, "enabled", lambda: False)
     monkeypatch.setattr(audit, "emit_strict", emit)
-    body = MemorySetInput(
-        org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=sent or None
-    )
-    body._label = labels.LabelSet(
-        (), (), "bot", "service_account", checked=False, unchecked_reason="derivation_required"
-    )
     await set_commit._audit_set_receipt(
         body,
         ch=None,
@@ -467,10 +465,83 @@ async def test_the_memory_set_receipt_carries_the_label(
         verdict="new",
         actor="sa:x",
     )
-    subject = emitted[0]["subject"]
+    (row,) = emitted
+    return row
+
+
+@pytest.mark.parametrize("sent", [[], ["memory:r1/k"]], ids=["no references", "references"])
+async def test_the_memory_set_receipt_carries_the_label(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str]
+) -> None:
+    body = MemorySetInput(
+        org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=sent or None
+    )
+    body._label = labels.LabelSet(
+        (), (), "bot", "service_account", checked=False, unchecked_reason="derivation_required"
+    )
+    row = await _receipt(monkeypatch, body)
+    subject = row["subject"]
+    assert row["event_type"] == "memory.set"
     assert (subject["writer_rule"], subject["label_checked"]) == ("bot", False)
     assert subject["label_unchecked_reason"] == "derivation_required"
     assert subject.get("derived_from") == (sent or None)
+
+
+@pytest.mark.parametrize("op", ["memory.bulk_set", "memory.import"])
+async def test_a_bulk_entry_written_alone_is_audited_as_its_call(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an entry a bulk call wrote alone for its label leaves a `memory.set`
+    receipt, an op its writer never called."""
+    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+    body._label = labels.LabelSet((), (), "bot", "service_account", declaration="external")
+    body._audited_as = op
+    row = await _receipt(monkeypatch, body)
+    assert (row["event_type"], row["subject"]["declaration"]) == (op, "external")
+
+
+def test_a_bulk_write_audits_its_writer_and_each_entry_not_labelled_from_reads() -> None:
+    """Fails when the batch's audit row leaves out a stored entry's declaration, unchecked
+    label, cited run or cited items, which the same set alone records on its receipt, or
+    repeats for each entry what a label computed from the writer's reads alone says."""
+    reads = labels.LabelSet((), (), "bot", "service_account")
+    external = labels.LabelSet((), (), "bot", "service_account", declaration="external")
+    unchecked = labels.LabelSet(
+        (), (), "bot", "service_account", checked=False, unchecked_reason="derivation_required"
+    )
+    cited = labels.LabelSet((), (), "bot", "service_account", derived_from_run="run-1")
+    got = labels.bulk_audit_fields(
+        [
+            ("read", reads, ()),
+            ("outside", external, ()),
+            ("bare", unchecked, ()),
+            ("cited", cited, ()),
+            ("items", reads, ["memory:r1/k"]),
+        ]
+    )
+    plain = {
+        "label_checked": True,
+        "label_unchecked_reason": "",
+        "declaration": "",
+        "derived_from_run": "",
+    }
+    assert got == {
+        "writer_rule": "bot",
+        "writer_kind": "service_account",
+        "labels": {
+            "outside": {**plain, "declaration": "external"},
+            "bare": {
+                **plain,
+                "label_checked": False,
+                "label_unchecked_reason": "derivation_required",
+            },
+            "cited": {**plain, "derived_from_run": "run-1"},
+            "items": {**plain, "derived_from": ["memory:r1/k"]},
+        },
+    }
+    only_read = labels.bulk_audit_fields([("read", reads, ())])
+    assert only_read == {"writer_rule": "bot", "writer_kind": "service_account"}
+    assert labels.bulk_audit_fields([]) == {}
 
 
 @pytest.mark.parametrize(
@@ -540,18 +611,30 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
 async def test_an_ingest_writes_implicit_empty_label_stands_while_no_run_read(
     world: World,
 ) -> None:
-    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    """Fails when the implicit `labels: []` of an ingest write whose runs read nothing is
+    refused or labelled, or is counted when computed: the op counts it once its copy is
+    stored (`count_declaration`), so a write then refused counts nothing."""
+    got = await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
     assert (got.checked, got.entries, got.declaration) == (True, (), "implicit")
-    assert world.counted == [("knowledge.upsert", "implicit")]
+    assert world.counted == []
     assert labels.audit_fields(got, ())["declaration"] == "implicit"
+    labels.count_declaration(INGEST.name, got)
+    assert world.counted == [(INGEST.name, "implicit")]
+
+
+async def test_a_write_counts_its_declared_empty_label_when_computed(world: World) -> None:
+    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared(labels=()))
+    assert (got.entries, got.declaration) == ((), "external")
+    assert world.counted == [("knowledge.upsert", "external")]
 
 
 async def test_an_ingest_writes_runs_reads_label_it_in_place_of_the_implicit_label(
     world: World,
 ) -> None:
     world.records["tok:jti-x::"] = _reads("r1")
-    got = await labels.label_for_write(_ctx(op=EXPERIMENTAL), labels.Declared.implicit_empty())
+    got = await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
     assert (got.entries, got.declaration) == (("r1#0",), "")
+    labels.count_declaration(INGEST.name, got)
     assert world.counted == []
 
 
@@ -574,3 +657,169 @@ async def test_a_bulk_entry_answers_its_own_refusal(world: World) -> None:
     world.fail_records = True
     with pytest.raises(DerivationPendingError):
         await labels.entry_label(_ctx(op=EXPERIMENTAL), labels.Declared(labels=()))
+
+
+async def test_an_implicit_ingest_label_needs_no_build_to_store_labels(world: World) -> None:
+    """While a live build does not store labelled rows, an ingest write whose runs read
+    nothing is stored under its implicit `labels: []`, and one a read labels waits."""
+    world.labels_ready = world.removals_ready = False
+    got = await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
+    assert (got.entries, got.declaration) == ((), "implicit")
+    world.records["tok:jti-x::"] = _reads("r1")
+    with pytest.raises(OverloadedError) as e:
+        await labels.label_for_write(_ctx(op=INGEST), labels.Declared.implicit_empty())
+    assert e.value.extra["reason"] == "rollout_incomplete"
+
+
+async def test_a_bulk_entry_keeps_the_label_of_the_version_it_replaces(world: World) -> None:
+    got = await labels.entry_label(
+        _ctx(op=EXPERIMENTAL), labels.Declared(labels=()), replaced=(("r1#0",), ())
+    )
+    assert isinstance(got, labels.LabelSet) and got.entries == ("r1#0",)
+
+
+async def test_a_bulk_entry_citing_another_orgs_run_is_refused_alone(world: World) -> None:
+    world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
+    other = labels.WriteContext("other-org", "c", STABLE, None, BOT, "")
+    cited = labels.Declared(derived_from_run="y0")
+    assert isinstance(await labels.entry_label(_ctx(), cited), labels.LabelSet)
+    assert isinstance(await labels.entry_label(other, cited), DerivationUnknownError)
+
+
+async def test_a_bulk_entry_waiting_for_every_build_refuses_the_whole_call(world: World) -> None:
+    world.labels_ready = False
+    with pytest.raises(OverloadedError) as e:
+        await labels.entry_label(_ctx(), labels.Declared(labels=("r1",)))
+    assert e.value.extra["reason"] == "rollout_incomplete"
+
+
+# The chain read the World fixture replaces, kept to run it over a counting store.
+_READS_OF = run_reads.reads_of
+_PLAN = "https://docs.example.com/plan"
+
+
+class _Record:
+    """A run record store that keeps each statement's keys and answers each key's rows."""
+
+    def __init__(self, begins: dict[str, BeginRow]) -> None:
+        self.begins = begins
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.statements: list[tuple[str, ...]] = []
+
+    async def begin_of(self, org: str, key: str) -> BeginRow | None:
+        self.statements.append((key,))
+        return self.begins.get(key)
+
+    async def read_level(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> list[dict[str, Any]]:
+        self.statements.append(tuple(keys))
+        return [r for k in keys for r in self.rows.get(k, [])]
+
+    async def incomplete_of(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> set[tuple[str, str]]:
+        self.statements.append(tuple(keys))
+        return set()
+
+    def read_item(self, key: str) -> None:
+        self.rows[key] = [
+            {
+                "run_key": key,
+                "kind": "item",
+                "namespace": MIRROR,
+                "incarnation": 0,
+                "audience": "",
+                "item": _PLAN,
+                "reader_person": "",
+                "delegator": "",
+                "last_at": naive_utc_now(),
+            }
+        ]
+
+
+@pytest.mark.parametrize(
+    ("p", "run", "item_keys", "statements"),
+    [
+        # The run's begin row once, then a chain read of the run and one of the token run.
+        pytest.param(BOT, "r1", ("run:s1", "wid:bot:sa:x"), 7, id="bot in its run"),
+        pytest.param(BOT, "", ("wid:bot:sa:x",), 3, id="bot in no run"),
+        pytest.param(PERSON, "r1", ("run:s1", "wid:tok:jti-p"), 4, id="person in its run"),
+        pytest.param(PERSON, "", (), 0, id="person in no run"),
+    ],
+)
+async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    p: Any,
+    run: str,
+    item_keys: tuple[str, ...],
+    statements: int,
+) -> None:
+    """The MCP session's run joins the run's chain read, and the writer identity key the
+    token run's (a bot's) or the run's (a person's): a write sends as many statements
+    after an item read as before one, and the records it loads hold the item for
+    `item_evidence`. A person's write in no run of its own reads no record at all."""
+    monkeypatch.setattr(run_reads, "reads_of", _READS_OF)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: run)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1" if run else "")
+    world.person_writes.add("c")
+    store = _Record({"run:r1": BeginRow(p.family, naive_utc_now())})
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    loaded: list[RunReads] = []
+
+    async def reads_of(org: str, key: str, **kw: Any) -> RunReads:
+        loaded.append(await _READS_OF(org, key, **kw))
+        return loaded[-1]
+
+    monkeypatch.setattr(run_reads, "reads_of", reads_of)
+    auth = AuthInfo(
+        p.subject, ORG, ("c",), (Role.WRITER,), token_id=p.token_id, is_service_account=p is BOT
+    )
+    ctx = labels.WriteContext(ORG, "c", STABLE, auth, p, "")
+    declared = labels.Declared(labels=())
+    await labels.label_for_write(ctx, declared)
+    before = list(store.statements)
+    for key in item_keys:
+        store.read_item(key)
+    store.statements.clear()
+    run_reads._families.clear()
+    loaded.clear()
+    await labels.label_for_write(ctx, declared)
+    assert len(store.statements) == len(before) == statements
+    read = {k for keys in store.statements for k in keys}
+    assert set(item_keys) <= read
+    by_key = {r.run_key: r for r in loaded}
+    evidence = await labels.item_evidence(
+        ctx, by_key.get("run:r1", labels._NO_READS), by_key.get("tok:jti-x::", labels._NO_READS)
+    )
+    assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
+    assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)
+
+
+def _read_row(key: str, namespace: str) -> dict[str, Any]:
+    return {
+        "run_key": key,
+        "kind": "read",
+        "namespace": namespace,
+        "incarnation": 0,
+        "audience": "",
+    }
+
+
+async def test_a_bots_run_that_read_nothing_is_labelled_from_its_token_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MCP session's run, read beside the write's run, adds its reads to the run's
+    entries but does not make the run recorded: a bot's write in a begun run that read
+    nothing is labelled from its token run, which holds every read of the token, so what
+    it read outside the session is kept."""
+    monkeypatch.setattr(run_reads, "reads_of", _READS_OF)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
+    store = _Record({"run:r1": BeginRow(BOT.family, naive_utc_now())})
+    store.rows["run:s1"] = [_read_row("run:s1", "public")]
+    store.rows["tok:jti-x::"] = [_read_row("tok:jti-x::", n) for n in ("public", "secret")]
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    assert (await _label()).entries == ("public#0", "secret#0")

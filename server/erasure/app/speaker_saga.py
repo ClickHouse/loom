@@ -120,12 +120,15 @@ SPEAKER_RUN_S = 600.0  # not a setting: recovery's MAX_PASS_SECONDS is sized to 
 SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
+    "speaker.derived",
     "speaker.rewrite",
     "speaker.receipts",
     "speaker.purge_versions",
 )
 # The steps with Postgres writes, each marked in the Postgres ledger once they commit.
-SPEAKER_PG_STEPS = frozenset({"speaker.decisions", "speaker.rewrite", "speaker.purge_versions"})
+SPEAKER_PG_STEPS = frozenset(
+    {"speaker.decisions", "speaker.derived", "speaker.rewrite", "speaker.purge_versions"}
+)
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
 _TRAILING_UTC = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC$")
 _RECORD_GONE = (
@@ -146,6 +149,7 @@ _COUNT_KEYS = (
     "found_after_preview",
     "name_only_not_erased",
     "deleted_documents_purged",
+    *sm.DERIVED_COUNT_KEYS,
 )
 
 
@@ -862,7 +866,7 @@ def in_reach(scope: SpeakerScope, key: MemoryKey) -> bool:
     return scope.decisions_reach == "org" or key[0] in scope.namespaces
 
 
-async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
+async def drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
     """The cached answers that may quote the purged decisions, of every namespace named."""
     names = sorted(set(namespaces))
     if not names:
@@ -971,7 +975,7 @@ async def step_decisions(run: SpeakerRun) -> int:
         left += len(await speaker_decisions.purge(run.org, keys, erasure_id=run.erasure_id))
         purged += len(keys)
         namespaces.update(k[0] for k in keys)
-    await _drop_answer_caches(run.org, namespaces)
+    await drop_answer_caches(run.org, namespaces)
     if left:
         # Still unconfirmed after the purge's own wait (a busy fence, a content send in
         # flight, a mutation backlog): the step is not done while a recorded key holds
@@ -983,6 +987,22 @@ async def step_decisions(run: SpeakerRun) -> int:
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
     return purged
+
+
+# ============================================================
+# speaker.derived
+# ============================================================
+
+
+async def step_derived(run: SpeakerRun) -> int:
+    """The documents, memories and shadow rows built from the person's items, judged,
+    erased or scrubbed (`speaker_derived.step`); marked in the Postgres ledger once its
+    writes committed."""
+    from server.erasure.app import speaker_derived  # it imports this module
+
+    erased = await speaker_derived.step(run)
+    await _mark_pg_step(run, "speaker.derived")
+    return erased
 
 
 # ============================================================
@@ -1128,7 +1148,7 @@ async def _late_quoting(run: SpeakerRun, ns: str, plans: Sequence[tuple[LoadedDo
     # A key left unconfirmed is recorded: the census counts its rows and reopens
     # `speaker.decisions`, which purges it again.
     await speaker_decisions.purge(run.org, late, erasure_id=run.erasure_id)
-    await _drop_answer_caches(run.org, {ns, *(k[0] for k in late)})
+    await drop_answer_caches(run.org, {ns, *(k[0] for k in late)})
 
 
 async def _remove_deleted(
@@ -1355,7 +1375,7 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     namespaces = set(run.scope.namespaces)
     async for rows in run.recorded("decision", None):
         namespaces.update(ns for _kind, ns, _key, _value in rows)
-    await _drop_answer_caches(run.org, namespaces)
+    await drop_answer_caches(run.org, namespaces)
     run.counts.update(counts)
     await run.save()
     await _mark_pg_step(run, "speaker.purge_versions")
@@ -1513,6 +1533,10 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         keys = [key_of(key) for _kind, _ns, key, _value in rows]
         for key, n in (await speaker_decisions.residue(run.org, keys)).items():
             _bump(out, key, n)
+    from server.erasure.app import speaker_derived  # it imports this module
+
+    for key, n in (await speaker_derived.residue(run)).items():
+        _bump(out, key, n)
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
@@ -1552,6 +1576,7 @@ SpeakerStep = tuple[str, Callable[[SpeakerRun], Awaitable[int]]]
 SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
+    ("speaker.derived", step_derived),
     ("speaker.rewrite", step_rewrite),
     ("speaker.receipts", step_receipts),
     ("speaker.purge_versions", step_purge_versions),
@@ -1678,7 +1703,7 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
             keys |= wanted
     if keys:
-        await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+        await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
     if left:
         raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
@@ -1923,7 +1948,7 @@ async def _purge_keys(
     if not keys:
         return set()
     left = await speaker_decisions.purge(org, sorted(keys), erasure_id=erasure_id)
-    await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
     return set(left)
 
 

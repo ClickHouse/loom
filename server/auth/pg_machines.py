@@ -25,6 +25,7 @@ _FLAG_BOOLS = (
     "require_audience",
     "public_client",
     "declares_derivation",
+    "isolates_contexts",
 )
 _FLAG_LISTS = ("redirect_uris", "reads_as", "audience_groups")
 FLAG_COLUMNS = (

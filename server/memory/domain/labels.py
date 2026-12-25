@@ -18,18 +18,27 @@ the namespaces the removal rules dropped, or the refusal when no label can be co
 A key has one current version across a target and its shadow: `pair_of` splits a key's
 live versions under both names into the one a request is served and the rest, and a
 revision stores the `union` of the label it replaces and its own.
+
+A worker derives only from rows `derivable` keeps, and a derived row with text of its own
+carries their removals (`carried`).
+
+A read that serves a mirrored document is recorded as item entries (`ItemEntry`) under each
+run that holds it and under the reader's writer identity; `item_evidence` keeps those that
+attribute a write.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection, Mapping, Sequence
+import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
-from server.core import label_scope, set_ids
-from server.core.label_scope import PERSON_ENTRY_PREFIX, LabelScope, RemovalRule
+from server.core import label_scope, naming, set_ids
+from server.core.label_scope import PERSON_ENTRY_PREFIX, ItemRef, LabelScope, RemovalRule
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
@@ -222,6 +231,63 @@ class TargetFacts:
     mirrors: frozenset[str] = frozenset()
     personal_collection: str = ""
     label_person_writes: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEntry:
+    """One per-item read a run record holds: the item, the person it was read as ('' for a
+    bot read under an audience), the person a delegated or acting-for read was made for
+    ('' for none), the audience it was read for, its newest read and the run key it is
+    recorded under."""
+
+    item: ItemRef
+    reader_person: str
+    delegator: str
+    audience: str
+    read_at: datetime
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEvidence:
+    """The per-item reads that attribute a write (`entries`), whether a key they were
+    gathered under lost item reads (`incomplete`), each mirror a run read with no item
+    entry of it under that run (`mirror_without_items`: a read a build that records no
+    items served), and whether a level held more item entries than were read
+    (`truncated`)."""
+
+    entries: tuple[ItemEntry, ...] = ()
+    incomplete: bool = False
+    mirror_without_items: tuple[str, ...] = ()
+    truncated: bool = False
+
+
+def item_evidence(
+    items: Iterable[ItemEntry],
+    mirror_reads: Iterable[tuple[str, str]],
+    *,
+    incomplete: bool,
+    writer_key: str,
+    context: tuple[str, str] | None,
+    truncated: bool = False,
+) -> ItemEvidence:
+    """The item evidence of a write's item entries and of `mirror_reads`, the `(run key,
+    mirror)` of each read row of a mirror its run records hold. An entry under the writer
+    identity key `writer_key` attributes only when its (delegator, audience) is `context`,
+    the write's own, for a writer that keeps contexts apart (None for any other); an entry
+    under a run attributes whatever its context. A mirror a run read is without items
+    unless a kept entry of it is recorded under that run: the item a read records goes
+    under the run that holds its read row, so one read in another run, or under the writer
+    identity key alone, says nothing of what that run read. `truncated`: whether a level of
+    those reads held more item entries than it returned."""
+    kept = tuple(
+        e
+        for e in items
+        if context is None or e.key != writer_key or (e.delegator, e.audience) == context
+    )
+    held = {(e.key, e.item.mirror) for e in kept}
+    bare = {mirror for key, mirror in mirror_reads if (key, mirror) not in held}
+    return ItemEvidence(kept, incomplete, tuple(sorted(bare)), truncated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -566,3 +632,51 @@ def declassified(entries: Sequence[str], removed: Sequence[str], drop: Collectio
     kept = {e for e in entries if is_person_entry(e) or e not in drop}
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))
+
+
+# --- Derived rows --------------------------------------------------------------------
+
+
+def derivable(
+    rows: Sequence[Mapping[str, Any]], *, gated: bool
+) -> tuple[list[Mapping[str, Any]], int]:
+    """The rows a derivation may read, and how many it left out. A shadow row, or any row
+    carrying a label set, never feeds a derivation: the derived row would serve its content
+    under no label. Before every live build carries a derived row's removals (`gated`,
+    `label_scope.DERIVED_LABEL_MIGRATION`), neither does a row carrying removals, which an
+    older build's rewrite of the derived row would drop. A row read without a namespace or
+    label column reads as one of a target with no label."""
+    kept = [
+        r
+        for r in rows
+        if not naming.is_shadow(str(r.get("namespace") or ""))
+        and not int(r.get("label_set_id") or 0)
+        and (gated or not r.get("reach_removed"))
+    ]
+    return kept, len(rows) - len(kept)
+
+
+def carried(rows: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The removals a row derived from `rows` carries: every `reach_removed` entry of any
+    of them, sorted."""
+    return tuple(sorted({str(e) for r in rows for e in r.get("reach_removed") or ()}))
+
+
+def remap_entries(entries: Iterable[str], holders: Mapping[str, str]) -> tuple[str, ...]:
+    """Label or removal entries moved to another deployment's names: an entry naming a
+    namespace of `holders` (`<ns>#<incarnation>`, with or without its `:<rule>`) names
+    the holder it maps to (`<namespace>#<incarnation>` there) with its rule kept; any other
+    entry, a person entry included, is kept as it is. Sorted, each once."""
+    out: set[str] = set()
+    for entry in entries:
+        if is_person_entry(entry):
+            out.add(entry)
+            continue
+        holder, sep, rule = entry.rpartition(":") if _RULE_RE.search(entry) else (entry, "", "")
+        moved = holders.get(ns_of(holder))
+        out.add(f"{moved}{sep}{rule}" if moved else entry)
+    return tuple(sorted(out))
+
+
+# The rule a removal entry ends with (`<ns>#<incarnation>:<rule>`).
+_RULE_RE: Final = re.compile(r"#\d+:[a-z_]+$")

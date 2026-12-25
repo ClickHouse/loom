@@ -1979,6 +1979,9 @@ type GuideRevision = wire.GuideRevision
 // HeldBack is a model used by Loom operations.
 type HeldBack = wire.HeldBack
 
+// HeldDerived is a model used by Loom operations.
+type HeldDerived = wire.HeldDerived
+
 // HeldDocument is a model used by Loom operations.
 type HeldDocument = wire.HeldDocument
 
@@ -5521,6 +5524,9 @@ type SourceWithoutReader = wire.SourceWithoutReader
 
 // SpeakerCodeRow is a model used by Loom operations.
 type SpeakerCodeRow = wire.SpeakerCodeRow
+
+// SpeakerDerivedRow is a model used by Loom operations.
+type SpeakerDerivedRow = wire.SpeakerDerivedRow
 
 // SpeakerHeld is a model used by Loom operations.
 type SpeakerHeld = wire.SpeakerHeld
@@ -15090,7 +15096,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"insights.query":                         {{"audience", "audience"}},
 	"instance.bundle.get_part":               {{"audience", "audience"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
-	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
+	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
 	"knowledge.catalog":                      {{"audience", "audience"}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.corrections.apply":            {{"audience", "audience"}},
@@ -15153,7 +15159,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.backlinks":                       {{"audience", "audience"}},
 	"memory.brief":                           {{"audience", "audience"}},
 	"memory.bulk_get":                        {{"audience", "audience"}},
-	"memory.bulk_set":                        {{"audience", "audience"}},
+	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"audience", "audience"}},
 	"memory.chain":                           {{"audience", "audience"}},
 	"memory.consolidate":                     {{"audience", "audience"}},
 	"memory.definitions.disputes":            {{"audience", "audience"}},
@@ -15167,7 +15173,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.get_by_id":                       {{"audience", "audience"}},
 	"memory.health":                          {{"audience", "audience"}},
 	"memory.history":                         {{"audience", "audience"}},
-	"memory.import":                          {{"entries[].labels", "labels_applied"}},
+	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}},
 	"memory.import_curated":                  {{"audience", "audience"}},
 	"memory.inspect":                         {{"audience", "audience"}},
 	"memory.instructions_plan":               {{"audience", "audience"}},

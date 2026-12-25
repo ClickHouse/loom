@@ -5,7 +5,7 @@ when it fails, a marker for a person's run instead."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,12 +14,13 @@ import pytest
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts, ShadowSet
 from server.core import ch, request_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.app import read_receipts, run_reads
+from server.memory.domain.run_reads import READS_MAX
 from server.observability import run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -35,6 +36,7 @@ class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.reads: list[tuple[str, dict[str, Any]]] = []
+        self.params: list[tuple[str, Any]] = []
         self.fail_reads = self.fail_markers = False
         self.fail_records = False
         self.begin: list[dict[str, Any]] = []
@@ -44,7 +46,7 @@ class _CH:
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
     ) -> None:
-        marker = all(r["kind"] == "incomplete" for r in rows)
+        marker = all(r["kind"] in ("incomplete", "item_incomplete") for r in rows)
         if self.fail_markers if marker else self.fail_records:
             raise RuntimeError("replica down")
         self.inserts.append((table, rows, dict(settings or {})))
@@ -53,6 +55,7 @@ class _CH:
         self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         self.reads.append((sql, ch.statement_settings(sql, settings)))
+        self.params.append((sql, params))
         if self.fail_reads:
             raise RuntimeError("replica down")
         if "kind = 'begin'" in sql:
@@ -68,6 +71,12 @@ class _CH:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    yield from recording_store(monkeypatch)
+
+
+def recording_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    """A recording store with the record's gates open, auth on and no run; the label
+    state answers what FACTS, SUMMARY and SETS hold."""
     client = _CH()
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -87,7 +96,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
         return {h for t in targets for h in SUMMARY.get(t, ())}
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-        return {s: SETS.get(s, ()) for s in shadows}
+        return {s: tuple(ShadowSet(*x) for x in SETS.get(s, ())) for s in shadows}
 
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
     monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
@@ -236,7 +245,7 @@ async def test_reads_of_sends_the_markers_read_without_sequential_consistency(
     store.levels["run:r1"] = [
         {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 2, "audience": ""}
     ]
-    store.marked = [{"run_key": "run:r1"}]
+    store.marked = [{"run_key": "run:r1", "kind": "incomplete"}]
     got = await run_reads.reads_of(ORG, "run:r1")
     assert got.entries == frozenset({"a#2"}) and got.recorded and got.incomplete
     sequential = {
@@ -259,7 +268,7 @@ async def test_a_marker_written_before_a_restart_reads_back_incomplete(
     # A fresh process: nothing of the failed record is held in memory.
     run_reads._seen.clear()
     run_reads._families.clear()
-    store.marked = [{"run_key": marker["run_key"]}]
+    store.marked = [{"run_key": marker["run_key"], "kind": "incomplete"}]
     assert (await run_reads.reads_of(ORG, "run:s-1")).incomplete
 
 
@@ -508,3 +517,142 @@ async def test_a_target_row_without_its_removals_records_its_summary(store: _CH)
     FALLBACKS.clear()
     await _record(_bot(), _noted(("team", 0, [])))  # its columns read: no fallback
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_read(
+    store: _CH,
+) -> None:
+    """The keys beside the run join its first level's statement: the chain read sends as
+    many statements with them as without, and answers their item entries, each read time
+    in naive UTC as the other rows' times are, and item markers, while their incomplete
+    markers leave the run complete."""
+    store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
+    store.levels["run:r1"] = [
+        {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
+    ]
+    await run_reads.reads_of(ORG, "run:r1")
+    alone = len(store.reads)
+    store.reads.clear()
+    store.params.clear()
+    # Postgres answers an aware time, ClickHouse a naive one.
+    read_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    store.levels["wid:tok:jti-2"] = [
+        {
+            "run_key": "wid:tok:jti-2",
+            "kind": "item",
+            "namespace": "acl-" + "ab" * 12,
+            "incarnation": 0,
+            "audience": "",
+            "item": "https://docs.example.com/plan",
+            "reader_person": "ana@example.com",
+            "delegator": "",
+            "last_at": read_at,
+        }
+    ]
+    store.marked = [
+        {"run_key": "wid:tok:jti-2", "kind": "item_incomplete"},
+        {"run_key": "run:s-1", "kind": "incomplete"},
+    ]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1", "wid:tok:jti-2", ""))
+    assert len(store.reads) == alone == 3
+    assert got.chain == ("run:r1",)
+    (item,) = got.items
+    assert (item.item.source_uri, item.key, item.read_at) == (
+        "https://docs.example.com/plan",
+        "wid:tok:jti-2",
+        datetime(2026, 1, 2, 3, 4, 5),
+    )
+    assert got.items_incomplete and not got.incomplete
+    # Both reads bind the start of the writer identity window.
+    level, marker = (p for sql, p in store.params if "DISTINCT" in sql or "GROUP BY" in sql)
+    assert level["since"] == marker["since"]
+    store.marked.append({"run_key": "run:r1", "kind": "incomplete"})
+    assert (await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))).incomplete
+
+
+def _parent(key: str, parent: str) -> dict[str, Any]:
+    return {"run_key": key, "kind": "parent", "namespace": parent, "incarnation": 0, "audience": ""}
+
+
+@pytest.mark.parametrize(
+    ("levels", "chain"),
+    [
+        ({"run:r2": "run:s-1"}, ("run:r2", "run:s-1")),
+        ({"run:r2": "run:r1", "run:r1": "run:s-1"}, ("run:r2", "run:r1", "run:s-1")),
+    ],
+)
+async def test_a_run_that_continues_the_session_run_is_held_by_its_incomplete_marker(
+    store: _CH, levels: dict[str, str], chain: tuple[str, ...]
+) -> None:
+    """A `parent` row that names the MCP session's run, at any depth, makes it a run of
+    the chain, read once with the first level: its incomplete marker marks the run, as it
+    does without the session run among the extra keys."""
+    for key, parent in levels.items():
+        store.levels[key] = [_parent(key, parent)]
+    store.marked = [{"run_key": "run:s-1", "kind": "incomplete"}]
+    got = await run_reads.reads_of(ORG, "run:r2", extra_keys=("run:s-1", "wid:tok:jti-2"))
+    assert got.chain == chain and got.incomplete
+    # The begin row, one statement a level read, and the markers.
+    assert len(store.reads) == len(levels) + 2
+    marker_keys = next(p["keys"] for sql, p in store.params if "DISTINCT" in sql)
+    assert marker_keys == [*chain, "wid:tok:jti-2"]
+
+
+async def test_a_session_runs_reads_join_the_entries_but_record_only_as_a_run_of_the_chain(
+    store: _CH,
+) -> None:
+    """The MCP session's run, read beside the run, adds its namespaces to the entries but
+    leaves the run unrecorded; a run whose chain continues the session run is recorded by
+    its reads."""
+    store.levels["run:s-1"] = [
+        {"run_key": "run:s-1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
+    ]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
+    assert got.entries == frozenset({"a#0"}) and not got.recorded
+    store.levels["run:r1"] = [_parent("run:r1", "run:s-1")]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
+    assert got.entries == frozenset({"a#0"}) and got.recorded
+
+
+async def test_each_mirror_read_is_answered_with_the_run_that_read_it(store: _CH) -> None:
+    """A read row of a mirror, the session run's included, is kept with its run key, so a
+    write tells a run that read a mirror without recording an item of it; a read row of
+    any other namespace is not."""
+    mirror = "acl-" + "ab" * 12
+    for key, names in (("run:r1", (mirror, "team")), ("run:s-1", (mirror,))):
+        store.levels[key] = [
+            {"run_key": key, "kind": "read", "namespace": ns, "incarnation": 0, "audience": ""}
+            for ns in names
+        ]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
+    assert got.mirror_reads == frozenset({("run:r1", mirror), ("run:s-1", mirror)})
+
+
+def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "run_key": "run:r1",
+            "kind": kind,
+            "namespace": f"ns{i}",
+            "incarnation": 0,
+            "audience": "",
+            "item": f"https://docs.example.com/{i}" if kind == "item" else "",
+            "reader_person": "",
+            "delegator": "",
+            "last_at": datetime(2026, 1, 2),
+        }
+        for i in range(n)
+    ]
+
+
+async def test_item_entries_and_namespace_rows_are_bounded_apart(store: _CH) -> None:
+    """Item entries past the bound mark the items truncated and leave the namespaces whole,
+    so a write's label is not refused for item reads; namespace rows past it mark the
+    record truncated."""
+    store.levels["run:r1"] = _level_rows("item", READS_MAX + 1) + _level_rows("read", 1)
+    got = await run_reads.reads_of(ORG, "run:r1")
+    assert got.items_truncated and not got.truncated
+    assert len(got.items) == READS_MAX and got.entries == frozenset({"ns0#0"})
+    store.levels["run:r1"] = _level_rows("read", READS_MAX + 1) + _level_rows("item", 1)
+    got = await run_reads.reads_of(ORG, "run:r1")
+    assert got.truncated and not got.items_truncated and len(got.items) == 1

@@ -45,6 +45,8 @@ def test_the_registry_keeps_every_mirror_a_namespace_had(tmp_path: Path) -> None
         assert await namespace_census.in_use(ORG, "team", [], ch=ch)  # type: ignore[arg-type]
         # Only the new mirror is live: the old one was forgotten.
         assert await mirrors.mirrors_of(ORG, ["team"], live_only=True, ch=ch) == {MIRROR: "team"}
+        live = await mirrors.owners_of([(ORG, MIRROR), (ORG, OLD_MIRROR)], live_only=True, ch=ch)
+        assert live == {(ORG, MIRROR): "team"}
         await mirrors.forget_mirrors(ORG, found, ch=ch)
         # Forgotten, the mirrors still reach a later erasure, and no longer hold the name;
         # a later forget finds none live to write again.

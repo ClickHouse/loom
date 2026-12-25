@@ -58,10 +58,11 @@ async def _all_steps(run: speaker_saga.SpeakerRun) -> None:
         await step(run)
 
 
-def test_the_steps_run_suppress_decisions_rewrite_receipts_then_purge() -> None:
+def test_the_steps_run_suppress_decisions_derived_rewrite_receipts_then_purge() -> None:
     assert [n for n, _ in speaker_saga.SPEAKER_STEPS] == [
         "speaker.suppress",
         "speaker.decisions",
+        "speaker.derived",
         "speaker.rewrite",
         "speaker.receipts",
         "speaker.purge_versions",

@@ -21,12 +21,29 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
+from server.auth import (
+    alias_rows,
+    aliases,
+    authz,
+    consent,
+    namespace_labels,
+    revocation,
+    scim,
+    scim_people,
+)
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.cli import instance_export
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
-from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.core.label_scope import ItemRef
+from server.erasure.app import (
+    hold_waits,
+    org_delete,
+    speaker_derived,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census, steps_principals
@@ -37,12 +54,13 @@ from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, source_access, source_search
+from server.knowledge.app import access_explain, item_check, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
+    document_purge,
     held_items,
     ingestions,
     source_controls,
@@ -59,7 +77,7 @@ from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read, declassify, run_reads
-from server.memory.store import MemoryRow, history
+from server.memory.store import MemoryRow, history, label_item_sets
 from server.memory.store import declassify as declassify_store
 
 OFF = {"use_query_condition_cache": 0}
@@ -293,6 +311,19 @@ async def _speaker_release(client: _SettingsRecorder) -> None:
         await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
 
 
+async def _speaker_derived_release(client: _SettingsRecorder) -> None:
+    """The release runners of a person erasure's held derived documents, which read the
+    holds and the rows a release deletes: the whole document, or its quoting revisions."""
+    doc = "doc://acme/notes"
+    rows = [{"source_uri": doc, "decision_keys": ["revision:1"]}]
+    due = hold_waits._INDEX_DUE.set(set())  # as `run_released` calls them
+    try:
+        await speaker_derived.release_scrub("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+        await speaker_derived.release_erase("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+    finally:
+        hold_waits._INDEX_DUE.reset(due)
+
+
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
     """The count of a released document's rows that the release runner reads before
     reporting it erased."""
@@ -380,6 +411,8 @@ _HEAD = MemoryRow(
     created_at=datetime(2026, 1, 1),
 )
 
+_LABEL_ITEM = ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure residue census": lambda c: census.residue_census(
@@ -391,6 +424,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker derived release runners": _speaker_derived_release,
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
@@ -597,6 +631,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         cap=11,
     ),
     "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
+    # A label's items, which decide whether a row whose label carries them is served, the
+    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    "label item sets holding an item": lambda c: label_item_sets.sets_holding(
+        "acme", [_LABEL_ITEM]
+    ),
+    # Whether a purge retired a set, which decides the id a write stores its items under.
+    "label item set retired": lambda c: label_item_sets.retired("acme", 7),
+    # The sets a whole purge of a document retires, which no reader reads again.
+    "purge retires item sets": lambda c: document_purge._retire_item_sets(
+        document_purge._ITEM_SCOPE,
+        {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
+    # The shadow's label sets that carry no items: an export leaves every other row behind.
+    "export plain label sets": lambda c: instance_export._plain_label_sets(
+        c, "acme", "docs~derived"
+    ),
 }
 
 

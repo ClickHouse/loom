@@ -1069,6 +1069,81 @@ def test_status_prints_the_speaker_counts_and_names_the_requester_through_actor_
     ]
 
 
+def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() -> None:
+    """Fails when the derived rows' counts, the held documents still waiting or the
+    receipt's fixed lines go unprinted, or when an older server's answer, which has none
+    of them, prints empty lines."""
+    from loom import cli_erasure_saga
+
+    status = {
+        "scope_type": "speaker",
+        "derived_erased": {"document": 2, "memory": 1, "shadow": 0},
+        "derived_scrubbed": {"document": 0, "memory": 0, "shadow": 0},
+        "derived_outside_scope": 1,
+        "held_derived": [{"namespace": "wiki", "source_uri": "wiki://acme/notes"}],
+        "held_sentence": "Held derived documents are cleared when the hold is released.",
+        "derived_line": "A derived record is judged against the person's words in its sources.",
+    }
+    assert cli_erasure_saga._derived_lines(status) == [
+        "Derived records erased with every version: 2 documents · 1 memory",
+        "Derived records kept, earlier versions scrubbed: none",
+        "Derived records in namespaces this erasure could not reach: 1 (an org admin's "
+        "erasure reaches them)",
+        "Derived documents waiting on legal holds: wiki/wiki://acme/notes",
+        "Held derived documents are cleared when the hold is released.",
+        "A derived record is judged against the person's words in its sources.",
+    ]
+    assert cli_erasure_saga._derived_lines({"scope_type": "speaker"}) == []
+
+
+def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:
+    """Fails when a derived row loses its kind, address, basis or link, a summary prints
+    unescaped, the counts past the list or outside reach go unprinted, or the fixed line
+    is missing."""
+    rows = [
+        {
+            "kind": "document",
+            "namespace": "wiki",
+            "key": "wiki://acme/notes",
+            "memory_id": "",
+            "basis": "quotes",
+            "path": "derived_from zoom://1/rest",
+            "summary": "Planning\x1b[31m notes",
+        },
+        {
+            "kind": "memory",
+            "namespace": "wiki",
+            "key": "notes/owner",
+            "memory_id": "m-1",
+            "basis": "names",
+            "path": "derived_from zoom://1/rest",
+            "summary": "Owner: Ana Ruiz",
+        },
+    ]
+    block = _block(documents=[DOCS[0]], derived_rows=rows, derived_more=3, derived_outside_scope=1)
+    line = "A derived record is judged against the person's words in its sources."
+    lines = cli_erasure.render(_answer(block, derived_line=line), limit=20)
+    start = lines.index(
+        "eng: derived records built from this person's items (1 document, 1 memory):"
+    )
+    assert lines[start + 1].startswith(
+        "  document · wiki/wiki://acme/notes · quotes them · derived_from zoom://1/rest · Planning"
+    )
+    assert "\x1b" not in lines[start + 1]
+    assert lines[start + 2] == (
+        "  memory · wiki/notes/owner · names them · derived_from zoom://1/rest · Owner: Ana Ruiz"
+    )
+    assert lines[start + 3] == (
+        "eng: 3 more derived records quote or name this person than Loom lists (past the 500 "
+        "of each kind, or where you cannot read them); an erasure judges them too."
+    )
+    assert lines[start + 4] == (
+        "1 derived record that quotes or names this person is in namespaces this erasure "
+        "does not reach: only an org admin's erasure can change it."
+    )
+    assert lines[start + 5] == line
+
+
 def test_status_of_a_hashed_requester_reads_the_person(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
