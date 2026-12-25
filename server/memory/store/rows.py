@@ -20,7 +20,7 @@ from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
@@ -609,6 +609,8 @@ def build_memory_version_row(
     for k in overrides:
         if k not in MEMORY_PERSISTED_COLS:
             row[k] = overrides[k]
+    # The request's audit rows name a labelled row it rewrites only to its readers.
+    audit_label.note(row)
     return row
 
 

@@ -735,6 +735,24 @@ Register an entity type or relation verb for a namespace.
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the namespace's own terms. |
 
+## `namespace.remove_category`
+
+Remove a category while no memory is filed under it.
+
+`POST /v1/namespace.remove_category` · MCP `loom_namespace_remove_category` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The category's name. |
+| `if_match_sha256` | `str` | required | The SHA-256 of the category's description as read, 64 hex characters: the removal is refused (409) when the live description is another. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `removed` | `bool` | True when the call removed the category; false when no live category has the name, as on the repeat of a removal. |
+| `category_id` | `str` | The id of the category removed; empty when `removed` is false. |
+
 ## `namespace.restore`
 
 Restore a snapshot payload into a target namespace.

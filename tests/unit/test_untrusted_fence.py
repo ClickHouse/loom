@@ -3605,6 +3605,77 @@ def test_a_memory_read_names_imported_for_a_row_that_names_no_class(
         _fences(sent, named, "redaction_reason", reason)
 
 
+def _typed_row(source_class: str) -> Any:
+    """A stored memory row of `source_class` whose type holds its writer's words."""
+    return _stored_row(source_class).model_copy(update={"memory_type": _SAID})
+
+
+def _point_reads(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[str]:
+    """Have each point read of `memory.get` find `row`; the keys read, in order."""
+    from server.memory import store as memory_repo
+
+    reads: list[str] = []
+
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        reads.append(key)
+        return row
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    return reads
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_a_poll_of_a_copied_memory_names_its_class_so_its_type_is_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, source_class: str
+) -> None:
+    """The answer to a `memory.get` poll whose `if_version` holds the live version
+    (`unchanged: true`) names a copied memory's class, so over MCP the type its writer
+    chose is fenced in the text block and in `structuredContent`. Fails when the poll names
+    no class: the type then reaches a model unfenced."""
+    from server.transport import mcp_tools
+
+    row = _typed_row(source_class)
+    _point_reads(monkeypatch, row)
+    call = _claude_code(monkeypatch)
+    try:
+        result = call("loom_memory_get", {"memory_key": row.memory_key, "if_version": 1})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    sent = result["structuredContent"]
+    assert sent["unchanged"] is True and "value" not in sent
+    assert sent["source_class"] == source_class
+    assert sent["memory_type"].startswith("<<data memory_type ")
+    assert prompt_fence.fence_parts(sent["memory_type"])[1] == _SAID
+    (block,) = result["content"]
+    assert block["text"].startswith(UNTRUSTED_NOTE) and "<<data memory_type " in block["text"]
+
+
+@_UNCLASSED
+def test_a_poll_names_the_class_the_whole_answer_names_from_the_row_it_read(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """The answer to a `memory.get` poll whose `if_version` holds the live version names
+    the class the whole answer names, from the one row the poll reads: `imported` for a row
+    that stores none or a class Loom does not know (`provenance.fenced_class`), so the
+    fence reads its type as copied, and the class of a row written in Loom, whose type is
+    served as it is. Fails when the poll names no class or the stored value."""
+    import asyncio
+
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app.handlers import handle_memory_get
+
+    row = _typed_row(stored)
+    reads = _point_reads(monkeypatch, row)
+    asked = {"org": "o", "namespace": "n", "agent": "a", "memory_key": row.memory_key}
+    polled = asyncio.run(handle_memory_get(MemoryGetInput(**asked, if_version=1)))
+    assert reads == [row.memory_key]
+    whole = asyncio.run(handle_memory_get(MemoryGetInput(**asked)))
+    sent = polled.model_dump(mode="json")
+    assert sent["unchanged"] is True and sent.get("value") is None
+    assert sent["source_class"] == whole.model_dump(mode="json")["source_class"] == named
+    _fences(sent, named, "memory_type", _SAID)
+
+
 @_UNCLASSED
 def test_a_search_hit_names_imported_for_a_row_that_names_no_class(stored: str, named: str) -> None:
     """A `memory.search` hit a vector leg reads from a memory row names the class the row

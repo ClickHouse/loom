@@ -3894,7 +3894,7 @@ settings:
   # on a table without a codec). No search reads it. [live]
   # vector_method_default_tracker: "codes_first"
 
-  # The default vector search method of categories, query nodes and events: `exact` or
+  # The default vector search method of categories and query nodes: `exact` or
   # `codes_first` (exact on a table without a codec). No search reads it. [live]
   # vector_method_default_other: "codes_first"
 
@@ -3936,8 +3936,8 @@ settings:
   # it yet. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
+  # nothing reads it yet. [live]
   # vector_method_threshold_other: 1070000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
