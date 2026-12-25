@@ -18550,10 +18550,31 @@ in ClickHouse as before.
      `ignored_args`. N-1's conflict resolver skips no shadow, so N flags no shadow row
      `conflicted` and leaves none owed a judgement: N-1 finds none to judge against another
      label set's rows. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
-     until `machines.fleet_at` says every live process runs the gate migration, and a
-     client built with `require_write_labels` holds those writes until then
-     ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports
-     `pending` beside an N-1 without the gate migration (`labelled_rows_across`).
+     until `machines.fleet_at` says every live process runs the gate migration and the
+     working-memory gate below, and a client built with `require_write_labels` holds those
+     writes until then ([labels](labels.md#rolling-upgrades)). The mixed-version gate
+     checks that N reports `pending` beside an N-1 without the gate migration
+     (`labelled_rows_across`).
+
+     The working-memory writes also wait for `408_working_memory_labels_gate.sql` (no
+     statement; `label_scope.LABELLED_BLOCKS_MIGRATION`): N stores a block whose label
+     names a namespace in the target's shadow only once every live process runs it (503
+     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and
+     reads a block under both names. An N-1 at the write-labels gate reads and writes a
+     block under its target alone and names the label fields of the three ops in
+     `ignored_args`, so its append over a block in the shadow would keep only its own
+     text, and it stores a block unlabelled even when the call sends no label field: N's
+     capability reads `pending` until every live process runs this marker too. N-1
+     answers `enforced`, as every live process runs the write-labels gate, and an SDK
+     keeps that answer, so a `require_write_labels` client whose first read reaches N-1
+     sends working-memory writes N-1 stores unlabelled; one that sends a label field
+     sees N-1's `ignored_args` as its not-applied error. Rolled back below the marker, a
+     build does not read a block stored in the shadow, and its next write to the block
+     drops the block's earlier text; `loom doctor --rollback-to` names those blocks
+     (`rollback_labelled_blocks`). The mixed-version gate checks N-1's
+     `ignored_args` and its block under the target, N's refusal and `pending` while N-1
+     serves, N's block in the shadow once N-1 stops, and N-1's read of the key after it
+     (`labelled_blocks_wait_for_the_fleet`).
 
 779. **Turn-map participants can hold person keys** (`395_person_identities.sql`: the
      column `person_keys` of `loom.discussion_turns`, default `[]`, and its index
@@ -19430,8 +19451,39 @@ in ClickHouse as before.
      `tests/unit/test_clean_up_cache.py` check N's side; the mixed-version gate does not
      check this rule.
 
-810. **A GitHub entry's pull request history comes from the repository its remote names**
-     (`407_pr_history_source_gate.sql`, no statement;
+810. **The class of the text the graph, digest, trace and write answers serve** (migration
+     `407_search_trace_query_class.sql`). N adds `loom.search_trace_log.source_class`
+     (`LowCardinality(String) DEFAULT ''`) and writes there the class of each search's
+     query: `asserted` for a caller's query, and for a query Loom composed from memories
+     their class, copied when any of them is. N-1 names the columns it inserts, so its
+     rows, and every row logged before the migration, hold `''`, which N's
+     `memory.search_trace_log` names `imported`: once N serves, their queries are fenced
+     over MCP, whichever build logged them. N's answers name a copied `source_class` on
+     `memory.related` (the answer and each hit), on the hits of `memory.timeline` and
+     `memory.search_trace`, on `memory.lineage` of a memory never promoted, on the rows of
+     `memory.digests` and `memory.search_trace_log`, on the sessions of `memory.outline`,
+     on the related memories of `memory.backlinks` (read from every version of their keys
+     in `loom.memory_versions`), on the `peers` of `memory.set`, `memory.pin`,
+     `memory.bulk_set`, `memory.append_batch` and `memory.set_from_messages`, and on the
+     `resting_documents` of `decision.record`, `decision.outcome` and `memory.backlinks`;
+     N-1's carry none, which a client reads as `""`. On a record that names `imported` or
+     `external`, and on a related hit that names none under a source that names one, N
+     fences that record's excerpt, type, entity names, digest text, key facts, headline,
+     trace, source pointer, import note, peer excerpt, document title or query, and it
+     fences whatever their class the hub names and community labels of `memory.outline`,
+     the community labels, community members and most frequent entities of
+     `namespace.taxonomy`, and the top entities of `namespace.summary`
+     ([provenance](../features/provenance.md)): in an MCP answer's text block, in its
+     `structuredContent` for a client whose model reads it, and in the assistant's tool
+     results. N-1 serves them unfenced, so while both builds serve, the same call reads
+     them fenced from N and unfenced from N-1; over HTTP both serve them as stored. N's
+     reply budget counts the markers for a client whose model reads `structuredContent`,
+     so a reply near its budget can be cut sooner on N than on N-1. A rollback leaves the
+     column, which N-1 neither reads nor writes. `tests/unit/test_untrusted_fence.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+811. **A GitHub entry's pull request history comes from the repository its remote names**
+     (`409_pr_history_source_gate.sql`, no statement;
      `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
      issues and review comments from the repository the entry is named after, so an entry
      named `org/app` over the remote `fork/app` holds `org/app`'s. Before N reads such an
@@ -19763,6 +19815,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.set` with `labels: []` is answered `label_checked: true` by this build; a base
   build that does not label writes stores it, names `labels` in `ignored_args`, and the
   Python SDK raises `NotAppliedError` with `stored` true (`write_labels_across`);
+- `working_memory.set` with `labels` naming a namespace the target's other readers do not
+  read: a base build without the working-memory gate stores the block under the target
+  and names `labels` in `ignored_args`; while it serves, this build reports
+  `write_labels: pending` and refuses the write with a 503 `rollout_incomplete`; once it
+  stops, this build stores the block in the target's shadow and tombstones its row under
+  the target, and the base build, started again, reads the key as missing, never its own
+  earlier text (`labelled_blocks_wait_for_the_fleet`, rule 778; skipped where the base
+  build carries the gate);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

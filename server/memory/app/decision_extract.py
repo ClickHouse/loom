@@ -2425,27 +2425,28 @@ async def _frozen_restatement(
         },
         proposed=inp.stage == "proposed",
     )
+    search = MemorySearchInput(
+        org=org,
+        namespace=namespace,
+        agent="*",
+        query=statement,
+        # a row per writer and session: enough of them for top_k keys
+        top_k=per_key_fetch(top_k),
+        memory_type="decision",
+        namespace_scope="this",
+        auto_touch=False,
+        # Cosine alone, no model call: the similarity is compared to the conflict
+        # threshold, which is a cosine, and the run pays for no rerank or HyDE.
+        search_mode="semantic",
+        rerank="none",
+        hyde=False,
+        retrieval_budget="fast",
+    )
+    # The statement is the decision's text: its trace row stores the decision's class.
+    search._query_class = inp.source_class or "derived"
     # A frozen row an instruction file carries still counts: this search decides a write.
     with without_request_repo():
-        res = await handle_memory_search(
-            MemorySearchInput(
-                org=org,
-                namespace=namespace,
-                agent="*",
-                query=statement,
-                # a row per writer and session: enough of them for top_k keys
-                top_k=per_key_fetch(top_k),
-                memory_type="decision",
-                namespace_scope="this",
-                auto_touch=False,
-                # Cosine alone, no model call: the similarity is compared to the conflict
-                # threshold, which is a cosine, and the run pays for no rerank or HyDE.
-                search_mode="semantic",
-                rerank="none",
-                hyde=False,
-                retrieval_budget="fast",
-            )
-        )
+        res = await handle_memory_search(search)
     threshold, _ = await resolve_conflict_floor(org, namespace, "decision")
     close = [h for h in res.results if h.memory_key != key and h.similarity >= threshold]
     close.sort(key=lambda h: h.similarity, reverse=True)

@@ -212,6 +212,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_shared:commit": "memory.promote",
     "server.memory.store.pg_shared:delete_below": "pg.delivery",
     "server.memory.store.pg_shared:delete_off_heads": "shared.reconcile",
+    "server.memory.store.pg_working_memory:_drop_other": "working_memory.write",
     "server.memory.store.pg_working_memory:write": "working_memory.delete",
     "server.memory.store.redaction:delete_ask_precedents_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",

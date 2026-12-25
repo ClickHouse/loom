@@ -362,7 +362,7 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
 
     assert await found("Org") == ["old", "old_refused"]
     # Another person's 4, even where the address is the same one.
-    assert await found("fork", OWN.lower(), OLD.lower()) == ["own"]
+    assert await found("fork", OWN.lower(), OLD.lower()) == ["old_unread", "own"]
     assert await speaker_decisions.authors_named("o", ["docs", "x"], ["ORG"], limit=9) == {
         "docs": ["Org"]
     }

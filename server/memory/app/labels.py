@@ -1,17 +1,18 @@
 """A write's label, computed on the server from what its writer read and declared
 (docs/architecture/labels.md).
 
-`memory.set`, `memory.pin` and `knowledge.upsert` compute it once in their wire handler,
-before any lock or retry (`label_for_write`). The evidence is the request's run and the
-runs it continues; for a bot, the run of its token for the write's delegator and audience,
-used only when the run recorded nothing; the run the write cites (`derived_from_run`),
-once the writer may cite it; the items `derived_from` names that the writer reads; and the
-namespaces `labels` declares, with `@me` read as the writer's personal collection. The pure
-rules (`server.memory.domain.labels.compute`) drop what every reader of the target reaches
-anyway, and refuse a label that names an access mirror or more namespaces than
-`write_label_max_namespaces`, and a bot's write that declares no derivation. A bot's write
-that declares nothing after reading nothing is stored without a label on a stable op, and
-on every op until every live replica keeps the record of runs' reads (`run_reads.gate`).
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes compute it
+once in their wire handler, before any lock or retry (`label_for_write`). The evidence is
+the request's run and the runs it continues; for a bot, the run of its token for the
+write's delegator and audience, used only when the run recorded nothing; the run the write
+cites (`derived_from_run`), once the writer may cite it; the items `derived_from` names
+that the writer reads; and the namespaces `labels` declares, with `@me` read as the
+writer's personal collection. The pure rules (`server.memory.domain.labels.compute`) drop
+what every reader of the target reaches anyway, and refuse a label that names an access
+mirror or more namespaces than `write_label_max_namespaces`, and a bot's write that
+declares no derivation. A bot's write that declares nothing after reading nothing is
+stored without a label on a stable op, and on every op until every live replica keeps the
+record of runs' reads (`run_reads.gate`).
 
 A write whose label names a namespace is stored in its target's derived shadow
 (`store_namespace`) with the label columns (`label_columns`), once every live build stores
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from collections.abc import Awaitable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -46,6 +48,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
+from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
@@ -68,6 +71,8 @@ from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
 
+log = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
     from server.identity.domain.read_scope import ReadFilters
@@ -76,9 +81,11 @@ if TYPE_CHECKING:
     from server.memory.store.records import ActiveRecord
     from server.operations.base import Operation
 
+# `{fields}` in a refusal text: the fields the write's op takes besides `labels` to declare
+# a derivation (`_derivation_fields`).
 DERIVATION_REQUIRED_TEXT: Final = (
-    "This bot write declares no derivation and its run recorded no read: send derived_from, "
-    "derived_from_run, or labels ([] for content from outside Loom)."
+    "This bot write declares no derivation and its run recorded no read: send {fields} or "
+    "labels ([] for content from outside Loom)."
 )
 # MCP lists `labels` and hides `derived_from` and `derived_from_run`.
 DERIVATION_REQUIRED_MCP_TEXT: Final = (
@@ -87,7 +94,7 @@ DERIVATION_REQUIRED_MCP_TEXT: Final = (
 )
 DERIVATION_REQUIRED_READ_TEXT: Final = (
     "labels: [] declares content from outside Loom, but this writer's run read: {names}. "
-    "Send derived_from, derived_from_run or labels naming them."
+    "Send {fields} or labels naming them."
 )
 DERIVATION_REQUIRED_READ_MCP_TEXT: Final = (
     "labels: [] declares content from outside Loom, but this writer's run read: {names}. "
@@ -139,8 +146,8 @@ DECLARES_DERIVATION_TEXT: Final = (
 )
 PERSONAL_AGENT_TEXT: Final = (
     "This namespace labels people's writes (label_person_writes), and this agent token sent "
-    "no run, derived_from or labels, so Loom cannot see what it read. Send X-Loom-Run-Id, "
-    "derived_from_run, derived_from or labels."
+    "no run and declared no derivation, so Loom cannot see what it read. Send "
+    "X-Loom-Run-Id, {fields} or labels."
 )
 PERSONAL_AGENT_MCP_TEXT: Final = (
     "This namespace labels people's writes (label_person_writes), and this agent's session "
@@ -301,7 +308,7 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         if out.reason == "derivation_pending":
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if not await _stores_unchecked(ctx.op, out):
-            raise _refused(out, limit)
+            raise _refused(out, limit, _derivation_fields(ctx.op))
         # The write declared nothing: no run or item to keep.
         return LabelSet(
             (), (), p.rule, p.kind, checked=False, unchecked_reason="derivation_required"
@@ -415,8 +422,17 @@ async def _handle(ctx: WriteContext, person: str) -> str:
     return handle or person
 
 
-def _refused(out: Refusal, limit: int) -> ValidationError:
-    """The 422 a refusal of the label rules answers."""
+def _derivation_fields(op: Operation) -> str:
+    """The fields besides `labels` that declare a write's derivation on `op`, as a refusal
+    names them: the working-memory writes take no `derived_from`."""
+    if "derived_from" in op.input_model.model_fields:
+        return "derived_from, derived_from_run"
+    return "derived_from_run"
+
+
+def _refused(out: Refusal, limit: int, fields: str = "") -> ValidationError:
+    """The 422 a refusal of the label rules answers; `fields` as `_derivation_fields`, which
+    only a refusal for want of a derivation names."""
     named, names = _listed(out.namespaces)
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
@@ -438,16 +454,18 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         )
     if out.setting:
         return DerivationRequiredError(
-            PERSONAL_AGENT_TEXT, setting=out.setting, mcp_message=PERSONAL_AGENT_MCP_TEXT
+            PERSONAL_AGENT_TEXT.format(fields=fields),
+            setting=out.setting,
+            mcp_message=PERSONAL_AGENT_MCP_TEXT,
         )
     if out.namespaces:
         return DerivationRequiredError(
-            DERIVATION_REQUIRED_READ_TEXT.format(names=names),
+            DERIVATION_REQUIRED_READ_TEXT.format(names=names, fields=fields),
             namespaces=named,
             mcp_message=DERIVATION_REQUIRED_READ_MCP_TEXT.format(names=names),
         )
     return DerivationRequiredError(
-        DERIVATION_REQUIRED_TEXT, mcp_message=DERIVATION_REQUIRED_MCP_TEXT
+        DERIVATION_REQUIRED_TEXT.format(fields=fields), mcp_message=DERIVATION_REQUIRED_MCP_TEXT
     )
 
 
@@ -841,6 +859,18 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
         _known_sets.put(set_key, True)
     for k in new_keys:
         _known_removals.put((org, target, incarnation, k), True)
+
+
+async def set_stored(org: str, target: str) -> None:
+    """Announce a label set that a Postgres transaction stored, or made live again, under
+    `target`'s shadow with the row that carries it, or may have stored when its commit's
+    answer was lost: every process reads the shadow's sets again, as after `record_write`.
+    The row is stored by then, so a watermark not moved is logged, not raised."""
+    try:
+        await grant_cache.changed(org, kind=namespace_labels.SETS)
+    except Exception as e:  # noqa: BLE001 — the row landed; the TTL bounds the sets elsewhere
+        log.warning("label sets: watermark for org %s not moved: %s", log_value(org), log_value(e))
+    namespace_labels.drop_shadow_sets(org, naming.shadow_of(target))
 
 
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:

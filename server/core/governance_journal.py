@@ -567,6 +567,18 @@ _PATHS: dict[str, PathRule] = {
             "embeds; an org whose rows wait for theirs keeps its old ones"
         ),
     ),
+    # Under Postgres a working-memory block has one row across its namespace and the
+    # namespace's derived shadow.
+    "working_memory.write": PathRule(
+        "replace",
+        frozenset({"pg:loom.working_memory"}),
+        "op",
+        reason=(
+            "a working-memory write stores the block under the name its label selects and "
+            "deletes the block's row under the other name, which the new row serves in "
+            "place of"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
