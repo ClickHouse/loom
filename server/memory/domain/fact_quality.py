@@ -325,6 +325,11 @@ def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[An
     return lead + [h for h in hits if id(h) not in lead_ids]
 
 
+def _replaced(h: Any) -> bool:
+    """Whether a later write replaced this fact, served only to a search that asks."""
+    return str(getattr(h, "status", "") or "") == "superseded"
+
+
 def drop_junk_and_restatements(
     hits: list[Any], *, settled_only: bool = False
 ) -> tuple[list[Any], dict[str, int]]:
@@ -332,8 +337,9 @@ def drop_junk_and_restatements(
     a fact whose claim is contained in a higher-ranked fact's (the same
     statement stored under a second key — "espresso" and "User's coffee type
     is Espresso"). A hint note is never tested as a fact's restatement, nor a fact as
-    its. A chunk (`chunk_junk_class`) and a digest (`digest_junk_class`) are judged by
-    rules of their own.
+    its, nor is a replaced fact: it stands beside the fact that replaced it. A chunk
+    (`chunk_junk_class`) and a digest (`digest_junk_class`) are judged by rules of their
+    own.
     With `settled_only` the caller drops the undecided facts later, so one that may be
     undecided takes no other row with it. Order is kept; returns (kept, counts by reason)."""
     kept: list[Any] = []
@@ -367,6 +373,9 @@ def drop_junk_and_restatements(
         if cls:
             dropped[cls] = dropped.get(cls, 0) + 1
             continue
+        if _replaced(h):
+            kept.append(h)
+            continue
         words = content_words(text)
         if words and any(words <= prev or prev <= words for prev in seen if prev):
             dropped["restatement"] = dropped.get("restatement", 0) + 1
@@ -389,8 +398,9 @@ def _drop_redundant_evidence(
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
     contain a higher-ranked kept fact's claim leaves. A hint note is a note of several
-    claims: it neither drops evidence nor is dropped as evidence. Nor does a fact that may
-    be undecided drop any under `settled_only`."""
+    claims: it neither drops evidence nor is dropped as evidence. Nor does a replaced fact
+    drop any (the passage may say why it changed), nor one that may be undecided under
+    `settled_only`."""
     out: list[Any] = []
     facts: list[frozenset[str]] = []
     for h in hits:
@@ -400,7 +410,7 @@ def _drop_redundant_evidence(
             continue
         words = content_words(_hit_text(h))
         if src == "fact":
-            if words and not (settled_only and may_be_undecided(h)):
+            if words and not _replaced(h) and not (settled_only and may_be_undecided(h)):
                 facts.append(words)
             out.append(h)
             continue

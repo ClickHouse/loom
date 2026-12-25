@@ -154,7 +154,7 @@ and any reranker that is not an LLM.
 | `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).                     |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                                         |
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)).                  |
-| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                                      |
+| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides ([replaced facts](#replaced-facts)).                                                                                                  |
 | `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                                   |
 | `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                                   |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).                       |
@@ -474,6 +474,17 @@ without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) sta
 <key or phrase> --namespace <ns>` and the dashboard's memory panel (**More actions**, **Apply
 everywhere**) call it ([scoped memories](../../architecture/memory-architecture.md#scoped-memories)).
 
+#### Replaced facts
+
+A search serves what holds now. To read what held before, or why it changed, send
+`include_superseded: true` to `memory.search`, `memory.ask`, `memory.list` or
+[`loom_search`](../unified-search.md#replaced-facts): a fact that a later write replaced
+under another key is served too, with `status: superseded`, the key that replaced it in
+`superseded_by` and when in `superseded_at`. A value its writer rewrote under the same key
+leaves no such row: [`memory.history`](./history-and-provenance.md#versions-memoryhistory)
+lists each version of the key. For what held on a day, send `as_of`
+([past-time reads](./past-time-reads.md#search-and-ask)).
+
 ### Kinds
 
 A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
@@ -771,7 +782,8 @@ answer; it reads no budget and calls no model ([no server-side LLM](../../archit
 Superseded rows leave synthesis, and a sentence or line of a chunk or summary that
 restates a retired value is masked unless it also states the current one
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
-former values. A question whose premise no memory records is answered with that fact
+former values ([replaced facts](#replaced-facts)). A question whose premise no memory
+records is answered with that fact
 first (per request `presupposition_rule`). Cited keys get a `used_cited` usage event, so
 ranking follows use.
 

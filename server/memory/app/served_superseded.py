@@ -23,6 +23,8 @@ read stays inside the request's read scope, like `served_duplicates`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any, TypedDict
 
 from server.identity.app.request_scope import request_scope
@@ -71,7 +73,10 @@ def _is_superseded_fact(h: Any) -> bool:
 def superseded_label(m: Any) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
-    <key>]` — the date and the successor only when the row knows them."""
+    <key>]` — the date and the successor only when the row knows them. `m` is a hit or
+    its dump."""
+    if isinstance(m, Mapping):
+        m = SimpleNamespace(**m)
     if str(getattr(m, "status", "") or "") != "superseded":
         return ""
     at = str(getattr(m, "superseded_at", "") or "")[:10]

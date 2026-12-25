@@ -228,8 +228,9 @@ and the text summary names them; a held-back memory row leaves the reader block 
    chunk stays as evidence. The comparison uses similarity, not rank, because rank includes recency and reinforcement
    boosts. A fact the search ranks down because its code changed (moved, or left in place with nothing below it to
    pass) never leads, even from the top, where another home fact within 0.03 of it may lead instead; it withholds
-   nothing, transcript chunks included. A session's hint note (`hint:<session>`) holds several claims: it never leads,
-   and it is not dropped as a quoted recall or as Loom's output.
+   nothing, transcript chunks included. Nor does a [replaced fact](#replaced-facts) lead or withhold anything. A
+   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
+   recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -1065,6 +1066,15 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
 ```
+
+### Replaced facts
+
+`include_superseded: true` makes the memory section, the scoped repository's decisions included, also serve the facts a
+later write replaced: what was used before, or why it changed. Each carries `superseded_by`, the key that replaced it,
+and `superseded_at`, and its line opens with `[superseded <day>; replaced by <key>]`. A replaced fact never leads the
+answer and hides no other hit. A value its writer rewrote under the same key is read with `memory.history`, and what
+held on a day with `as_of` ([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read
+the field, a later page keeps the replaced facts its first page found, and no MCP listing names it.
 
 ## `loom_search` or `memory.search`
 

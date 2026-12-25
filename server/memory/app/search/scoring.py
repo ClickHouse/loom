@@ -192,13 +192,18 @@ def rows_per_key(query_shape: str) -> int:
 def one_per_key(hits: list[Any], namespace: str, top_k: int | None = None) -> list[Any]:
     """The first hit of each (namespace, memory_key) in the order given (callers pass a
     ranked list), at most `top_k` of them, for a caller that reads one item per key: the
-    search serves a row per writer and session."""
-    seen: set[tuple[str, str]] = set()
+    search serves a row per writer and session. A replaced row, served only when asked for,
+    is an item of its own: it never stands in for the row of its key that holds."""
+    seen: set[tuple[str, str, bool]] = set()
     out: list[Any] = []
     for h in hits:
         if top_k is not None and len(out) >= top_k:
             break
-        key = (str(getattr(h, "namespace", "") or namespace), str(h.memory_key))
+        key = (
+            str(getattr(h, "namespace", "") or namespace),
+            str(h.memory_key),
+            getattr(h, "status", "") == "superseded",
+        )
         if key not in seen:
             seen.add(key)
             out.append(h)

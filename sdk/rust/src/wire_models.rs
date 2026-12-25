@@ -139491,6 +139491,12 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub include_superseded: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub page: Option<String>,
     #[serde(
         default,
@@ -139701,6 +139707,7 @@ impl SearchInput {
             live_deadline_ms: None,
             reviewed_only: None,
             include_scoped: None,
+            include_superseded: None,
             page: None,
             include_turns: None,
             sections: None,
@@ -139941,6 +139948,10 @@ impl SearchInput {
     }
     pub fn include_scoped(mut self, include_scoped: bool) -> Self {
         self.include_scoped = Some(include_scoped);
+        self
+    }
+    pub fn include_superseded(mut self, include_superseded: bool) -> Self {
+        self.include_superseded = Some(include_superseded);
         self
     }
     pub fn page(mut self, page: impl Into<String>) -> Self {

@@ -53,6 +53,7 @@ Search every plane of the caller's Loom content in one call.
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
+| `include_superseded` | `bool` | `False` | Also serve the memory rows a later write replaced, each with the key that replaced it (`superseded_by`) and when (`superseded_at`): what was used before, or why it changed. |
 | `page` | `str` | `''` | A page handle from an earlier answer, to read the hits it left out: the `page` of a cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory leg's next page, or of the knowledge section's `cut.next`, which… |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker', 'catalog']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
@@ -93,6 +94,7 @@ Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) doe
 | `body_budget_tokens` | Tokens of whole memory values under bodies unit. |
 | `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
 | `include_scoped` | A memory option: rows kept for one session, branch or person. |
+| `include_superseded` | A memory option: rows a later write replaced. |
 | `kinds_first` | A memory option: rows of these kinds first. |
 | `live` | Asks the connected sources; knowledge.search reads stored documents. |
 | `live_deadline_ms` | Bounds the connected sources that live asks. |

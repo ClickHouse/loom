@@ -1,0 +1,165 @@
+"""`include_superseded` on `search.query` (`loom_search`): every memory search it runs is
+sent the field, a fact a later write replaced says so in the text and in the lean result,
+and such a fact neither stands in for a current one nor takes a hit out of the answer."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.memory.api.models_loom_search import SearchInput
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.app.ask.reader_render import reader_block
+from server.memory.app.loom_search import fanout, repo_decisions
+from server.memory.app.loom_search import plan as loom_plan
+from server.memory.app.loom_search.answer_first import answer_first, cap_chunks_behind_fact
+from server.memory.app.search.scoring import one_per_key
+from server.memory.domain.fact_quality import drop_junk_and_restatements
+from server.transport import mcp_tools
+from server.transport.lean_results import lean_search_result
+
+HOME, TEAM = "home", "team"
+LABEL = "[superseded 2026-09-10; replaced by engine/new]"
+
+
+def _hit(key: str, text: str, similarity: float = 0.6, **fields: Any) -> dict[str, Any]:
+    return {
+        "memory_key": key,
+        "memory_type": "semantic",
+        "content_excerpt": text,
+        "namespace": HOME,
+        "source": "fact",
+        "status": "active",
+        "similarity": similarity,
+        "rank_score": similarity,
+        **fields,
+    }
+
+
+def _replaced(similarity: float = 0.6, **fields: Any) -> dict[str, Any]:
+    return _hit(
+        "engine/old",
+        "The storage engine is SQLite",
+        similarity,
+        status="superseded",
+        **{
+            "superseded_by": "engine/new",
+            "superseded_at": "2026-09-10 12:00:00",
+            **fields,
+        },
+    )
+
+
+def _current(similarity: float = 0.6, **fields: Any) -> dict[str, Any]:
+    return _hit("engine/new", "The storage engine is chDB", similarity, **fields)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("at", [None, datetime(2026, 9, 1, tzinfo=UTC)])
+async def test_every_memory_search_is_sent_the_field(
+    monkeypatch: pytest.MonkeyPatch, asked: bool, at: datetime | None
+) -> None:
+    """Fails when the search now, the one at another time or the scoped repository's
+    decision search drops the field, or serves replaced facts to a call that sent none."""
+    sent: list[MemorySearchInput] = []
+
+    async def search(inp: MemorySearchInput, *_: Any, **__: Any) -> MemorySearchOutput:
+        sent.append(inp)
+        return MemorySearchOutput(results=[], embedding_model="fake", abstain=True)
+
+    async def no_consent(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr("server.memory.app.search.past_time.search_at", search)
+    monkeypatch.setattr(fanout, "label_memory_hits", no_consent)
+    fields = {"include_superseded": True} if asked else {}
+    request = SearchInput(org="acme", namespace=HOME, query="storage engine", as_of=at, **fields)
+    plan: Any = SimpleNamespace(
+        input=request,
+        org="acme",
+        namespace=HOME,
+        query=request.query,
+        top_k=5,
+        namespace_scope="this",
+        parked=None,
+        exclude=loom_plan.seen_refs([]),
+        named=None,
+        knowledge_at=None,
+    )
+    if at is None:
+        home = fanout._memory_input(plan)
+        await repo_decisions.search_repo_decisions(home, "code-kj")
+        sent.append(home)
+        assert len(sent) == 2
+    else:
+        await fanout._memory_at(plan, SimpleNamespace())  # type: ignore[arg-type]
+        assert len(sent) == 1
+    assert {inp.include_superseded for inp in sent} == {asked}
+
+
+def test_the_block_and_the_plain_lines_say_a_fact_was_replaced() -> None:
+    """Fails when either rendering prints a replaced value as one that holds."""
+    hits = [_current(), _replaced()]
+    block, _ = reader_block(hits, "which storage engine?", namespace=HOME)
+    plain = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5, namespace=HOME))
+    for text in (block, plain):
+        assert f"{LABEL} The storage engine is SQLite" in text
+        assert text.count("superseded") == 1
+
+
+@pytest.mark.parametrize("successor_read", [True, False])
+def test_the_lean_result_says_a_fact_was_replaced(successor_read: bool) -> None:
+    """Fails when a replaced fact reaches a client that reads the structured half alone
+    with nothing that tells it from a current one, the successor's read failed or not."""
+    named = {} if successor_read else {"superseded_by": None, "superseded_at": None}
+    payload = {
+        "memory": {"results": [_current(), _replaced(**named)]},
+        "knowledge": {"results": []},
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+    current, old = lean_search_result(payload, {}, HOME)["memory"]["results"]
+    assert not {"status", "superseded_by", "superseded_at"} & set(current)
+    assert old["status"] == "superseded"
+    assert old.get("superseded_by") == ("engine/new" if successor_read else None)
+
+
+def test_a_replaced_fact_does_not_lead_the_answer() -> None:
+    """Fails when the value that held before withholds another namespace's current one,
+    or a transcript chunk, as the answer to the question."""
+    chunks = [_hit(f"chunk:s:{i}", "said", 0.5, source="chunk") for i in range(2)]
+    rows = [_replaced(0.62), _current(0.5, namespace=TEAM), *chunks]
+    payload: dict[str, Any] = {"memory": {"results": list(rows)}}
+    assert cap_chunks_behind_fact(payload, HOME) == 0
+    assert answer_first(payload, HOME).row is None
+    assert payload["memory"]["results"] == rows
+    # A current home fact within the margin leads, and the replaced one stays beside it.
+    payload = {"memory": {"results": [_replaced(0.62), _current(0.6)]}}
+    lead = answer_first(payload, HOME).row
+    assert lead is not None and lead["memory_key"] == "engine/new"
+    assert [h["memory_key"] for h in payload["memory"]["results"]] == ["engine/new", "engine/old"]
+
+
+def test_a_replaced_fact_restates_nothing_and_is_no_restatement() -> None:
+    """Fails when "with pytest" and the "with pytest and four workers" that replaced it
+    count as one statement, so one of the two is not served, or when the replaced value
+    drops the passage that says why it changed."""
+    old = SimpleNamespace(**_hit("cmd", "Run tests with pytest", status="superseded"))
+    new = SimpleNamespace(**_hit("cmd", "Run tests with pytest and four workers"))
+    why = SimpleNamespace(
+        **_hit("chunk:s:1", "Run tests with pytest got slow, so four", source="chunk")
+    )
+    for pool in ([old, new, why], [new, old, why]):
+        kept, dropped = drop_junk_and_restatements(pool)
+        assert {id(h) for h in kept} == {id(h) for h in pool}, dropped
+
+
+def test_a_replaced_row_takes_no_place_from_the_row_of_its_key() -> None:
+    """Fails when a decision replaced under its own key is served in place of the one
+    that holds, which one item per key would then leave out."""
+    old, new = (SimpleNamespace(memory_key="d", status=s) for s in ("superseded", "active"))
+    assert one_per_key([old, new, old], HOME) == [old, new]
