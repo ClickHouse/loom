@@ -8128,7 +8128,10 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   `retired`, with `retired_at`), `first_seen` and `last_seen`, the `origin` that writes it
   (`catalog:<source>/<operation>` or `stream:<source>`), the records `joined` to it by a
   verified key or a decision, and `live`. Of the address's records in the namespaces of
-  its kind you read, the one last changed is served.
+  its kind you read, the one last changed is served. When its namespace is another than
+  the call's, it is checked as a namespace a call names is: a restricted one leaves its
+  audit row, its rules judge the call, and one your request may not read answers as a
+  missing address. The namespace counts as one the answer was read from.
 - `live`, when the record's kind binds a live operation
   ([a live binding](#a-live-binding)), is the call that reads the record's current state:
   `registration`, `operation` and `params`, which hold the record's key under the
@@ -8151,9 +8154,18 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
 - With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
 - The read stores nothing: no row, and no read receipt, since a record is no document.
 
-With `items`, an entity address is one item: it answers its record in `entity`, and with
-`links` the call's one graph walks from it as from a document. A server a release behind
+With `items`, an entity address is one item: it answers its record in `entity`, its
+`namespace` the one that holds the record, and with `links` the call's one graph walks
+from it as from a document. An entity item's own `lines` and `chars` are refused with 422
+`entity_option` before any item is read; the call's `include_superseded`,
+`include_hidden` and `explain` apply to its documents alone. A server a release behind
 answers an entity address as a missing document.
+
+`knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
+`entity:<kind>/<key>` address: where no live document is, they answer 422
+`VALIDATION_FAILED` with `detail.reason` `entity_address`. A document an earlier release
+stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
 
 ### Expanding hits with links
 

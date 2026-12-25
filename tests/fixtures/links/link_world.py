@@ -323,6 +323,10 @@ class LinkWorld:
     async def readable(self, org: str, targets: Iterable[tuple[str, str]], **_: Any) -> set:
         return {t for t in targets if t[0] in self.reach and t not in self.withheld}
 
+    async def admit(self, namespaces: Iterable[str]) -> frozenset[str]:
+        """The gate of a namespace a reference names: those the reader reads."""
+        return frozenset(ns for ns in namespaces if ns in self.reach)
+
     async def source_kinds(
         self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
     ) -> list[tuple[str, str, str, str]]:
@@ -460,7 +464,8 @@ class LinkWorld:
             links=links,
         )
         readable = [(n, u) for n, u in named if n == ns or n in self.reach]
-        return _dumped(await item_links_read.read_item_links(inp, readable, call={}), room)
+        walk = await item_links_read.read_item_links(inp, readable, call={}, admit=self.admit)
+        return _dumped(walk, room)
 
     async def call(self, arguments: Mapping[str, Any], *, room: Any = None) -> dict[str, Any]:
         """The graph a `next` call answers."""

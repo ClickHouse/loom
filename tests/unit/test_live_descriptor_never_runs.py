@@ -1,7 +1,7 @@
 """The live call an entity record's kind binds is a value an answer carries, never a call
-a read makes: a search hit's expanded links, a links walk two hops deep and a fetch of
-the entity without `fresh` all serve it, and none runs a live leg, audits one or records
-one on the request."""
+a read makes: a `search.query` hit's expanded links, a links walk two hops deep and a
+fetch of the entity without `fresh` all serve it, and none runs a live leg, audits one or
+records one on the request."""
 
 from __future__ import annotations
 
@@ -11,16 +11,17 @@ from typing import Any
 
 import pytest
 
+from server.auth import fanout as auth_fanout
+from server.auth.fanout import Fanout
 from server.core import request_work
-from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
-from server.knowledge.api.models_links import ExpandLinks
-from server.knowledge.app import document_reads, item_labels, item_links_read
+from server.knowledge.app import document_reads, item_labels, knowledge_search, links_expand
 from server.live.app import broker
 from server.memory.app import entity_read
 from server.memory.app.entity_read import RecordView, Resolution
 from server.memory.domain.entity_kinds import LiveCall
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit.test_links_expand import _query
 
 ADDRESS = "entity:instance/abc"
 CALL = LiveCall("inventory", "instance_by_id", {"id": "abc"})
@@ -58,20 +59,42 @@ def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     return w
 
 
-async def test_an_expanded_hit_serves_the_call_and_runs_nothing(
-    world: LinkWorld, ran: list[str]
+@pytest.fixture
+def searched(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`search.query`'s knowledge section and its expansion over `world`, the namespaces
+    the reader reads its fan-out (`test_links_expand`)."""
+
+    async def every_replica(_migration: int) -> bool:
+        return True
+
+    async def fanned(org: str, namespace_scope: str | None, **_: Any) -> Fanout | None:
+        if namespace_scope != "all_mine":
+            return None
+        return Fanout(org=org, namespaces=tuple(sorted(world.reach)), cap=len(world.reach))
+
+    async def named(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace, *(ns for ns in names if ns != namespace)]
+
+    monkeypatch.setattr(links_expand, "fleet_at_cached", every_replica)
+    monkeypatch.setattr(links_expand, "load_relations", world.load_relations)
+    monkeypatch.setattr(links_expand, "load_relations_of", world.load_relations_of)
+    monkeypatch.setattr(auth_fanout, "fanout_to_search", fanned)
+    monkeypatch.setattr(knowledge_search, "readable_namespaces", named)
+
+
+@pytest.mark.usefixtures("searched")
+async def test_a_search_hits_expanded_links_serve_the_call_and_run_nothing(
+    world: LinkWorld, ran: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.doc("docs/hit.md")
     world.link("docs/hit.md", "docs/hit.md", ADDRESS, relation="mentions")
-    scope = await item_links_read.scope_for(ORG, "pub")
-    follows = {"pub": item_links_read.Following(relations.index(()))}
+    hits = [{"namespace": "pub", "source_uri": "docs/hit.md", "score": 0.6}]
 
-    [expansion] = await item_links_read.expand(
-        scope, [item_links_read.HitAt("pub", "docs/hit.md")], ExpandLinks(), 10, follows
-    )
+    answer = await _query(monkeypatch, hits, expand={"links": {}})
 
-    [linked] = expansion.linked
-    assert linked.node.live is not None and linked.node.live.model_dump() == LIVE
+    [hit] = answer["knowledge"]["results"]
+    [linked] = hit["linked"]
+    assert (linked["node"]["address"], linked["node"]["live"]) == (ADDRESS, LIVE)
     assert ran == []
 
 

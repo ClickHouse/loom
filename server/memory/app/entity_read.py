@@ -194,7 +194,11 @@ async def _kind_readable(org: str, kinds: Iterable[str]) -> dict[str, list[str]]
     return {k: [ns for ns in names if ns in readable] for k, names in zip(kinds, held, strict=True)}
 
 
-def _parsed(addresses: Iterable[str]) -> dict[str, EntityRef]:
+def _bounded(addresses: Sequence[str]) -> dict[str, EntityRef]:
+    """Each entity address of `addresses` -> its parts, in the order first sent; another
+    address is left out. ValueError past MAX_ADDRESSES."""
+    if len(addresses) > MAX_ADDRESSES:
+        raise ValueError(f"at most {MAX_ADDRESSES} entity addresses per read")
     return {a: ref for a in addresses if (ref := parse_address(a)) is not None}
 
 
@@ -702,9 +706,7 @@ async def resolve(
     """`resolve_links` of addresses no item mentions, each entity address among
     `addresses` -> its resolution, a tie broken on `context` as given (none read);
     another address is absent from the answer. ValueError past MAX_ADDRESSES."""
-    if len(addresses) > MAX_ADDRESSES:
-        raise ValueError(f"resolve takes at most {MAX_ADDRESSES} addresses")
-    wanted = [a for a in dict.fromkeys(addresses) if parse_address(a) is not None]
+    wanted = list(_bounded(addresses))
     got = _counted(await _resolve_links(org, [MentionRef(a) for a in wanted], context or {}))
     return dict(zip(wanted, got, strict=True))
 
@@ -803,12 +805,6 @@ async def live_calls(org: str, addresses: Sequence[str]) -> dict[str, LiveCall]:
             if (call := _call(specs, _served(found))) is not None:
                 out[a] = call
     return out
-
-
-def _bounded(addresses: Sequence[str]) -> dict[str, EntityRef]:
-    if len(addresses) > MAX_ADDRESSES:
-        raise ValueError(f"at most {MAX_ADDRESSES} entity addresses per read")
-    return _parsed(addresses)
 
 
 async def _specs(org: str, namespaces: Iterable[str]) -> dict[str, Mapping[str, EntitySpec]]:
@@ -916,9 +912,7 @@ async def joined(org: str, addresses: Sequence[str]) -> dict[str, list[str]]:
     of the same namespace and kind holding one of its match keys or joined to it by a
     `same` decision in force, less those a `different` keeps apart. One hop only; an
     address with no readable record maps to []."""
-    if len(addresses) > MAX_ADDRESSES:
-        raise ValueError(f"joined takes at most {MAX_ADDRESSES} addresses")
-    parsed = _parsed(addresses)
+    parsed = _bounded(addresses)
     if not parsed:
         return {}
     readable = await _kind_readable(org, (ref.kind for ref in parsed.values()))

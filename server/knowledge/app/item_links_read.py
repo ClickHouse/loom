@@ -24,6 +24,7 @@ import dataclasses
 import time
 from collections import defaultdict
 from collections.abc import (
+    Awaitable,
     Callable,
     Collection,
     Container,
@@ -43,7 +44,7 @@ from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.auth.machines import fleet_at_cached
 from server.code.domain import units
-from server.core import ch_params, cursor_envelope, cursors, label_scope, naming
+from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
@@ -2055,15 +2056,24 @@ async def read_links(
     return _timed(page, scope, started)
 
 
+# The namespaces among those given that a call may serve from, each authorized as a
+# namespace a reference names (`fetch_items.Admitted.among`).
+Admit = Callable[[Collection[str]], Awaitable[frozenset[str]]]
+
+
 async def read_item_links(
-    input: KnowledgeGetInput, items: Sequence[Address], *, call: Mapping[str, Any]
+    input: KnowledgeGetInput,
+    items: Sequence[Address],
+    *,
+    call: Mapping[str, Any],
+    admit: Admit,
 ) -> LinkWalk:
     """One walk from every item of `items`, the `(namespace, source_uri)` of the items a
     `knowledge.get` of several names whose namespaces the caller reads, as `input.links`
     asks: an item missing, deleted or unreadable is absent from the graph (`seed_refs`),
-    and an entity address seeds the walk with the record a read of it serves
-    (`_entity_records`). Each `next` repeats `call`, the arguments every continuation of
-    the call sends again."""
+    and an entity address seeds the walk with the record a read of it serves, where
+    `admit` lets the call serve from its namespace (`_entity_records`). Each `next`
+    repeats `call`, the arguments every continuation of the call sends again."""
     req = input.links
     assert req is not None and input.items is not None
     started = time.perf_counter()
@@ -2082,7 +2092,7 @@ async def read_item_links(
         cursor = target.decode(req)
         if not await fleet_at_cached(LINK_STORE_MIGRATION):
             return LinkWalk(seeds=[])
-        records = await _entity_records(input.org, items)
+        records = await _entity_records(input.org, items, admit)
         also = {ns for ns, _ in items} | {r.namespace for r, _ in records.values()}
         scope = await scope_for(input.org, input.namespace, also=also)
         documents = [item for item in items if parse_entity(item[1]) is None]
@@ -2097,12 +2107,13 @@ async def read_item_links(
 
 
 async def _entity_records(
-    org: str, items: Sequence[Address]
+    org: str, items: Sequence[Address], admit: Admit
 ) -> dict[str, tuple[SeedRef, LiveCall | None]]:
     """The entity addresses among `items` -> the seed of the record a read of each serves
     the reader (`entity_read.served_records`) and its live call: walked after the items'
-    own seeds, as a read of the address alone walks it (`entity_seed`). An address no
-    readable record answers, or that no entity address can hold, is absent, as a missing
+    own seeds, as a read of the address alone walks it (`entity_seed`), and noted as
+    served from its namespace. An address no readable record answers, one whose record's
+    namespace `admit` refuses, and one no entity address can hold are absent, as a missing
     item is."""
     named: dict[str, str] = {}
     for namespace, address in items:
@@ -2112,11 +2123,17 @@ async def _entity_records(
             named.setdefault(entity_address(ref.kind, ref.key), namespace)
         except ValueError:  # a key no record is stored under
             continue
-    out: dict[str, tuple[SeedRef, LiveCall | None]] = {}
+    served: dict[str, entity_read.Served] = {}
     for part in batched(named, entity_read.MAX_ADDRESSES):
-        for address, record in (await entity_read.served_records(org, part)).items():
-            out[address] = (entity_seed(address, record.namespace, named[address]), record.live)
-    return out
+        served |= await entity_read.served_records(org, part)
+    admitted = await admit({record.namespace for record in served.values()})
+    for namespace in admitted:
+        request_work.note_served(namespace)
+    return {
+        address: (entity_seed(address, record.namespace, named[address]), record.live)
+        for address, record in served.items()
+        if record.namespace in admitted
+    }
 
 
 def _timed(walk: LinkWalk, scope: LinkScope, started: float) -> LinkWalk:
