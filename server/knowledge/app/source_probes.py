@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import math
 import time
@@ -35,15 +36,18 @@ from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     include_in,
+    include_media_prefixes,
     include_mime_types,
     item_ids,
     probed_items,
+    reads_mime,
 )
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.clients.github_feed import Application
     from server.clients.github_issues import Installation, InstalledRepo, IssuePage
+    from server.clients.recording import Listing
 
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
@@ -52,6 +56,9 @@ SAMPLE_TITLES = 5
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
 # The users a recording probe looks up, the first named.
 PROBE_USERS = 20  # not a setting: three rounds of lookups within the probe's time bound
+# The people of a recording scope the probe hands to the transcription projection
+# (`Probe.scope_users`), which lists each but the first.
+PROJECTION_USERS = 20  # not a setting: the projection's listings within the probe's bound
 # The documents a probe counts, at most.
 PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
 # The pages of a GitHub installation's list of repositories one probe reads, each after the
@@ -151,6 +158,18 @@ class Probe:
     withheld: int = 0
     # GitHub: the checklist of the steps the probe ran, in order; [] for another kind.
     checks: list[CheckLine] = field(default_factory=list)
+    # What the dry run's transcription projection reads instead of asking again, never
+    # answered: for a recording source read by scope the meetings of the newest window it
+    # listed, as the store listed them, and whether its page bound cut that listing; for
+    # an id list its listing items; and for one read by scope up to `PROJECTION_USERS` of
+    # the people it reads, in the order the probe read them, the first the one `listed` is
+    # of.
+    listed: list[dict[str, Any]] = field(default_factory=list)
+    listed_cut: bool = False
+    scope_users: list[str] = field(default_factory=list)
+    # The event-loop time the probe's bound ends (`probe`): what is left of it bounds the
+    # projection. 0, already past, for a probe made another way.
+    deadline: float = 0.0
 
 
 class SourceUnreachable(Exception):
@@ -257,7 +276,7 @@ async def _probe_gdrive(
     from server.clients import gdrive
 
     include = include_in(config)
-    mime_types = include_mime_types(include)
+    mime_types, prefixes = include_mime_types(include), include_media_prefixes(include)
     try:
         token: Credential
         if isinstance(credential, CheckedAccess):
@@ -270,7 +289,9 @@ async def _probe_gdrive(
         # Every item must be one the account sees (an unshared folder lists empty,
         # not refused); the checks run together, then one listing page per query.
         checked, files = await _check_items(gdrive, token, items)
-        found, more = await _gdrive_first_pages(gdrive, token, checked, files, mime_types, include)
+        found, more = await _gdrive_first_pages(
+            gdrive, token, checked, files, mime_types, prefixes, include
+        )
     except gdrive.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except gdrive.NotFound as e:
@@ -285,7 +306,8 @@ async def _probe_gdrive(
     foreign = {
         i: str(meta.get("mimeType") or "")
         for i, meta in sorted(files.items())
-        if meta.get("mimeType") not in mime_types and not meta.get("trashed")
+        if not reads_mime(str(meta.get("mimeType") or ""), mime_types, prefixes)
+        and not meta.get("trashed")
     }
     # The first page reads a recursive folder's own files, not its subfolders'.
     more = more or any(i["type"] == "folder" and i.get("recursive") for i in checked)
@@ -305,27 +327,32 @@ async def _gdrive_first_pages(
     items: list[dict[str, Any]],
     files: dict[str, dict[str, Any]],
     mime_types: list[str],
+    prefixes: list[str],
     include: list[str],
 ) -> tuple[list[dict[str, Any]], bool]:
     """The first listing page of the items' folders, of each shared drive and of
     each filter, and each file item (its metadata in `files`, read by the check): the
-    files found, each once, and whether more follow."""
+    files found, each once, and whether more follow. `mime_types` and `prefixes` are what
+    `include` reads, which a filter's `kinds` narrows."""
     # (query, drive id) for each first page, read together as the checks are.
     queries: list[tuple[str, str]] = []
     folders = [i["id"] for i in items if i["type"] == "folder"]
     if folders:
-        queries.append((gdrive.folder_query(folders, mime_types), ""))
+        queries.append((gdrive.folder_query(folders, mime_types, prefixes), ""))
     pages: list[tuple[list[dict[str, Any]], bool]] = []
     for item in items:
         if item["type"] == "shared_drive":
-            queries.append((gdrive.drive_query(mime_types), item["id"]))
+            queries.append((gdrive.drive_query(mime_types, prefixes), item["id"]))
         elif item["type"] == "filter":
             # Add and update refuse a filter whose kinds share none with include.
-            filter_types = include_mime_types(include, item.get("kinds"))
-            queries.append((gdrive.filter_query(item, filter_types), ""))
+            kinds = item.get("kinds")
+            filter_types = include_mime_types(include, kinds)
+            filter_prefixes = include_media_prefixes(include, kinds)
+            queries.append((gdrive.filter_query(item, filter_types, filter_prefixes), ""))
         elif item["type"] == "file":
             meta = files[item["id"]]
-            readable = meta.get("mimeType") in mime_types and not meta.get("trashed")
+            mime = str(meta.get("mimeType") or "")
+            readable = reads_mime(mime, mime_types, prefixes) and not meta.get("trashed")
             pages.append(([meta] if readable else [], False))
     try:
         async with asyncio.TaskGroup() as group:
@@ -532,11 +559,13 @@ async def _probe_recording(
         rs = recording_scope.parse(config)[0]
         read = recording_scope.first_named(config, rs)
         unknown, account = None, None
+        lost: list[str] = []
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
+            listed = recording.Listing(found, cut=False)  # its items, read whole
         elif rs.scope == "users":
             unknown = await _look_up(session.token, read[:PROBE_USERS])
-            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
+            found, listed = await _probe_users(session.token, read, rs.backfill_days)
         else:
             if lacking := recording.lacking(session.scopes, recording.USER_LIST_SCOPES):
                 # Named before the users listing, whose 403 reads as a refused credential.
@@ -554,8 +583,8 @@ async def _probe_recording(
                     missing_scope=people.missing_scope,
                     over_bound=account.over_bound,
                 )
-            read = account.first
-            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
+            read = [(0, u) for u in account.kept]
+            found, listed = await _probe_users(session.token, read, rs.backfill_days)
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
@@ -565,6 +594,7 @@ async def _probe_recording(
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
     titles = [r["name"] for r in found[:SAMPLE_TITLES]]
     users = len(read) if account is None else account.users
+    scoped = rs.scope != "ids"
     return Probe(
         documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
@@ -572,9 +602,12 @@ async def _probe_recording(
         participants=people.state,
         missing_scope=people.missing_scope,
         missing_scopes=source_sync_recording.missing_scopes(session.scopes, rs),
-        users=users if rs.scope != "ids" else None,
+        users=users if scoped else None,
         users_estimated=account is not None and account.estimated,
         unknown_user=unknown,
+        listed=listed.meetings,
+        listed_cut=listed.cut,
+        scope_users=[u for _, u in read[:PROJECTION_USERS]] if scoped else [],
     )
 
 
@@ -586,8 +619,9 @@ class _Account:
     # account the probe did not read whole (`estimated`).
     users: int
     estimated: bool
-    # The first user read who is not excluded, as `_probe_users` takes one: [] for none.
-    first: list[tuple[int, str]]
+    # The users of the first page who are not excluded, in the store's order: the first is
+    # the one `_probe_users` lists.
+    kept: list[str] = field(default_factory=list)
     over_bound: int | None = None
 
 
@@ -605,11 +639,11 @@ async def _probe_account(token: str, rs: recording_scope.RecordingScope) -> _Acc
         raise SourceUnreachable("the store refused a page token; retry") from None
     count = found.total if found.total is not None else len(found.users)
     if count > bound:
-        return _Account(count, False, [], over_bound=bound)
+        return _Account(count, False, over_bound=bound)
     ex = rs.exclude_users
     kept = [u.id for u in found.users if u.id and not {u.id, u.email} & ex]
     excluded = sum(1 for u in found.users if {u.id, u.email} & ex)
-    return _Account(count - excluded, not found.complete and bool(ex), [(0, u) for u in kept[:1]])
+    return _Account(count - excluded, not found.complete and bool(ex), kept)
 
 
 async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
@@ -634,14 +668,15 @@ async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
 
 async def _probe_users(
     token: str, read: list[tuple[int, str]], backfill_days: int
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], Listing]:
     """The listing items of the newest window of the first of the users a scope reads
-    (`recording_scope.first_named`)."""
+    (`recording_scope.first_named`), and that listing as the store answered it."""
     from server.clients import recording
     from server.knowledge.app.recording_discovery import listing_entry
 
+    none = recording.Listing([], cut=False)
     if not read:
-        return []
+        return [], none
     window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
     pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
     try:
@@ -649,10 +684,11 @@ async def _probe_users(
             token, read[0][1], start=window[0], end=window[1], max_pages=pages
         )
     except recording.UserGone:
-        return []  # unknown to the store: each sync pass counts the user
+        return [], none  # unknown to the store: each sync pass counts the user
     except recording.PageTokenExpired:
         raise SourceUnreachable("the store refused a page token; retry") from None
-    return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+    entries = [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+    return entries, listing
 
 
 def unknown_user_refusal(found: Probe) -> BadConfigError | None:
@@ -1084,26 +1120,29 @@ async def probe(
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids, a github source's `GITHUB_ATTESTED`), bounded as a whole,
     its waits for the upstream budget included, by `limit_s`, else
-    LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut past it. `private`: a slack source
-    of private channels (`_probe_slack`); no other kind takes it. `excluded`: the data
-    sources a page store source's add or update keeps out, checked after the probe within
-    its bound (`_check_exclusions`)."""
+    LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S, whose end it answers in `Probe.deadline`.
+    SourceTimedOut past it. `private`: a slack source of private channels
+    (`_probe_slack`); no other kind takes it. `excluded`: the data sources a page store
+    source's add or update keeps out, checked after the probe within its bound
+    (`_check_exclusions`)."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
+    deadline = asyncio.get_running_loop().time() + limit
     try:
-        async with asyncio.timeout(limit):
+        async with asyncio.timeout_at(deadline):
             with upstream_draw.step(deadline=time.monotonic() + limit):
                 if private:
-                    return await _probe_slack(items, config, credential, private=True)
-                found = await PROBES[kind](items, config, credential)
-                if excluded:
-                    await _check_exclusions(excluded, credential)
-                return found
+                    found = await _probe_slack(items, config, credential, private=True)
+                else:
+                    found = await PROBES[kind](items, config, credential)
+                    if excluded:
+                        await _check_exclusions(excluded, credential)
     except TimeoutError:
         raise SourceTimedOut(
             f"the source did not answer within {limit:g} s", unanswered=True
         ) from None
+    return dataclasses.replace(found, deadline=deadline)
 
 
 async def resolve(

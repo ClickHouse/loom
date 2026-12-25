@@ -209,6 +209,22 @@ async def test_a_read_scope_that_cannot_be_read_makes_the_read_unavailable(
     assert gate.statements == []
 
 
+async def test_a_relation_registry_that_cannot_be_read_makes_the_read_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unreadable relation registry refuses the read rather than binding no derived
+    rule's name, which would serve a row stored under one as a link."""
+
+    async def unreadable(org: str, namespace: str) -> Any:
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(loom_gate, "load_relations", unreadable)
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    with pytest.raises(TrackerUnavailable, match="read scope: "):
+        await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
+    assert gate.statements == []
+
+
 async def test_no_signed_in_caller_reads_where_auth_is_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

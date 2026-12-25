@@ -182,6 +182,10 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speaker",
     "speakers",
     "facets",
+    # a demonstration answer's vote, whose keys are its examples' labels, and the label it
+    # predicts (`MemoryDemonstrateOutput`), which the examples' writers chose as tags
+    "votes",
+    "predicted_label",
 )
 # The fields of `UNTRUSTED_TEXT_FIELDS` that may hold a list of records Loom builds: such
 # a list is fenced record by record, as records inside the untrusted one, so their own text
@@ -206,23 +210,24 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
 # the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it; a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
-# hit's linked item, which the items that assert the link wrote, any of which may be
-# copied, and a derived link's projected facet values (`GraphEdge.projected`), which a
-# source's rules read from the linked item's text, as `facet_counts`, the edge keeping no
-# class of either; the text of the decision a document's mark
-# names (`DecisionPartOut`, under a mark part's `decision`) or a document rests on
-# (`RestsOnOut`, under `rests_on`), and of its successor, which is read from the
-# decisions' records, whose rows' class the read keeps no trace of, and any of which may
-# be copied; and what a mined decision's quotes show of the meeting, chat or document it
-# was mined from (its words, speaker and title, the turns around it, the item's title and
-# topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that
-# document's upstream wrote, while the decision row names its own class (a mined row is
-# `derived`), not the document's.
+# of it, and the flag's word (`CheckFlagOut.text`), cut from a meeting decision's text or
+# one of its quotes, whose meeting keeps no class on the flag; a graph edge's attributes
+# (`GraphEdge.attributes`), in a `graph` or a search hit's linked item, which the items
+# that assert the link wrote, any of which may be copied, and a derived link's projected
+# facet values (`GraphEdge.projected`), which a source's rules read from the linked
+# item's text, as `facet_counts`, the edge keeping no class of either; the text of the
+# decision a document's mark names (`DecisionPartOut`, under a mark part's `decision`)
+# or a document rests on (`RestsOnOut`, under `rests_on`), and of its successor, which is
+# read from the decisions' records, whose rows' class the read keeps no trace of, and any
+# of which may be copied; and what a mined decision's quotes show of the meeting, chat or
+# document it was mined from (its words, speaker and title, the turns around it, the
+# item's title and topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`),
+# which that document's upstream wrote, while the decision row names its own class (a
+# mined row is `derived`), not the document's.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
-    "check_flags": frozenset({"suggestion"}),
+    "check_flags": frozenset({"suggestion", "text"}),
     "edges": frozenset({"attributes", "projected"}),
     "edge": frozenset({"attributes", "projected"}),
     "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
@@ -233,9 +238,9 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
-# frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
-# `authors`), which Loom names.
-UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
+# frontmatter properties, a memory's value, and a demonstration answer's vote by label.
+# Not a locator's keys (`line_start`, `authors`), which Loom names.
+UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value", "votes"})
 # The fields fenced exactly as written, their links kept: a repository path, a file a
 # memory matched or names, an uploaded file's name, a fresh read's permalink and a
 # memory's source and provenance pointer name the file a writer changes or the page,
@@ -280,10 +285,12 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
-# its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
-# read's `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
+# shows (`ChainRow.excerpt`, under `rows`), and the trace a clean-up row names of a copied
+# memory (`CleanUpRow.source_ref`, under `rows`); and of a copied memory, a model's
+# correction of its claim for the code a link names (`CodeLink.suggestion`, under `code`
+# and a file read's `code_moved`) and a decision's text before and after a review
+# corrected it (`ReviewEntry.before`, `.after`). The entries after `answer` say what each
+# fences.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -300,7 +307,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "rows": frozenset({"scenario", "outcome", "excerpt", "source_ref"}),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),
@@ -311,8 +318,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "evidence": frozenset({"excerpt"}),
     # the start of a copied memory's value an inspection's newest row shows (`InspectRow`)
     "newest": frozenset({"excerpt"}),
-    # a link's evidence on a copied memory's provenance, where a decision's record writes
-    # its scenario (`MemoryProvenanceLink`), as it writes its outcome in the explanation
+    # a link's evidence on a copied memory's provenance (`MemoryProvenanceLink`), as its
+    # explanation: a `memory.link` caller's text, or a decision's scenario a stored edge
+    # quotes
     "links": frozenset({"evidence"}),
     # a copied definition's names and scope as its value writes them: a dispute's claim
     # (`DefinitionClaim`), and another claim a dispute's detail lists (`OtherClaim`); the
@@ -325,6 +333,17 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`DefinitionEntry`, `LostName`), by the class of that source
     "definitions": frozenset({"term", "aliases"}),
     "lost": frozenset({"name"}),
+    # the starts of the two rows a link or kind suggestion joins and the model's reason and
+    # quote over its prompt (`Suggestion`), by the strictest class of that prompt and rows
+    "suggestions": frozenset({"memory_excerpt", "target_excerpt", "reason", "quote"}),
+    # the label of an example a demonstration reads from its memory's tags
+    # (`DemonstrationRow`); its `text` is one of `UNTRUSTED_TEXT_FIELDS`
+    "demonstrations": frozenset({"label"}),
+    # a user correction's lines and its turn (`UserCorrectionEvent`), and an offer's, read
+    # from its newest correction (`UserCorrectionOffer`), by the class its capture declared;
+    # a subject is a snake_case name (`user_corrections.SUBJECT_RE`), left as it is
+    "events": frozenset({"claim", "instruction", "excerpt"}),
+    "offers": frozenset({"claim", "instruction"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -409,14 +428,14 @@ def _fence(
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         any_class = frozenset() if own else _any_class_under(under)
-        headings = UNFENCED_FIELDS_UNDER.get(under, frozenset())
+        unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
         if columns is not None:
             changed, count = _fenced_table(value, columns, nonce, untrusted)
         for key, item in value.items():
-            if key in headings or (columns is not None and key in _TABLE_CELLS):
+            if key in unfenced or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and key in RECORD_LIST_FIELDS and _records(item):
                 new, n = _fence(item, nonce, untrusted, str(key), own=own)

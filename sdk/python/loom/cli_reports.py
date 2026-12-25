@@ -107,6 +107,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -367,14 +368,22 @@ def _target(row: Mapping[str, Any], joiner: str) -> str:
     return f"{_line(row['target_kind'])} {_line(row.get('target_key'))}{joiner}{version}"
 
 
+def _agent_word(agent: object) -> str:
+    """The shell spelling keeps an empty writer distinct from the writer named '-'."""
+    return shlex.quote(_line(agent))
+
+
 def _identity(row: Mapping[str, Any]) -> list[str]:
-    """The memory row a report is about: its agent, then its user and its session when
-    the row is stored under one; nothing for a row with no agent."""
-    if not row.get("target_agent"):
+    """A readable memory has both scope fields even when its writer is unnamed."""
+    if row.get("target_kind") != "memory" or row.get("target_readable") is False:
         return []
     named = [("user", row.get("target_user_id")), ("session", row.get("target_session_id"))]
+    if row.get("target_agent") is None or (
+        row["target_agent"] == "" and not all(value for _, value in named)
+    ):
+        return []
     return [
-        _line(row["target_agent"]),
+        _agent_word(row["target_agent"]),
         *(f"{label} {_line(value)}" for label, value in named if value not in (None, "", "-")),
     ]
 

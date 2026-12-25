@@ -437,6 +437,19 @@ def test_show_prints_the_report_with_its_words_and_its_version(
     assert json.loads(out) == {"found": True, "report": about_a_row}
 
 
+def test_a_report_distinguishes_unnamed_and_unavailable_writers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server([_report()]))
+    for agent, label in (("", "''"), ("-", "-")):
+        server.reports[RID] = _report(target_agent=agent, target_user_id="-", target_session_id="-")
+        code, out, _ = _run(capsys, "show", RID)
+        assert code == 0 and f"(agent {label})" in out
+    server.reports[RID] = _report(target_readable=False, problem="")
+    code, out, _ = _run(capsys, "show", RID)
+    assert code == 0 and "(agent " not in out
+
+
 def test_show_says_when_the_words_are_withheld_and_when_the_target_changed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

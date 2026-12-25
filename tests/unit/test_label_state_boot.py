@@ -113,7 +113,8 @@ def test_the_sets_copy_walks_every_set_and_keeps_the_unsigned_id(
     orgs, namespaces, ids, entries, first, actors, removed = args
     assert namespaces == ["c~derived", "d~derived"]
     assert [u64(i) for i in ids] == [BIG, 3] and ids[0] < 0
-    assert entries == [["r1#0"], ["r1#0", "r2#0"]]
+    # Each set's entries as the text of one JSON array (`label_sets_pg._COPY_SETS`).
+    assert [json.loads(e) for e in entries] == [["r1#0"], ["r1#0", "r2#0"]]
     assert first == [AT.replace(tzinfo=UTC)] * 2 and removed == [False, True]
 
 

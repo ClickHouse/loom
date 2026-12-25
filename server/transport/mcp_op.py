@@ -759,10 +759,11 @@ _PERSON_FIELD_INSTEAD = {
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "label_person_writes": (
-        "A namespace admin decides whether people's writes here are labelled from what their "
-        "runs read, with the SDK CLI: `loom namespace set <ns> --org <org> "
-        "label_person_writes=true --apply` (or `=false`). Tell the user which value to set. "
-        f"{_NO_WORKAROUND}"
+        "A namespace or collection admin decides whether people's writes here are labelled "
+        "from what their runs read, with the SDK CLI: `loom namespace set <ns> --org <org> "
+        "label_person_writes=true --apply`, or for a collection `loom call "
+        "collection.settings_set org=<org> namespace=<collection> label_person_writes=true` "
+        f"(or `=false`). Tell the user which value to set. {_NO_WORKAROUND}"
     ),
     "confirm_channels": (
         "A person confirms a channel's notice: in the dashboard (Document sources → the "

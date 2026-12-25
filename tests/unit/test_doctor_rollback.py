@@ -371,14 +371,16 @@ def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
 
     monkeypatch.setattr(doctor_rollback, "_doctor_ch_query", answer)
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 1234.0)
     lines = doctor_rollback.rollback_checks(BELOW)
     assert sent and all(sql.endswith(" FORMAT JSONEachRow") for sql in sent)
     assert not [line for line in lines if "could not read" in line[2]]
     # The bot writers' reads cover weeks of the ledger and the audit rows, and the labelled
-    # state reads every row of a table: they wait longer than the registry read.
+    # state reads every row of a table: they wait the scan timeout setting, and the registry
+    # read the doctor's 10 seconds.
     scans = [sql for sql in sent if "machine_identities" not in sql]
     assert len(scans) == len(sent) - 1
-    assert all(waits[sql] == doctor_rollback.SCAN_TIMEOUT_S for sql in scans)
+    assert all(waits[sql] == 1234.0 for sql in scans)
     assert all(waits[sql] == 10.0 for sql in sent if sql not in scans)
 
 

@@ -214,31 +214,30 @@ off) has no reader to hide a row from and reads the plain filter; so does a proc
 no loader, such as the CLI. A serving replica reports not ready until the loader is
 installed.
 
-The condition applies after version resolution: in the `WHERE` of a `FINAL` read, at the
-outer level of an `argMax` read, or on the rows a keyed read returns. `chunks` is
-append-only and filtered on its liveness predicate, so its condition goes in the `WHERE`.
-`chunk_terms` and `chunk_vectors` hold no label columns. When the condition leaves rows
-of the request's namespaces out, the postings ranking takes it through a key set of
-`chunks` before it ranks, and a vector index namespace whose rows it leaves out is
-scanned rather than read through its graph. The search reports that namespace under the
-`filtered` reason a withheld copy takes, so a reader cannot tell hidden rows from one.
-Every other candidate is re-read on `chunks` under the condition, and so is each chunk a
-page of a search parked: one hidden since the first call counts as `changed_since_page`.
-A keyed read of a document head applies `admits` to the row it returns, and a read of
-heads without text (`documents.revision_heads`, `admitted_heads`,
-`document_reads.document_heads`) leaves out a head the condition hides, so a hidden
-document answers as missing, at every time, and none of its drafts is served or counted.
-A count or list of open drafts judges each draft against every head, and leaves out the
-drafts at an address whose newest row the condition hides. An org-wide read never serves
-a shadow row; a member reads a labelled row by naming its namespace. A result kept for
-later requests, such as a repository's document listing, is kept and served only while
-the request reads the plain filter (`LabelScope.plain`), so one reader's rows never serve
-another. A count kept once per namespace for all its readers, such as the document sets of
-a catalogue card, counts only rows that carry no entry. A write that rewrites rows it
-already holds, or that refuses or scrubs by rows a plain read found, reads every row, so
-each rewrite carries the row's label columns and no refusal is skipped; so do a write's
-draft limits and its check that a row every reader of the namespace reads cites no one
-user's document.
+The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
+fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
+on the rows a keyed read returns. `chunks` is append-only and filtered on its liveness
+predicate, so its condition goes in the `WHERE`. `chunk_terms` and `chunk_vectors` hold no
+label columns. When the condition leaves rows of the request's namespaces out, the postings
+ranking takes it through a key set of `chunks` before it ranks, and a vector index namespace
+whose rows it leaves out is scanned rather than read through its graph. The search reports
+that namespace under the `filtered` reason a withheld copy takes, so a reader cannot tell
+hidden rows from one. Every other candidate is re-read on `chunks` under the condition, and
+so is each chunk a page of a search parked: one hidden since the first call counts as
+`changed_since_page`. A keyed read of a document head applies `admits` to the row it
+returns, and a read of heads without text (`documents.revision_heads`, `admitted_heads`,
+`document_reads.document_heads`) leaves out a head the condition hides, so a hidden document
+answers as missing, at every time, and none of its drafts is served or counted. A count or
+list of open drafts judges each draft against every head, and leaves out the drafts at an
+address whose newest row the condition hides. An org-wide read never serves a shadow row; a
+member reads a labelled row by naming its namespace. A result kept for later requests, such
+as a repository's document listing, is kept and served only while the request reads the
+plain filter (`LabelScope.plain`), so one reader's rows never serve another. A count kept
+once per namespace for all its readers, such as the document sets of a catalogue card,
+counts only rows that carry no entry. A write that rewrites rows it already holds, or that
+refuses or scrubs by rows a plain read found, reads every row, so each rewrite carries the
+row's label columns and no refusal is skipped; so do a write's draft limits and its check
+that a row every reader of the namespace reads cites no one user's document.
 
 A keyed or by-id memory read without a time field takes the condition the same way.
 `get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
@@ -337,12 +336,12 @@ memory the condition hides is left out with the parent. The query-spelling roll-
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
-A read that skips `FINAL` (the agent list) does so only while the condition names the
-namespaces alone; once it reads a label column (`LabelScope.reads_labels`) the read merges
-versions first. A cache of a read's answer keys on the scope beside the read's arguments
-(`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and their
-namespace version as they were, so one reader's `memory.list` counts, query spellings or
-code search directories are never served to another. A search document carries its memory
+The agent list skips `FINAL` while the condition names the namespaces alone, which every
+version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`) it
+merges versions first. A cache of a read's answer keys on the scope beside the read's
+arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
+their namespace version as they were, so one reader's `memory.list` counts, query spellings
+or code search directories are never served to another. A search document carries its memory
 row's label set and removals, which the search legs test on the document.
 
 `label_scope.terms` gives a read both forms of one scope: the whole condition for the
@@ -481,7 +480,10 @@ The label is gathered from:
   (`token_run_excluded`, counted as `loom.write.token_run_excluded`);
 - for a person, the same run reads only in a target whose label settings turn on
   `label_person_writes`, which a namespace admin sets with `namespace.register`
-  (`loom namespace set <ns> label_person_writes=true --apply`); elsewhere the person's own
+  (`loom namespace set <ns> label_person_writes=true --apply`) and a collection's admin
+  with `collection.settings_set` or the Governance tab of its settings dialog: the
+  write-label path reads it by the target's name, a collection's as a namespace's;
+  elsewhere the person's own
   reach stands in for them, and nothing of the run is looked up. In such a target a run
   that lost reads refuses the write 503 `derivation_pending` until the person writes from
   a new run, and a personal agent's write that names no run of its own and sends no
@@ -717,7 +719,10 @@ An org-wide read never serves a shadow row, an org admin's included: a labelled 
 through a read that names its target. A keyed memory read over a key the target and its
 shadow both hold answers one row, a served one before a retired or proposed one and then
 the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
-`memory.bulk_get` pick the same row, under either authority.
+`memory.bulk_get` pick the same row, under either authority. A past-time read by key,
+`memory.history` and `memory.changes` judge the key by that row too
+(`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
+authority), so `memory.changes` lists and counts the key once.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
