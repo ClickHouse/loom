@@ -26,8 +26,8 @@ import { MAIN, openRailItem } from "../layout/Sidebar";
 import { entry } from "../test/libraryCollections";
 import { must } from "../test/must";
 import { SourcesList } from "./SourcesList";
-// Loaded with the file: the list imports each dialog and panel on its first use, and a
-// test's time bound is not for that first load.
+// Loaded with the file: the list and its tabs import each dialog and panel on its first
+// use, and a test's time bound is not for that first load.
 import "../flows/AssignedSourceEdit";
 import "../flows/EditSourceItemsDialog";
 import "../flows/KnowledgeSourceDialog";
@@ -43,6 +43,7 @@ import "../flows/WorkerCapabilities";
 import "../flows/WorkerProfilesDialog";
 import "../flows/WorkerSourceEdit";
 import "../flows/WorkerSourceLinkDialog";
+import "./Catalogue";
 import "./SourceDestination";
 import "./SourceHeldPanel";
 
