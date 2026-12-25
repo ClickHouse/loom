@@ -277,7 +277,8 @@ In a numbered bundle with at least three implementations of the same
 method, Loom keeps the first body in request or result order. Other
 implementations get signature cards with a `next` lookup for the full
 definition. This requires current compiler overrides of one base.
-A failed or incomplete check leaves the bodies in place. The check
+A second compiler base keeps that implementation in full even if its
+other base is unavailable. A failed check keeps all bodies. The check
 covers at most 64 definitions and stops at 64 override edges. Normal
 budget limits still apply. A batch selects names by the cost of their
 numbered bodies before shortening siblings. If the cards would cost

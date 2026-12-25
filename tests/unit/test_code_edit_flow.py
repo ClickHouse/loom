@@ -1007,3 +1007,25 @@ async def test_batch_retains_requested_override_order_and_card_locations(graph, 
         assert not unit.body and unit.elided and unit.signature
         assert unit.next == f"code.symbol symbol_id={unit.unit_id}"
     assert out.tokens_returned < raw.tokens_returned
+
+
+@pytest.mark.parametrize("members", [3, 4])
+@pytest.mark.parametrize("parent", ["missing", "stale", "outside"])
+async def test_unavailable_second_base_still_protects_its_implementation(graph, members, parent):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in range(members):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    if parent == "outside":
+        graph.node("other", path="private/other.py")
+    if parent == "stale":
+        graph.node("other")
+        graph.stale.add("src/other.py")
+    graph.link(f"variant{members - 1}", "other", 10, kind="overrides", tier="scip")
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert out[0].body and out[-1].body
+    assert all(bool(u.body) == (members == 3) for u in out[1:-1])
+    assert not graph.bodies

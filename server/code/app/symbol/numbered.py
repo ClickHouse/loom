@@ -50,8 +50,13 @@ async def _siblings(repo: CodeRepo, org: str, ns: str, units: dict[str, CodeUnit
     if unchecked:
         read.stale.update(await repo.scip_stale_paths(org, ns, unchecked))
     bases: dict[str, set[str]] = defaultdict(set)
+    verified: set[str] = set()
     for edge in rows:
+        if edge["tier"] != "scip":
+            continue
         sid, base = edge["from_symbol_id"], edge["to_symbol_id"]
+        # An unavailable second base can still have just this one implementation.
+        bases[sid].add(base)
         owner, parent = read.nodes.get(sid), read.nodes.get(base)
         unit = units.get(sid)
         if (
@@ -59,7 +64,6 @@ async def _siblings(repo: CodeRepo, org: str, ns: str, units: dict[str, CodeUnit
             and owner
             and parent
             and sid != base
-            and edge["tier"] == "scip"
             and edge["confidence"] == 1
             and parent["path"] not in read.stale
             and parent["qualified_name"] == edge["to_qualified_name"]
@@ -68,12 +72,11 @@ async def _siblings(repo: CodeRepo, org: str, ns: str, units: dict[str, CodeUnit
             and owner["path"] == unit.path
             and unit.start_line <= owner["start_line"] <= owner["end_line"] <= unit.end_line
         ):
-            bases[sid].add(base)
+            verified.add(sid)
 
-    # A multi-base override might be the only exemplar of another interface.
     groups: dict[str, list[str]] = defaultdict(list)
     for sid in units:
-        if len(bases[sid]) == 1:
+        if sid in verified and len(bases[sid]) == 1:
             groups[next(iter(bases[sid]))].append(sid)
     siblings: set[str] = set()
     for members in groups.values():
