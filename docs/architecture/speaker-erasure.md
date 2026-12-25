@@ -1519,10 +1519,6 @@ purge themselves, so a release asks for no index rebuild of its own, which would
 the vectors of a document it keeps and leave its row waiting. One a writer revised during
 the hold loses only the revisions up to the judged one, since the release cannot judge
 the newer text, and its row is marked `kept`.
-Under the Postgres authority a release whose removal the privacy removal funnel refuses
-over a head at a version ClickHouse does not hold fails that call of the runner with
-`SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
-the next pass; the same holds for the release of a row added from the identifier search.
 These rows count in no `held_skipped` or `waiting_on_holds` figure of the receipt; the
 hold's own view lists them among the erasures waiting on it, and its release's dry run
 counts them, since the release runs them. The receipt counts a released document in
@@ -1531,6 +1527,10 @@ the caller administers, and never names or counts a kept one or one marked `kept
 receipt of a saga that ran `speaker.derived` carries `held_sentence`, the same words for
 every person; one that has not run it (a saga an earlier build ran, or one that has not
 reached the step) answers no derived field.
+Under the Postgres authority a release whose removal the privacy removal funnel refuses
+over a head at a version ClickHouse does not hold fails that call of the runner with
+`SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
+the next pass; the same holds for the release of a row added from the identifier search.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:
