@@ -1751,6 +1751,8 @@ async def test_a_client_built_on_a_driver_release_the_count_does_not_cover_says_
             assert not warned()  # the installed release is covered
             monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
             await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
+            # A coordination channel sends no guarded batch, so it repeats nothing.
+            await ch_mod._make_driver({"database": "loom"}, connector_limit=1, coordination=True)
         [line] = warned()
         assert ch_mod._DRIVER_RELEASE in line
     finally:

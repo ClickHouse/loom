@@ -468,9 +468,10 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
 - **Nothing sends a request again.** Nothing between a Loom process and ClickHouse may
   send a request again by itself, to the same server or to another replica: no proxy or
   service-mesh sidecar that retries, and no forward proxy that does, which the driver
-  takes from `http_proxy` or `https_proxy` in the process's environment. A second send
-  hides the first from Loom, which then cannot tell a refused memory write from one that
-  may have landed ([publication](../architecture/storage-authority.md#publication)).
+  takes from `HTTPS_PROXY` or `HTTP_PROXY`, in either case, in the process's environment.
+  A second send hides the first from Loom, which then cannot tell a refused memory write
+  from one that may have landed
+  ([publication](../architecture/storage-authority.md#publication)).
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.
