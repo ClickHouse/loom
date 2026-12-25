@@ -50,6 +50,15 @@ def test_a_value_that_was_none_is_superseded_by_the_later_one(values: list[str])
     assert intra_batch_supersessions(values) == [(0, 1)]
 
 
+def test_a_set_whose_keys_name_each_member_stays_whole() -> None:
+    members = ["peanuts", "shellfish", "eggs", "milk", "soy"]
+    values = [f"Alice is allergic to {m}" for m in members]
+    assert intra_batch_supersessions(values, keys=[f"alice_allergy_{m}" for m in members]) == []
+    # numbered keys name no member: the later entry of each pair still replaces the earlier
+    numbered = [f"alice_allergy_{n}" for n in range(5)]
+    assert {i for i, _ in intra_batch_supersessions(values, keys=numbered)} == {0, 1, 2, 3}
+
+
 def test_stamping_keeps_every_row_on_one_key_set() -> None:
     """`ch.insert` derives the columns from row 0: a key present on some rows
     only fails the batch (every chunk of a fresh ingest 500'd)."""

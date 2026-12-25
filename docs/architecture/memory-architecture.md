@@ -205,7 +205,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     - under `newest_wins`, a templated substitution of a peer (same subject and
       predicate, different object): `refines`, which retires the peer, or `conflict`
       when the peer's `valid_at` is later than the new row's or its standing is above
-      the new row's ([standing](#standing-of-a-retiring-row));
+      the new row's ([standing](#standing-of-a-retiring-row)). Two keys that each hold a
+      word of their own value that the other key and value lack list the members of a set
+      (`updates_value`): the pair goes on to the two checks below;
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`) or the two sides state
       different negations (`merge_guard.negations`: every negation word counts as one
@@ -1120,7 +1122,9 @@ was written or stated for (`carried`):
   straight one. A comma or dot inside the triple's subject or object ("Austin, Texas",
   "St. Louis", "1,000") is the name's, never a clause or sentence break, so an unchanged
   value still states it. The templated-substitution rule behind `newest_wins` pairs two
-  statements only when they share their beginning and differ in the span that ends them.
+  statements only when they share their beginning and differ in the span that ends them,
+  and never when each key names its own value (`allergy_peanuts` / `allergy_shellfish`):
+  the extraction prompt keeps the value out of a key, so such keys list members.
   Two statements about different subjects share their ending instead ("Basketball was
   created in the country of Soviet Union" / "Club Nouveau was created in …"), or differ
   in a span that carries the copula ("The capital of Soviet Union is Moscow" / "The

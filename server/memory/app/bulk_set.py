@@ -39,7 +39,7 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
-from server.memory.api.models_common import set_next_hint
+from server.memory.api.models_common import retired_next_hint, set_next_hint
 from server.memory.app import (
     after_write,
     blacklist_guard,
@@ -765,6 +765,7 @@ async def _bulk_intra_batch_pairs(
                     for i, j in intra_batch_supersessions(
                         [str(r.get("value") or "") for r in rows],
                         [str(r.get("memory_type") or "") for r in rows],
+                        [str(r["memory_key"]) for r in rows],
                     )
                     if id(rows[i]) in kept
                     and id(rows[j]) in kept
@@ -1244,6 +1245,19 @@ async def _record_intra_batch_retirements(
         reason=NEWEST_WINS_CONTRADICTION,
         agent=input.agent,
     )
+
+
+def _answer_retired(state: _BulkWriteState) -> None:
+    """The entry whose row a later entry of the batch retired says so in `next`: its
+    verdict is the one against the stored rows, and does not."""
+    retired_by = {
+        (str(r["memory_id"]), int(r["version"])): state.key_of.get(str(r["superseded_by"]), "")
+        for r in state.memory_rows
+        if r.get("status") == "superseded"
+    }
+    for res in state.results:
+        if successor := retired_by.get((res.memory_id, res.version)):
+            res.next = retired_next_hint(res.memory_key, successor)
 
 
 async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -2030,6 +2044,7 @@ def _bulk_output(
 ) -> MemoryBulkSetOutput:
     """The response: each entry's result, the verdict lists and the write's phase times."""
     advise_branches(state, input.entries)
+    _answer_retired(state)
     return MemoryBulkSetOutput(
         written=state.results,
         retyped=state.retyped,

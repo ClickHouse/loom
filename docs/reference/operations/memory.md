@@ -2330,7 +2330,7 @@ WHAT: Save a standing fact and protect it.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, who… |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.restore of each key a `refines` replaced, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
@@ -3137,7 +3137,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `retyped_from` | `str` | Set when the declared memory_type did not fit the value and the row was stored under another type (currently: 'procedural' on a value that is not a procedure body → 'semantic', tagged retyped_from:procedural). |
 | `conflict_verdict` | `str` | What the write-time conflict check decided about THIS write — clear \| merge \| duplicate \| conflict \| refines \| rejected (the last only on a dry run; a real write answers 409). |
 | `peers` | `list[MemorySetPeer]` | The rows the verdict was reached against (closest first, at most five): the key is the handle for memory.update, the excerpt what the store holds. |
-| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen before, who decides a row stored as a proposal, who… |
+| `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.restore of each key a `refines` replaced, the key to read on a merge into another key, memory.set with pinned=true on a merge the store has seen… |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |

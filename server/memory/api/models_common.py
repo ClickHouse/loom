@@ -8,7 +8,7 @@ than duplicating.
 from __future__ import annotations
 
 import operator
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -186,6 +186,7 @@ def set_next_hint(
     relations_unlinked: str = "",
     merged_into_key: str = "",
     merged_into_user: str = "",
+    restore: Sequence[str] = (),
 ) -> str:
     """The `next` nudge on a write response: the same shape as
     `run_next_hint` — the exact op and field the agent should reach for, or
@@ -201,8 +202,9 @@ def set_next_hint(
     why (`relations_unlinked`: `UNLINKED_NOT_YOURS`, `UNLINKED_APART`). A merge into
     another key names that key (`merged_into_key`), with the user that holds it when that
     is another than the caller's (`merged_into_user`): the key the call named holds no
-    row, so a read of it misses. A first merge into a row the caller may not read, a
-    duplicate, a clear write: empty.
+    row, so a read of it misses. A `refines` names the call that brings each replaced
+    memory back (`restore`): the writer may have meant both. A first merge into a row the
+    caller may not read, a duplicate, a clear write: empty.
     """
     if verdict == "conflict" and peers:
         p = peers[0]
@@ -214,6 +216,11 @@ def set_next_hint(
         )
     if verdict == "rejected":
         return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
+    if verdict == "refines" and restore:
+        return (
+            "verdict=refines: this write replaces what another key held. If both are true, "
+            f"bring it back: {'; '.join(restore)}."
+        )
     if verdict != "merge":
         return ""
     hints = []
@@ -241,6 +248,14 @@ def set_next_hint(
             "keeps it."
         )
     return "verdict=merge: " + " ".join(hints) if hints else ""
+
+
+def retired_next_hint(memory_key: str, successor_key: str) -> str:
+    """The `next` of a batch entry that a later entry of the same call retired."""
+    return (
+        f"status=superseded: {successor_key!r}, later in this call, replaces this entry. If "
+        f"both are true, bring it back: memory.restore(memory_key={memory_key!r})."
+    )
 
 
 def proposal_next_hint(namespace: str) -> str:

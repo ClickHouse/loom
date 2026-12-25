@@ -263,7 +263,7 @@ async def test_a_rejection_names_the_pinned_peer_not_the_closest(monkeypatch, li
     refusal: Any = set_commit.pinned_peer_refusal(verdict).detail
     assert out.next == f"verdict=rejected: {refusal['message']}"
     result = NS()
-    _stamp_result(result, verdict, "rejected")
+    _stamp_result(result, verdict, "rejected", {})
     assert (result.next, result.pinned_blocker_id) == (out.next, _PEER_ID)
 
 
@@ -351,6 +351,32 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
     assert [p.memory_id for p in out.peers] == [kept_id]
     assert "memory.update(memory_key='deploy_day_ops'" in out.next
     assert "'deploy_day'" not in out.next, "the retired row is not offered for an update"
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_back(
+    monkeypatch,
+) -> None:
+    """A restore reads one exact identity, so the call names what differs from the write's.
+    A row in a label's shadow has no such call."""
+    own = _peer(agent="cursor", user_id="-", session_id="-")
+    other = _peer(memory_id="o", memory_key="ops_day", agent="codex", user_id="-", session_id="s1")
+    hidden = _peer(memory_id="h", memory_key="hidden_day", namespace="personal--derived")
+    monkeypatch.setattr(set_commit, "is_shadow", lambda ns: ns.endswith("--derived"))
+    peers = [own, other, hidden]
+    _wire(monkeypatch, ConflictResult(verdict="refines", peers=peers, refined_peers=peers))
+
+    async def _retire_all(**_: Any) -> int:
+        return len(peers)
+
+    monkeypatch.setattr(cf, "apply_refines", _retire_all)
+    for dry_run in (True, False):
+        out = await write_mod.handle_memory_set(_input(dry_run=dry_run))
+        assert out.conflict_verdict == "refines"
+        assert out.next.endswith(
+            "bring it back: memory.restore(memory_key='deploy_day'); "
+            "memory.restore(memory_key='ops_day', agent='codex', session_id='s1')."
+        )
 
 
 @pytest.mark.asyncio
@@ -623,6 +649,7 @@ def test_bulk_rows_carry_the_verdict_peers_and_next() -> None:
         1: ConflictResult(
             verdict="merge", peers=[_peer(similarity=0.99)], existing_memory_id=_PEER_ID
         ),
+        2: ConflictResult(verdict="refines", peers=[_peer()], refined_peers=[_peer()]),
     }
     # The merged row (1) does not land.
     landed = {id(memory_rows[0]), id(memory_rows[2])}
@@ -635,7 +662,8 @@ def test_bulk_rows_carry_the_verdict_peers_and_next() -> None:
     assert (
         results[1].conflict_verdict == "merge" and results[1].version == 0 and results[1].next == ""
     )
-    assert results[2].conflict_verdict == "" and results[2].peers == []
+    assert results[2].conflict_verdict == "refines"
+    assert "memory.restore(memory_key='deploy_day'" in results[2].next
 
 
 def test_set_input_dry_run_defaults_off_and_output_defaults_are_empty() -> None:

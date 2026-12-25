@@ -65,7 +65,7 @@ from server.memory.domain.conflicts import (
     query_max_distance,
     same_content_words,
     substitution_result,
-    templated_substitution,
+    updates_value,
 )
 from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
@@ -564,22 +564,16 @@ async def _substitution_verdict(
     peers: list[ConflictPeer],
     *,
     new_value: str,
+    new_key: str,
     new_valid_at: datetime | None,
     resolved_policy: str | None,
     org: str,
     namespace: str,
 ) -> ConflictResult | None:
-    """The verdict for peers that are templated substitutions of the new value
+    """The verdict for peers whose value the new one updates (`updates_value`)
     under `newest_wins`, or None when there are none or the policy is another."""
-    # The shape alone pairs two attributes of one subject ("X is 28 years old" /
-    # "X is a software engineer"); the update shape must also hold: the same
-    # subject and predicate, a different object.
-    from server.memory.domain.triples_follow_rows import object_substitution
-
     subst = [
-        p
-        for p in peers
-        if templated_substitution(new_value, p.value) and object_substitution(p.value, new_value)
+        p for p in peers if updates_value(p.value, new_value, old_key=p.memory_key, new_key=new_key)
     ]
     if not subst:
         return None
@@ -883,6 +877,7 @@ async def _verdict_on(
     substituted = await _substitution_verdict(
         peers,
         new_value=new_value,
+        new_key=memory_key,
         new_valid_at=new_valid_at,
         resolved_policy=resolved_policy,
         org=org,

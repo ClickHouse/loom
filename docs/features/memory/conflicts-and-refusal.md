@@ -56,16 +56,16 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   contraction of "be" or "have" ("she's" / "she is") and a swap of function words alone
   ("a bug" / "the bug") stay a duplicate. The test reads words, not meaning, so a changed
   value can still be a duplicate in:
-    - the same words in another order ("tea over coffee" / "coffee over tea");
-    - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
-      Berlin", "is on call" / "was on call");
-    - texts that differ in more than one place, when they are short or the changed value has
-      one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
-      the login bug", "The API has no UI" / "The API does not have a CLI");
-    - texts in a script written without spaces, when one has a space or a mark the other
-      lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
-    - two texts of one word each that share few letters ("dark" / "light") or where one only
-      adds letters ("active" / "inactive").
+  - the same words in another order ("tea over coffee" / "coffee over tea");
+  - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
+    Berlin", "is on call" / "was on call");
+  - texts that differ in more than one place, when they are short or the changed value has
+    one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
+    the login bug", "The API has no UI" / "The API does not have a CLI");
+  - texts in a script written without spaces, when one has a space or a mark the other
+    lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
+  - two texts of one word each that share few letters ("dark" / "light") or where one only
+    adds letters ("active" / "inactive").
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -73,7 +73,10 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
   unless the peer's `valid_at` is later than the new row's (a new row with a `valid_to`
   and no start is dated a second before it), or the peer's source stands above the
-  new row's ([standing](#standing)): either answers `conflict`.
+  new row's ([standing](#standing)): either answers `conflict`. When each key names its
+  own value, the older row is
+  [a member of a set](#members-of-a-set-under-newest_wins), not an earlier value, and
+  stays.
 
 A write merges into, or is a duplicate of, only a row that
 [automatic recall](search-and-ask.md#memories-kept-for-one-session-branch-or-person)
@@ -149,6 +152,37 @@ a duplicate and a pinned peer's refusal still apply. A row tagged `event` or
 source trace, and a writer that sets it opts only its own row out, as
 `decision:proposed` does.
 
+#### Members of a set under `newest_wins`
+
+"Alice is allergic to peanuts" and "Alice is allergic to shellfish" have the words of an
+update, and both are true. The keys tell the two apart. A key names the subject and the
+attribute, so a writer that puts the value in it (`alice_allergy_peanuts`,
+`alice_allergy_shellfish`) is listing the members of a set. The older row stays when its
+key holds a word of its own value, the new row's key holds a word of its own value, and
+neither word is in the other key or the other value.
+
+- Against a stored row the pair is a `conflict`: both rows are served, flagged for
+  review, and judged by the conflict resolver where it runs.
+- Inside one `memory.bulk_set` both rows are stored `active`, and the later one is marked
+  for the conflict resolver where it runs.
+
+Every other pair of that shape is an update: of "The default timeout is 30s" under
+`timeout` and "... 60s" under `default_timeout`, only the later one stays. The rule reads
+words only, so it has limits:
+
+- An update whose two keys both hold the value (`storage_sqlite`, then `storage_chdb`) is
+  a `conflict`, and both rows are served until it is settled. Write a changed value under
+  the same key, or under one that leaves the value out.
+- Members under keys that do not name them (`allergy_1` and `allergy_2`, `fact-1`, the
+  digests `memory.import` writes under), or where only one of the two does, still replace
+  each other.
+- A key can name the value in its other number or tense (`allergy_peanut`, "peanuts"), but
+  not in another language, spelling or abbreviation.
+
+A write that replaced a row says so in `next`, with the `memory.restore` call that brings
+it back. A `memory.bulk_set` entry that a later entry of the same call replaced names that
+entry in its own `next`, with the same call.
+
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.
 
@@ -172,7 +206,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                                                                        | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
 | `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                                                                            | Yes, `status='duplicate'` with `duplicate_of`.                     |
 | `conflict`  | Close to a peer but different.                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                                                                 | Yes; the replaced peer is superseded.                              |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                           | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.

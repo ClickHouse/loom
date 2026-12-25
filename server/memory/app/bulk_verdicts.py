@@ -11,7 +11,7 @@ from typing import Any
 from server.core.datetimes import parse_iso_dt
 from server.memory.api.models_common import set_next_hint
 from server.memory.app.conflicts import resolver_mark
-from server.memory.app.set_commit import pinned_blocker, set_peers
+from server.memory.app.set_commit import pinned_blocker, restore_calls, set_peers
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import kept_versions
 
@@ -209,18 +209,20 @@ def _settling_rows(memory_rows: list[dict[str, Any]], landed: Collection[int]) -
     return {id(r) for r in kept_versions(written).values()}
 
 
-def _stamp_result(result: Any, v: Any, verdict: str) -> None:
-    """The per-row verdict memory.set returns, on the bulk result too. No query: the peers
+def _stamp_result(result: Any, v: Any, verdict: str, row: Mapping[str, Any]) -> None:
+    """The verdict memory.set returns for `row`, on the bulk result too. No query: the peers
     are the ones the check already read. A bulk merge cannot tell a first merge from a
-    repeated one without the reinforced row, so its `next` names only conflicts. A
-    rejection names its pinned blocker, as memory.set's 409 does."""
+    repeated one without the reinforced row, so its `next` is empty. A rejection names its
+    pinned blocker, as memory.set's 409 does."""
     peers = set_peers(v)
     blocker_key = ""
     if verdict == "rejected":
         result.pinned_blocker_id, blocker_key = pinned_blocker(v)
     result.conflict_verdict = verdict
     result.peers = peers
-    result.next = set_next_hint(verdict, peers, blocker_key=blocker_key)
+    result.next = set_next_hint(
+        verdict, peers, blocker_key=blocker_key, restore=restore_calls(v, row)
+    )
 
 
 def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:
@@ -283,7 +285,8 @@ def apply_bulk_verdicts(
             verdict = "clear"
         if idx < len(results):
             # A verdict demoted to clear names no peers, as memory.set's demotion does.
-            _stamp_result(results[idx], None if replaced else v, str(verdict or ""))
+            judged = None if replaced else v
+            _stamp_result(results[idx], judged, str(verdict or ""), memory_rows[idx])
         if replaced:
             continue
         _fold_verdict(

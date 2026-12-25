@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
+from server.memory.domain.excerpt import readable_json
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.merge_guard import negations
 
@@ -465,6 +466,40 @@ def templated_substitution(a: str, b: str) -> bool:
     return abs(len(wa) - len(wb)) <= 2
 
 
+def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> bool:
+    """Whether each key holds a word of its own value that the other key and the other
+    value lack ("allergy_peanuts" / "allergy_shellfish"). Words meet at their `_word_stem`
+    ("allergy_peanut" names "peanuts")."""
+    from server.memory.domain.graph_quality import fold_case
+    from server.memory.domain.triples_follow_rows import split_words
+
+    def words(text: str) -> set[str]:
+        return {_word_stem(w)[0] for w in split_words(fold_case(text).replace("-", " "))}
+
+    old_words, new_words = words(readable_json(old)), words(readable_json(new))
+    in_old, in_new = words(old_key), words(new_key)
+    names_old = (in_old & old_words) - in_new - new_words
+    names_new = (in_new & new_words) - in_old - old_words
+    return bool(names_old and names_new)
+
+
+def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
+    """Whether `new`, written under another key, states a new value of the one attribute
+    `old` states: what retires `old` under `newest_wins` with no judge. The word shape alone
+    pairs two attributes of one subject ("X is 28 years old" / "X is a software engineer")
+    and two subjects of one object, so the texts must also share their subject and predicate
+    and differ in the object alone (`object_substitution`). A key names the subject and the
+    attribute, so keys that each name their own value list the members of a set ("Alice is
+    allergic to peanuts" / "... to shellfish"), and both stay."""
+    from server.memory.domain.triples_follow_rows import object_substitution
+
+    return (
+        templated_substitution(old, new)
+        and object_substitution(old, new) is not None
+        and not _keys_name_their_values(old, new, old_key, new_key)
+    )
+
+
 def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """The row FINAL keeps of each key a bulk writes. Its entries share one identity,
     so two rows of one key are two versions of one row: the higher version is kept."""
@@ -477,26 +512,19 @@ def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def intra_batch_supersessions(
-    values: list[str], types: list[str] | None = None
+    values: list[str], types: list[str] | None = None, keys: list[str] | None = None
 ) -> list[tuple[int, int]]:
-    """The templated substitutions INSIDE one write. A 35-statement chunk holds
+    """The value updates INSIDE one write (`updates_value`). A 35-statement chunk holds
     both "The capital of Soviet Union is Moscow" and "… is Russellville"; the
     verdicts compare each new row with the store, never with its batch
     siblings, and the value-update linker skips same-day pairs — so both would
     land active and the reader could cite Moscow. Within a batch the later row
     is the newer statement of the attribute (the extractor keeps reading
     order): returns (older index, newer index) pairs, same memory type only.
-    Pure."""
-    # Stricter than `templated_substitution`, which the cosine gate backs on
-    # the store path: here nothing else vouches for the pair, so the two texts
-    # must share their subject and predicate and differ only in the object
-    # ("Basketball was created in the country of Soviet Union" / "Club Nouveau
-    # was created in the country of Soviet Union" are two subjects, not an
-    # update; a looser one-span rule would pair them and supersede the update).
-    from server.memory.domain.triples_follow_rows import object_substitution
-
+    Without `keys`, no key names a value. Pure."""
     out: list[tuple[int, int]] = []
     n = len(values)
+    keys = keys or [""] * n
     for j in range(n):
         vj = values[j] or ""
         if not vj or (types and j < len(types) and types[j] in JUDGED_ALONE_TYPES):
@@ -505,7 +533,7 @@ def intra_batch_supersessions(
             if types and i < len(types) and j < len(types) and types[i] != types[j]:
                 continue
             vi = values[i] or ""
-            if vi and templated_substitution(vi, vj) and object_substitution(vi, vj):
+            if vi and updates_value(vi, vj, old_key=keys[i], new_key=keys[j]):
                 out.append((i, j))
     return out
 

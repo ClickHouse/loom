@@ -651,6 +651,24 @@ async def test_a_pair_inside_one_batch_of_one_standing_retires_as_before(
     assert flagged == [] and emitted == [] and state.flagged == set()
 
 
+async def test_an_entry_a_later_one_replaced_names_it_and_the_call_that_undoes_it(
+    monkeypatch, emitted, flagged
+) -> None:
+    from server.memory.app import bulk_set
+
+    state, _ = await _batch_pairs(monkeypatch, "extracted", "extracted")
+    state.key_of = {r["memory_id"]: r["memory_key"] for r in state.memory_rows}
+    state.results = [
+        SimpleNamespace(memory_key=r["memory_key"], memory_id=r["memory_id"], version=1, next="")
+        for r in state.memory_rows
+    ]
+    bulk_set._answer_retired(state)
+    retired, kept = state.results
+    assert "'capital_new', later in this call" in retired.next
+    assert "memory.restore(memory_key='capital_old')" in retired.next
+    assert kept.next == ""
+
+
 async def test_a_derived_row_inside_one_batch_stands_as_its_lowest_source(
     monkeypatch, emitted, flagged
 ) -> None:

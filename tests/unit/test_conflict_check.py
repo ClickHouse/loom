@@ -7,6 +7,7 @@ round trip, and the check issues none of them again."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
@@ -168,6 +169,89 @@ async def test_templated_substitution_supersedes_under_newest_wins_only(
 
     monkeypatch.setattr(cf, "namespace_conflict_policy", default)
     assert (await _check(new, memory_key="user_basketball_origin")).verdict == "conflict"
+
+
+# (old key, old value, new key, new value): each key names its own value.
+_MEMBERS = [
+    (
+        "alice_allergy_peanut",  # another number of the word
+        "Alice is allergic to peanuts",
+        "alice_allergy_shellfish",
+        "Alice is allergic to shellfish",
+    ),
+    (
+        "deps/billing/postgres",
+        "The billing service depends on Postgres",
+        "deps/billing/redis",
+        "The billing service depends on Redis",
+    ),
+    (
+        "ci-secret:NPM_TOKEN",
+        "The CI pipeline requires the secret NPM_TOKEN",
+        "ci-secret:PYPI_TOKEN",
+        "The CI pipeline requires the secret PYPI_TOKEN",
+    ),
+    (
+        "grant-mailbox-read",
+        '{"tool": "mailbox", "access": "read"}',
+        "grant-mailbox-write",
+        '{"tool": "mailbox", "access": "write"}',
+    ),
+    (
+        "anna_allergie_nüsse",
+        "Anna reagiert allergisch auf Nüsse",
+        "anna_allergie_schalentiere",
+        "Anna reagiert allergisch auf Schalentiere",
+    ),
+]
+# The same shape, where the keys do not each name their own value.
+_UPDATES = [
+    ("timeout", "The default timeout is 30s", "default_timeout", "The default timeout is 60s"),
+    # only one key names its value
+    (
+        "italy_capital",
+        "The capital of Italy is Rome",
+        "italy_capital_milan",
+        "The capital of Italy is Milan",
+    ),
+    # the new key names the value it replaces
+    (
+        "queue_redis",
+        "The job queue runs on Redis",
+        "queue_kafka_replaces_redis",
+        "The job queue runs on Kafka",
+    ),
+    # a word both values hold names neither
+    (
+        "ui_mode",
+        "The dashboard opens in dark mode",
+        "ui_light",
+        "The dashboard opens in light mode",
+    ),
+    ("fact-1", "Alice is allergic to peanuts", "fact-2", "Alice is allergic to shellfish"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dist", [0.02, 0.1])  # above the duplicate gate, and below it
+@pytest.mark.parametrize(
+    ("pair", "verdict"),
+    [*((p, "conflict") for p in _MEMBERS), *((p, "refines") for p in _UPDATES)],
+)
+async def test_newest_wins_keeps_a_value_when_each_key_names_its_own(
+    env: NS, pair: tuple[str, str, str, str], verdict: str, dist: float
+) -> None:
+    """A key names the subject and the attribute, so keys that each hold their own value
+    list the members of a set: the pair is a conflict to judge. Both write paths apply it to
+    the stored form of a value, which escapes a letter outside ASCII."""
+    old_key, old, new_key, new = pair
+    old, new = (v if v.startswith("{") else json.dumps(v) for v in (old, new))
+    env.rows[:] = [_row(_P1, old_key, old, dist)]
+    res = await _check(new, memory_key=new_key, resolved_policy="newest_wins")
+    assert res.verdict == verdict and [p.memory_id for p in res.peers] == [_P1]
+    assert res.review is (verdict == "conflict")  # the resolver judges a kept pair
+    batch = conflict_rules.intra_batch_supersessions([old, new], keys=[old_key, new_key])
+    assert batch == ([(0, 1)] if verdict == "refines" else [])
 
 
 def test_templated_substitution_shape() -> None:

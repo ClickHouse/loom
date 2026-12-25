@@ -22,7 +22,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
-from server.core.naming import named
+from server.core.naming import is_shadow, named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -228,6 +228,20 @@ def set_peers(conflict_result: Any) -> list[Any]:
             degradations.partial("memory.set", "peers_dropped", exc)
             continue
     return out
+
+
+def restore_calls(conflict_result: Any, row: Mapping[str, Any]) -> list[str]:
+    """The memory.restore call for each peer a `refines` verdict replaces with `row`. A
+    restore reads one exact identity, so the call names what the peer's differs in. A peer
+    outside the read scope, or in a label's shadow, which no call reaches, has none."""
+    calls = []
+    for p in getattr(conflict_result, "refined_peers", None) or []:
+        if is_shadow(p.namespace) or not _peer_in_read_scope(p):
+            continue
+        held = {f: getattr(p, f) for f in ("agent", "user_id", "session_id")}
+        other = "".join(f", {f}={v!r}" for f, v in held.items() if v != row.get(f))
+        calls.append(f"memory.restore(memory_key={p.memory_key!r}{other})")
+    return calls
 
 
 def pinned_blocker(conflict_result: Any) -> tuple[str, str]:
@@ -1302,7 +1316,11 @@ def _set_dry_run_answer(
         degraded=_degradations.current(),
         conflict_verdict=conflict_result.verdict,
         peers=peers_out,
-        next=set_next_hint(conflict_result.verdict, peers_out),
+        next=set_next_hint(
+            conflict_result.verdict,
+            peers_out,
+            restore=restore_calls(conflict_result, w.memory_row),
+        ),
         noop=True,
         dry_run=True,
     )
@@ -1529,7 +1547,11 @@ async def _set_after_write(
         degraded=_degradations.current(),
         conflict_verdict=conflict_result.verdict,
         peers=peers_out,
-        next=set_next_hint(conflict_result.verdict, peers_out),
+        next=set_next_hint(
+            conflict_result.verdict,
+            peers_out,
+            restore=restore_calls(conflict_result, w.memory_row),
+        ),
         chunks_written=chunks_written,
         status=_stored_status(w),
     )
