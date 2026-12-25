@@ -75,28 +75,28 @@ def rank(
     )
     if arm == "baseline" or c.abstain:
         return base, info
-    if arm == "baseline_delivery":
-        return blend(c, nodes, base, {}, info, delivery=True), info
-    if len({nodes[u].concept for u in base} - {""}) < 2:
+    delivery = arm in ("baseline_delivery", "connections_delivery")
+    values: dict[str, float] = {}
+    if arm != "baseline_delivery" and len({nodes[u].concept for u in base} - {""}) >= 2:
+        info["graph_attempted"] = True
+        if c.search_ms + c.graph_ms >= c.latency_ms:
+            return base, info | dict(partial=True, deadline=True)
+        n = neighborhood(project(c), base)
+        # Only scores eligible to change the order contribute to the ranking.
+        values = {u: score for u, score in support(n).items() if not nodes[u].exact}
+        info.update(
+            partial=n.partial,
+            graph_used=bool(values),
+            candidates=len(values),
+            nodes=len(n.adjacent),
+            edges=sum(map(len, n.adjacent.values())) // 2,
+        )
+        if values and arm in ("ppr", "weighted"):
+            walk = personalized(n, weighted=arm == "weighted")
+            values = {u: walk[u] for u in values}
+    if not values and not delivery:
         return base, info
-    info["graph_attempted"] = True
-    if c.search_ms + c.graph_ms >= c.latency_ms:
-        return base, info | dict(partial=True, deadline=True)
-    n = neighborhood(project(c), base)
-    values = support(n)
-    info.update(
-        partial=n.partial,
-        candidates=len(values),
-        nodes=len(n.adjacent),
-        edges=sum(map(len, n.adjacent.values())) // 2,
-    )
-    if not values:
-        return base, info
-    info["graph_used"] = True
-    if arm in ("ppr", "weighted"):
-        walk = personalized(n, weighted=arm == "weighted")
-        values = {u: walk[u] for u in values}
-    return blend(c, nodes, base, values, info, delivery=arm == "connections_delivery"), info
+    return blend(c, nodes, base, values, info, delivery=delivery), info
 
 
 def blend(

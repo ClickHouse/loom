@@ -16,6 +16,7 @@ from server.code.domain.units import CodeUnit, estimate_json_tokens
 
 Name = Annotated[str, Field(min_length=1)]
 Row = dict[str, Any]
+MAX_FLOW_HOPS = 6
 
 
 class Stamp(BaseModel, frozen=True, strict=True, extra="forbid"):
@@ -182,7 +183,7 @@ def witness(g: Graph, start: str, end: str) -> Row:
         return {"state": "same_endpoint"}
     paths: tuple[dict[str, list[Site]], ...] = ({start: []}, {end: []})
     fronts = [{start}, {end}]
-    for _ in range(6):
+    for _ in range(MAX_FLOW_HOPS):
         if not all(fronts):
             break
         side = int(len(fronts[1]) < len(fronts[0]))
@@ -212,8 +213,16 @@ def witness(g: Graph, start: str, end: str) -> Row:
                     for s in chain
                 ],
             )
-    capped = all(fronts)
-    stops = [s for u in sorted(paths[0]) for s in g.stops[u]]
+    # Exhausting the reverse frontier can rule out a path before the forward
+    # walk reaches a dispatch site. Finish the forward layers for diagnostics.
+    seen, frontier = set(paths[0]), fronts[0]
+    for _ in range(MAX_FLOW_HOPS - max(map(len, paths[0].values()))):
+        if not frontier:
+            break
+        frontier = {v for u in frontier for v in g.forward[u] if v not in seen}
+        seen.update(frontier)
+    capped = any(v not in seen for u in frontier for v in g.forward[u])
+    stops = [s for u in sorted(seen) for s in g.stops[u]]
     return dict(
         state="limit" if capped else "no_verified_path",
         boundaries=stops[:8],
@@ -244,7 +253,7 @@ def _render_bundle(c: Capture, route: tuple[str, str], budget: int) -> Row:
     reply: Row = dict(
         repo=c.stamp.repo,
         revision=c.stamp.revision,
-        partial=g.partial or path["state"] == "limit",
+        partial=g.partial or path["state"] == "limit" or bool(path.get("omitted")),
         flow=path,
         definitions=entries,
     )

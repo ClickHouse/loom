@@ -334,3 +334,62 @@ def test_seed_cap_marks_only_clipped_capture_partial(capture: Capture) -> None:
     assert len(eight.seeds) == 8 and nine.seeds == eight.seeds
     assert not eight.partial and nine.partial
     assert evaluate(capture, "connections", 400)["partial"]
+
+
+@pytest.mark.parametrize("topology", ["one_concept", "disconnected", "exact_only"])
+def test_no_usable_graph_scores_preserve_each_baseline(capture: Capture, topology: str) -> None:
+    capture.ranked = ["write_request", "handler", "writer", "check", "log"]
+    if topology == "one_concept":
+        capture.definitions[1].concept = "handler"
+    elif topology == "disconnected":
+        capture.edges = []
+    else:
+        capture.edges = [
+            capture.edges[1].model_copy(update={"to_symbol_id": "writer", "to_symbol": "writer"})
+        ]
+
+    delivery = evaluate(capture, "baseline_delivery", 400)
+    assert delivery["ids"] == ["write_request", "handler", "writer", "log", "check"]
+    for arm in ("connections", "ppr", "weighted", "connections_delivery"):
+        row = evaluate(capture, arm, 400)
+        assert row["graph_attempted"] == (topology != "one_concept")
+        assert not row["graph_used"] and row["candidates"] == 0
+        if arm == "connections_delivery":
+            assert row["ids"] == delivery["ids"] and row["discounted"] == 1
+        else:
+            assert row["ids"] == capture.ranked and row["discounted"] == 0
+
+
+def test_missing_path_boundaries_do_not_depend_on_frontier_choice(capture: Capture) -> None:
+    capture.definitions.append(
+        Definition(
+            stamp=capture.stamp,
+            current=True,
+            unit_id="persist",
+            symbol="persist",
+            path="persist.py",
+            blob="persist",
+            start_line=1,
+            end_line=2,
+        )
+    )
+    capture.route = ("handler", "persist")
+    unrelated = capture.edges.pop(0)
+    capture.edges.append(
+        capture.edges[-1].model_copy(
+            update={
+                "to_symbol_id": "persist",
+                "to_symbol": "persist",
+                "line": 12,
+                "verified": False,
+            }
+        )
+    )
+    straight = bundle(capture, 400)
+    assert straight["flow"] == dict(
+        state="no_verified_path",
+        omitted=0,
+        boundaries=[dict(path="writer.py", line=12, reason="unverified")],
+    )
+    capture.edges.append(unrelated)
+    assert bundle(capture, 400) == straight
