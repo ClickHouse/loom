@@ -19596,7 +19596,7 @@ in ClickHouse as before.
      `tests/unit/test_person_export.py` checks N's audit rule, and the mixed-version gate
      does not check this rule.
 
-815. **A memory read names `imported` for a row that names no class** (no migration; no
+816. **A memory read names `imported` for a row that names no class** (no migration; no
      wire field added or removed). On `memory.get`, `memory.bulk_get`, `memory.get_by_id`,
      `memory.list`, `memory.for_file`, `memory.provenance` and `memory.search`, N names
      the class a row stores, and `imported` for one that stores none, written before rows
