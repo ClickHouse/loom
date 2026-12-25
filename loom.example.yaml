@@ -7280,6 +7280,11 @@ settings:
   # worker.<name>.pass, kind='worker'); loom.worker_status records every pass. [restart]
   # worker_ledger_rows: true
 
+  # loom.write_trace rows: a memory, record, working memory or conversation write's
+  # stages and acceptance, and each step it ran after its answer. false writes none.
+  # [live]
+  # write_trace_enabled: true
+
   # Self-hosted adoption reports, including public aggregate activity for contact
   # domains. Set false to stop adoption reporting. [restart]
   # adoption_telemetry_enabled: true

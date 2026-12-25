@@ -168,15 +168,16 @@ _COPIED_FORM_SOURCES = frozenset({"chunk", "summary", "entity_summary", "observa
 def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     """The class an answer built from `rows` (memory hits), the other claims of the
     definitions among them and the knowledge `passages` is served under: the copied class
-    of the strictest of them (`provenance.copied_of`). Each carries the class its row
-    stores, or none: a code hit keeps none, and a row stored before rows kept a class, or
-    read by a statement that selects none, holds ''. So '' is no class, and counts as
-    copied. Some hits carry a computed class instead. A chunk, session digest, entity
-    summary or observation hit names the copied class of the text it repeats, so its ''
-    is Loom's own text and adds none (`_COPIED_FORM_SOURCES`). A search's derived
-    aggregate names the copied class of the memories it counts, and `derived` for '',
-    their being written in Loom (`search.evidence._derived_evidence_hit`), so it never
-    holds ''."""
+    of the strictest of them (`provenance.copied_of`). A hit and a passage carry the class
+    their row stores, or none: a code hit keeps none, and a row stored before rows kept a
+    class, or read by a statement that selects none, holds ''. So '' is no class, and
+    counts as copied. Another claim carries the class it is served under, `imported` for a
+    head that stores none (`provenance.fenced_class`). Some hits carry a computed class
+    instead. A chunk, session digest, entity summary or observation hit names the copied
+    class of the text it repeats, so its '' is Loom's own text and adds none
+    (`_COPIED_FORM_SOURCES`). A search's derived aggregate names the copied class of the
+    memories it counts, and `derived` for '', their being written in Loom
+    (`search.evidence._derived_evidence_hit`), so it never holds ''."""
     listed = list(rows)
     held = [*(claim for m in listed for claim in other_claims(m)), *passages]
     classes = [

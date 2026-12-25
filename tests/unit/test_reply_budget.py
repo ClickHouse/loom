@@ -1607,3 +1607,35 @@ def test_live_paths_come_last_in_every_op_shape():
     }
     for name, paths in live.items():
         assert shapes[name].paths[-len(paths) :] == paths, name
+
+
+def test_the_text_block_measure_counts_the_lines_mcp_writes_before_the_json() -> None:
+    """`units.text_block_chars` is the length of the text block MCP writes
+    (`lean_results.tool_text`) for an ASCII answer: the line on the markers when the fence
+    fences a copied item, when the answer holds a marker as read though nothing is fenced,
+    and with `noted`; the coverage sentence's line; neither over HTTP. Fails when the line
+    on the markers is counted only for what the fence fenced."""
+    from server.code.domain.units import text_block_chars
+    from server.core.read_envelope import Coverage
+    from server.live.api.models import LiveQueryOutput
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    mcp = ReplyBudget(
+        chars=10_000, bound_by="call", fences_copied_text=True, writes_coverage_line=True
+    )
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1
+    marker = prompt_fence.fenced_line("text", "kept as read")
+    copied = {"calls": [{"source_class": "imported", "content": "copied words"}]}
+    marked = {"calls": [{"rows": f"id,title\n1,{marker}"}]}
+    plain = {"calls": [{"rows": "id,title\n1,plain"}]}
+    for sent in (copied, marked, plain):
+        assert text_block_chars(sent, mcp) == len(tool_text(LiveQueryOutput, sent)), sent
+    assert text_block_chars(marked, mcp) == reply_chars(marked) + note
+    assert text_block_chars(plain, mcp) == reply_chars(plain)
+    assert text_block_chars(plain, mcp, noted=True) == reply_chars(plain) + note
+    coverage = Coverage(complete=False, summary="Searched live sources; one was cut off.")
+    covered = {**marked, "coverage": coverage.model_dump(mode="json")}
+    assert text_block_chars(covered, mcp, coverage) == len(tool_text(LiveQueryOutput, covered))
+    http = ReplyBudget(chars=10_000, bound_by="call")
+    assert text_block_chars(covered, http, coverage) == reply_chars(covered)
