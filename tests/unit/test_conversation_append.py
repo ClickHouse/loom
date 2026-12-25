@@ -1160,15 +1160,15 @@ def _unexplained() -> list[tuple[Exception, str]]:
 @pytest.mark.parametrize(
     ("failure", "held"),
     _unexplained(),
-    ids=["egress", "gateway", "bearer-401", "malformed", "local-error"],
+    ids=["egress", "gateway", "workload-token-401", "malformed", "local-error"],
 )
 async def test_a_failure_no_text_explains_holds_the_walk_and_stores_no_row(
     store, embedder, monkeypatch, failure: Exception, held: str
 ) -> None:
-    """An egress or gateway refusal, a bearer-mode 401 (the next call reads the token again)
-    or an answer with no vector is no text's doing: the walk's embed raises it as a failure
-    that holds the walk, sends no probe and stores nothing, so a later pass tries the turn
-    again."""
+    """An egress or gateway refusal, a 401 for the bearer mode's workload token (the next
+    call reads the token again) or an answer with no vector is no text's doing: the walk's
+    embed raises it as a failure that holds the walk, sends no probe and stores nothing, so
+    a later pass tries the turn again."""
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
     from server.settings import settings
