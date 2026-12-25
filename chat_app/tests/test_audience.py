@@ -4,14 +4,16 @@ members outside it."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+from conftest import Backend
 from fake_loom import FakeLoom
 from loom_chat_app import audience
-from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError
+from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, Person, PlatformError
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.admission import ConversationFacts
 from loom_chat_app.audience import GroupState, MemberResult, Resolution
@@ -278,6 +280,28 @@ async def test_a_failed_lookup_fails_the_check_and_is_never_kept(
     assert await check.check(REF, "group:eng", request_id="chat-3") == OK
 
 
+async def test_a_check_reads_the_members_afresh_so_a_joiner_counts_within_the_cache_time(
+    private_channel: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient
+) -> None:
+    fake_loom.members["group:eng"] = {"ana@example.com", "bo@example.com"}
+    clock = Clock()
+    cfg = AudienceConfig()
+    directory = audience.Directory(private_channel, cfg, clock=clock)
+    check = audience.MembershipCheck(private_channel, directory, loom_client, cfg, clock=clock)
+    # A turn read the members just before a check that failed, which is never kept.
+    await directory.members(REF)
+    fake_loom.members_error = REFUSED
+    failed = MemberResult(False, "lookup_failed")
+    assert await check.check(REF, "group:eng", request_id="chat-1") == failed
+    fake_loom.members_error = None
+    clock.now += 1
+    private_channel.members_of["channel-1"].append("cy")
+    # The next check, almost a cache time later, sees who joined: what it keeps is no
+    # older than the cache time.
+    clock.now += cfg.membership_cache_s - 10
+    assert await check.check(REF, "group:eng", request_id="chat-2") == OUTSIDE
+
+
 async def test_a_large_conversation_is_checked_in_bounded_lists(
     platform: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient
 ) -> None:
@@ -291,6 +315,15 @@ async def test_a_large_conversation_is_checked_in_bounded_lists(
     assert sizes == [audience.MEMBERS_IN_CHUNK, 1]
 
 
+async def member_of(
+    directory: audience.Directory, platform: MemoryPlatform, user_id: str
+) -> Person:
+    """The person, as the directory serves them as the one member of a conversation."""
+    platform.members_of["channel-1"] = [user_id]
+    [found] = await directory.members(REF, fresh=True)
+    return found
+
+
 async def test_the_directory_is_read_once_per_period_and_serves_its_people(
     platform: MemoryPlatform,
 ) -> None:
@@ -299,7 +332,7 @@ async def test_the_directory_is_read_once_per_period_and_serves_its_people(
     directory = audience.Directory(platform, AudienceConfig(), clock=clock)
     assert {p.user_id for p in await directory.everyone()} == {"ana", "bo"}
     await directory.everyone()
-    assert (await directory.person("ana")).user_id == "ana"
+    assert (await member_of(directory, platform, "ana")).user_id == "ana"
     assert (platform.lookups["people"], platform.lookups["person"]) == (1, 0)
     clock.now += 3600
     await directory.everyone()
@@ -315,24 +348,83 @@ async def test_a_failed_directory_read_is_tried_again_after_a_wait(
     with pytest.raises(PlatformError):
         await directory.everyone()
     # A person is looked up alone while the directory holds none, its read not repeated.
-    assert (await directory.person("ana")).user_id == "ana"
+    assert (await member_of(directory, platform, "ana")).user_id == "ana"
     assert (platform.lookups["people"], platform.lookups["person"]) == (1, 1)
     platform.people_error = None
     clock.now += audience.DIRECTORY_RETRY_S
-    await directory.person("bo")
+    await member_of(directory, platform, "bo")
     await directory.everyone()
     assert platform.lookups["people"] == 2
 
 
+async def test_a_stale_directory_serves_its_people_while_it_is_read_again(
+    platform: MemoryPlatform,
+) -> None:
+    platform.people = {"ana": member("ana"), "bo": member("bo")}
+    clock = Clock()
+    cfg = AudienceConfig()
+    directory = audience.Directory(platform, cfg, clock=clock)
+    await directory.everyone()
+    clock.now += cfg.group_check_s
+    platform.people["ana"] = member("ana", is_guest=True)
+    # Served as the last read found her, the next read started in the background.
+    assert not (await member_of(directory, platform, "ana")).is_guest
+    await asyncio.sleep(0)
+    assert platform.lookups["people"] == 2
+    assert (await member_of(directory, platform, "ana")).is_guest
+    # Two periods past the last read that succeeded, a person is looked up alone.
+    platform.people_error = PlatformError("internal_error", retryable=True)
+    clock.now += 2 * cfg.group_check_s
+    platform.people["bo"] = member("bo", deactivated=True)
+    assert (await member_of(directory, platform, "bo")).deactivated
+    assert platform.lookups["person"] == 1
+    await asyncio.sleep(0)  # the read that fails, logged
+
+
+async def test_members_the_directory_does_not_hold_are_looked_up_a_few_at_a_time(
+    platform: MemoryPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform.members_of["channel-1"] = [f"p{i}" for i in range(3 * audience.LOOKUPS_AT_ONCE)]
+    at_once = peak = 0
+    looked_up = platform.person
+
+    async def person(user_id: str) -> Person:
+        nonlocal at_once, peak
+        at_once += 1
+        peak = max(peak, at_once)
+        await asyncio.sleep(0)
+        at_once -= 1
+        return await looked_up(user_id)
+
+    monkeypatch.setattr(platform, "person", person)
+    directory = audience.Directory(platform, AudienceConfig(), clock=Clock())
+    found = await directory.members(REF)
+    assert [p.user_id for p in found] == platform.members_of["channel-1"]
+    assert peak == audience.LOOKUPS_AT_ONCE
+
+
 pytest_backend = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+LEASE = "group_check_lease:group:staff"
 
 
 def group_check(
-    platform: MemoryPlatform, loom_client: LoomClient, store: Store, holder: str = "replica-a"
+    platform: MemoryPlatform,
+    loom_client: LoomClient,
+    store: Store,
+    holder: str = "replica-a",
+    *,
+    directory: audience.Directory | None = None,
+    slept: list[float] | None = None,
 ) -> audience.GroupCheck:
+    """A count of `group:staff`, whose pacing waits are recorded in `slept`, not waited."""
     cfg = AudienceConfig(workspace="group:staff")
-    directory = audience.Directory(platform, cfg)
-    return audience.GroupCheck(cfg, store, directory, loom_client, holder=holder)
+    waits = [] if slept is None else slept
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    directory = directory or audience.Directory(platform, cfg)
+    return audience.GroupCheck(cfg, store, directory, loom_client, holder=holder, sleep=sleep)
 
 
 @pytest_backend
@@ -386,6 +478,97 @@ async def test_one_replica_counts_each_group_per_period(
     await group_check(platform, loom_client, store, "replica-a").run(request_id="chat-1")
     await group_check(platform, loom_client, store, "replica-b").run(request_id="chat-2")
     assert len(fake_loom.members_asked) == 1
+
+
+@pytest_backend
+async def test_the_count_paces_its_calls_past_a_burst_and_holds_its_lease(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    loom_client: LoomClient,
+    store: Store,
+    backend: Backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform.people = {f"p{i}": member(f"p{i}") for i in range(4)}
+    slept: list[float] = []
+    check = group_check(platform, loom_client, store, slept=slept)
+    renew = store.meta_renew
+
+    async def renewing(key: str, holder: str) -> bool:
+        renewed = await renew(key, holder)
+        # Each paced call renews the lease, so however long the count runs, no other
+        # replica starts one.
+        backend.clock.advance(3000)
+        assert not await store.meta_lease(LEASE, "replica-b", 3600)
+        return renewed
+
+    monkeypatch.setattr(audience, "COUNT_BURST", 2)
+    monkeypatch.setattr(store, "meta_renew", renewing)
+    await check.run(request_id="chat-1")
+    # Four outside: their list, its halves, then each person alone.
+    assert len(fake_loom.members_asked) == 7
+    assert slept == [audience.COUNT_PACE_S] * 5
+    assert await check.states() == {"group:staff": GroupState(4)}
+
+
+@pytest_backend
+async def test_a_count_whose_lease_another_replica_took_stores_nothing(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    loom_client: LoomClient,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform.people = {"ana": member("ana"), "bo": member("bo")}
+    check = group_check(platform, loom_client, store)
+
+    async def taken(key: str, holder: str) -> bool:
+        return False
+
+    monkeypatch.setattr(audience, "COUNT_BURST", 1)
+    monkeypatch.setattr(store, "meta_renew", taken)
+    await check.run(request_id="chat-1")
+    assert len(fake_loom.members_asked) == 1
+    assert await check.states() == {"group:staff": audience.UNCHECKED}
+
+
+async def test_a_read_in_flight_that_fails_fails_whoever_waits_for_it(
+    platform: MemoryPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
+
+    async def unreadable() -> list[Person]:
+        platform.lookups["people"] += 1
+        await gate.wait()
+        raise PlatformError("ratelimited", retryable=True)
+
+    monkeypatch.setattr(platform, "everyone", unreadable)
+    directory = audience.Directory(platform, AudienceConfig(), clock=Clock())
+    # A turn starts the read in the background; the count then waits for that read.
+    await directory.members(REF)
+    waiting = asyncio.create_task(directory.everyone())
+    await asyncio.sleep(0)
+    gate.set()
+    with pytest.raises(PlatformError):
+        await waiting
+    assert platform.lookups["people"] == 1
+
+
+@pytest_backend
+async def test_a_count_after_a_failed_read_a_turn_started_stores_nothing(
+    platform: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient, store: Store
+) -> None:
+    platform.people_error = PlatformError("ratelimited", retryable=True)
+    directory = audience.Directory(platform, AudienceConfig(), clock=Clock())
+    platform.members_of["channel-1"] = ["ana"]
+    await directory.members(REF)  # a turn's, which starts the read
+    check = group_check(platform, loom_client, store, directory=directory)
+    await check.run(request_id="chat-1")
+    # Never an empty directory taken for a complete group; the lease dropped, so the
+    # next pass of any replica counts again.
+    assert await check.states() == {"group:staff": audience.UNCHECKED}
+    assert fake_loom.members_asked == []
+    assert await store.meta_lease(LEASE, "replica-b", 3600)
 
 
 @pytest_backend

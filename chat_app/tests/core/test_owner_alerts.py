@@ -64,6 +64,23 @@ async def test_a_misconfigured_refusal_alerts_the_owner_once_until_an_answer_suc
     ]
 
 
+async def test_a_second_replica_sends_no_second_alert_and_another_reason_its_own(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    fake_loom.errors[QUESTION] = (403, MISCONFIGURED)
+    first = await ask_once(store, platform, make_runner("replica-a", identity=OWNER), "m1")
+    second = make_runner("replica-b", identity=OWNER)
+    await ask_once(store, platform, second, "m2")
+    alert = ("owner_loom_misconfigured", {"reason": "no_read", "request_id": first})
+    assert to_owner(platform) == [alert]
+    fake_loom.errors[QUESTION] = (403, {**MISCONFIGURED, "reason": "org_wide"})
+    other = await ask_once(store, platform, second, "m3")
+    assert to_owner(platform) == [
+        alert,
+        ("owner_loom_misconfigured", {"reason": "org_wide", "request_id": other}),
+    ]
+
+
 async def test_with_no_owner_named_the_refusal_is_only_logged(
     store: Store,
     platform: MemoryPlatform,

@@ -6,7 +6,8 @@ open turn of the same requester in the same thread has ended, and settles it. A 
 platform ids, enums, counts and times, never message, question or answer text. Beside the
 turns the store keeps a person's delegation grant and PKCE verifier, when each private
 line last went to them, and in `chat_app_meta` what the replicas share: the owner alerts
-sent, the periodic jobs' leases and the audience groups' counts, by key. A meta key holds
+sent, the periodic jobs' leases, the audience groups' counts and the public conversations
+`audience.map` lists, by key. A meta key holds
 conversation ids, group names and reasons, never a person's name or email.
 """
 
@@ -149,13 +150,15 @@ class Store(Protocol):
     async def set_delivery(
         self,
         turn_id: str,
+        holder: str,
         delivery: Delivery,
         *,
         dm_conversation: str = "",
         dm_message_key: str = "",
-    ) -> None:
+    ) -> bool:
         """Record where the turn's answer goes, and once it went to the asker's direct
-        conversation, where it landed; an empty `dm_*` keeps the one recorded."""
+        conversation, where it landed; an empty `dm_*` keeps the one recorded. False
+        unless `holder` runs the turn."""
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         """Extend the leases this holder still has; the ids renewed."""
@@ -243,6 +246,10 @@ class Store(Protocol):
 
     async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
         """True for one holder per `period_s`: the replica that runs a periodic job."""
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        """Start the period of the lease `holder` holds again; False once another holder
+        took it."""
 
     async def meta_get(self, key: str) -> str | None: ...
 

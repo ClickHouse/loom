@@ -137,7 +137,8 @@ _SET_DELIVERY = """
 UPDATE chat_turns SET delivery = :delivery,
     dm_conversation = coalesce(nullif(:dm_conversation, ''), dm_conversation),
     dm_message_key = coalesce(nullif(:dm_message_key, ''), dm_message_key), updated_at = :now
-WHERE turn_id = :turn_id
+WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
+RETURNING turn_id
 """
 
 _RENEW = """
@@ -257,6 +258,10 @@ INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, :holder, :now)
 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 WHERE chat_app_meta.updated_at < :cutoff
 RETURNING key
+"""
+
+_META_RENEW = """
+UPDATE chat_app_meta SET updated_at = :now WHERE key = :key AND value = :holder RETURNING key
 """
 
 _META_PUT = """
@@ -596,18 +601,20 @@ class EmbeddedStore:
     async def set_delivery(
         self,
         turn_id: str,
+        holder: str,
         delivery: Delivery,
         *,
         dm_conversation: str = "",
         dm_message_key: str = "",
-    ) -> None:
+    ) -> bool:
         args = {
             "turn_id": turn_id,
+            "holder": holder,
             "delivery": delivery,
             "dm_conversation": dm_conversation,
             "dm_message_key": dm_message_key,
         }
-        await self._rows(_SET_DELIVERY, args)
+        return bool(await self._rows(_SET_DELIVERY, args))
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
@@ -813,6 +820,9 @@ class EmbeddedStore:
             return bool(db.execute(_META_LEASE, args).fetchall())
 
         return await self._run(lease)
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        return bool(await self._rows(_META_RENEW, {"key": key, "holder": holder}))
 
     async def meta_get(self, key: str) -> str | None:
         rows = await self._rows("SELECT value FROM chat_app_meta WHERE key = :key", {"key": key})

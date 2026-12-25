@@ -114,6 +114,16 @@ async def test_a_public_conversation_the_map_lists_is_read_for_the_workspace(
     assert counted["AUDIENCE_MAP_FALLBACK"] == 1
 
 
+async def test_a_question_carries_the_namespaces_the_config_names(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    in_channel(platform, "public")
+    done = await mention(store, platform, make_runner(loom={"namespaces": ["eng"]}))
+    assert (done.state, done.delivery) == ("posted", "thread")
+    assert fake_loom.options[-1]["namespaces"] == ["eng"]
+    assert fake_loom.options[-1]["audience"] == "everyone"
+
+
 async def test_a_guest_in_the_conversation_sends_the_answer_to_the_asker_alone(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
@@ -261,7 +271,7 @@ async def test_a_resumed_turn_finds_the_answer_it_sent_to_the_asker(
         place="dm",
     )
     assert sent is not None
-    await store.set_delivery(tid, "asker", dm_conversation=sent.conversation)
+    assert await store.set_delivery(tid, "replica-gone", "asker", dm_conversation=sent.conversation)
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]
     again = await store.pick_stored("replica-a", TTL)

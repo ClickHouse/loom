@@ -219,6 +219,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         identity: dict[str, Any] | None = None,
         limits: dict[str, Any] | None = None,
         audience: dict[str, Any] | None = None,
+        loom: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
@@ -228,6 +229,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                     "org": "acme",
                     "namespace": "handbook",
                     "token_file": str(token),
+                    **(loom or {}),
                 },
                 "platform": {"adapter": "testing"},
                 "store": {"embedded_file": str(tmp_path / "turns.db"), **store},
@@ -307,10 +309,14 @@ def make_runner(
         limits: dict[str, Any] | None = None,
         readiness: Callable[[], State] = lambda: READY,
         audience: dict[str, Any] | None = None,
+        loom: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
+        cfg = make_config(
+            ui=ui, identity=identity, limits=limits, audience=audience, loom=loom, **store
+        )
         return Runner(
-            make_config(ui=ui, identity=identity, limits=limits, audience=audience, **store),
+            cfg,
             backend.store,
             platform,
             loom_client,

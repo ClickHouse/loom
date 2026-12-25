@@ -20,9 +20,10 @@ A warning never fails readiness: a token file's token that ends soon, a public w
 audience, a conversation `audience.map` lists that is public, and a group an audience
 names that full members of the workspace are outside. The last two also send the owner
 one alert each (`alerts`). `audience_pass`, which `run` starts in the background after
-each pass, reads the map's conversations and has one replica per
-`audience.group_check_s` count each group (`audience.GroupCheck`); each pass reads the
-counts, which `Runner` resolves audiences with.
+each pass, has one replica per `audience.group_check_s` read the map's conversations
+(`audience.MapCheck`) and count each group (`audience.GroupCheck`), and store what it
+found. Each pass reads what is stored, so every replica warns and alerts from the same
+facts, and `Runner` resolves audiences with the counts.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, Literal, get_args
 
 from loom_chat_app import alerts, audience, config, logs, metrics
-from loom_chat_app.adapters.base import Adapter, ConversationRef, PlatformError
+from loom_chat_app.adapters.base import Adapter
 from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import LoomClient, LoomFailure
@@ -218,12 +219,9 @@ class Readiness:
         self._warned_on = ""  # the UTC day the warnings were last logged
         self._status_failed = False
         directory = directory or audience.Directory(adapter, cfg.audience)
-        self._groups = audience.GroupCheck(
-            cfg.audience, store, directory, loom, holder=secrets.token_hex(8)
-        )
-        # The map's conversations found public, and when each was last read.
-        self._map_public: set[str] = set()
-        self._map_read_at: dict[str, float] = {}
+        holder = secrets.token_hex(8)  # this replica, in the audience checks' leases
+        self._map = audience.MapCheck(cfg.audience, store, adapter, holder=holder)
+        self._groups = audience.GroupCheck(cfg.audience, store, directory, loom, holder=holder)
         self._audience_task: asyncio.Task[None] | None = None
         self._checks: dict[CheckName, Check] = {
             "platform_disconnected": self._platform_disconnected,
@@ -269,24 +267,9 @@ class Readiness:
                 self._audience_task.cancel()
 
     async def audience_pass(self) -> None:
-        """Read the map's conversations last read `audience.group_check_s` ago, and
-        count the groups whose period's lease this replica takes. A conversation that
-        cannot be read keeps what it was last found."""
-        now = self._clock()
-        period = self._cfg.audience.group_check_s
-        for conversation in self._cfg.audience.map:
-            if now - self._map_read_at.get(conversation, -period) < period:
-                continue
-            try:
-                info = await self._adapter.conversation(ConversationRef("", conversation))
-            except PlatformError as e:
-                logs.warning("audience_map_read_failed", error=e.code)
-                continue
-            self._map_read_at[conversation] = now
-            if info.kind == "public":
-                self._map_public.add(conversation)
-            else:
-                self._map_public.discard(conversation)
+        """Read the map's conversations, and count each group, where this replica takes
+        the period's lease."""
+        await self._map.run()
         await self._groups.run(request_id="ready-" + secrets.token_hex(6))
 
     async def _audience_logged(self) -> None:
@@ -325,48 +308,49 @@ class Readiness:
         failures = tuple(f for failed in found for f in failed)
         # A second replica waiting for the embedded file writes nothing to it.
         owned = not any(f.check == "embedded_store_taken" for f in failures)
-        groups = await self._audience(owned)
-        warnings = (*self._token_warnings(p), *self._audience_warnings(groups))
+        read = await self._audience_read() if owned else None
+        public, groups = read or ([], {})
+        incomplete = {g: s for g, s in groups.items() if s.checked and s.outside}
+        if read is not None:
+            await self._alert_owner(public, incomplete)
+        warnings = (*self._token_warnings(p), *self._audience_warnings(public, incomplete))
         state = State(now, failures, warnings, self._answer_set, groups)
         self._report(state, p)
         return state
 
-    async def _audience(self, owned: bool) -> dict[str, GroupState]:
-        """The groups' counts, and the owner alerts of the map's public conversations
-        and of the groups with full members outside; a store that cannot be read leaves
-        every group unchecked."""
-        if not owned:
-            return {}
+    async def _audience_read(self) -> tuple[list[str], dict[str, GroupState]] | None:
+        """The map's conversations found public and each group's count, as stored; None
+        when the store cannot be read, which leaves every group unchecked."""
         try:
-            groups = await self._groups.states()
+            return await self._map.public(), await self._groups.states()
         except StoreUnavailable as e:
-            logs.warning("group_counts_unread", error=str(e))
-            return {}
-        public = sorted(self._map_public & self._cfg.audience.map.keys())
+            logs.warning("audience_state_unread", error=str(e))
+            return None
+
+    async def _alert_owner(
+        self, public: Sequence[str], incomplete: Mapping[str, GroupState]
+    ) -> None:
+        """An owner alert for each public conversation the map lists and each group with
+        full members outside it, and the claims of the causes that cleared dropped."""
         for conversation in public:
+            vars = {"conversation": conversation}
             await alerts.owner_alert(
-                self._store,
-                self._adapter,
-                self._cfg,
-                "audience_map_public",
-                conversation,
-                {"conversation": conversation},
+                self._store, self._adapter, self._cfg, "audience_map_public", conversation, vars
             )
         await alerts.settle(self._store, "audience_map_public", public)
-        incomplete = {g: s for g, s in groups.items() if s.checked and s.outside}
         for group, counted in incomplete.items():
             vars = {"count": counted.count, "group": group}
             await alerts.owner_alert(
                 self._store, self._adapter, self._cfg, "audience_group_incomplete", group, vars
             )
         await alerts.settle(self._store, "audience_group_incomplete", incomplete)
-        return groups
 
-    def _audience_warnings(self, groups: Mapping[str, GroupState]) -> list[ReadinessWarning]:
+    def _audience_warnings(
+        self, public: Sequence[str], incomplete: Mapping[str, GroupState]
+    ) -> list[ReadinessWarning]:
         found = []
         if self._cfg.audience.workspace == "public":
             found.append(ReadinessWarning("audience_workspace_public"))
-        public = sorted(self._map_public & self._cfg.audience.map.keys())
         found += [ReadinessWarning("audience_map_public", c) for c in public]
         found += [
             ReadinessWarning(
@@ -375,8 +359,7 @@ class Readiness:
                 if counted.capped
                 else f"{group}={counted.outside}",
             )
-            for group, counted in groups.items()
-            if counted.checked and counted.outside
+            for group, counted in incomplete.items()
         ]
         return found
 

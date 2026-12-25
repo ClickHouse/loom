@@ -283,11 +283,22 @@ audience:
   of the workspace. One replica counts the members outside it every
   `audience.group_check_s` (an hour by default); while anyone is outside, or before the
   first count, a private channel answers the asker alone and a public one reads under
-  `everyone`, unless `audience.public_while_incomplete: keep`.
+  `everyone`. `audience.public_while_incomplete: keep` reads a public channel under the
+  group even then, which widens what its answers may cite to the group's reach. A count
+  makes one membership check every 3 seconds after its first 20, about 18 for each
+  person outside, so a large workspace takes minutes to count and leaves the turns most
+  of the bot's checks.
 - `identity.owner_contact`, the platform user id of the app's owner, is required once an
   audience names a group. The owner gets a direct message, once per cause, for a public
   channel in the map, for a group with members outside it, and for Loom refusing
   answers as misconfigured.
+
+The app reads a conversation's members on every mention, public channels included, and
+reads at most 20,000 of them: a question in a larger conversation gets "I couldn't check
+this conversation; please try again." and logs `members_lookup_failed` with
+`too_many_members`. It reads a directory of at most 200,000 people: past that the read
+logs `directory_read_failed` with `too_many_people`, no group is ever counted, and the
+groups' answers narrow as for a group with someone outside.
 
 The app refuses `audience.map` entries that are not groups (`audience_map_not_group`)
 and a conversation listed twice (`audience_map_duplicate`) at load. When Loom leaves out

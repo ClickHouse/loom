@@ -75,7 +75,14 @@ from loom_chat_app.loom_client import (
 from loom_chat_app.loom_client import Final as FinalAnswer
 from loom_chat_app.readiness import State as ReadinessState
 from loom_chat_app.renderer import ir
-from loom_chat_app.store.base import REPLAYED, Store, StoreUnavailable, Turn, posted_item
+from loom_chat_app.store.base import (
+    REPLAYED,
+    Delivery,
+    Store,
+    StoreUnavailable,
+    Turn,
+    posted_item,
+)
 
 # The reason a drain hands a turn back with. Its attempt is not counted, but it may have
 # posted the answer before the drain cancelled it.
@@ -141,20 +148,6 @@ class Runner:
                 return Target(turn.dm_conversation, "")
             return Target.dm(turn.requester)
         return _thread(turn)
-
-    async def post_untracked(
-        self,
-        target: Target,
-        entry_id: str,
-        vars: Mapping[str, str],
-        *,
-        part: Part,
-        place: ir.Place | None = None,
-    ) -> Posted:
-        """Post a message that belongs to no turn (`inventory.post_untracked`)."""
-        return await inventory.post_untracked(
-            self.adapter, target, entry_id, vars, part=part, place=place
-        )
 
     async def run_turn(self, turn: Turn) -> None:
         try:
@@ -252,7 +245,7 @@ class Runner:
                 await self._note(turn, "unavailable", vars, kind=kind)
                 await self.finish(turn, "failed", "error", "audience_changed")
                 return None
-            await self.store.set_delivery(turn.turn_id, res.delivery)
+            await self._record_delivery(turn, res.delivery)
             turn = dataclasses.replace(turn, delivery=res.delivery)
         if not await self._ready(turn, kind):
             return None
@@ -453,16 +446,27 @@ class Runner:
         dm = self.answer_target(turn)
         posted = await self.post(turn, dm, "answer", vars, part="answer", run_id=run_id, place="dm")
         if posted is not None:
-            await self.store.set_delivery(
-                turn.turn_id,
-                "asker",
-                dm_conversation=posted.conversation,
-                dm_message_key=posted.key,
+            await self._record_delivery(
+                turn, "asker", dm_conversation=posted.conversation, dm_message_key=posted.key
             )
             if withheld:
                 beside = Target(posted.conversation, posted.key)
                 await self.post(turn, beside, "withheld_for_audience", {}, part="note", place="dm")
         await self._pointer(turn, kind)
+
+    async def _record_delivery(
+        self, turn: Turn, delivery: Delivery, *, dm_conversation: str = "", dm_message_key: str = ""
+    ) -> None:
+        """Record where the turn's answer goes, under the turn's lease."""
+        recorded = await self.store.set_delivery(
+            turn.turn_id,
+            self.holder,
+            delivery,
+            dm_conversation=dm_conversation,
+            dm_message_key=dm_message_key,
+        )
+        if not recorded:
+            raise LeaseLost(turn.turn_id)
 
     async def _members_hold(self, turn: Turn) -> bool:
         """Whether every member of the mapped conversation is still in its group, as the

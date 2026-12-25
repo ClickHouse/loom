@@ -138,10 +138,11 @@ RETURNING request_id
 """
 
 _SET_DELIVERY = """
-UPDATE chat_turns SET delivery = $2,
-    dm_conversation = coalesce(nullif($3, ''), dm_conversation),
-    dm_message_key = coalesce(nullif($4, ''), dm_message_key), updated_at = now()
-WHERE turn_id = $1
+UPDATE chat_turns SET delivery = $3,
+    dm_conversation = coalesce(nullif($4, ''), dm_conversation),
+    dm_message_key = coalesce(nullif($5, ''), dm_message_key), updated_at = now()
+WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
+RETURNING turn_id
 """
 
 _RENEW = """
@@ -269,6 +270,10 @@ INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 WHERE chat_app_meta.updated_at < now() - make_interval(secs => $3)
 RETURNING key
+"""
+
+_META_RENEW = """
+UPDATE chat_app_meta SET updated_at = now() WHERE key = $1 AND value = $2 RETURNING key
 """
 
 _META_PUT = """
@@ -488,13 +493,17 @@ class PostgresStore:
     async def set_delivery(
         self,
         turn_id: str,
+        holder: str,
         delivery: Delivery,
         *,
         dm_conversation: str = "",
         dm_message_key: str = "",
-    ) -> None:
+    ) -> bool:
         async with self._conn() as conn:
-            await conn.execute(_SET_DELIVERY, turn_id, delivery, dm_conversation, dm_message_key)
+            found = await conn.fetchval(
+                _SET_DELIVERY, turn_id, holder, delivery, dm_conversation, dm_message_key
+            )
+        return found is not None
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
@@ -631,6 +640,10 @@ class PostgresStore:
     async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_META_LEASE, key, holder, float(period_s)) is not None
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_META_RENEW, key, holder) is not None
 
     async def meta_get(self, key: str) -> str | None:
         async with self._conn() as conn:

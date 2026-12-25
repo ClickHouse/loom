@@ -64,9 +64,11 @@ async def make_readiness(
     clients: list[LoomClient] = []
 
     def make(
-        identity: dict[str, Any] | None = None, audience: dict[str, Any] | None = None
+        identity: dict[str, Any] | None = None,
+        audience: dict[str, Any] | None = None,
+        loom: dict[str, Any] | None = None,
     ) -> Readiness:
-        cfg = make_config(identity=identity, audience=audience)
+        cfg = make_config(identity=identity, audience=audience, loom=loom)
         client = LoomClient(cfg)
         clients.append(client)
         return Readiness(cfg, client, world.store, world.platform, clock=world.clock)
@@ -330,6 +332,20 @@ async def test_the_log_names_what_a_failure_points_at(
     assert status["failures"] == [logged_name.partition(":")[0]]
 
 
+async def test_a_namespace_set_needs_a_loom_that_reads_it(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.loom.who = {"namespaces": ["handbook", "eng"], "ns_roles": {"handbook": "viewer"}}
+    world.loom.ceiling = [
+        {"namespace": ns, "open": True, "granted": True} for ns in ("handbook", "eng")
+    ]
+    failed = await make_readiness(loom={"namespaces": ["eng"]}).check_once()
+    assert [f.described for f in failed.failures] == ["contract_too_old:namespaces"]
+    served = ["question", "turn_key", "audience", "namespaces"]
+    world.loom.capabilities["ops"] = [{"name": "assistant.ask", "request_fields": served}]
+    assert (await make_readiness(loom={"namespaces": ["eng"]}).check_once()).ready
+
+
 async def test_a_refused_token_fails_token_invalid(
     make_readiness: Callable[..., Readiness], world: World
 ) -> None:
@@ -558,6 +574,8 @@ async def test_a_second_replica_on_the_embedded_file_waits_without_events(
 
 
 OWNER = {"owner_contact": "owner-1"}
+MAP = {"map": {"channel-2": "group:eng"}}
+MAP_ALERT = ("owner_audience_map_public", {"conversation": "channel-2"})
 
 
 def owner_posts(platform: MemoryPlatform) -> list[tuple[str, dict[str, str]]]:
@@ -572,26 +590,52 @@ async def test_a_public_conversation_the_map_lists_warns_and_alerts_the_owner_on
     make_readiness: Callable[..., Readiness], world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
-    check = make_readiness(OWNER, {"map": {"channel-2": "group:eng"}})
+    check = make_readiness(OWNER, MAP)
     await check.audience_pass()
     state = await check.check_once()
     assert state.ready
     assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
     await check.check_once()
-    alert = ("owner_audience_map_public", {"conversation": "channel-2"})
-    assert owner_posts(world.platform) == [alert]
+    assert owner_posts(world.platform) == [MAP_ALERT]
     warned = [line for line in logged(capsys) if line["event"] == "audience_map_public"]
     assert warned == [{"level": "warning", "event": "audience_map_public", "detail": "channel-2"}]
     # Fixed, the warning clears; public again a period later, the owner hears again.
     world.platform.conversations["channel-2"] = ConversationInfo("private", external=False)
-    world.clock.now += 3600
+    world.backend.clock.advance(3600)
     await check.audience_pass()
     assert (await check.check_once()).warnings == ()
     world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
-    world.clock.now += 3600
+    world.backend.clock.advance(3600)
     await check.audience_pass()
     await check.check_once()
-    assert owner_posts(world.platform) == [alert, alert]
+    assert owner_posts(world.platform) == [MAP_ALERT, MAP_ALERT]
+
+
+async def test_every_replica_warns_and_alerts_from_the_map_one_replica_read(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    first = make_readiness(OWNER, MAP)
+    await first.audience_pass()
+    await first.check_once()
+    # A second replica starting: it has read nothing, the period's lease is the first's,
+    # and it keeps the first's alert, so neither sends another.
+    second = make_readiness(OWNER, MAP)
+    state = await second.check_once()
+    assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
+    await second.audience_pass()
+    assert world.platform.lookups["conversation"] == 1
+    for _ in range(2):
+        await second.check_once()
+        await first.check_once()
+    assert owner_posts(world.platform) == [MAP_ALERT]
+    # A conversation that cannot be read keeps what it was last found.
+    world.platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    world.backend.clock.advance(3600)
+    await second.audience_pass()
+    await first.check_once()
+    assert [w.name for w in (await second.check_once()).warnings] == ["audience_map_public"]
+    assert owner_posts(world.platform) == [MAP_ALERT]
 
 
 async def test_a_group_missing_full_members_warns_and_alerts_the_owner_once_counted(
