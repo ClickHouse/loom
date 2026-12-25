@@ -12,14 +12,15 @@ event's actor. A served answer reads the decision record version the answer wrot
 
 A question asked after a per-item read is stored with the line of those reads
 (`labels.line_label`, judged for the readers of the inbox's owner namespace): a kept one
-names its `readers`, its holder and its asker, and is served to them alone; a labelled
-one to the readers its items admit. An answer that carries items, the question's or the
-answerer's own, records no decision, which carries no line: its choice, text and note
-(`HELD_OUTCOME_KEYS`) stay in the question's `outcome`. The row keeps its line, so the
-question stays served to every reader it was; an answer whose line is not the row's names
-its item set (`ANSWER_SET`) and, when it is kept for another identity than the question's
-holder, that identity, and reads as answered privately to every reader it does not serve
-(`per_item.question_outcome`).
+names its `readers`, its holder and its asker, and is served to every request whose
+identities name one of them (`per_item.identities`): its person, every agent that acts
+for them, and its asker; a labelled one to the readers its items admit. An answer that
+carries items, the question's or the answerer's own, records no decision, which carries
+no line: its choice, text and note (`HELD_OUTCOME_KEYS`) stay in the question's
+`outcome`. The row keeps its line, so the question stays served to every reader it was;
+an answer whose line is not the row's names its item set (`ANSWER_SET`) and, when it is
+kept for another identity than the question's holder, that identity, and reads as
+answered privately to every reader it does not serve (`per_item.question_outcome`).
 """
 
 from __future__ import annotations

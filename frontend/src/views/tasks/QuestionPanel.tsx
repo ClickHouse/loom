@@ -184,8 +184,9 @@ function AskingRun({
  *  holds neither text nor answerer. A decision that is gone, unreadable or since revised by
  *  a later answer leaves the label alone. `link`: the decision, when its namespace is one
  *  the viewer reads. An answer drawn from per-item reads records no decision: its text and
- *  note are the outcome's, with a line on where it is kept; one kept for another person
- *  reads as answered privately, and nothing more. */
+ *  note are the outcome's, with a line on where it is kept; one kept for someone the
+ *  viewer does not act for, or whose items the viewer's check refuses, reads as answered
+ *  privately, and nothing more. */
 function Answer({
   brief,
   task,

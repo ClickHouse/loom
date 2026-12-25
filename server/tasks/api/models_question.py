@@ -7,10 +7,11 @@ namespace, and an earlier decision a person made on the same question settles a 
 without asking. Dismissing a question is `task.cancel`.
 
 A question asked, or an answer given, after a per-item read is stored by the per-item
-rule (`per_item_outcome`): a question kept for its person reaches that person and its
-asker alone, a labelled one the readers its items admit, and an answer that carries items
-stays on the question instead of a decision, read as `answered_privately` by every reader
-but its answerer when it was kept, and by every reader its items refuse.
+rule (`per_item_outcome`): a question kept for its person reaches that person, every agent
+that acts for them, and its asker; a labelled one the readers its items admit. An answer
+that carries items stays on the question instead of a decision, read as
+`answered_privately` by every reader that does not act for its answerer when it was kept,
+and by every reader its items refuse.
 """
 
 from __future__ import annotations
@@ -135,8 +136,9 @@ class QuestionAnswer(BaseModel):
     decision_namespace: str = ""
     # The decision record version this answer reads (memory.record_history takes it).
     decision_record_id: str = ""
-    # True when the answer holds what the caller may not read (kept for its answerer, or
-    # under items the caller's check refuses): no other field of it is served.
+    # True when the answer holds what the caller may not read (kept for an answerer the
+    # caller does not act for, or under items the caller's check refuses): no other field
+    # of it is served.
     answered_privately: bool = False
 
 

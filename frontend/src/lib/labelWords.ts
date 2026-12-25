@@ -49,7 +49,8 @@ export const keptItems = (items: readonly string[] | null | undefined): string |
 export const ANSWERED_PRIVATELY = "Answered privately: the answer holds something you may not read.";
 
 /** A question panel's line for a question kept for its reader. */
-export const QUESTION_KEPT = "Kept in your own scope: only you and the agent that asked read this question.";
+export const QUESTION_KEPT =
+  "Kept in your own scope: only you, the agents that act for you and the agent that asked read this question.";
 
 /** A question panel's line for an answer kept with the question rather than as a decision. */
 export const answerKeptLine = (inOwnScope: boolean): string =>

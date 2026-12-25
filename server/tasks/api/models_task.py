@@ -87,8 +87,8 @@ class TaskPayload(BaseModel):
     updated_at: datetime
     version: int
     # True when the task's line is kept for the caller: drawn from per-item reads that
-    # only the caller's own scope may read. A question kept for the caller is served to the
-    # caller and the token that asked it alone.
+    # only the caller's own scope may read. A question kept for the caller's person is
+    # served to that person, every agent that acts for them, and the token that asked it.
     kept_for_you: bool = False
 
 

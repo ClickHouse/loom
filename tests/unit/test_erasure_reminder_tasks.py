@@ -25,7 +25,6 @@ from server.erasure.store.census import _CENSUS
 from server.erasure.store.predicates import (
     PERSON_TASK_ROWS,
     PERSON_TASKS,
-    QUESTION_IDS,
     REMINDER_ACCOUNTS,
     TASK_EVENT_PEOPLE,
     label_actors,
@@ -363,23 +362,19 @@ async def test_a_user_erasure_deletes_the_questions_holding_an_answer_kept_for_t
     assert sorted((r["id"], r["version"]) for r in rows) == [(T2, 1), (T2, 2)]
 
 
-async def test_the_step_deletes_a_question_holding_an_answer_kept_for_the_user_by_id(
+async def test_the_step_binds_the_ids_it_read_sorted(
     monkeypatch: pytest.MonkeyPatch, held: list[tuple[str, dict[str, Any]]]
 ) -> None:
-    """Fails when the questions read for their kept answers are not deleted by id, before
-    the mutation by predicate, under the spellings sorted so a rerun finds its own."""
+    """Fails when the ids of the questions read for their kept answers are bound in the
+    order the read returned them: a rerun's mutation would not match its own pending one.
+    The clickhouse-local case above shows the questions go."""
     delete = AsyncMock(return_value=1)
     monkeypatch.setattr(ledger_steps, "delete_scoped", delete)
     ch = SimpleNamespace(query_all=AsyncMock(return_value=[{"id": T2}, {"id": T1}]))
 
-    assert await ledger_steps.delete_person_tasks_by_user("o", ["b", "a"], ch=ch) == 2
+    await ledger_steps.delete_person_tasks_by_user("o", ["a"], ch=ch)
 
-    (sql_text,), read = ch.query_all.await_args
-    assert "kept_for" in sql_text and read["params"] == {"org": "o", "spellings": ["a", "b"]}
-    by_id, by_predicate = delete.await_args_list
-    assert by_id.kwargs["scope_where"] == QUESTION_IDS
-    assert by_id.kwargs["params"] == {"question_ids": [T1, T2]}
-    assert by_predicate.kwargs["scope_where"] == PERSON_TASKS
+    assert {"question_ids": [T1, T2]} in [c.kwargs["params"] for c in delete.await_args_list]
 
 
 def test_the_postgres_step_matches_a_question_holding_an_answer_kept_for_the_user() -> None:

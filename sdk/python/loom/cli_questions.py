@@ -156,7 +156,8 @@ TEXT: Mapping[str, str] = {
     ),
     "answered_privately": "Answered privately: the answer holds something you may not read.",
     "question_kept": (
-        "Kept in your own scope: only you and the agent that asked read this question."
+        "Kept in your own scope: only you, the agents that act for you and the agent that asked"
+        " read this question."
     ),
     "dismissed_now": "Dismissed {id}.",
     "was_dismissed": "This question was dismissed.",

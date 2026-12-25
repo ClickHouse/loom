@@ -1262,8 +1262,9 @@ readers of the namespace that owns the question's inbox.
   they were: a kept question's row takes the items of an answer kept for its own holder,
   whose readers read it whole. Any other answer whose line is not the row's, kept for
   another identity or carrying items the question does not, names its item set in the
-  outcome (`answer_set`) and, when kept, that identity (`kept_for`). A reader other than
-  the one it is kept for, or whose check refuses `answer_set`, reads the outcome as
+  outcome (`answer_set`) and, when kept, that identity (`kept_for`). A reader that holds
+  no line by the identity it is kept for (`labels.holds_line`: one that does not act for
+  the answerer), or whose check refuses `answer_set`, reads the outcome as
   `{"answered_privately": true}` (`per_item.question_outcome`, with the sets
   `per_item.admitted_answers` admits), and the poll's answer as `answered_privately` with
   no choice, text, note or time; a reader it serves reads the outcome without

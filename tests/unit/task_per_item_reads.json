@@ -7,6 +7,7 @@
   "server/cli/doctor_rollback.py::_QUESTION_LINES": "the rollback check: counts the questions that carry items or readers; serves no row",
   "server/cli/doctor_rollback.py::_TASK_LINES": "the rollback check: counts the lines that carry items; serves no row",
   "server/code/store/coverage_watches.py::_ready_event_seqs": "the code plane's coverage events, which carry no line",
+  "server/erasure/store/steps_ledgers.py::delete_person_tasks_by_user": "an erasure step: reads the ids of the questions whose answer is kept for the user, to delete them; serves none",
   "server/erasure/store/steps_pg.py::_PERSON_TASKS": "an erasure step: deletes reminders and questions and serves none",
   "server/erasure/store/steps_pg.py::_TASK_NEXT_PAGE": "an erasure step: deletes rows and serves none",
   "server/erasure/store/steps_pg.py::_TASK_PAGE": "an erasure step: deletes rows and serves none",

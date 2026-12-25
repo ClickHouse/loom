@@ -617,16 +617,15 @@ def _event_row(
     }
     if source_class:
         event_row["source_class"] = source_class
-    readers = list(line.readers)
     if is_question(row):
         if not line.item_set_id:
             line = per_item.row_line(row)
-        readers = list(row.get("readers") or ())
+        # Only a kept question's row carries readers; no other task kind has any.
+        if readers := list(row.get("readers") or ()):
+            event_row["readers"] = readers
     if line.item_set_id:
         event_row["item_set_id"] = line.item_set_id
         event_row["kept_person"] = line.kept_person
-    if readers:
-        event_row["readers"] = readers
     return event_row
 
 

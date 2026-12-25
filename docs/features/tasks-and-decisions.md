@@ -1820,7 +1820,8 @@ namespace are not on is stored by the per-item rule, as a memory written after s
 answer `withheld`, `withheld_from_readers` and `applied`.
 
 - **A kept question** is addressed to the run's person alone: it is served, listed, counted, pulled and watched only by
-  that person and the token that asked it, whose poll returns it and its answer as before. The ask answers `withheld`
+  that person, every agent that acts for them, and the token that asked it, whose poll returns it and its answer as
+  before. The ask answers `withheld`
   with `kept_in`. `task.get` answers `kept_for_you` to that person, and the Tasks page and `loom questions show` say
   once that the question is kept in their own scope.
 - **A labelled question** reaches only the readers of the inbox that every document's list admits; the others neither
