@@ -270,6 +270,15 @@ class OpenCall:
             finally:
                 _active.reset(active)
 
+    def admitted(self, org: str, namespace: str) -> None:
+        """Name the namespace the call was admitted to on its span and the span it runs
+        under, as the transports do once their gate admits a call: until then both name
+        `-` (`otel.stamp_token_identity`). The identity published for the call stays."""
+        for span in (self.span, self.outer):
+            if span is not None and span.is_recording():
+                span.set_attribute("loom.namespace", namespace)
+                span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
+
     def end(self, error: BaseException | None) -> None:
         """End the span with the call's outcome; a client that left has none to count."""
         if self.ended:

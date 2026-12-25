@@ -6,9 +6,11 @@ touch private sources exports no span at all. The chat route's root:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections import Counter
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -197,6 +199,15 @@ def test_an_open_call_ends_once_and_a_client_that_left_has_no_outcome(
 # --- queues and background work --------------------------------------------------------
 
 
+def _under_one_background_root(cap: Capture, name: str, inner: str) -> None:
+    """`cap` holds one root, `background.<name>`, and each span named `inner` (one at
+    least) is its child."""
+    (root,) = cap.roots()
+    assert (root.name, root.attributes[roots.ROOT_ATTR]) == (f"background.{name}", "background")
+    assert {s.parent.span_id for s in cap.named(inner)} == {root.context.span_id}
+    assert cap.orphans() == []
+
+
 async def _drain(queue: Any, item: Any) -> None:
     q = queue.ensure()
     q.put_nowait(item)
@@ -280,11 +291,25 @@ async def test_a_calibration_refresh_roots_only_its_probe(
     with capture(monkeypatch) as cap:
         await embedder_calibration.refresh_shared()  # no calibration and no row: probes
         await embedder_calibration.refresh_shared()  # holds the row it published
-    (root,) = cap.roots()
-    (embed,) = cap.named("embed.compute")
-    assert root.name == "background.embedder_calibration"
-    assert embed.parent.span_id == root.context.span_id
-    assert cap.orphans() == []
+    _under_one_background_root(cap, "embedder_calibration", "embed.compute")
+
+
+async def test_the_calibration_refresh_loop_holds_no_span_of_what_started_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Started inside the boot probe's root (or an op's call), the process-long loop does
+    not make that span the parent of every span it opens."""
+    monkeypatch.setattr(embedder_calibration, "_refresh_task", None)
+    with capture(monkeypatch), roots.background("provider_probe") as probe:
+        assert probe.get_span_context().is_valid
+        task = embedder_calibration.start_refresh_loop()
+    try:
+        held = task.get_context().run(trace.get_current_span)
+        assert not held.get_span_context().is_valid
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 async def test_a_capabilities_refresh_roots_only_a_read_that_goes_out(
@@ -310,11 +335,105 @@ async def test_a_capabilities_refresh_roots_only_a_read_that_goes_out(
         settings_override(document_extractor_url="https://extractor.example.com")
         await extractors.refresh_hidden_text_routes()  # reads it
         await extractors.refresh_hidden_text_routes()  # holds the read
+    _under_one_background_root(cap, "extractor_capabilities", "GET")
+
+
+async def _traced(*_: Any) -> None:
+    with otel.traced("inner"):
+        pass
+
+
+async def test_the_boot_provider_probe_is_one_background_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server import boot
+
+    steps = ("provider_report", "probe_vector_capabilities", "calibrate_similarity_gates")
+    for step in steps:
+        monkeypatch.setattr(boot, step, _traced)
+    with capture(monkeypatch) as cap:
+        await boot.probe_providers(None)
+    assert len(cap.named("inner")) == len(steps)
+    _under_one_background_root(cap, "provider_probe", "inner")
+
+
+async def test_a_mirror_job_is_one_background_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index import bootstrap
+
+    async def job(_cfg: Any) -> str:
+        await _traced()
+        return ""
+
+    with capture(monkeypatch) as cap:
+        assert await bootstrap._logged("refresh", job, SimpleNamespace(label="acme/app")) == ""
+    _under_one_background_root(cap, "code_mirror_refresh", "inner")
+
+
+async def test_a_card_probe_is_one_background_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.app import catalog_probe
+
+    monkeypatch.setattr(catalog_probe, "run", _traced)
+    with capture(monkeypatch) as cap:
+        await catalog_probe._run_noted(SimpleNamespace())
+    _under_one_background_root(cap, "catalog_probe", "inner")
+
+
+async def test_the_shared_conventions_read_is_one_background_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import review_brief, review_brief_reading
+
+    async def conventions(op: str, _body: Any) -> dict[str, Any]:
+        await _traced()
+        return {"rules": []}
+
+    monkeypatch.setattr(review_brief, "call_code_op", conventions)
+    key = ("acme", "acme-app", "head", "c" * 40)
+    with capture(monkeypatch) as cap:
+        got, noted = await review_brief_reading._read_conventions(key, {})
+    assert (got.by_path, noted) == ({}, [])
+    _under_one_background_root(cap, "review_brief_conventions", "inner")
+
+
+async def test_a_coverage_import_pass_is_one_worker_root_over_its_fetches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.workers import coverage_import
+
+    async def fetched() -> Any:
+        await _traced()
+        return coverage_import.CoverageImportPass()
+
+    monkeypatch.setattr(coverage_import, "_import", fetched)
+    with capture(monkeypatch) as cap:
+        await coverage_import.run_pass()
     (root,) = cap.roots()
-    (read,) = cap.named("GET")
-    assert root.name == "background.extractor_capabilities"
-    assert read.parent.span_id == root.context.span_id
+    (fetch,) = cap.named("inner")
+    assert (root.name, root.attributes[roots.ROOT_ATTR]) == (
+        "worker.code_coverage_import.pass",
+        "worker",
+    )
+    assert fetch.parent.span_id == root.context.span_id
     assert cap.orphans() == []
+
+
+async def test_an_adoption_report_exports_no_span(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.insights.workers import adoption_telemetry
+
+    report = {"installation_id": "acme-1", "observed_at": "2026-01-01T00:00:00+00:00"}
+
+    def acknowledge(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"stored": True, **report})
+
+    with capture(monkeypatch) as cap:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(acknowledge)) as http:
+            HTTPXClientInstrumentor.instrument_client(http, tracer_provider=cap.provider)
+            monkeypatch.setattr(adoption_telemetry, "get_http_client", lambda: http)
+            assert await adoption_telemetry._send_report(report, "observed_at")
+            assert cap.spans() == []
+            # The same post outside the report is exported: the client is instrumented.
+            await http.post("https://collector.example.com/")
+    assert [s.kind for s in cap.spans()] == [SpanKind.CLIENT]
 
 
 async def test_background_work_is_a_root_of_its_own_inside_a_request(

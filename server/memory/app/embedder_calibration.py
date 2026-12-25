@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.core import readiness
+from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
@@ -864,9 +865,9 @@ def start_refresh_loop() -> asyncio.Task[None]:
 
     from server.core.retirement import get_gate
 
-    _refresh_task = get_gate().track(
-        asyncio.get_running_loop().create_task(_loop(), name="loom-calibration-refresh")
-    )
+    # The loop belongs to the process: started at boot or by an op, it must not hold the
+    # boot probe's or the op's span as the parent of every span it opens.
+    _refresh_task = get_gate().track(detached_task(_loop(), name="loom-calibration-refresh"))
     return _refresh_task
 
 

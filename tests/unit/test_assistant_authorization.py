@@ -29,6 +29,7 @@ from server.core.errors import (
 from server.identity.app import answer_defaults
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.ledger import current_trace_id
 from server.observability.run_context import current_ledger_run
 from server.operations.base import Role
 from server.settings import settings
@@ -423,6 +424,8 @@ def client(
                 "traffic_class": current_traffic_class(),
                 # The bot and audience columns `emit_agent_event` reads.
                 "turn": turn_identity(),
+                # What `emit_agent_event` files as the row's trace id.
+                "trace_id": current_trace_id(),
             }
         )
 

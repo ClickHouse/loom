@@ -358,19 +358,20 @@ class _AnswerStream(StreamingResponse):
             await self._serve(scope, receive, send)
 
     async def _serve(self, scope: Any, receive: Any, send: Any) -> None:
-        error: BaseException | None = None
-        try:
-            # The body's task copies this context: the answer's spans descend from its root.
-            with self.held.row.call.current():
+        # The body's task and the shielded close copy this context: the answer's spans,
+        # and the row an answer that ends without `[DONE]` writes, are its root's.
+        with self.held.row.call.current():
+            error: BaseException | None = None
+            try:
                 await super().__call__(scope, receive, send)
-        except BaseException as e:  # a disconnect cancels the response, or ends it
-            error = e
-            raise
-        finally:
-            if self.held.ticket.mirrored:
-                await shielded.to_its_end(self._close(error), name="assistant.stream.close")
-            else:
-                await self._close(error)
+            except BaseException as e:  # a disconnect cancels the response, or ends it
+                error = e
+                raise
+            finally:
+                if self.held.ticket.mirrored:
+                    await shielded.to_its_end(self._close(error), name="assistant.stream.close")
+                else:
+                    await self._close(error)
 
     async def _close(self, error: BaseException | None) -> None:
         try:
@@ -596,6 +597,7 @@ async def _answer(request: Request, row: _Row) -> Any:
         header = request.headers.get(reach.AUDIENCE_HEADER) or ""
         ticket = await _opened(row, namespace, payload, options, audience, header, charge, slots)
         charge.kept = True  # the answer opened: the early charge is spent
+        row.call.admitted(org, namespace)  # the root named `-` until the gate admitted it
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
         refused = _refusal(e)

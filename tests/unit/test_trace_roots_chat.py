@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.span_capture import capture
-from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE
+from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE
 from tests.unit.test_assistant_authorization import client as client
 from tests.unit.test_assistant_authorization import world as world
 
@@ -20,7 +20,7 @@ from tests.unit.test_assistant_authorization import world as world
 def test_an_answer_is_one_chat_root_over_its_model_turns(
     monkeypatch: pytest.MonkeyPatch, client: Any, stream: bool
 ) -> None:
-    http, _rows = client
+    http, rows = client
     with capture(monkeypatch, http.app) as cap:
         r = http.post(ROUTE, headers=HEADERS, json={"stream": stream, "messages": QUESTION})
     assert r.status_code == 200, r.text
@@ -29,8 +29,13 @@ def test_an_answer_is_one_chat_root_over_its_model_turns(
     assert root.attributes["loom.call.outcome"] == "success"
     assert root.attributes["loom.operation"] == "assistant.ask"
     assert root.attributes["loom.user_id"] == "alice"
+    # Named `-` until the answer is admitted, then the namespace it was admitted to.
+    assert root.attributes["loom.namespace"] == NS
+    assert root.attributes["langfuse.trace.tags"] == (f"org:{ORG}", f"namespace:{NS}")
     turns = [s for s in cap.spans() if s.name.startswith("llm.")]
     assert turns and {s.context.trace_id for s in turns} == {root.context.trace_id}
+    (row,) = rows
+    assert row["trace_id"] == f"{root.context.trace_id:032x}"
     assert cap.orphans() == []
 
 
@@ -97,3 +102,5 @@ async def test_a_client_that_leaves_mid_stream_ends_the_root_with_no_outcome(
     assert root.name == "assistant.chat" and "loom.call.outcome" not in root.attributes
     (row,) = rows
     assert row["error_code"] == "HTTP_499" and cap.orphans() == []
+    # Written as the response closes, still under the answer's root.
+    assert row["trace_id"] == f"{root.context.trace_id:032x}"
