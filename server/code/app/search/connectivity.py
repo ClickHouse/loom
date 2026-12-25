@@ -353,7 +353,7 @@ async def _bounded_ranking(
         with (
             code_span("search.connectivity"),
             ch.stops_when_cut(),
-            ch.checked_attempts(check),
+            ch.checked_read_attempts(check),
             ch.statement_timeout(seconds),
             ch.statement_ceilings(
                 max_rows_to_read=250_000,

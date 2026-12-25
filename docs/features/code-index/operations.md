@@ -678,9 +678,10 @@ The walk starts from at most eight definitions. It admits at most 256 nodes,
 1,024 call sites and 32 neighbors per node. When callers and callees together
 exceed 32 neighbors, the walk samples them, favoring query matches and
 connecting functions. Every page reports `partial` with the sampling reason.
-The walk uses at most 16 reads of up to 250,000 rows and 32 MB each within
-150 ms or the remaining request budget less 50 ms for the page, whichever
-is shorter. A truncated read, exceeded budget, failed read, stale binding
+The walk makes at most 16 read attempts through Loom's ClickHouse client,
+including its retries. Each read can scan up to 250,000 rows and 32 MB.
+The walk gets 150 ms or the remaining request budget less 50 ms for the page,
+whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
 or change of index head leaves the search order intact and sets `partial`
 with a reason on every page.
 `retrieval_work` gives the seed, node, edge and compiler edge counts, read

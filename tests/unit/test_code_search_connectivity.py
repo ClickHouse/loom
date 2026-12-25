@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.app import search_cursor, search_memo
@@ -19,6 +20,7 @@ from server.code.domain.deadline import Budget
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
 from tests.unit.code_search_world import PickModel
+from tests.unit.test_ch_client_hygiene import _NET, _client, _FakeAsync
 
 _HEAD = "b" * 40
 _QUERY = "how does handler reach writer"
@@ -278,6 +280,34 @@ async def test_incomplete_graph_keeps_fused_order_and_discloses_a_gap(
     assert repo.cancelled == (gap == "timeout")
     if gap == "deadline":
         assert not repo.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_connectivity_refuses_the_seventeenth_select_even_on_retry(
+    monkeypatch: pytest.MonkeyPatch, retry: bool
+) -> None:
+    repo, st = _Repo(), _state()
+    plan = {"SELECT": [None] * 15 + [OperationalError(_NET)]} if retry else {}
+    client = _client(monkeypatch, _FakeAsync(plan=plan))
+    monkeypatch.setattr(graph, "_MAX_SECONDS", 10)
+
+    async def read_stats(org: str, ns: str, ids: list[str]) -> dict[str, Any]:
+        for _ in range(16 if retry else 17):
+            await client.query_all("SELECT 1")
+        return {}
+
+    monkeypatch.setattr(repo, "symbol_stats", read_stats)
+    units = await _run(repo, st)
+    assert sum(len(driver.calls) for driver in client.fakes) == 16
+    assert len(client.fakes) == (2 if retry else 1)
+    assert [u.symbol for u in units] == _ORDER
+    assert st.result.partial and st.result.partial_reason == "connectivity: read limit"
+    assert st.work["connectivity_reads"] == 16
+    assert "connectivity_support" not in st.work
+    # The next read in this request is outside the walk.
+    assert await client.query_one("SELECT 1")
+    assert st.work["connectivity_reads"] == 16
 
 
 @pytest.mark.asyncio

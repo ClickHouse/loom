@@ -63,6 +63,7 @@ async def test_live_parser_neighbors_can_supply_an_unmatched_helper(
         assert {u.symbol for u in plain.results} == {"src.app::handler", "src.app::writer"}, plain
         connected = await handle_code_search(request.model_copy(update={"connectivity": "support"}))
         assert not connected.partial, connected
+        assert 0 < connected.retrieval_work["connectivity_reads"] <= 16
         assert connected.retrieval_work["connectivity_edges"] == 2
         assert {u.symbol for u in connected.results[:2]} == {"src.app::handler", "src.app::writer"}
         assert connected.results[2].via == "connectivity"
