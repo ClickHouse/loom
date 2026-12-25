@@ -577,8 +577,10 @@ Latency, throughput and storage at scale.
   vector search method's settings take at a capacity class (`10m` or `100m`), measured
   on a listed corpus against the exact scan, beside the load mix: the codes shortlist
   multiplier, the scan thresholds from a fitted ladder, the graph's search settings and
-  loaded bytes, the part budget, the graph's minimum scope and its filter settings.
-  Prints the plan; `--apply-settings` stores it through the settings ops, with the value
+  loaded bytes, the part budget, the graph's minimum scope and its filter settings; and
+  at class size the keyword and literal searches, the searches after a restart of one
+  and of every ClickHouse replica (through an operator's `--restart-command`), and an
+  hour's back-fill into a new graph namespace. Prints the plan; `--apply-settings` stores it through the settings ops, with the value
   in force as `expected`. A random or unlisted corpus is no evidence, and with
   `--admission` it stops the run. Spends: probe queries are embedded with the corpus's
   model, so `--spend-cap-usd` is required

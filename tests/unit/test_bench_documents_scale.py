@@ -614,6 +614,11 @@ def test_a_backfill_writes_its_batches_and_reports_each_outcome() -> None:
     assert sorted(outcomes) == ["429:org", "ConnectError", "ok", "ok", "ok"]
 
 
+def test_a_backfill_writes_into_the_namespace_it_is_given() -> None:
+    sent, _outcomes, _loop = _backfill(namespace="class-backfill-1")
+    assert {b["namespace"] for b in sent} == {"class-backfill-1"}
+
+
 def test_a_wrapped_backfill_replaces_its_addresses_and_a_stopped_one_sends_nothing() -> None:
     sent, _outcomes, _loop = _backfill(addresses=4)
     uris = [e["source_uri"] for b in sent for e in b["entries"]]

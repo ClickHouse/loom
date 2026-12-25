@@ -1069,11 +1069,27 @@ Point it at a ClickHouse the run may load, and at a server from source with auth
 background workers off and the corpus's embedding model. `--tokens` is the load mix's
 tokens file ([documents load mix](#documents-load-mix)); its `admin` token is a platform
 admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; the
-legs `thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load
-mix, so the corpus that `--shape` names (`full` by default) is loaded first. A scope's
+legs `thresholds`, `metadata-filter`, `scoped`, `stored-bytes`, `lexical`, `literal`,
+`cold` and `backfill` run beside the load mix, so the corpus that `--shape` names
+(`full` by default) is loaded first. A scope's
 namespace stays for the next run, so a second run of the same class loads nothing. The
 report is written as each row is judged, to `bench/out/documents_scale/class-<class>.json`
 unless `--out` names another file.
+
+The `cold` leg restarts ClickHouse replicas through an operator's hook
+([contract](./results.md#class-run)): `--restart-command` with `{replica}` in it, and
+`--replicas` naming the bench deployment's replicas, comma-separated.
+`--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
+`--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
+`--steady-docs-per-hour` after its hour of back-fill:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission --leg lexical --leg literal --leg cold \
+    --leg backfill --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb>
+```
 
 The run prints its plan, each setting with the value in force and the measured one, and
 changes nothing. To store the plan, run again with `--apply-settings`, and with

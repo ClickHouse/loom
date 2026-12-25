@@ -52,6 +52,21 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   its latency and CPU bars, and the memory write's statements against the conflict bar.
 - `ivf-vs-scan`: at class `100m` only, the probe-list method against the codes scan.
 - `stored-bytes`: the documents harness's leg of that name, when this checkout has it.
+- `lexical`: keyword searches of the largest documents scope, past the pruning
+  threshold, beside the mix, against their p95 and CPU bars; and each query's top 50
+  against the same search with every posting scored, run alone with the threshold
+  raised out of reach. Stop-word queries must come back capped.
+- `literal`: the plan of a literal filter on each part of the largest documents scope
+  must skip granules through the content text index, and literal searches beside the
+  mix must read it, against their p95 bar.
+- `cold`: graph and scan scopes searched beside the mix, warm, then after the restart
+  hook restarted one replica and then every replica at once: per method, the p95 while
+  the graphs were cold, each graph scope's warm-up time, the reads of a cold graph,
+  the disk reads, and the page-cache share the most searched namespaces' vectors need.
+- `backfill`: an hour of documents at a hundred thousand an hour into a new graph
+  namespace beside the mix: the rate, its one build through the staging table, the
+  other graphs left intact and searched within their bar, the merge CPU of a steady
+  write after, and the copy back-fill of a collection, when the build has one.
 
 Settings. Each leg's measured values form a plan (`plan`): a live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
@@ -62,6 +77,16 @@ nothing changes. A sweep restores each setting it moved in a `finally`.
 
 Scratch tables live in the database `loom_bench`, dropped by their exact names on exit.
 Scopes are namespaces of the bench org and stay for later runs.
+
+The restart hook. `--restart-command` is the operator's command, run once per name of
+`--replicas` with `{replica}` replaced by it: it must restart that ClickHouse replica,
+drop its host's page cache, and exit 0 once ClickHouse answers again. The bench takes
+the names from `--replicas` alone, never from the cluster. Without both, the cold rows
+are withheld.
+
+After the legs, the report's `admission` lists every row's verdict; `admits_class` is
+true only when every leg ran on an admitting corpus and every row that applies at the
+class passed.
 
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
 token or the store refuses the setup, 3 for a refused admission or a withheld run.
@@ -80,11 +105,17 @@ import math
 import os
 import random
 import re
+import shlex
 import statistics
+import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType, TracebackType
@@ -99,6 +130,7 @@ from bench._gate import Verdict, worst
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
+    LoopResult,
     _env,
     _pct,
     _save,
@@ -116,9 +148,11 @@ from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
 from server.core.vectors.index import arena
 from server.core.vectors.index.budget import CACHE_BYTES
-from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
+from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, VectorClass
 from server.core.vectors.index.domain import neighbours_found
 from server.core.vectors.search_settings import shortlist_multiplier
+from server.knowledge.domain.bm25_prune import POSTINGS_PER_BLOCK
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
 ClassName = Literal["10m", "100m"]
 CAPACITY_CLASSES: Final[tuple[ClassName, ...]] = get_args(ClassName)
@@ -178,6 +212,10 @@ LEGS: Final = (
     "scoped",
     "ivf-vs-scan",
     "stored-bytes",
+    "lexical",
+    "literal",
+    "cold",
+    "backfill",
 )
 BENCH_DB: Final = "loom_bench"
 AGENT: Final = "bench-agent"
@@ -227,6 +265,47 @@ SPEND_CAP: Final = "spend cap reached"
 NOT_EVIDENCE: Final = "not evidence"
 ADMISSION: Final = "a class run for admission needs a listed corpus with real vectors"
 IVF_PROBES_SETTING: Final = "vector_ivf_probes"
+NOT_AT_CLASS: Final = "runs at class 100m only"
+# The keyword legs: a page of 50 hits, 2 searches a second, the pruned search's bars,
+# and the literal search's.
+LEXICAL_TOP_K: Final = 50
+LEXICAL_RATE: Final = 2.0
+LEXICAL_P95_MS: Final = 500.0
+LEXICAL_CPU_MS: Final = 1000.0
+LITERAL_P95_MS: Final = 300.0
+PRUNE_SETTING: Final = "knowledge_bm25_prune_min_chunks"
+CAPPED_SETTING: Final = "knowledge_bm25_capped_blocks_max"
+NEVER_PRUNED: Final = 2_147_483_647  # past any namespace's chunks: every posting is scored
+TEXT_MERGES_SETTING: Final = "knowledge_text_index_merges"
+LITERAL_OFF: Final = "literal package off: set knowledge_text_index_merges and restart"
+LITERAL_PATHS: Final = ("index", "scan")
+# Words of three letters or more, the shortest a keyword search counts, that most chunks
+# of a text corpus hold: each holds more postings than a capped word may read.
+STOP_WORDS: Final = ("the", "and", "for", "that", "with", "this", "from", "are", "was", "not")
+STOP_QUERIES: Final = 10
+# The cold leg: its searches a second, the warm baseline, the status samples and the
+# vector leg's bar while graphs are cold; the scan scope searched beside the graph's.
+COLD_RATE: Final = 4.0
+COLD_BASELINE_S: Final = 300.0
+COLD_SAMPLE_S: Final = 5.0
+COLD_P95_MS: Final = 1000.0
+COLD_SCAN_ROWS: Final = 1_000_000
+COLD: Final = "cold"
+NO_HOOK: Final = "no restart hook"
+HOT_SHARE: Final = 0.8  # the most searched namespaces taking this share are the hot ones
+# The back-fill leg: its rate and length, the searches of the other graph scopes and
+# their bar, the samples, the window a graph read must show in, and the steady write.
+BACKFILL_DOCS_PER_HOUR: Final = 100_000
+BACKFILL_S: Final = 3600.0
+BACKFILL_SEARCH_RATE: Final = 1.0
+BACKFILL_SAMPLE_S: Final = 60.0
+SEARCH_P95_MS: Final = 1500.0
+GRAPH_WINDOW_S: Final = 300
+STEADY_S: Final = 1800.0
+GRAPH_TABLES: Final = CLASS_TABLES["documents"][0].graph
+STAGING_TABLE: Final = DOCUMENT_INDEX.staging_table
+NO_COPY_BACKFILL: Final = "no copy back-fill in this build: nothing to upgrade"
+COPY_TABLE: Final = "chunk_ivf"
 
 
 class SetupRefused(Exception):
@@ -542,7 +621,7 @@ def limits_over(statements: Iterable[str], ceiling: int) -> list[int]:
 
 
 def ivf_vs_scan_withheld(cls: ClassName) -> str:
-    return "" if cls == "100m" else "runs at class 100m only"
+    return "" if cls == "100m" else NOT_AT_CLASS
 
 
 # --- the settings plan --------------------------------------------------------------------
@@ -755,6 +834,14 @@ class ClassRun:
     queries: int = QUERIES
     index_wait_s: float = 4 * 3600
     scoped_s: float = 600.0
+    # The restart hook (`--restart-command`, `{replica}` in it), the replicas it restarts,
+    # each ClickHouse host's memory, how long the cold leg waits for warm graphs, and the
+    # rate of the back-fill leg's steady write.
+    restart_command: str = ""
+    replicas: tuple[str, ...] = ()
+    host_memory_gb: float = 0.0
+    cold_wait_s: float = 1800.0
+    steady_docs_per_hour: float = 10_000.0
     out: str = ""
     result: dict[str, Any] = field(default_factory=dict)
     _queries: list[cf.Query] = field(default_factory=list)
@@ -918,20 +1005,30 @@ async def statement_stream(
     return {"shortfall": rate_shortfall(loop), "skipped": loop.skipped, "failed": len(failed)}
 
 
-def mix_plan(run: ClassRun, seconds: float) -> dsl.Plan:
+def mix_plan(
+    run: ClassRun, seconds: float, backfill_docs_per_s: float = BACKFILL_DOCS_PER_HOUR / 3600
+) -> dsl.Plan:
     """The load mix at its design rates, one sustained segment of `seconds`."""
     parts = tuple(dsl.segments(seconds, [], 0.0, 3.0, 10.0))
     left = max(0.0, run.spend.cap_usd - run.spend.total_usd)
-    return dsl.Plan(parts, dsl.MIX, 3.0, 100_000 / 3600, left, 512)
+    return dsl.Plan(parts, dsl.MIX, 3.0, backfill_docs_per_s, left, 512)
 
 
-def under_mix[T](run: ClassRun, seconds: float, extra: Callable[[], Awaitable[T]]) -> tuple[Row, T]:
-    """`extra` beside the load mix for `seconds`: the mix's verdict row and what `extra`
-    returned. Without the mix (no load run) the row is withheld."""
+def under_mix[T](
+    run: ClassRun,
+    seconds: float,
+    extra: Callable[[], Awaitable[T]],
+    *,
+    backfill_docs_per_s: float = BACKFILL_DOCS_PER_HOUR / 3600,
+) -> tuple[Row, T]:
+    """`extra` beside the load mix for `seconds`, its back-fill at `backfill_docs_per_s`
+    (0 for a leg whose own writes are the back-fill): the mix's verdict row and what
+    `extra` returned. Without the mix (no load run) the row is withheld."""
     if run.load is None:
         got = asyncio.run(_alone(extra))
         return row("withheld", "the load mix did not run"), got
-    report, got = asyncio.run(dsl.run_mix(run.load, mix_plan(run, seconds), run.mirrored, extra))
+    plan = mix_plan(run, seconds, backfill_docs_per_s)
+    report, got = asyncio.run(dsl.run_mix(run.load, plan, run.mirrored, extra))
     verdict = report.get("verdict", {})
     return (
         row(verdict.get("verdict", "withheld"), "; ".join(verdict.get("reasons", []))),
@@ -992,30 +1089,61 @@ class Searched:
         return self.p95()
 
 
-async def _searches(
-    run: ClassRun, bodies: Sequence[dict[str, Any]], rate: float | None, clients: int
-) -> Searched:
-    hits: list[dict[str, float] | None] = [None] * len(bodies)
-    lat: list[float | None] = [None] * len(bodies)
-    failed: dict[str, int] = {}
+@dataclass
+class Sent[T]:
+    """What a stream of calls answered: what `read` kept of each answer, when each call
+    was sent, how long it took and the request id the server answered it under (None
+    for a call that failed or was not sent), the failures by status or error, the open
+    loop's shortfall ('' when it kept its schedule) and the window."""
+
+    kept: list[T | None]
+    sent_at: list[float | None]
+    latency_ms: list[float | None]
+    request_ids: list[str | None]
+    failed: dict[str, int]
+    shortfall: str
+    started: float
+    ended: float
+
+    @property
+    def answered_ms(self) -> list[float]:
+        return [ms for ms in self.latency_ms if ms is not None]
+
+
+async def _send[T](
+    run: ClassRun,
+    bodies: Sequence[dict[str, Any]],
+    rate: float | None,
+    clients: int,
+    read: Callable[[dict[str, Any]], T],
+    *,
+    op: str = ds.SEARCH,
+    stop: asyncio.Event | None = None,
+) -> Sent[T]:
+    """Each body to `op` with the admin's token: open loop at `rate` a second until
+    `stop` is set, or `clients` at a time one after another; `read` of each answer. A
+    loop stopped early is judged over the part of its schedule it ran."""
+    n = len(bodies)
+    got: Sent[T] = Sent([None] * n, [None] * n, [None] * n, [None] * n, {}, "", time.time(), 0.0)
     async with httpx.AsyncClient(base_url=run.base_url, timeout=600, headers=run.admin) as http:
 
         async def one(i: int) -> None:
+            got.sent_at[i] = time.time()
             t = time.perf_counter()
             try:
-                r = await http.post(f"/v1/{ds.SEARCH}", json=bodies[i])
+                r = await http.post(f"/v1/{op}", json=bodies[i])
             except httpx.HTTPError as e:
-                failed[type(e).__name__] = failed.get(type(e).__name__, 0) + 1
+                got.failed[type(e).__name__] = got.failed.get(type(e).__name__, 0) + 1
                 return
             if r.status_code != 200:
-                failed[str(r.status_code)] = failed.get(str(r.status_code), 0) + 1
+                got.failed[str(r.status_code)] = got.failed.get(str(r.status_code), 0) + 1
                 return
-            lat[i] = (time.perf_counter() - t) * 1000
-            hits[i] = hits_of(r.json())
+            got.latency_ms[i] = (time.perf_counter() - t) * 1000
+            got.request_ids[i] = r.headers.get("X-Request-Id")
+            got.kept[i] = read(r.json())
 
-        t0 = time.time()
         if rate is None:
-            queue = iter(range(len(bodies)))
+            queue = iter(range(n))
 
             async def worker() -> None:
                 for i in queue:
@@ -1023,14 +1151,20 @@ async def _searches(
 
             await asyncio.gather(*(worker() for _ in range(clients)))
         else:
-            await open_loop_at(
-                schedule([(len(bodies) / rate, rate)]),
-                MAX_IN_FLIGHT,
-                one,
-                span_s=len(bodies) / rate,
+            loop = await open_loop_at(
+                schedule([(n / rate, rate)]), MAX_IN_FLIGHT, one, span_s=n / rate, stop=stop
             )
-        t1 = time.time()
-    return Searched(hits, lat, failed, {}, t0, t1)
+            stopped = stop is not None and stop.is_set()
+            got.shortfall = rate_shortfall(loop.window(0.0, loop.took_s) if stopped else loop)
+    got.ended = time.time()
+    return got
+
+
+async def _searches(
+    run: ClassRun, bodies: Sequence[dict[str, Any]], rate: float | None, clients: int
+) -> Searched:
+    got = await _send(run, bodies, rate, clients, hits_of)
+    return Searched(got.kept, got.latency_ms, got.failed, {}, got.started, got.ended)
 
 
 def searches(
@@ -1110,9 +1244,9 @@ class Sweep:
 SCAN: Final = "brute_force"  # a documents namespace's scan, codes first where coded
 
 
-def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
-    """Set the documents namespace's method after its dry run, and wait until it serves
-    (at once for the scan); NotBuilt when the server refuses it."""
+def configure(run: ClassRun, namespace: str, method: str) -> str:
+    """Set the documents namespace's method unless its dry run refuses it: the refusal,
+    or '' once it is set. NotBuilt when the set itself is refused."""
     scope = {"org": ds.ORG, "namespace": namespace}
     with run.http() as http:
         dry = http.post(
@@ -1120,24 +1254,47 @@ def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
         )
         refusal = _server_says(dry) if dry.status_code != 200 else dry.json().get("refusal")
         if refusal:
-            raise NotBuilt(f"{method} on {namespace}: {refusal}")
+            return str(refusal)
         r = http.post("/v1/knowledge.vector_search_set", json={**scope, "method": method})
-        if r.status_code != 200:
-            raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
-        if method == SCAN:
-            return dict(r.json())
-        waited = 0.0
-        while True:
-            status = http.post("/v1/knowledge.vector_search_status", json=scope).json()
-            if status.get("serving") and status.get("state") == "ready":
-                return dict(status)
-            if waited >= run.index_wait_s or status.get("state") == "failed":
-                raise NotBuilt(
-                    f"{namespace}'s {method} did not serve within {waited:,.0f} s "
-                    f"(state {status.get('state')}, reason {status.get('reason') or '-'})"
-                )
-            time.sleep(POLL_S)
-            waited += POLL_S
+    if r.status_code != 200:
+        raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
+    return ""
+
+
+def status_of(run: ClassRun, namespace: str) -> dict[str, Any]:
+    """The documents namespace's `knowledge.vector_search_status`."""
+    with run.http() as http:
+        r = http.post(
+            "/v1/knowledge.vector_search_status", json={"org": ds.ORG, "namespace": namespace}
+        )
+    if r.status_code != 200:
+        raise NotBuilt(f"the status of {namespace} answered {r.status_code}: {_server_says(r)}")
+    return dict(r.json())
+
+
+def wait_serving(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
+    """The namespace's status once its graph is ready and serves; NotBuilt when it fails
+    or does not serve within `run.index_wait_s`."""
+    waited = 0.0
+    while True:
+        status = status_of(run, namespace)
+        if status.get("serving") and status.get("state") == "ready":
+            return status
+        if waited >= run.index_wait_s or status.get("state") == "failed":
+            raise NotBuilt(
+                f"{namespace}'s {method} did not serve within {waited:,.0f} s "
+                f"(state {status.get('state')}, reason {status.get('reason') or '-'})"
+            )
+        time.sleep(POLL_S)
+        waited += POLL_S
+
+
+def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
+    """Set the documents namespace's method after its dry run, and wait until it serves
+    (at once for the scan); NotBuilt when the server refuses it."""
+    if refusal := configure(run, namespace, method):
+        raise NotBuilt(f"{method} on {namespace}: {refusal}")
+    return {} if method == SCAN else wait_serving(run, namespace, method)
 
 
 # --- the legs -----------------------------------------------------------------------------
@@ -1978,6 +2135,1012 @@ def stored_bytes(run: ClassRun, put: Put) -> None:
     put("documents", leg(run.load.docs, lambda _row: None))
 
 
+# --- the keyword legs ---------------------------------------------------------------------
+
+Key = tuple[str, str, int, Any]  # a hit's namespace, source, chunk and version
+
+
+def knowledge_leg_of(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """The documents leg of an answer's coverage; {} when it names none."""
+    legs = (answer.get("coverage") or {}).get("legs") or []
+    return dict(next((leg for leg in legs if leg.get("leg") == "knowledge"), {}))
+
+
+@dataclass(frozen=True)
+class Page:
+    """A keyword search's answer: its hits' keys and scores in order, how its ranking
+    scored them (`lexical`: capped, pruned or exhaustive) and its documents leg's state."""
+
+    hits: tuple[tuple[Key, float], ...]
+    lexical: str
+    state: str
+
+
+def page_of(answer: Mapping[str, Any]) -> Page:
+    leg = knowledge_leg_of(answer)
+    hits = tuple(
+        (
+            (
+                str(h.get("namespace") or ""),
+                str(h["source_uri"]),
+                int(h["chunk_idx"]),
+                h.get("doc_version"),
+            ),
+            float(h.get("lexical_score") or 0.0),
+        )
+        for h in answer.get("results") or []
+    )
+    return Page(hits, str(leg.get("lexical") or ""), str(leg.get("state") or ""))
+
+
+def _tie_groups(hits: Sequence[tuple[Key, float]], k: int) -> list[tuple[float, frozenset[Key]]]:
+    # Scores summed in another order may differ in their last bits: six figures decide.
+    def score(hit: tuple[Key, float]) -> float:
+        return float(f"{hit[1]:.6g}")
+
+    return [
+        (s, frozenset(key for key, _ in group))
+        for s, group in itertools.groupby(list(hits)[:k], key=score)
+    ]
+
+
+def same_top(
+    pruned: Sequence[tuple[Key, float]],
+    exhaustive: Sequence[tuple[Key, float]],
+    k: int = LEXICAL_TOP_K,
+) -> bool:
+    """Whether two keyword pages hold the same top `k`, in order of score: the hits of
+    one score form a group compared as a set, so two orders of a tie are equal."""
+    return _tie_groups(pruned, k) == _tie_groups(exhaustive, k)
+
+
+def stop_queries(n: int = STOP_QUERIES) -> list[str]:
+    """`n` queries of three stop words each, the words in turn."""
+    w = STOP_WORDS
+    return [" ".join(w[(i + j) % len(w)] for j in range(3)) for i in range(n)]
+
+
+def lexical_body(namespace: str, text: str) -> dict[str, Any]:
+    return search_body(namespace, text, search_mode="lexical", top_k=LEXICAL_TOP_K, coverage="full")
+
+
+def lexical_withheld(held: int, prune_at: int, postings: Mapping[str, int], capped_at: int) -> str:
+    """Why the keyword leg's scope measures nothing at this size: it is below the
+    pruning threshold, or a stop word holds no more postings than a capped word may
+    read; '' when neither."""
+    if held < prune_at:
+        return f"namespace below the pruning threshold: {held:,} chunks, {prune_at:,} needed"
+    short = sorted(w for w, n in postings.items() if n <= capped_at)
+    if short:
+        return (
+            f"stop-word query not capped at this size: {', '.join(short)} hold at most "
+            f"{capped_at:,} postings"
+        )
+    return ""
+
+
+def stop_postings(ch: Any, namespace: str) -> dict[str, int]:
+    """Each stop word's postings in the scope."""
+    rows = ch.query(
+        "SELECT term, count() FROM loom.chunk_terms WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND term IN {t:Array(String)} GROUP BY term",
+        parameters={"org": ds.ORG, "ns": namespace, "t": list(STOP_WORDS)},
+    ).result_rows
+    held = {str(t): int(n) for t, n in rows}
+    return {w: held.get(w, 0) for w in STOP_WORDS}
+
+
+def request_cpu_ms(ch: Any, op: str, request_ids: Iterable[str], since: float) -> list[float]:
+    """Each request's ClickHouse CPU in milliseconds: its statements' sum, by the request
+    id their log comment carries."""
+    flush_logs(ch, log="query_log")
+    rows = ch.query(
+        "SELECT log_comment, sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 "
+        "FROM system.query_log WHERE type = 'QueryFinish' AND log_comment IN {c:Array(String)} "
+        "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64}) GROUP BY log_comment",
+        parameters={"c": [f"{op} {r}" for r in request_ids], "a": int(since * 1e6)},
+    ).result_rows
+    return [float(ms) for _c, ms in rows]
+
+
+def lexical_latency_row(mix: Row, got: Sent[Page], cpu_ms: Sequence[float]) -> Row:
+    """The pruned searches against the p95 and CPU bars. A search of the corpus that
+    the postings did not rank pruned measures another path: the row is withheld."""
+    paths = Counter(p.lexical or "unnamed" for p in got.kept if p is not None)
+    figures: dict[str, Any] = {
+        "searches": len(got.kept),
+        "answered": len(got.answered_ms),
+        "p95_ms": round(_pct(got.answered_ms, 0.95), 1),
+        "cpu_ms_p95": round(_pct(list(cpu_ms), 0.95), 1),
+        "paths": dict(paths),
+        "failed": got.failed,
+    }
+    unpruned = sum(n for p, n in paths.items() if p not in ("pruned", "capped"))
+    if why := mix_withholds(mix) or got.shortfall:
+        return row("withheld", why, **figures)
+    if unpruned:
+        return row(
+            "withheld",
+            f"{unpruned} searches were not ranked from pruned postings: is the scope's "
+            "postings build complete?",
+            **figures,
+        )
+    if got.failed:
+        return row("fail", f"searches failed: {got.failed}", **figures)
+    judged = [
+        ("p95", *bar_verdict(got.answered_ms, 0.95, LEXICAL_P95_MS)),
+        ("cpu", *bar_verdict(cpu_ms, 0.95, LEXICAL_CPU_MS)),
+    ]
+    verdict = worst(v for _n, v, _r in judged)
+    return row(verdict, "; ".join(f"{n}: {r}" for n, v, r in judged if v == verdict), **figures)
+
+
+def lexical_equality(
+    texts: Sequence[str],
+    pruned: Sequence[Page | None],
+    exhaustive: Mapping[int, Page | None],
+    stops: Iterable[int],
+) -> Row:
+    """Each judged query's pruned top 50 against its top 50 with every posting scored.
+    Every stop-word query must come back capped and partial; a capped corpus query is
+    not judged, and is listed."""
+    stop = set(stops)
+    capped = [
+        texts[i] for i, p in enumerate(pruned) if i not in stop and p and p.lexical == "capped"
+    ]
+    uncapped = [
+        texts[i]
+        for i in sorted(stop)
+        if (p := pruned[i]) is None or (p.lexical, p.state) != ("capped", "partial")
+    ]
+    unanswered = [texts[i] for i, p in exhaustive.items() if p is None or pruned[i] is None]
+    scored = {
+        i: (q, p) for i, p in exhaustive.items() if p is not None and (q := pruned[i]) is not None
+    }
+    not_exhaustive = [texts[i] for i, (_q, p) in scored.items() if p.lexical != "exhaustive"]
+    differ = [texts[i] for i, (q, p) in scored.items() if not same_top(q.hits, p.hits)]
+    figures: dict[str, Any] = {
+        "judged": len(scored),
+        "capped_excluded": capped,
+        "differ": differ[:20],
+        "stop_words_uncapped": uncapped,
+    }
+    misses = []
+    if uncapped:
+        misses.append(f"{len(uncapped)} stop-word queries not capped and partial")
+    if differ:
+        misses.append(
+            f"{len(differ)} of {len(scored)} judged queries differ from every posting scored"
+        )
+    if unanswered:
+        misses.append(f"{len(unanswered)} judged queries unanswered")
+    if misses:
+        return row("fail", "; ".join(misses), **figures)
+    if not_exhaustive:
+        return row(
+            "withheld",
+            f"{len(not_exhaustive)} searches with the threshold raised were not ranked "
+            "from every posting",
+            **figures,
+        )
+    if not scored:
+        return row("withheld", "no uncapped query to judge", **figures)
+    return row("pass", f"each of {len(scored)} judged queries holds the same top 50", **figures)
+
+
+def exhaustive_pages(run: ClassRun, bodies: Sequence[dict[str, Any]]) -> list[Page | None]:
+    """Each body searched alone, one at a time, with every posting scored: the pruning
+    threshold raised past any namespace's chunks, and put back even when a search
+    raises."""
+    with Sweep(run, [PRUNE_SETTING]) as sweep:
+        sweep.set(PRUNE_SETTING, NEVER_PRUNED)
+        got = asyncio.run(_send(run, bodies, None, 1, page_of))
+    return got.kept
+
+
+def lexical(run: ClassRun, put: Put) -> None:
+    namespace = run.scope("documents", run.size.largest)
+    prune_at = int(run.setting(PRUNE_SETTING))
+    capped_at = int(run.setting(CAPPED_SETTING)) * POSTINGS_PER_BLOCK
+    held = cf.scope_rows(run.ch, "documents", ds.ORG, namespace, run.corpus.model)
+    if why := lexical_withheld(held, prune_at, stop_postings(run.ch, namespace), capped_at):
+        put("latency", row("withheld", why))
+        put("equality", row("withheld", why))
+        return
+    probes = [q.text for q in run.probes()]
+    texts = probes + stop_queries()
+    bodies = [lexical_body(namespace, t) for t in texts]
+    since = time.time()
+    mix, got = under_mix(
+        run,
+        len(bodies) / LEXICAL_RATE,
+        lambda: _send(run, bodies, LEXICAL_RATE, 1, page_of),
+    )
+    cpu = request_cpu_ms(run.ch, ds.SEARCH, [r for r in got.request_ids if r], since)
+    put("latency", lexical_latency_row(mix, got, cpu))
+    run.charge()
+    judged = [i for i in range(len(probes)) if (p := got.kept[i]) and p.lexical != "capped"]
+    pages = exhaustive_pages(run, [bodies[i] for i in judged])
+    put(
+        "equality",
+        lexical_equality(
+            texts, got.kept, dict(zip(judged, pages, strict=True)), range(len(probes), len(texts))
+        ),
+    )
+
+
+_GRANULES = re.compile(r"Granules:\s*(\d+)/(\d+)")
+
+
+def skip_granules(explain: str, index: str) -> tuple[int, int] | None:
+    """The granules the skip index `index` kept of those it was given, from the text of
+    `EXPLAIN indexes = 1`: the `Granules:` line after its `Name:` line; None when the
+    plan does not name it."""
+    lines = explain.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() != f"Name: {index}":
+            continue
+        for later in lines[i + 1 :]:
+            if later.strip().startswith("Name:"):
+                break
+            if m := _GRANULES.search(later):
+                return int(m[1]), int(m[2])
+    return None
+
+
+def literal_parts_row(index: str, plans: Mapping[str, str]) -> Row:
+    """Each part's plan of a literal filter must skip granules through `index`: keep
+    fewer than it was given, or none in a part holding no token."""
+    misses = []
+    for part, text in sorted(plans.items()):
+        got = skip_granules(text, index)
+        if got is None:
+            misses.append(f"{part}: the plan does not use {index}")
+        elif got[0] and got[0] >= got[1]:
+            misses.append(f"{part}: {index} kept {got[0]}/{got[1]} granules")
+    if not plans:
+        return row("withheld", "the scope holds no part")
+    if misses:
+        return row("fail", "; ".join(misses[:20]), parts=len(plans), misses=len(misses))
+    return row("pass", f"{index} skips granules in each of {len(plans)} parts", parts=len(plans))
+
+
+def literal_requests_row(mix: Row, got: Sent[str]) -> Row:
+    """Literal searches beside the mix: each reply must name the text index as its
+    literal path, against the p95 bar. A build whose replies name no literal path has
+    none to measure."""
+    answered = [p for p, ms in zip(got.kept, got.latency_ms, strict=True) if ms is not None]
+    paths = Counter(p or "unnamed" for p in answered)
+    figures: dict[str, Any] = {
+        "searches": len(got.kept),
+        "p95_ms": round(_pct(got.answered_ms, 0.95), 1),
+        "paths": dict(paths),
+        "failed": got.failed,
+    }
+    if why := mix_withholds(mix) or got.shortfall:
+        return row("withheld", why, **figures)
+    if not any(p in LITERAL_PATHS for p in paths):
+        return row(
+            "withheld", f"not built: no reply names a literal path: {dict(paths)}", **figures
+        )
+    if got.failed:
+        return row("fail", f"searches failed: {got.failed}", **figures)
+    off = sum(n for p, n in paths.items() if p != "index")
+    if off:
+        return row(
+            "fail", f"{off} of {len(answered)} replies did not read the text index", **figures
+        )
+    verdict, said = bar_verdict(got.answered_ms, 0.95, LITERAL_P95_MS)
+    return row(worst([verdict]), said, **figures)
+
+
+def content_text_index(ch: Any) -> str:
+    """The name of loom.chunks' text index on its lower-case content."""
+    rows = ch.query(
+        "SELECT name FROM system.data_skipping_indices WHERE database = 'loom' "
+        "AND table = 'chunks' AND type = 'text' AND expr = 'content_lc'"
+    ).result_rows
+    if not rows:
+        raise NotBuilt("loom.chunks has no text index on content_lc")
+    return str(rows[0][0])
+
+
+def literal_plans(run: ClassRun, namespace: str, tokens: Sequence[str]) -> dict[str, str]:
+    """The plan of a literal filter on each part of the scope."""
+    scope = {"org": ds.ORG, "ns": namespace}
+    parts = run.ch.query(
+        "SELECT DISTINCT _part FROM loom.chunks WHERE org = {org:String} "
+        "AND namespace = {ns:String}",
+        parameters=scope,
+    ).result_rows
+    return {
+        str(part): "\n".join(
+            str(line[0])
+            for line in run.ch.query(
+                "EXPLAIN indexes = 1 SELECT source_uri, chunk_idx FROM loom.chunks "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND hasAnyTokens(content_lc, {toks:Array(String)}) AND _part = {part:String}",
+                parameters={**scope, "toks": list(tokens), "part": str(part)},
+            ).result_rows
+        )
+        for (part,) in parts
+    }
+
+
+def literal(run: ClassRun, put: Put) -> None:
+    if not run.setting(TEXT_MERGES_SETTING):
+        put("parts", row("withheld", LITERAL_OFF))
+        put("requests", row("withheld", LITERAL_OFF))
+        return
+    rows = run.size.largest
+    namespace = run.scope("documents", rows)
+    index = content_text_index(run.ch)
+    tokens = re.findall(r"[a-z]+|[0-9]+", ds.literals(0)[0].lower())
+    put("parts", literal_parts_row(index, literal_plans(run, namespace, tokens)))
+    rng = random.Random(7)
+    planted = [
+        ds.PLANT_EVERY * rng.randrange(max(1, rows // ds.PLANT_EVERY)) for _ in range(run.queries)
+    ]
+    bodies = [
+        {
+            "org": ds.ORG,
+            "namespace": namespace,
+            "query": rng.choice(ds.literals(n)),
+            "top_k": TOP_K,
+            "namespace_scope": "this",
+            "literal": "auto",
+            "coverage": "full",
+        }
+        for n in planted
+    ]
+    mix, got = under_mix(
+        run,
+        len(bodies) / LEXICAL_RATE,
+        lambda: _send(
+            run,
+            bodies,
+            LEXICAL_RATE,
+            1,
+            lambda a: str(knowledge_leg_of(a).get("literal") or ""),
+            op="search.query",
+        ),
+    )
+    put("requests", literal_requests_row(mix, got))
+
+
+# --- the cold leg -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VectorRead:
+    """How a semantic search of one namespace read its vectors: the method its coverage
+    names, why the method's index was skipped ('' when it was not), and the leg's tier."""
+
+    method: str
+    skipped: str
+    tier: str
+
+
+def vector_read_of(answer: Mapping[str, Any]) -> VectorRead:
+    leg = knowledge_leg_of(answer)
+    first: dict[str, Any] = next(iter(leg.get("vector") or []), {})
+    return VectorRead(
+        str(first.get("method") or ""), str(first.get("skipped") or ""), str(leg.get("tier") or "")
+    )
+
+
+def restart(command: str, replicas: Sequence[str], timeout_s: float) -> list[str]:
+    """Run the restart hook for each of `replicas` at once: `command` split as a shell
+    splits it, `{replica}` replaced in each word, run with no shell. Each failure."""
+    words = shlex.split(command)
+
+    def one(replica: str) -> str:
+        argv = [w.replace("{replica}", replica) for w in words]
+        try:
+            done = subprocess.run(
+                argv, capture_output=True, text=True, timeout=timeout_s, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"{replica}: {type(e).__name__}"
+        if done.returncode:
+            return f"{replica}: exit {done.returncode}: {done.stderr.strip()[:200]}"
+        return ""
+
+    with ThreadPoolExecutor(max_workers=max(1, len(replicas))) as pool:
+        return [m for m in pool.map(one, replicas) if m]
+
+
+def cold_phases(replicas: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
+    """The cold leg's restarts in order: the first replica, then every replica at once."""
+    return [("one-replica", tuple(replicas[:1])), ("every-replica", tuple(replicas))]
+
+
+def _epoch(at: Any) -> float:
+    if not at:
+        return 0.0
+    return datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+
+
+def warm_since(status: Mapping[str, Any], since: float, restarted: int) -> bool:
+    """Whether a status shows the graph loaded on every replica, at least `restarted`
+    of them having loaded it after `since`: a replica that has not seen its restart yet
+    still reads warm."""
+    replicas = status.get("replicas") or []
+    fresh = sum(1 for r in replicas if _epoch(r.get("warmed_at")) >= since)
+    return bool(replicas) and all(r.get("warm") for r in replicas) and fresh >= restarted
+
+
+def warm_times(
+    samples: Sequence[tuple[float, Mapping[str, Any]]], since: float, restarted: int
+) -> tuple[float | None, float | None]:
+    """From a scope's status samples after a restart at `since`: the last sample time it
+    was cold at before it warmed, and the seconds from `since` until the first sample it
+    was warm at (None while it never was)."""
+    cold_until: float | None = None
+    for at, status in samples:
+        if warm_since(status, since, restarted):
+            return cold_until, at - since
+        cold_until = at
+    return cold_until, None
+
+
+def cold_phase_row(
+    mix: Row,
+    got: Sent[VectorRead],
+    scopes: Sequence[str],
+    methods: Mapping[str, str],
+    cold_until: Mapping[str, float | None],
+    warmup_s: Mapping[str, float | None],
+) -> Row:
+    """One phase of the cold leg: each method's p95 against the bar over the searches of
+    the phase; each graph scope's warm-up time; a search of a graph scope while it was
+    cold must have skipped the graph as `cold`. `scopes[i]` is search `i`'s namespace."""
+    per_method: dict[str, list[float]] = {}
+    misses: list[str] = []
+    cold_reads = tiered = 0
+    for i, ms in enumerate(got.latency_ms):
+        ns, sent, read = scopes[i], got.sent_at[i], got.kept[i]
+        if ms is None or read is None or sent is None:
+            continue
+        per_method.setdefault(methods[ns], []).append(ms)
+        until = cold_until.get(ns)
+        if until is None or sent > until:
+            continue
+        cold_reads += 1
+        tiered += read.tier == COLD
+        if read.skipped != COLD:
+            misses.append(
+                f"a search of {ns} while cold read {read.method or 'no method'} "
+                f"(skipped: {read.skipped or 'none'})"
+            )
+    still = sorted(ns for ns, s in warmup_s.items() if s is None)
+    figures: dict[str, Any] = {
+        "p95_ms": {m: round(_pct(v, 0.95), 1) for m, v in per_method.items()},
+        "warmup_s": {ns: None if s is None else round(s, 1) for ns, s in warmup_s.items()},
+        "cold_reads": cold_reads,
+        "cold_tier_share": round(tiered / cold_reads, 3) if cold_reads else None,
+        "failed": got.failed,
+    }
+    if why := mix_withholds(mix) or got.shortfall:
+        return row("withheld", why, **figures)
+    if still:
+        misses.append(f"graphs still cold: {', '.join(still)}")
+    if got.failed:
+        misses.append(f"searches failed: {got.failed}")
+    if misses:
+        return row("fail", "; ".join(misses[:10]), **figures)
+    judged = [(m, *bar_verdict(v, 0.95, COLD_P95_MS)) for m, v in sorted(per_method.items())]
+    if not judged:
+        return row("withheld", "no answered search to judge", **figures)
+    verdict = worst(v for _m, v, _r in judged)
+    return row(verdict, "; ".join(f"{m}: {r}" for m, v, r in judged if v == verdict), **figures)
+
+
+def hot_namespaces(searches: Mapping[str, int], share: float = HOT_SHARE) -> list[str]:
+    """The fewest most searched namespaces that together take `share` of the
+    searches."""
+    total = sum(searches.values())
+    hot: list[str] = []
+    taken = 0
+    for ns, n in sorted(searches.items(), key=lambda kv: (-kv[1], kv[0])):
+        if total and taken >= share * total:
+            break
+        hot.append(ns)
+        taken += n
+    return hot
+
+
+def page_cache_share(
+    vector_bytes: int, hot_rows: int, all_rows: int, host_memory_gb: float
+) -> float:
+    """The share of a host's memory the hot namespaces' full-precision vectors need:
+    the vector column's stored bytes scaled by their share of its rows."""
+    if not all_rows or host_memory_gb <= 0:
+        return 0.0
+    return vector_bytes * hot_rows / all_rows / (host_memory_gb * 2**30)
+
+
+def page_cache_figures(run: ClassRun, since: float, until: float) -> dict[str, Any]:
+    """The page-cache share the namespaces the mix searched most need, from the window's
+    search events and the chunks table's vector column."""
+    if run.host_memory_gb <= 0:
+        return {"page_cache_share": None, "page_cache": "no --host-memory-gb"}
+    window = {"org": ds.ORG, "a": int(since * 1000), "b": int(until * 1000)}
+    searched = run.ch.query(
+        "SELECT namespace, count() FROM loom.agent_events WHERE org = {org:String} "
+        "AND operation IN ('search.query', 'knowledge.search') "
+        "AND ts BETWEEN fromUnixTimestamp64Milli({a:Int64}) "
+        "AND fromUnixTimestamp64Milli({b:Int64}) "
+        "GROUP BY namespace",
+        parameters=window,
+    ).result_rows
+    hot = hot_namespaces({str(ns): int(n) for ns, n in searched})
+    stored, rows = run.ch.query(
+        "SELECT sum(column_data_compressed_bytes), sum(rows) FROM system.parts_columns "
+        "WHERE database = 'loom' AND table = 'chunks' AND column = 'embedding' AND active"
+    ).result_rows[0]
+    hot_rows = int(
+        run.ch.query(
+            "SELECT count() FROM loom.chunks WHERE org = {org:String} "
+            "AND namespace IN {hot:Array(String)}",
+            parameters={"org": ds.ORG, "hot": hot},
+        ).result_rows[0][0]
+    )
+    share = page_cache_share(int(stored or 0), hot_rows, int(rows or 0), run.host_memory_gb)
+    return {"page_cache_share": round(share, 4), "hot_namespaces": hot, "hot_rows": hot_rows}
+
+
+def disk_reads(run: ClassRun, since: float, until: float) -> dict[str, Any]:
+    """The bytes a second the window's statements read from disk, and the block devices'
+    read metrics beside it where ClickHouse keeps them."""
+    seconds = max(1.0, until - since)
+    window = {"a": int(since * 1e6), "b": int(until * 1e6)}
+    flush_logs(run.ch, log="query_log")
+    read = run.ch.query(
+        "SELECT sum(ProfileEvents['OSReadBytes']) FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND event_time_microseconds BETWEEN "
+        "fromUnixTimestamp64Micro({a:Int64}) AND fromUnixTimestamp64Micro({b:Int64})",
+        parameters=window,
+    ).result_rows[0][0]
+    out: dict[str, Any] = {"os_read_mib_per_s": round(int(read or 0) / seconds / 2**20, 1)}
+    kept = run.ch.query(
+        "SELECT count() FROM system.tables WHERE database = 'system' "
+        "AND name = 'asynchronous_metric_log'"
+    ).result_rows[0][0]
+    if kept:
+        devices = run.ch.query(
+            "SELECT metric, avg(value) FROM system.asynchronous_metric_log "
+            "WHERE metric LIKE 'BlockReadBytes_%' AND event_time BETWEEN "
+            "toDateTime({a:Int64} / 1000000) AND toDateTime({b:Int64} / 1000000) GROUP BY metric",
+            parameters=window,
+        ).result_rows
+        out["block_read_bytes_mean"] = {str(m): round(float(v), 1) for m, v in devices}
+    return out
+
+
+def cold_bodies(run: ClassRun, scopes: Sequence[str], seconds: float) -> list[dict[str, Any]]:
+    texts = [q.text for q in run.probes()]
+    n = int(seconds * COLD_RATE)
+    return [
+        search_body(scopes[i % len(scopes)], texts[i % len(texts)], coverage="full")
+        for i in range(n)
+    ]
+
+
+def cold_phase(
+    run: ClassRun, methods: Mapping[str, str], graphs: Sequence[str], replicas: Sequence[str]
+) -> Row:
+    """Restart `replicas`, then search beside the mix while sampling each graph scope's
+    status, until every graph is warm again and the baseline's length has passed, or
+    until `run.cold_wait_s`."""
+    scopes = list(methods)
+    since = time.time()
+    if failed := restart(run.restart_command, replicas, run.cold_wait_s):
+        return row("fail", f"the restart hook failed: {'; '.join(failed)}")
+    bodies = cold_bodies(run, scopes, run.cold_wait_s)
+    samples: dict[str, list[tuple[float, dict[str, Any]]]] = {ns: [] for ns in graphs}
+    stop = asyncio.Event()
+
+    async def sample() -> None:
+        while time.time() - since < run.cold_wait_s:
+            for ns in graphs:
+                samples[ns].append((time.time(), await asyncio.to_thread(status_of, run, ns)))
+            warm = all(warm_times(s, since, len(replicas))[1] is not None for s in samples.values())
+            if warm and time.time() - since >= COLD_BASELINE_S:
+                break
+            await asyncio.sleep(COLD_SAMPLE_S)
+        stop.set()
+
+    async def both() -> Sent[VectorRead]:
+        got, _ = await asyncio.gather(
+            _send(run, bodies, COLD_RATE, 1, vector_read_of, stop=stop), sample()
+        )
+        return got
+
+    mix, got = under_mix(run, run.cold_wait_s, both)
+    timed = {ns: warm_times(s, since, len(replicas)) for ns, s in samples.items()}
+    judged = cold_phase_row(
+        mix,
+        got,
+        [b["namespace"] for b in bodies],
+        methods,
+        {ns: t[0] for ns, t in timed.items()},
+        {ns: t[1] for ns, t in timed.items()},
+    )
+    judged.update(disk_reads(run, since, got.ended), replicas=list(replicas))
+    return judged
+
+
+def cold(run: ClassRun, put: Put) -> None:
+    rows = ("warm", *(name for name, _ in cold_phases(run.replicas)))
+    if not (run.restart_command and run.replicas):
+        for name in rows:
+            put(name, row("withheld", NO_HOOK))
+        return
+    graph_scope = run.scope("documents", run.size.largest)
+    scan_scope = run.scope("documents", COLD_SCAN_ROWS)
+    set_method(run, graph_scope, "hnsw")
+    set_method(run, scan_scope, SCAN)
+    methods = {graph_scope: "hnsw", scan_scope: SCAN}
+    bodies = cold_bodies(run, list(methods), COLD_BASELINE_S)
+    since = time.time()
+    mix, got = under_mix(
+        run, COLD_BASELINE_S, lambda: _send(run, bodies, COLD_RATE, 1, vector_read_of)
+    )
+    warm = cold_phase_row(mix, got, [b["namespace"] for b in bodies], methods, {}, {})
+    warm.update(disk_reads(run, since, got.ended), **page_cache_figures(run, since, got.ended))
+    put("warm", warm)
+    for name, replicas in cold_phases(run.replicas):
+        run.charge()
+        put(name, cold_phase(run, methods, [graph_scope], replicas))
+
+
+# --- the back-fill leg --------------------------------------------------------------------
+
+
+def _graph_names() -> list[str]:
+    return [t.split(".", 1)[1] for t in GRAPH_TABLES]
+
+
+def graph_parts(ch: Any, namespaces: Sequence[str]) -> dict[str, set[str]]:
+    """Each graph table's active parts that hold rows of `namespaces`."""
+    out: dict[str, set[str]] = {}
+    for table in GRAPH_TABLES:
+        rows = ch.query(
+            f"SELECT DISTINCT _part FROM {table} WHERE org = {{org:String}} "
+            "AND namespace IN {nss:Array(String)}",
+            parameters={"org": ds.ORG, "nss": list(namespaces)},
+        ).result_rows
+        out[table.split(".", 1)[1]] = {str(p) for (p,) in rows}
+    return out
+
+
+def graph_rows(ch: Any, namespace: str) -> int:
+    """The rows the namespace holds across the graph tables."""
+    return sum(
+        int(
+            ch.query(
+                f"SELECT count() FROM {table} WHERE org = {{org:String}} "
+                "AND namespace = {ns:String}",
+                parameters={"org": ds.ORG, "ns": namespace},
+            ).result_rows[0][0]
+        )
+        for table in GRAPH_TABLES
+    )
+
+
+def parts_replaced(
+    before: Mapping[str, set[str]], after: Mapping[str, set[str]], merged: Mapping[str, set[str]]
+) -> list[str]:
+    """The parts each table held before and holds no more, that no merge took in."""
+    return sorted(
+        f"{table}/{part}"
+        for table, parts in before.items()
+        for part in parts - after.get(table, set()) - merged.get(table, set())
+    )
+
+
+def merged_from(ch: Any, since: float) -> dict[str, set[str]]:
+    """The parts each graph table's merges since `since` took in."""
+    rows = ch.query(
+        "SELECT table, arrayJoin(merged_from) FROM system.part_log WHERE database = 'loom' "
+        "AND table IN {t:Array(String)} AND event_type = 'MergeParts' "
+        "AND event_time >= toDateTime({a:Int64})",
+        parameters={"t": _graph_names(), "a": int(since)},
+    ).result_rows
+    out: dict[str, set[str]] = {}
+    for table, part in rows:
+        out.setdefault(str(table), set()).add(str(part))
+    return out
+
+
+def graph_mutations(ch: Any, since: float) -> list[str]:
+    """`MATERIALIZE INDEX` mutations on a graph table since `since`."""
+    rows = ch.query(
+        "SELECT table, command FROM system.mutations WHERE database = 'loom' "
+        "AND table IN {t:Array(String)} "
+        "AND positionCaseInsensitive(command, 'MATERIALIZE INDEX') > 0 "
+        "AND create_time >= toDateTime({a:Int64})",
+        parameters={"t": _graph_names(), "a": int(since)},
+    ).result_rows
+    return [f"{t}: {c}" for t, c in rows]
+
+
+def graph_search_windows(
+    ch: Any, op: str, request_ids: Sequence[str], since: float, until: float
+) -> dict[int, int]:
+    """Graph searches (USearchSearchCount) of the requests' statements per window of
+    `GRAPH_WINDOW_S` from `since`; a window with none holds 0."""
+    flush_logs(ch, log="query_log")
+    rows = ch.query(
+        "SELECT intDiv(toUInt32(event_time) - {a:UInt32}, {w:UInt32}), "
+        "sum(ProfileEvents['USearchSearchCount']) FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND log_comment IN {c:Array(String)} "
+        "AND event_time >= toDateTime({a:UInt32}) GROUP BY 1",
+        parameters={"a": int(since), "w": GRAPH_WINDOW_S, "c": [f"{op} {r}" for r in request_ids]},
+    ).result_rows
+    got = {int(w): int(n) for w, n in rows}
+    return {w: got.get(w, 0) for w in range(max(1, math.ceil((until - since) / GRAPH_WINDOW_S)))}
+
+
+def intact_misses(
+    before: Mapping[str, Mapping[str, Any]],
+    after: Mapping[str, Mapping[str, Any]],
+    mutations: Sequence[str],
+    replaced: Sequence[str],
+    windows: Mapping[str, Mapping[int, int]],
+) -> list[str]:
+    """What shows another graph was touched by the back-fill: a scope whose graph is
+    no longer ready or was built again, a `MATERIALIZE INDEX` on a graph table, a part
+    gone that no merge took in, or a window in which a scope's searches read no graph."""
+    misses = []
+    for ns, was in before.items():
+        now = after.get(ns, {})
+        if now.get("state") != "ready" or now.get("built_at") != was.get("built_at"):
+            misses.append(
+                f"{ns}: state {now.get('state')}, built {was.get('built_at')} -> "
+                f"{now.get('built_at')}"
+            )
+    misses += [f"a graph table mutation: {m}" for m in mutations]
+    if replaced:
+        misses.append(f"parts replaced outside a merge: {', '.join(replaced[:10])}")
+    for ns, per in windows.items():
+        empty = [w for w, n in sorted(per.items()) if not n]
+        if empty:
+            misses.append(f"{ns}: no graph read in windows {empty}")
+    return misses
+
+
+def intact_row(misses: Sequence[str]) -> Row:
+    if misses:
+        return row("fail", f"other graphs not intact: {'; '.join(misses[:10])}")
+    return row("pass", "every other graph intact")
+
+
+def writes_row(
+    loop: LoopResult, outcomes: Mapping[str, int], batch: int, peak_parts: int, withheld: str = ""
+) -> Row:
+    """The back-fill's writes: evidence only beside a mix that was not withheld
+    (`withheld`) and within 5% of the schedule, every write answered."""
+    docs_per_hour = loop.achieved_rate * batch * 3600
+    figures = {
+        "docs_per_hour": round(docs_per_hour),
+        "outcomes": dict(outcomes),
+        "parts_peak": peak_parts,
+    }
+    if why := withheld or rate_shortfall(loop):
+        return row("withheld", why, **figures)
+    failed = {k: n for k, n in outcomes.items() if k != "ok"}
+    if failed:
+        return row("fail", f"writes failed: {failed}", **figures)
+    return row("pass", f"{docs_per_hour:,.0f} documents an hour", **figures)
+
+
+def build_row(replaces: int, early_rows: int, build_s: float | None) -> Row:
+    """The new namespace's graph: built once through the staging table, with no graph
+    row before that build."""
+    figures = {"staging_replaces": replaces, "graph_rows_before": early_rows, "build_s": build_s}
+    misses = []
+    if replaces != 1:
+        misses.append(f"built once: {replaces} staging replaces, one expected")
+    if early_rows:
+        misses.append(f"{early_rows:,} graph rows before the build")
+    if misses:
+        return row("fail", "; ".join(misses), **figures)
+    return row("pass", "one build through the staging table", **figures)
+
+
+def staging_replaces(ch: Any, pid: str, since: float) -> tuple[int, float | None]:
+    """The staging replaces into a graph table for partition `pid` since `since`, and
+    when the first of them ran."""
+    flush_logs(ch, log="query_log")
+    flush_logs(ch, log="part_log")
+    n, first = ch.query(
+        "SELECT uniqExact(query_id), toUnixTimestamp64Micro(min(event_time_microseconds)) "
+        "FROM system.part_log "
+        "WHERE database = 'loom' AND table IN {t:Array(String)} AND event_type = 'NewPart' "
+        "AND partition_id = {pid:String} AND event_time >= toDateTime({a:Int64}) "
+        "AND query_id IN (SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' "
+        "AND positionCaseInsensitive(query, 'REPLACE PARTITION') > 0 "
+        "AND position(query, {staging:String}) > 0 AND event_time >= toDateTime({a:Int64}))",
+        parameters={"t": _graph_names(), "pid": pid, "a": int(since), "staging": STAGING_TABLE},
+    ).result_rows[0]
+    return int(n), (int(first) / 1e6 if n else None)
+
+
+def build_started(ch: Any, pid: str, since: float) -> float | None:
+    """When the build's first part reached the staging table."""
+    (first,) = ch.query(
+        "SELECT toUnixTimestamp64Micro(min(event_time_microseconds)) FROM system.part_log "
+        "WHERE database = 'loom' "
+        "AND table = {t:String} AND event_type = 'NewPart' AND partition_id = {pid:String} "
+        "AND event_time >= toDateTime({a:Int64})",
+        parameters={"t": STAGING_TABLE.split(".", 1)[1], "pid": pid, "a": int(since)},
+    ).result_rows[0]
+    return int(first) / 1e6 if first and int(first) > 0 else None
+
+
+def partition_of(ch: Any, table: str, namespace: str) -> str:
+    rows = ch.query(
+        f"SELECT DISTINCT _partition_id FROM loom.{table} WHERE org = {{org:String}} "
+        "AND namespace = {ns:String} LIMIT 1",
+        parameters={"org": ds.ORG, "ns": namespace},
+    ).result_rows
+    if not rows:
+        raise NotBuilt(f"{namespace}'s graph holds no row in {table}")
+    return str(rows[0][0])
+
+
+def merge_cpu_s(ch: Any, table: str, pid: str, since: float, until: float) -> tuple[float, int]:
+    """The CPU seconds and count of the table's merges of partition `pid` in the window."""
+    flush_logs(ch, log="part_log")
+    cpu, n = ch.query(
+        "SELECT sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1e6, count() "
+        "FROM system.part_log WHERE database = 'loom' AND table = {t:String} "
+        "AND event_type = 'MergeParts' AND partition_id = {pid:String} "
+        "AND event_time BETWEEN toDateTime({a:Int64}) AND toDateTime({b:Int64})",
+        parameters={"t": table, "pid": pid, "a": int(since), "b": math.ceil(until)},
+    ).result_rows[0]
+    return float(cpu or 0.0), int(n)
+
+
+def copy_backfill_row(ch: Any) -> Row:
+    """The copy back-fill of a collection, which a build without the copy table lacks."""
+    held = ch.query(
+        "SELECT count() FROM system.tables WHERE database = 'loom' AND name = {t:String}",
+        parameters={"t": COPY_TABLE},
+    ).result_rows[0][0]
+    if not held:
+        return row("withheld", NO_COPY_BACKFILL)
+    return row("withheld", f"not built: the harness does not drive loom.{COPY_TABLE}'s back-fill")
+
+
+@dataclass
+class Wrote:
+    """A back-fill's writes: the loop, each outcome's count, the most parts a chunks
+    partition reached, and the new namespace's graph rows at each sample."""
+
+    loop: LoopResult
+    outcomes: Counter[str]
+    parts_peak: int
+    graph_samples: list[tuple[float, int]]
+
+
+async def write_backfill(
+    run: ClassRun, namespace: str, docs_per_hour: float, seconds: float, *, sample: bool
+) -> Wrote:
+    """Documents into `namespace` at `docs_per_hour` for `seconds` with the run's admin
+    token, open loop; with `sample`, the parts and the namespace's graph rows every
+    `BACKFILL_SAMPLE_S`."""
+    outcomes: Counter[str] = Counter()
+    wrote = Wrote(LoopResult(0, 0, 0, seconds, 0.0, 0.0), outcomes, 0, [])
+    done = asyncio.Event()
+
+    async def sampler() -> None:
+        pool = run.pool()
+        while not done.is_set():
+            parts = await asyncio.to_thread(ds.partitions, pool)
+            wrote.parts_peak = max([wrote.parts_peak, *(p["parts"] for p in parts)])
+            rows = await asyncio.to_thread(graph_rows, pool, namespace)
+            wrote.graph_samples.append((time.time(), rows))
+            with suppress(TimeoutError):
+                await asyncio.wait_for(done.wait(), BACKFILL_SAMPLE_S)
+
+    async with httpx.AsyncClient(
+        base_url=run.base_url, timeout=dsl.REQUEST_TIMEOUT_S, headers=run.admin
+    ) as http:
+        task = asyncio.create_task(sampler()) if sample else None
+        try:
+            wrote.loop = await ds.backfill_writer(
+                http,
+                random.Random(namespace),
+                docs_per_hour / 3600,
+                seconds,
+                batch=dsl.BACKFILL_BATCH,
+                answered=lambda outcome, _ms: outcomes.update([outcome]),
+                namespace=namespace,
+            )
+        finally:
+            done.set()
+            if task is not None:
+                await task
+    return wrote
+
+
+def backfill(run: ClassRun, put: Put) -> None:
+    other = run.scope("documents", run.size.largest)
+    set_method(run, other, "hnsw")
+    namespace = f"class-backfill-{int(time.time())}"
+    # Below the method's minimum the dry run refuses `hnsw`: then it is set once the
+    # writes are in, and that set builds the graph.
+    refused = configure(run, namespace, "hnsw")
+    before = {other: status_of(run, other)}
+    parts_before = graph_parts(run.ch, [other])
+    since = time.time()
+    probes = itertools.cycle(run.probes())
+    searched = [
+        search_body(other, next(probes).text) for _ in range(int(BACKFILL_S * BACKFILL_SEARCH_RATE))
+    ]
+
+    async def stream() -> tuple[Wrote, Sent[None]]:
+        both = await asyncio.gather(
+            write_backfill(run, namespace, BACKFILL_DOCS_PER_HOUR, BACKFILL_S, sample=True),
+            _send(run, searched, BACKFILL_SEARCH_RATE, 1, lambda _a: None),
+        )
+        return both[0], both[1]
+
+    mix, (wrote, got) = under_mix(run, BACKFILL_S, stream, backfill_docs_per_s=0.0)
+    ended = time.time()
+    put(
+        "writes",
+        writes_row(
+            wrote.loop, wrote.outcomes, dsl.BACKFILL_BATCH, wrote.parts_peak, mix_withholds(mix)
+        ),
+    )
+    verdict, said = bar_verdict(got.answered_ms, 0.95, SEARCH_P95_MS)
+    if why := mix_withholds(mix) or got.shortfall:
+        verdict, said = "withheld", why
+    elif got.failed:
+        verdict, said = "fail", f"searches failed: {got.failed}"
+    put("search", row(worst([verdict]), said, p95_ms=round(_pct(got.answered_ms, 0.95), 1)))
+    run.charge()
+    status = set_method(run, namespace, "hnsw") if refused else wait_serving(run, namespace, "hnsw")
+    table = str(status.get("table") or "")
+    pid = partition_of(run.ch, table, namespace)
+    replaces, swapped = staging_replaces(run.ch, pid, since)
+    windows = {
+        other: graph_search_windows(
+            run.ch, ds.SEARCH, [r for r in got.request_ids if r], since, ended
+        )
+    }
+    flush_logs(run.ch, log="part_log")
+    misses = intact_misses(
+        before,
+        {other: status_of(run, other)},
+        graph_mutations(run.ch, since),
+        parts_replaced(parts_before, graph_parts(run.ch, [other]), merged_from(run.ch, since)),
+        windows,
+    )
+    put("intact", intact_row(misses))
+    early = max((n for at, n in wrote.graph_samples if swapped is None or at < swapped), default=0)
+    started = build_started(run.ch, pid, since)
+    built = _epoch(status.get("built_at"))
+    build_s = round(built - started, 1) if started and built else None
+    put("build", {**build_row(replaces, early, build_s), "set_after_writes": refused})
+    run.charge()
+    t0 = time.time()
+    steady = asyncio.run(
+        write_backfill(run, namespace, run.steady_docs_per_hour, STEADY_S, sample=False)
+    )
+    cpu_s, merges = merge_cpu_s(run.ch, table, pid, t0, time.time())
+    steady_row = writes_row(steady.loop, steady.outcomes, dsl.BACKFILL_BATCH, 0)
+    steady_row.update(merge_cpu_s=round(cpu_s, 1), merges=merges)
+    if steady_row["verdict"] == "pass":
+        steady_row["reason"] = f"{cpu_s:,.1f} CPU-s over {merges} merges of the graph"
+    put("merge", steady_row)
+    put("copy", copy_backfill_row(run.ch))
+
+
 # Each leg's measurement, in the order `LEGS` runs them.
 RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "codes-grid": codes_grid,
@@ -1991,9 +3154,24 @@ RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "scoped": scoped,
     "ivf-vs-scan": ivf_vs_scan,
     "stored-bytes": stored_bytes,
+    "lexical": lexical,
+    "literal": literal,
+    "cold": cold,
+    "backfill": backfill,
 }
 # The legs that run beside the load mix, which needs the load test's store and tokens.
-MIXED: Final = frozenset({"thresholds", "metadata-filter", "scoped", "stored-bytes"})
+MIXED: Final = frozenset(
+    {
+        "thresholds",
+        "metadata-filter",
+        "scoped",
+        "stored-bytes",
+        "lexical",
+        "literal",
+        "cold",
+        "backfill",
+    }
+)
 
 
 def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
@@ -2029,6 +3207,23 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
         except Exception as e:  # noqa: BLE001 — one leg's error fails its row, not the others
             put("leg", row("fail", f"{type(e).__name__}: {str(e)[:300]}"))
     return worst(verdicts)
+
+
+def roll_up(legs: Mapping[str, Mapping[str, Row]], admitted: bool) -> dict[str, Any]:
+    """The admission summary: every row's verdict by `leg.row`, the legs that did not
+    run, and whether the run admits its class: every leg ran on an admitting corpus and
+    every row that applies at the class passed."""
+    rows = {f"{leg}.{name}": r for leg, named in legs.items() for name, r in named.items()}
+    applies = [r["verdict"] for r in rows.values() if not r["reason"].startswith(NOT_AT_CLASS)]
+    not_run = [leg for leg in LEGS if leg not in legs]
+    return {
+        "rows": {name: r["verdict"] for name, r in rows.items()},
+        "not_run": not_run,
+        "admits_class": admitted
+        and not not_run
+        and bool(applies)
+        and all(v == "pass" for v in applies),
+    }
 
 
 # --- setup --------------------------------------------------------------------------------
@@ -2133,6 +3328,11 @@ def run_class(args: argparse.Namespace) -> int:
         queries=args.queries,
         index_wait_s=args.index_wait_s,
         scoped_s=args.scoped_seconds,
+        restart_command=args.restart_command,
+        replicas=tuple(r.strip() for r in args.replicas.split(",") if r.strip()),
+        host_memory_gb=args.host_memory_gb,
+        cold_wait_s=args.cold_wait_s,
+        steady_docs_per_hour=args.steady_docs_per_hour,
         out=out,
         result=header(args, corpus, refusal, server),
     )
@@ -2141,6 +3341,7 @@ def run_class(args: argparse.Namespace) -> int:
         attach_mix(run, tokens, run.shape)
     try:
         verdict = run_legs(run, legs, admitted=not refusal)
+        run.keep("admission", roll_up(run.result.get("legs", {}), not refusal))
         planned = plan(run.measured, {n: s["value"] for n, s in run.settings.items()})
         run.keep("plan", [asdict(m) for m in planned])
         if args.apply_settings:
@@ -2197,6 +3398,30 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--scoped-seconds", type=float, default=600, help="seconds of each scoped class's leg"
+    )
+    p.add_argument(
+        "--restart-command",
+        default="",
+        help="the cold leg's hook, {replica} in it: restarts that ClickHouse replica, drops "
+        "its page cache and exits 0 once ClickHouse answers",
+    )
+    p.add_argument(
+        "--replicas", default="", help="the ClickHouse replicas the hook restarts, comma-separated"
+    )
+    p.add_argument(
+        "--host-memory-gb", type=float, default=0.0, help="each ClickHouse host's memory"
+    )
+    p.add_argument(
+        "--cold-wait-s",
+        type=float,
+        default=1800,
+        help="seconds the cold leg waits for every graph to warm after a restart",
+    )
+    p.add_argument(
+        "--steady-docs-per-hour",
+        type=float,
+        default=10_000,
+        help="the back-fill leg's steady write after the back-fill",
     )
     p.add_argument("--env", default=".env")
     p.add_argument("--base-url", help="the server under test; default: LOOM_BASE_URL")

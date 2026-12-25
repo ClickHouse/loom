@@ -1047,10 +1047,14 @@ def upload(run: Run, _keep: Keep) -> dict[str, Any]:
 
 
 def backfill_batch(
-    rng: random.Random, i: int, size: int, addresses: int | None = None
+    rng: random.Random,
+    i: int,
+    size: int,
+    addresses: int | None = None,
+    namespace: str = NS_BACKFILL,
 ) -> dict[str, Any]:
     """Call `i` of a back-fill: `knowledge.bulk_add` with `replace` of `size` documents of
-    `CHUNKS_PER_DOC` chunks of drawn words into `backfill`, at the addresses from
+    `CHUNKS_PER_DOC` chunks of drawn words into `namespace`, at the addresses from
     `i * size` on, wrapped at `addresses` when set."""
 
     def text() -> str:
@@ -1060,7 +1064,7 @@ def backfill_batch(
     numbers = (first + j for j in range(size))
     return {
         "org": ORG,
-        "namespace": NS_BACKFILL,
+        "namespace": namespace,
         "replace": True,
         "entries": [
             {"source_uri": f"{LARGEST}doc{n % addresses if addresses else n}", "content": text()}
@@ -1080,11 +1084,12 @@ async def backfill_writer(
     answered: Callable[[str, float], None] | None = None,
     stop: asyncio.Event | None = None,
     max_in_flight: int = MAX_IN_FLIGHT,
+    namespace: str = NS_BACKFILL,
 ) -> LoopResult:
-    """A back-fill at `docs_per_s` documents a second for `seconds`, open loop: calls of
-    `backfill_batch` of `batch` documents each on `http`, which carries the server and the
-    writer's token, at most `max_in_flight` at once. `addresses` wraps the addresses, so
-    most calls replace documents an earlier one wrote; None writes new ones.
+    """A back-fill into `namespace` at `docs_per_s` documents a second for `seconds`, open
+    loop: calls of `backfill_batch` of `batch` documents each on `http`, which carries the
+    server and the writer's token, at most `max_in_flight` at once. `addresses` wraps the
+    addresses, so most calls replace documents an earlier one wrote; None writes new ones.
     `answered(outcome, ms)` gets each call's outcome (`scale_load.call_outcome`, or the
     transport error's name) and its time. Call `i`'s body is drawn in a thread, so drawing
     it delays no other send of the event loop, from a generator of its own seeded by `i`
@@ -1095,7 +1100,7 @@ async def backfill_writer(
 
     async def write(i: int) -> None:
         drawn = random.Random(f"{seed}:{i}")
-        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses)
+        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses, namespace)
         t = time.perf_counter()
         try:
             r = await http.post(f"/v1/{BULK_ADD}", json=body)

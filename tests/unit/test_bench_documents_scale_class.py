@@ -9,6 +9,8 @@ import argparse
 import calendar
 import json
 import re
+import subprocess
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -610,3 +612,337 @@ def test_a_documents_scope_goes_in_through_the_documents_loader(
     ch.query = lambda sql, **kw: _Result([(next(counts),)])  # type: ignore[method-assign]
     cf.load_scope(ch, LISTED, "documents", ds.ORG, "ns", 50_000, agent="a")
     assert loaded == [("ns", 10_000, {"largest": 1_000, "corpus": LISTED})]
+
+
+# --- the keyword legs ---------------------------------------------------------------------
+
+
+def _hits(*scored: tuple[str, float]) -> tuple[tuple[dsc.Key, float], ...]:
+    return tuple((("ns", uri, 0, None), score) for uri, score in scored)
+
+
+def _page(lexical: str = "pruned", state: str = "searched", *hits: tuple[str, float]) -> dsc.Page:
+    return dsc.Page(_hits(*hits) or _hits(("a", 3.0), ("b", 2.0)), lexical, state)
+
+
+def test_equal_pages_hold_the_same_top() -> None:
+    page = _hits(("a", 3.0), ("b", 2.0), ("c", 1.0))
+    assert dsc.same_top(page, page)
+
+
+def test_a_tie_group_at_the_cut_is_compared_as_a_set() -> None:
+    pruned = _hits(("a", 3.0), ("b", 2.0), ("c", 2.0))
+    exhaustive = _hits(("a", 3.0), ("c", 2.0), ("b", 2.0))
+    assert dsc.same_top(pruned, exhaustive, k=3)
+
+
+def test_a_swapped_key_outside_a_tie_differs() -> None:
+    pruned = _hits(("a", 3.0), ("b", 2.0), ("c", 1.0))
+    exhaustive = _hits(("b", 3.0), ("a", 2.0), ("c", 1.0))
+    assert not dsc.same_top(pruned, exhaustive)
+
+
+def test_a_capped_query_is_excluded_and_listed() -> None:
+    texts = ["common words", "rare words", *dsc.stop_queries(1)]
+    stop = dsc.Page(_hits(("s", 1.0)), "capped", "partial")
+    pruned = [_page("capped"), _page(), stop]
+    got = dsc.lexical_equality(texts, pruned, {1: _page("exhaustive")}, [2])
+    assert got["verdict"] == "pass"
+    assert got["capped_excluded"] == ["common words"]
+    assert got["judged"] == 1
+
+
+def test_an_uncapped_stop_word_query_fails() -> None:
+    texts = ["rare words", *dsc.stop_queries(1)]
+    pruned = [_page(), _page("pruned")]
+    got = dsc.lexical_equality(texts, pruned, {0: _page("exhaustive")}, [1])
+    assert got["verdict"] == "fail"
+    assert "1 stop-word queries not capped and partial" in got["reason"]
+    assert got["stop_words_uncapped"] == [dsc.stop_queries(1)[0]]
+
+
+def test_a_judged_query_whose_top_differs_fails() -> None:
+    pruned = [_page("pruned", "searched", ("a", 3.0), ("b", 2.0))]
+    exhaustive = {0: _page("exhaustive", "searched", ("b", 3.0), ("a", 2.0))}
+    got = dsc.lexical_equality(["q"], pruned, exhaustive, [])
+    assert got["verdict"] == "fail"
+    assert got["differ"] == ["q"]
+
+
+def test_the_keyword_leg_withholds_below_the_threshold_or_short_of_a_cap() -> None:
+    capped = {w: 2_000 for w in dsc.STOP_WORDS}
+    assert dsc.lexical_withheld(10, 100, capped, 1_000).startswith(
+        "namespace below the pruning threshold"
+    )
+    assert dsc.lexical_withheld(100, 100, {**capped, "the": 1_000}, 1_000).startswith(
+        "stop-word query not capped at this size: the"
+    )
+    assert dsc.lexical_withheld(100, 100, capped, 1_000) == ""
+
+
+def test_the_exhaustive_run_restores_the_threshold_when_a_search_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    run.settings = {
+        dsc.PRUNE_SETTING: {"value": 1_000_000, "source": "default"},
+        "runtime_overrides_refresh_seconds": {"value": 0, "source": "default"},
+    }
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(run, "http", lambda: httpx.Client(base_url="http://b", transport=transport))
+
+    async def broken(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("the search raised")
+
+    monkeypatch.setattr(dsc, "_send", broken)
+    with pytest.raises(RuntimeError):
+        dsc.exhaustive_pages(run, [dsc.lexical_body("ns", "q")])
+    assert sent == [
+        {"name": dsc.PRUNE_SETTING, "value": dsc.NEVER_PRUNED, "expected": 1_000_000},
+        {"name": dsc.PRUNE_SETTING, "expected": dsc.NEVER_PRUNED, "clear": True},
+    ]
+
+
+# The text of `EXPLAIN indexes = 1` for one part, as the pinned ClickHouse prints it.
+def _explain(kept: int, given: int, index: str = "content_text") -> str:
+    return "\n".join(
+        [
+            "Expression ((Project names + Projection))",
+            "  Expression",
+            "    ReadFromMergeTree (loom.chunks)",
+            "    Indexes:",
+            "      PrimaryKey",
+            "        Keys:",
+            "          org",
+            "          namespace",
+            "        Condition: and((namespace in ['ns', 'ns']), (org in ['acme', 'acme']))",
+            "        Parts: 1/1",
+            f"        Granules: {given}/40",
+            "      Skip",
+            f"        Name: {index}",
+            "        Description: text GRANULARITY 100000000",
+            f"        Parts: {int(kept > 0)}/1",
+            f"        Granules: {kept}/{given}",
+        ]
+    )
+
+
+def test_a_literal_plan_that_skips_granules_on_every_part_passes() -> None:
+    assert dsc.skip_granules(_explain(2, 12), "content_text") == (2, 12)
+    plans = {"202612_1_1_0": _explain(2, 12), "202612_2_2_0": _explain(0, 9)}
+    got = dsc.literal_parts_row("content_text", plans)
+    assert got["verdict"] == "pass"
+
+
+def test_a_part_whose_plan_skips_nothing_fails_naming_the_part() -> None:
+    plans = {
+        "202612_1_1_0": _explain(2, 12),
+        "202612_2_2_0": _explain(9, 9),
+        "202612_3_3_0": _explain(1, 4, index="other_index"),
+    }
+    got = dsc.literal_parts_row("content_text", plans)
+    assert got["verdict"] == "fail"
+    assert "202612_2_2_0: content_text kept 9/9 granules" in got["reason"]
+    assert "202612_3_3_0: the plan does not use content_text" in got["reason"]
+    assert "202612_1_1_0" not in got["reason"]
+
+
+def test_the_literal_leg_with_the_package_off_is_withheld() -> None:
+    run = _run()
+    run.settings = {dsc.TEXT_MERGES_SETTING: {"value": False, "source": "default"}}
+    rows: dict[str, Any] = {}
+    dsc.literal(run, rows.__setitem__)
+    assert rows == {
+        "parts": dsc.row("withheld", dsc.LITERAL_OFF),
+        "requests": dsc.row("withheld", dsc.LITERAL_OFF),
+    }
+
+
+def _sent(kept: list[Any], ms: float = 50.0, sent_at: float = 0.0) -> dsc.Sent[Any]:
+    n = len(kept)
+    return dsc.Sent(kept, [sent_at] * n, [ms] * n, ["r"] * n, {}, "", 0.0, 1.0)
+
+
+_MIX = dsc.row("pass", "")
+
+
+def test_literal_replies_that_name_no_literal_path_are_not_built() -> None:
+    got = dsc.literal_requests_row(_MIX, _sent(["first"] * 200))
+    assert got["verdict"] == "withheld"
+    assert got["reason"].startswith("not built: no reply names a literal path")
+
+
+def test_a_literal_reply_that_scanned_fails() -> None:
+    got = dsc.literal_requests_row(_MIX, _sent(["index"] * 199 + ["scan"]))
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "1 of 200 replies did not read the text index"
+
+
+# --- the cold leg -------------------------------------------------------------------------
+
+
+def test_the_cold_leg_without_a_hook_is_withheld() -> None:
+    rows: dict[str, Any] = {}
+    dsc.cold(_run(), rows.__setitem__)
+    assert rows == {
+        name: dsc.row("withheld", dsc.NO_HOOK) for name in ("warm", "one-replica", "every-replica")
+    }
+
+
+def test_the_hook_restarts_one_replica_then_every_replica_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replicas = ("r1", "r2", "r3")
+    phases = dsc.cold_phases(replicas)
+    assert phases == [("one-replica", ("r1",)), ("every-replica", replicas)]
+    calls: list[list[str]] = []
+    together = threading.Barrier(1)
+
+    def fake(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        together.wait(timeout=5)  # every call of a phase is running at once
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(dsc.subprocess, "run", fake)
+    command = "ops/restart --replica {replica} --drop-cache"
+    for _name, targets in phases:
+        together = threading.Barrier(len(targets))
+        assert dsc.restart(command, targets, 60) == []
+    assert calls[0] == ["ops/restart", "--replica", "r1", "--drop-cache"]
+    assert sorted(c[2] for c in calls[1:]) == ["r1", "r2", "r3"]
+
+
+def test_a_hook_that_exits_non_zero_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 3, "", "no such replica\n")
+
+    monkeypatch.setattr(dsc.subprocess, "run", fake)
+    assert dsc.restart("restart {replica}", ["r9"], 60) == ["r9: exit 3: no such replica"]
+
+
+def _status(*replicas: tuple[bool, str | None]) -> dict[str, Any]:
+    return {"replicas": [{"replica": "1", "warm": w, "warmed_at": at} for w, at in replicas]}
+
+
+def test_the_warm_up_time_runs_to_the_first_sample_warm_after_the_restart() -> None:
+    since = calendar.timegm((2026, 12, 1, 12, 0, 0))
+    before, after = "2026-12-01T11:00:00Z", "2026-12-01T12:01:30Z"
+    samples = [
+        (since + 5, _status((True, before), (True, before))),  # the restart not seen yet
+        (since + 10, _status((False, before), (True, before))),
+        (since + 95, _status((True, after), (True, before))),
+    ]
+    assert dsc.warm_times(samples, since, restarted=1) == (since + 10, 95)
+    assert dsc.warm_times(samples, since, restarted=2) == (since + 95, None)
+
+
+def test_a_cold_graph_read_without_the_cold_skip_fails() -> None:
+    methods = {"g": "hnsw", "s": dsc.SCAN}
+    reads = [
+        dsc.VectorRead("hnsw", "cold", "cold"),
+        dsc.VectorRead("hnsw", "", ""),
+        dsc.VectorRead(dsc.SCAN, "", ""),
+    ]
+    got = dsc.cold_phase_row(
+        _MIX, _sent(reads, sent_at=10.0), ["g", "g", "s"], methods, {"g": 20.0}, {"g": 30.0}
+    )
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "a search of g while cold read hnsw (skipped: none)"
+    assert got["cold_tier_share"] == 0.5
+
+
+def test_graphs_that_never_warm_fail_the_phase() -> None:
+    got = dsc.cold_phase_row(_MIX, _sent([]), [], {"g": "hnsw"}, {"g": 20.0}, {"g": None})
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "graphs still cold: g"
+
+
+def test_the_page_cache_share_scales_the_vectors_by_the_hot_rows() -> None:
+    assert dsc.hot_namespaces({"a": 70, "b": 20, "c": 10}) == ["a", "b"]
+    share = dsc.page_cache_share(64 * 2**30, 1_000, 4_000, host_memory_gb=64)
+    assert share == pytest.approx(0.25)
+    assert dsc.page_cache_share(64 * 2**30, 1_000, 0, host_memory_gb=64) == 0.0
+
+
+# --- the back-fill leg --------------------------------------------------------------------
+
+
+def test_a_back_fill_below_95_percent_of_its_rate_is_withheld() -> None:
+    loop = dsc.LoopResult(100, 90, 10, 100.0, 100.0, 0.0)
+    got = dsc.writes_row(loop, {"ok": 90}, 50, 12)
+    assert got["verdict"] == "withheld"
+    assert got["reason"].startswith("achieved 0.90/s")
+    full = dsc.LoopResult(100, 100, 0, 100.0, 100.0, 0.0)
+    assert dsc.writes_row(full, {"ok": 100}, 50, 12)["docs_per_hour"] == 180_000
+
+
+def test_a_graph_index_rebuilt_in_place_fails_other_graphs_intact() -> None:
+    ready = {"ns": {"state": "ready", "built_at": "2026-12-01T00:00:00Z"}}
+    misses = dsc.intact_misses(
+        ready, ready, ["chunk_vectors: MATERIALIZE INDEX vec"], [], {"ns": {0: 4, 1: 6}}
+    )
+    got = dsc.intact_row(misses)
+    assert got["verdict"] == "fail"
+    assert got["reason"] == (
+        "other graphs not intact: a graph table mutation: chunk_vectors: MATERIALIZE INDEX vec"
+    )
+    assert dsc.intact_row(dsc.intact_misses(ready, ready, [], [], {"ns": {0: 1}}))["verdict"] == (
+        "pass"
+    )
+
+
+def test_a_part_gone_outside_a_merge_and_a_window_with_no_graph_read_are_misses() -> None:
+    replaced = dsc.parts_replaced(
+        {"chunk_vectors": {"p1", "p2", "p3"}}, {"chunk_vectors": {"p4"}}, {"chunk_vectors": {"p1"}}
+    )
+    assert replaced == ["chunk_vectors/p2", "chunk_vectors/p3"]
+    misses = dsc.intact_misses({}, {}, [], replaced, {"ns": {0: 3, 1: 0}})
+    assert misses == [
+        "parts replaced outside a merge: chunk_vectors/p2, chunk_vectors/p3",
+        "ns: no graph read in windows [1]",
+    ]
+
+
+def test_two_staging_replaces_fail_built_once() -> None:
+    got = dsc.build_row(2, 0, 600.0)
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "built once: 2 staging replaces, one expected"
+    assert dsc.build_row(1, 0, 600.0)["verdict"] == "pass"
+    assert "graph rows before the build" in dsc.build_row(1, 5, 600.0)["reason"]
+
+
+def test_a_build_without_the_copy_back_fill_is_withheld_with_the_reason() -> None:
+    assert dsc.copy_backfill_row(_Ch(count=0)) == dsc.row("withheld", dsc.NO_COPY_BACKFILL)
+
+
+# --- the admission roll-up ----------------------------------------------------------------
+
+
+def _legs(verdict: str) -> dict[str, dict[str, Any]]:
+    legs = {leg: {"documents": dsc.row("pass", "measured")} for leg in dsc.LEGS}
+    legs["ivf-vs-scan"] = {"comparison": dsc.row("withheld", dsc.NOT_AT_CLASS)}
+    legs["cold"]["one-replica"] = dsc.row(verdict, "measured")  # type: ignore[arg-type]
+    return legs
+
+
+def test_the_class_is_admitted_only_when_every_row_that_applies_passes() -> None:
+    passed = dsc.roll_up(_legs("pass"), admitted=True)
+    assert passed["admits_class"] is True
+    assert passed["rows"]["ivf-vs-scan.comparison"] == "withheld"
+    for verdict in ("fail", "unresolved", "withheld"):
+        assert dsc.roll_up(_legs(verdict), admitted=True)["admits_class"] is False
+
+
+def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -> None:
+    assert dsc.roll_up(_legs("pass"), admitted=False)["admits_class"] is False
+    legs = _legs("pass")
+    del legs["backfill"]
+    got = dsc.roll_up(legs, admitted=True)
+    assert got["admits_class"] is False
+    assert got["not_run"] == ["backfill"]
