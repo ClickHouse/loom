@@ -14,7 +14,9 @@ from server.code.domain.symbol_body import retained_source_lines
 
 Row = dict[str, Any]
 # Bounds on one flow trace. Past MAX_HOPS, MAX_NODES or MAX_EDGES the trace stops and
-# names the limit in `stop`.
+# names the limit in `stop`. MAX_NODES also floors the row limit of a peer lookup
+# (`_Read.lookup_peers`), and a lookup that reaches that limit pairs none of its files
+# and sets no `stop`.
 MAX_HOPS = 6  # not a setting: a bound on one trace's path length, the same everywhere
 MAX_NODES = 512  # not a setting: the same bound, in symbol IDs read
 MAX_EDGES = 2048  # not a setting: the same bound, in edge rows read
