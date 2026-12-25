@@ -3026,14 +3026,20 @@ and the lineage links `assert_lineage_links` erases.
   `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
   masked before an upgrade can keep them in its projection.
   `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
-  `DELETE FROM` that names such a table, in the statement or through a constant its
-  module assigns or imports, and on one whose table it cannot name (a caller passes it
-  in, a loop picks it) unless the test lists that statement with its reason. It does not
-  check a listed statement's tables, so a table given a projection fails it too until the
-  test's `_PROJECTED` names the table. Nor does it see the table a caller passes to a
-  listed helper (`run_lightweight_delete`) or to a function that passes it on to one
-  (`delete_counted`), nor a table added to a list a listed loop walks
-  (`decision_purge._AFTER_GRAPH`), so none of those may be a table of `_PROJECTED`.
+  `DELETE FROM` that names such a table, in the statement, through a constant its module
+  assigns or imports, or by a loop over such constants, and on one whose table it cannot
+  name (a caller passes it in, a loop picks it from a list the test does not follow)
+  unless the test lists that statement with its reason. It does not check a listed
+  statement's tables, so a table given a projection fails it too until the test's
+  `_PROJECTED` names the table. A function whose statement deletes from the table its
+  caller passes is a helper (`run_lightweight_delete`), and so is one that passes its own
+  table on to a helper (`delete_counted`), except one that sends a lightweight delete only
+  to a table of `LIGHTWEIGHT_PURGE_TABLES` and a mutation to any other
+  (`count_then_mutate`). The test fails on a call that passes a helper such a table when
+  it can read the table: a constant, a loop over constants, the helper's default. It does
+  not see the table of a call it cannot read, nor a table added to a list a listed loop
+  walks (`decision_purge._DERIVED_DELETES`), so none of those may be a table of
+  `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
