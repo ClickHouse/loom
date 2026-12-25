@@ -7,7 +7,7 @@
  * digest refused as no longer pending gives way to the spec pending now, or to step one.
  * Approving runs the spec's golden check on the source, up to 60 s.
  */
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -102,7 +102,8 @@ export function LiveSpecDialog({
   const [approved, setApproved] = useState(false);
   // The POST operations of a mapped spec the admin attests only read.
   const [attested, setAttested] = useState<string[]>([]);
-  const posts = postOperations(text);
+  // Parsed again only when the spec text changes, not on every render.
+  const posts = useMemo(() => postOperations(text), [text]);
 
   const send = async () => {
     if (busy) return;

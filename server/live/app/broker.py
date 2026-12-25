@@ -731,8 +731,8 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
         view = await reach.view()
         if view is None:
             return _ended(leg, started, "unavailable", "reach_unverified")
-        # A mapped operation reads each caller's own account.
-        owner = account_owner(view) if reg.engine == "mapped" else reg.owner
+        # The account's owner: the caller, for an engine that reads each caller's own.
+        owner = account_owner(view) if _reads_callers_account(reg) else reg.owner
         ident = identity_for(mode, view, owner=owner)
         if not ident.run:
             log.debug("live leg %s skipped: %s", reg.source_id, ident.reason)
@@ -980,6 +980,14 @@ def _holds_signing_key(reg: Registration) -> bool:
     from server.live.app import engines
 
     return engines.holds_signing_key(reg.engine, reg.credential_mode)
+
+
+def _reads_callers_account(reg: Registration) -> bool:
+    """Whether `reg`'s person operations read each caller's own account
+    (`reads_callers_account`)."""
+    from server.live.app import engines  # as in `_holds_signing_key`
+
+    return engines.reads_callers_account(reg.engine)
 
 
 async def _signing_key(reg: Registration) -> Ed25519PrivateKey:

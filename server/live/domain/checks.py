@@ -361,6 +361,8 @@ MAPPED_GOLDEN_FIXES: Final[Mapping[str, str]] = {
     "reconnect": "Connect your account on the account profile again, then approve.",
     "columns_missing": "Declare the columns the operation answers, by name and in order, and "
     "set the spec again.",
+    "cut_off": "Narrow the golden parameters so the answer fits the operation's byte bound, "
+    "then set the spec again.",
     "upstream_error": "Approve again once the upstream answers the operation's call with its "
     "golden parameters.",
     "timeout": "Approve again once the operation's call answers in time.",

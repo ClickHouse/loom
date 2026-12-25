@@ -116,7 +116,18 @@ FIND_PAGES = _search(
     "pages",
     credential_mode="connected",
 )
-FIND_STATUS = _search("find_status", "Status page events whose text holds a phrase.", "events")
+# Its hits read their id, title and link from the columns its item roles name.
+FIND_STATUS = _search(
+    "find_status",
+    "Status page events whose text holds a phrase.",
+    "events",
+    columns=[
+        {"name": "event", "path": "$.id"},
+        {"name": "headline", "path": "$.title"},
+        {"name": "link", "path": "$.url"},
+    ],
+    item={"id": "event", "title": "headline", "url": "link"},
+)
 # What the upstream answers each operation's call with, by path.
 UPSTREAM: dict[str, Any] = {
     "/v1/incidents/INC-7": {"id": "INC-7", "state": "open"},
@@ -170,41 +181,6 @@ def _seed(targets: LiveTargets) -> None:
     )
 
 
-async def _mapped(
-    scene: Scene, name: str, live_ops: list[dict[str, Any]], admin: str, **add: Any
-) -> None:
-    """The mapped source `name` of `live_ops`: mounted on the worker, then added, set and
-    approved by `admin`, with the cards its approval writes."""
-    from server.core import background
-
-    profile = scene.worker.profile_for(scene.org, live_ops)
-    scene.worker.add_profile(profile)
-    where = {"org": scene.org, "namespace": NS, "name": name}
-    added = await post(
-        scene.served,
-        admin,
-        "live.source.add",
-        {
-            **where,
-            "engine": "mapped",
-            "worker_id": str(scene.worker.worker_id),
-            "profile_digest": profile.digest,
-            **add,
-        },
-    )
-    assert added.status_code == 200, added.text[:800]
-    set_ = await post(
-        scene.served, admin, "live.source.set_spec", {**where, "spec": {"live_ops": live_ops}}
-    )
-    assert set_.status_code == 200, set_.text[:800]
-    approved = await post(
-        scene.served, admin, "live.source.approve", {**where, "digest": set_.json()["digest"]}
-    )
-    assert approved.status_code == 200, approved.text[:800]
-    assert approved.json()["check_state"] == "ready"
-    assert await background.drain_task_sets(timeout_s=30)
-
-
 def _first_statement_at(targets: LiveTargets, address: str, after: float) -> float:
     """When the target started the first statement of operation `address` that a call
     sent after `after`, both as Unix seconds: its query log entry, found by the operation
@@ -234,15 +210,11 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
     from server.live.api.models import LiveQueryOutput
     from server.memory.api.models_loom_search import SearchOutput
 
-    worker, org = scene.worker, scene.org
-    # A namespace admin in their own sign-in session, whose account approves the connected
-    # search.
-    dana = scene.person("dana", "admin")
-    await scene.account("dana")
+    worker, org, admin = scene.worker, scene.org, scene.admin
     worker.http.update(UPSTREAM)
     await registered(
         scene.served,
-        dana,
+        admin,
         org,
         NS,
         name="events",
@@ -250,15 +222,22 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
         targets=live_targets,
     )
     _seed(live_targets)
-    await _mapped(scene, "incidents", [INCIDENT], dana)
-    await _mapped(
-        scene,
-        "oncall",
-        [WHO_IS_ON_CALL, FIND_PAGES],
-        dana,
-        account_profile_digest=worker.account_profile_digest(org),
-    )
-    await _mapped(scene, "status", [FIND_STATUS], dana)
+    # The admin's own account approves the connected search.
+    for name, live_ops in (
+        ("incidents", [INCIDENT]),
+        ("oncall", [WHO_IS_ON_CALL, FIND_PAGES]),
+        ("status", [FIND_STATUS]),
+    ):
+        await registered(
+            scene.served,
+            admin,
+            org,
+            NS,
+            name=name,
+            spec={"live_ops": live_ops},
+            engine="mapped",
+            companion=worker,
+        )
     precedent = {
         "org": org,
         "namespace": NS,
@@ -267,7 +246,7 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
         "memory_type": "semantic",
         "value": PRECEDENT,
     }
-    written = await post(scene.served, dana, "memory.set", precedent)
+    written = await post(scene.served, admin, "memory.set", precedent)
     assert written.status_code == 200, written.text[:800]
     # From here the status upstream answers every search with a 429.
     worker.http["/v1/events"] = httpx.Response(429, headers={"Retry-After": "30"})

@@ -222,13 +222,15 @@ bound on a whole spec. It is refused with `reason` `spec_invalid` and `findings`
   (`minimum`, `maximum`) or a boolean, or uses another keyword such as `pattern` or `$ref`;
 - a `get` operation takes no required string `id`, or a `search` operation no required
   string `query` or no `item`;
-- a `search` operation does not answer the columns `id`, `title` and `url`, or takes a
-  required parameter other than `query`. A search operation joins the live legs of
-  `search.query`, called with the search's words alone
-  ([search operations](../features/live-queries.md#search-operations));
 - an `item` role names a column the operation does not declare;
 - the golden parameters do not bind to the schema;
 - two operations share a name.
+
+A `search` operation also answers `search.query` with `live: true` when the search's
+words alone can call it: it takes no required parameter but `query`, and its `item` roles
+name a `url` column. Each hit reads its id, title and link from the columns the `id`,
+`title` and `url` roles name
+([search operations](../features/live-queries.md#search-operations)).
 
 Each operation is stored with its object as written, so the digest an approval pins and
 the digest the worker checks (`op_sha256`, the SHA-256 of the object in canonical JSON)
@@ -254,6 +256,7 @@ the check item's `statement`, and the approved spec keeps serving:
 | `denied`                | The worker refused the grant, the profile, the mode or the record.                     |
 | `reconnect`             | The account needs connecting again.                                                    |
 | `columns_missing`       | The answer's column names are not the declared ones, in order.                         |
+| `cut_off`               | The answer passed the operation's `max_result_bytes`: narrow the golden parameters.    |
 | `upstream_error`        | The upstream failed.                                                                   |
 | `timeout`               | The call did not answer within the check's time.                                       |
 | `no_account`            | A person's operation, and the approving admin has no active account on the profile.    |

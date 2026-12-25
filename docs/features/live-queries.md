@@ -73,13 +73,14 @@ Its `next` is a `live.query` call with the spec's golden parameters, and with th
 
 `knowledge.get` of `catalog://<namespace>/registration/<live source>`, the `next` of the
 source's own hit, reads the source's card: its operations with their parameters, whose
-credential each reads with (`reads as`) and last probe, an example call of each, the addresses of its tables' schema cards, and whether it
-runs ad hoc SQL. A reader sees only the operations whose audience admits them, in hits
-and on the card. `knowledge.catalog` lists the card beside the document sources' (kind
-`live_clickhouse`), narrowed by `sources` and `kinds` as theirs are. The index lines hold
-no probe state, so a probe that changes state embeds nothing again. During an upgrade to
-the release that adds them, no live source or operation is a hit until every Loom server
-runs it; `knowledge.catalog` lists the cards before then.
+credential each reads with (`reads as`) and last probe, an example call of each, the
+addresses of its tables' schema cards, and whether it runs ad hoc SQL. A reader sees only
+the operations whose audience admits them, in hits and on the card. `knowledge.catalog`
+lists the card beside the document sources' (kind `live_clickhouse`), narrowed by
+`sources` and `kinds` as theirs are. The index lines hold no probe state, so a probe that
+changes state embeds nothing again. During an upgrade to the release that adds them, no
+live source or operation is a hit until every Loom server runs it; `knowledge.catalog`
+lists the cards before then.
 
 ## Probes
 
@@ -137,7 +138,8 @@ One operation per live source keeps one `live:<live source>` leg per source in
 `coverage`, listed after the connected sources' legs. An operation joins a search when
 the search's words alone can call it:
 
-- it answers the columns `id`, `title` and `url`, and may answer `content`;
+- it answers the columns `id`, `title` and `url`, or a mapped operation the columns its
+  `item` roles name for them, and may answer `content`;
 - it takes the words as a `string` parameter named `query`, whose `max_length` and
   `pattern`, when set, the words must pass;
 - every other parameter is optional and not part of a time range;
@@ -726,9 +728,8 @@ the source's upstream budget before it is sent, so an upstream's 429 reads `rate
 with `retry_after_s` and the calls inside the pause are not sent. An operation whose tool
 or endpoint changed reads `refused: mapping_changed` until it is approved again. A mapped
 `search` operation joins a search's live legs as any [search operation](#search-operations)
-does, and a spec whose `search` operation could not join one is refused. A mapped
-operation is not estimated: a call with `estimate_only` answers `estimable` false and
-sends nothing.
+does, its hits read from the columns its `item` roles name. A mapped operation is not
+estimated: a call with `estimate_only` answers `estimable` false and sends nothing.
 
 ## What the source sees
 

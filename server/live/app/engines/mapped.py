@@ -39,7 +39,7 @@ from server.core.background import bounded_gather
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
 from server.live.app import broker, registrations
-from server.live.domain import cards, checks, jsonrows, mapped, outcomes
+from server.live.domain import checks, jsonrows, mapped, outcomes
 from server.live.domain import spec as spec_domain
 from server.live.domain.checks import CheckResult
 from server.live.domain.digests import spec_digest
@@ -238,9 +238,6 @@ def _operation(
         found.append(SpecRefusal(at, "get_needs_id", op.id))
     if op.kind == "search" and (not _required_string(op, "query") or roles is None):
         found.append(SpecRefusal(at, "search_needs_query_and_item", op.id))
-    elif op.kind == "search" and not cards.joins_search(op):
-        # A search operation answers `search.query` too, whose hits read these columns.
-        found.append(SpecRefusal(at, "search_hit_columns", op.id))
     if not found and not isinstance(
         bound := spec_domain.bind(op, op.golden_params, now, limits=limits), Bound
     ):
@@ -261,12 +258,11 @@ def parse_spec(
     """A mapped spec, `{"live_ops": [...]}` with 1 to 32 of the live profile's operation
     objects and at most 64 KiB in the worker's spelling, or every refusal. Each operation
     is read as `MappedOpView` reads it: a `get` takes a required string `id`, a `search` a
-    required string `query` and item roles, and answers the columns a search hit reads
-    with no other required parameter (`cards.joins_search`), and its golden parameters
-    bind. An operation
-    whose call is a POST needs the admin's attestation that it only reads
-    (`attest_read_posts`): without it the set is refused with `attestation_missing`.
-    `cluster_reads` is a ClickHouse option and means nothing here."""
+    required string `query` and item roles, whose columns its search hits read
+    (`cards.hit_columns`), and its golden parameters bind. An operation whose call is a
+    POST needs the admin's attestation that it only reads (`attest_read_posts`): without
+    it the set is refused with `attestation_missing`. `cluster_reads` is a ClickHouse
+    option and means nothing here."""
     if extra := sorted(set(raw_spec) - {"live_ops"}):
         return [SpecRefusal(key, "mapped_spec", key) for key in extra]
     raw_ops = raw_spec.get("live_ops", [])
@@ -326,6 +322,9 @@ def _golden_code(reply: WorkerLiveOpReply | str, op: Operation) -> str | None:
         return reply if reply in ("denied", "reconnect", "timeout") else "upstream_error"
     if reply.status == "refused" and reply.reason == "mapping_changed":
         return "mapping_changed"
+    if reply.status == "cut_off":
+        # The golden parameters ask for more than the operation's byte bound: no retry passes.
+        return "cut_off"
     if reply.status != "ok":
         return "upstream_error"
     if [c.name for c in reply.columns] != [name for name, _ in op.columns]:
@@ -348,9 +347,9 @@ async def check_spec(
     (`approver`, the subject of their own sign-in session) on the account profile, and
     with none fails as `no_account`. A failure names the first operation by id that
     failed and its code (`mapping_changed`, `denied`, `reconnect`, `columns_missing`,
-    `upstream_error`, `timeout`, `no_account`, or `golden_params_invalid` for golden
-    parameters that no longer bind, sending nothing); a worker or profile no longer
-    configured fails its own item."""
+    `cut_off` for an answer past the operation's byte bound, `upstream_error`, `timeout`,
+    `no_account`, or `golden_params_invalid` for golden parameters that no longer bind,
+    sending nothing); a worker or profile no longer configured fails its own item."""
     from server.knowledge.app.mcp_worker_read import LiveOpScope, WorkerReadRefused
 
     opts = MappedOptions.model_validate_json(row.engine_json)

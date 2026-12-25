@@ -418,6 +418,18 @@ async def test_approval_runs_each_operation_through_the_worker(
             ),
             "columns_missing",
         ),
+        # The golden answer passed the operation's byte bound: no retry of it passes.
+        (
+            WorkerLiveOpReply.model_validate(
+                {
+                    "status": "cut_off",
+                    "reason": "bytes",
+                    "request_id": "00000000-0000-4000-8000-000000000000",
+                },
+                strict=False,
+            ),
+            "cut_off",
+        ),
     ],
 )
 async def test_a_failed_golden_call_refuses_the_approval(

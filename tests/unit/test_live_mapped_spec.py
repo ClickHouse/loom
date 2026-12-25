@@ -109,6 +109,43 @@ def test_a_search_operation_joins_a_search() -> None:
     assert cards.joins_search(parsed.operations["find_issues"])
 
 
+_MESSAGE_COLUMNS: list[dict[str, Any]] = [
+    {"name": "sender", "path": "$.from"},
+    {"name": "subject", "path": "$.subject"},
+    {"name": "link", "path": "$.link"},
+]
+
+
+def test_a_search_operation_reads_its_hits_through_its_item_roles() -> None:
+    raw = _search(columns=_MESSAGE_COLUMNS, item={"id": "link", "title": "subject", "url": "link"})
+    op = _spec({"live_ops": [raw]}, attest_read_posts=["find_issues"]).operations["find_issues"]
+    assert cards.hit_columns(op) == ("link", "subject", "link")
+    assert cards.joins_search(op)
+
+
+@pytest.mark.parametrize(
+    "raw_op",
+    [
+        # Its rows link to nothing, so no search hit could serve them.
+        _search(columns=_MESSAGE_COLUMNS, item={"id": "link", "title": "subject"}),
+        # A search's words alone do not call it.
+        _search(
+            parameters={
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "project": {"type": "string"}},
+                "required": ["query", "project"],
+            },
+            golden={"query": "login", "project": "web"},
+        ),
+    ],
+)
+def test_a_search_operation_a_search_cannot_call_is_stored_and_joins_none(
+    raw_op: dict[str, Any],
+) -> None:
+    op = _spec({"live_ops": [raw_op]}, attest_read_posts=["find_issues"]).operations["find_issues"]
+    assert not cards.joins_search(op)
+
+
 @pytest.mark.parametrize(
     ("raw_op", "expected"),
     [
@@ -127,25 +164,6 @@ def test_a_search_operation_joins_a_search() -> None:
         (
             _search(item={"id": "id", "title": "headline"}),
             ("live_ops[0].item", "shape", "item_roles_not_columns"),
-        ),
-        # Its items are not search hits: a search's words would never call it.
-        (
-            _search(
-                columns=[{"name": "key", "path": "$.key"}, {"name": "summary", "path": "$.s"}],
-                item={"id": "key", "title": "summary"},
-            ),
-            ("live_ops[0]", "search_hit_columns", "find_issues"),
-        ),
-        (
-            _search(
-                parameters={
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}, "project": {"type": "string"}},
-                    "required": ["query", "project"],
-                },
-                golden={"query": "login", "project": "web"},
-            ),
-            ("live_ops[0]", "search_hit_columns", "find_issues"),
         ),
         (
             _op(golden={"id": "x" * 65}),

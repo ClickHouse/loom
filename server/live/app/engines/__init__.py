@@ -3,11 +3,11 @@
 An adapter says what its engine accepts on an add (its credential modes, the fields it
 needs and the ones it refuses, the defaults a field left unset takes, whether this
 deployment can serve it at all), whether it seals a secret or an `obo` registration's
-signing key, how it keeps its own options, which checklist proves a candidate, how it
-parses a spec, gives a stored one back to parse again and proves its operations with
-their golden parameters, which runners run an approved operation and an ad hoc statement,
-and the dialect the ad hoc guard reads a statement in. The handlers name no engine: they
-read the adapter.
+signing key, whose account a person's operation reads, how it keeps its own options,
+which checklist proves a candidate, how it parses a spec, gives a stored one back to
+parse again and proves its operations with their golden parameters, which runners run an
+approved operation and an ad hoc statement, and the dialect the ad hoc guard reads a
+statement in. The handlers name no engine: they read the adapter.
 """
 
 from __future__ import annotations
@@ -92,6 +92,9 @@ class EngineAdapter:
     # with for each call (`hop_grant`); the mapped engine's source worker reads as the
     # person itself.
     signs_hop_grants: bool = True
+    # Whether a `connected` or `obo` operation reads each caller's own account
+    # (`leg_identity.account_owner`) rather than the registration owner's.
+    reads_callers_account: bool = False
     # How a spec of the engine is parsed, and its golden check; None: the engine serves
     # no spec.
     parse_spec: SpecParser | None = None
@@ -261,6 +264,7 @@ ENGINES: dict[str, EngineAdapter] = {
         target_of=mapped.target_of,
         admits=mapped.admits,
         signs_hop_grants=False,
+        reads_callers_account=True,
         parse_spec=mapped.parse_spec,
         check_spec=mapped.check_spec,
         spec_input=mapped.spec_input,
@@ -285,6 +289,13 @@ def holds_signing_key(engine: str, credential_mode: str) -> bool:
     to the upstream are signed with: an `obo` one, unless its engine signs none."""
     a = adapter(engine)
     return credential_mode == "obo" and (a is None or a.signs_hop_grants)
+
+
+def reads_callers_account(engine: str) -> bool:
+    """Whether a person's operation of `engine` reads each caller's own account
+    (`reads_callers_account`); False for an engine this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.reads_callers_account
 
 
 def dialect_of(engine: str) -> Dialect:

@@ -20,6 +20,9 @@ transport:
 `ORIGIN`, whose `service` operations send the `anonymous` record it writes in the
 mount. `add_profile` and `remove_profile` change the worker's profiles and install
 one `WorkerRoutes` over every live profile and each organization's account profile.
+`mount_ops(org, live_ops)` pins each tool call to the tool as `tools` lists it
+(`definition_sha256`), so a spec names no digest, and adds the profile of those
+operations.
 An approved profile's digest covers its organizations, so each organization has its
 own account profile, `account_profile_digest(org)`. `account(org, person, bearer)`
 writes the record an enrollment of a person's account on it leaves in the mount, and
@@ -229,6 +232,34 @@ class Companion:
             {"binding": binding, "state": "active", "auth": "anonymous"},
         )
         return profile
+
+    def definition_sha256(self, tool: str) -> str:
+        """The digest a mapping pins `tool` by, over its entry in `tools`, as the worker
+        reads it from `tools/list`."""
+        from loom_source_worker.mapping import definition_digest
+        from loom_source_worker.sync_types import ToolDefinition
+
+        entry = self.tools[tool]
+        hint = (entry.get("annotations") or {}).get("readOnlyHint")
+        return definition_digest(
+            ToolDefinition(tool, entry["inputSchema"], entry.get("outputSchema"), hint is True)
+        )
+
+    def mount_ops(
+        self, org: str, live_ops: Sequence[Mapping[str, Any]]
+    ) -> tuple[list[dict[str, Any]], str]:
+        """`live_ops` mounted as a live profile for `org`, each tool call pinned to the tool
+        as `tools` lists it now: the operations as mounted, which a spec sets, and the
+        profile's digest."""
+        pinned = [
+            {**op, "call": {**op["call"], "definition_sha256": self.definition_sha256(tool)}}
+            if (tool := op["call"].get("tool")) is not None
+            else dict(op)
+            for op in live_ops
+        ]
+        profile = self.profile_for(org, pinned)
+        self.add_profile(profile)
+        return pinned, profile.digest
 
     def add_profile(self, profile: LiveProfile) -> None:
         self.profiles[profile.digest] = profile

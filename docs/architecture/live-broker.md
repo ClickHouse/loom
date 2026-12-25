@@ -465,8 +465,10 @@ it runs as from `LegContext.identity`, never the caller's token, reach or reques
 A mapped operation reads each caller's own account on the registration's account profile
 ([mapped live operations](../guides/live-mapped-operations.md)), so the rule runs a
 `connected` or `obo` leg of one with the caller as the account's owner: the person, or the
-creator of their personal agent token. The runner reads that person's active account and
-names them, and the bot of an `obo` leg, in the grant it sends the source worker.
+creator of their personal agent token. The engine adapter says so
+(`EngineAdapter.reads_callers_account`); every other engine's owner is the registration's.
+The runner reads that person's active account and names them, and the bot of an `obo`
+leg, in the grant it sends the source worker.
 
 ### Per-hop grants
 

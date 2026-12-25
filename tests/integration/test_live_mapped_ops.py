@@ -44,6 +44,7 @@ from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     token,
 )
 from tests.integration._resources import unique_org
+from tests.integration.fixtures_live import ADMIN, admin_token, registered
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 from tests.integration.test_pg_authority import pg_conn as pg_conn
 
@@ -122,40 +123,33 @@ def _tool(schema: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _tool_op(schema: dict[str, Any]) -> dict[str, Any]:
-    """An operation calling the reviewed `get_status` tool, pinned by its definition."""
-    from loom_source_worker.mapping import definition_digest
-    from loom_source_worker.sync_types import ToolDefinition
-
-    definition = ToolDefinition("get_status", schema, {"type": "object"}, True)
-    return {
-        "name": "get_status",
-        "description": "The state of one service.",
-        "kind": "status",
-        "call": {
-            "tool": "get_status",
-            "definition_sha256": definition_digest(definition),
-            "arguments": {"service": {"$param": "service"}},
-        },
-        "parameters": {
-            "type": "object",
-            "properties": {"service": {"type": "string", "maxLength": 64}},
-            "required": ["service"],
-            "additionalProperties": False,
-        },
-        "golden": {"service": "api"},
-        "columns": [{"name": "state", "path": "$.state"}],
-    }
+# An operation calling the reviewed `get_status` tool, pinned by its definition when it is
+# mounted (`Companion.mount_ops`).
+GET_STATUS: dict[str, Any] = {
+    "name": "get_status",
+    "description": "The state of one service.",
+    "kind": "status",
+    "call": {"tool": "get_status", "arguments": {"service": {"$param": "service"}}},
+    "parameters": {
+        "type": "object",
+        "properties": {"service": {"type": "string", "maxLength": 64}},
+        "required": ["service"],
+        "additionalProperties": False,
+    },
+    "golden": {"service": "api"},
+    "columns": [{"name": "state", "path": "$.state"}],
+}
 
 
 class Scene:
-    """One org's mapped source on the worker: its admin's and a viewer's tokens, each a
-    bot's own with no person behind it, and people's own sign-in sessions."""
+    """One org's mapped source on the worker: the sign-in session of its admin, `ADMIN`,
+    who registers it, a viewer's token, a bot's own with no person behind it, and people's
+    own sign-in sessions."""
 
     def __init__(self, served: Any, mint: Any, worker: Companion, pg: Any) -> None:
         self.served, self.mint, self.worker, self.pg = served, mint, worker, pg
         self.org = unique_org("live-mapped")
-        self.admin = token(mint, self.org, NS, "admin")
+        self.admin = admin_token(mint, self.org, NS, session=True)
         self.viewer = token(mint, self.org, NS, "viewer")
         self.where = {"org": self.org, "namespace": NS, "name": NAME}
 
@@ -171,51 +165,31 @@ class Scene:
         )
         return minted
 
-    async def account(self, name: str) -> None:
-        """`name`'s active account on the org's account profile, holding `token-<name>`:
-        the worker's record of it and Loom's account row, as an enrollment leaves them."""
-        connection = self.worker.account(self.org, name, f"token-{name}")
-        await self.pg.execute(
-            "INSERT INTO loom.mcp_worker_accounts (org, namespace, agent, subject, session_id,"
-            " actor, source_class, worker_id, profile_digest, connection_id, generation, active)"
-            " VALUES ($1, $2, '-', $3, '-', $4, 'asserted', $5, $6, $7, 1, true)",
-            self.org,
-            NS,
-            name,
-            f"human:{name}",
-            self.worker.worker_id,
-            self.worker.account_profile_digest(self.org),
-            connection,
-        )
-
     async def add(self, **fields: Any) -> httpx.Response:
         sent: httpx.Response = await post(
             self.served, self.admin, "live.source.add", {**self.where, **fields}
         )
         return sent
 
-    async def mounted(self, live_ops: list[dict[str, Any]], **add: Any) -> str:
-        """Mount `live_ops` as a live profile and add the source on it; the profile's
-        digest."""
-        profile = self.worker.profile_for(self.org, live_ops)
-        self.worker.add_profile(profile)
-        added = await self.add(
+    async def approved(
+        self, live_ops: list[dict[str, Any]], *, accounts: tuple[str, ...] = (), **add: Any
+    ) -> str:
+        """The source of `live_ops`, registered by the admin (`fixtures_live.registered`)
+        with the add fields `add` holds, each person of `accounts` enrolled; the digest of
+        the live profile it runs on."""
+        row = await registered(
+            self.served,
+            self.admin,
+            self.org,
+            NS,
+            name=NAME,
+            spec={"live_ops": live_ops},
             engine="mapped",
-            worker_id=str(self.worker.worker_id),
-            profile_digest=profile.digest,
+            companion=self.worker,
+            accounts=accounts,
             **add,
         )
-        assert added.status_code == 200, added.text[:800]
-        return str(profile.digest)
-
-    async def approved(
-        self, live_ops: list[dict[str, Any]], *, approver: str = "", **add: Any
-    ) -> str:
-        """Mount `live_ops` as a live profile, add the source on it, set them and approve
-        them as `approver` (by default the admin bot); the profile's digest."""
-        digest = await self.mounted(live_ops, **add)
-        await self.respec(live_ops, approver=approver)
-        return digest
+        return str(row["profile_digest"])
 
     async def set_spec(self, live_ops: list[dict[str, Any]]) -> dict[str, Any]:
         set_ = await post(
@@ -227,13 +201,10 @@ class Scene:
         assert set_.status_code == 200, set_.text[:800]
         return dict(set_.json())
 
-    async def respec(self, live_ops: list[dict[str, Any]], *, approver: str = "") -> None:
+    async def respec(self, live_ops: list[dict[str, Any]]) -> None:
         digest = (await self.set_spec(live_ops))["digest"]
         approved = await post(
-            self.served,
-            approver or self.admin,
-            "live.source.approve",
-            {**self.where, "digest": digest},
+            self.served, self.admin, "live.source.approve", {**self.where, "digest": digest}
         )
         assert approved.status_code == 200, approved.text[:800]
         assert approved.json()["check_state"] == "ready"
@@ -298,7 +269,7 @@ async def test_a_changed_tool_schema_is_refused_until_reapproved(scene: Scene) -
     worker = scene.worker
     worker.tools["get_status"] = _tool(SCHEMA)
     worker.default["get_status"] = {"state": "operational"}
-    old = await scene.approved([_tool_op(SCHEMA)])
+    old = await scene.approved([GET_STATUS])
     ok = await scene.call("get_status", {"service": "api"})
     assert (ok["status"], ok["rows"]) == ("ok", [{"state": "operational"}])
     called = len(worker.calls)
@@ -313,16 +284,14 @@ async def test_a_changed_tool_schema_is_refused_until_reapproved(scene: Scene) -
 
     # The operator mounts the new mapping beside the old one. The source still names the
     # old profile, so its calls are still refused.
-    second = _tool_op(changed)
-    new = worker.profile_for(scene.org, [second])
-    worker.add_profile(new)
-    assert new.digest != old
+    [second], new = worker.mount_ops(scene.org, [GET_STATUS])
+    assert new != old
     again = await scene.call("get_status", {"service": "api"})
     assert (again["status"], again["reason"]) == ("refused", "mapping_changed")
     assert len(worker.calls) == called
 
     # The admin moves the source to the new profile, sets the new spec and approves it.
-    moved = await scene.add(profile_digest=new.digest)
+    moved = await scene.add(profile_digest=new)
     assert moved.status_code == 200, moved.text[:800]
     assert moved.json()["check_state"] == "pending"
     await scene.respec([second])
@@ -334,7 +303,11 @@ async def test_a_changed_tool_schema_is_refused_until_reapproved(scene: Scene) -
 
 
 async def test_a_mapped_spec_adds_no_outbound_host(scene: Scene) -> None:
-    await scene.mounted([CURRENT_STATE])
+    _, digest = scene.worker.mount_ops(scene.org, [CURRENT_STATE])
+    added = await scene.add(
+        engine="mapped", worker_id=str(scene.worker.worker_id), profile_digest=digest
+    )
+    assert added.status_code == 200, added.text[:800]
     set_ = await scene.set_spec([CURRENT_STATE])
     # The worker alone reaches the profile's origin: Loom lists no host to send to.
     assert set_["hosts_added"] == []
@@ -368,21 +341,11 @@ async def test_the_clickhouse_authority_refuses_a_mapped_registration(
     assert await head(org, NS, NAME) is None
 
 
-async def _connected_source(scene: Scene, live_ops: list[dict[str, Any]]) -> str:
-    """The source of `live_ops` on the org's account profile, approved by an admin
-    reading with their own account; that admin's sign-in session."""
-    dana = scene.person("dana", "admin")
-    await scene.account("dana")
-    profile = scene.worker.account_profile_digest(scene.org)
-    await scene.approved(live_ops, approver=dana, account_profile_digest=profile)
-    return dana
-
-
 async def test_a_headless_bot_on_a_connected_operation_is_skipped_for_identity(
     scene: Scene,
 ) -> None:
     scene.worker.http["/v1/mine"] = {"tickets": [{"key": "T-1"}]}
-    await _connected_source(scene, [MY_TICKETS])
+    await scene.approved([MY_TICKETS])
     sent = len(scene.worker.requests)
     # The viewer's token is a bot's own: no person stands behind it.
     out = await scene.call("my_tickets")
@@ -392,9 +355,11 @@ async def test_a_headless_bot_on_a_connected_operation_is_skipped_for_identity(
 
 
 async def test_two_operations_list_with_their_modes_and_parameters(scene: Scene) -> None:
+    from server.live.domain.model import MODE_WORDS
+
     scene.worker.http["/v1/find"] = {"tickets": [{"key": "T-1", "summary": "Login fails"}]}
     scene.worker.http["/v1/mine"] = {"tickets": [{"key": "T-1"}]}
-    await _connected_source(scene, [FIND_TICKETS, MY_TICKETS])
+    await scene.approved([FIND_TICKETS, MY_TICKETS])
     listed = await post(
         scene.served, scene.admin, "live.source.list", {"org": scene.org, "namespace": NS}
     )
@@ -411,18 +376,53 @@ async def test_two_operations_list_with_their_modes_and_parameters(scene: Scene)
         "find_tickets": ("service", [("term", "string", True, 64)]),
         "my_tickets": ("connected", []),
     }
+    # The source's catalogue card lists the same operations and parameters, with whose
+    # credential each reads.
+    catalog = await post(
+        scene.served, scene.admin, "knowledge.catalog", {"org": scene.org, "namespace": NS}
+    )
+    assert catalog.status_code == 200, catalog.text[:800]
+    [card] = [
+        c for c in catalog.json()["sources"] if (c["type"], c["name"]) == ("registration", NAME)
+    ]
+    carded = {
+        op["id"]: (
+            op["credential_mode"],
+            [(p["name"], p["type"], p["required"]) for p in op["params"]],
+        )
+        for op in card["live"]["operations"]
+    }
+    assert carded == {
+        "find_tickets": ("service", [("term", "string", True)]),
+        "my_tickets": ("connected", []),
+    }
+    got = await post(
+        scene.served,
+        scene.admin,
+        "knowledge.get",
+        {"org": scene.org, "namespace": NS, "source_uri": f"catalog://{NS}/registration/{NAME}"},
+    )
+    assert got.status_code == 200, got.text[:800]
+    content = str(got.json()["content"])
+    assert "| operation | title | reads as | parameters | probe |" in content, content
+    for line in (
+        f"| `{NS}/{NAME}/find_tickets` | find tickets | {MODE_WORDS['service']} | `term` string |",
+        f"| `{NS}/{NAME}/my_tickets` | my tickets | {MODE_WORDS['connected']} | none |",
+    ):
+        assert line in content, content
 
 
 async def test_a_persons_connected_answer_is_never_served_to_another(scene: Scene) -> None:
     worker = scene.worker
     worker.http["/v1/mine"] = {"tickets": [{"key": "T-1"}]}
-    dana = await _connected_source(scene, [MY_TICKETS])
-    mine = await scene.call("my_tickets", bearer=dana)
+    await scene.approved([MY_TICKETS], accounts=("ann",))
+    mine = await scene.call("my_tickets", bearer=scene.person("ann"))
     assert (mine["status"], mine["rows"]) == ("ok", [{"key": "T-1"}]), mine
-    assert worker.requests[-1].headers["authorization"] == "Bearer token-dana"
+    assert worker.requests[-1].headers["authorization"] == f"Bearer {worker.bearers['ann']}"
+    assert worker.bearers["ann"] != worker.bearers[ADMIN]
     sent = len(worker.requests)
     # Right after, within the operation's cache time: another person with no account of
-    # their own reads none of dana's rows, and nothing is sent.
+    # their own reads none of ann's rows, and nothing is sent.
     other = await scene.call("my_tickets", bearer=scene.person("erin"))
     assert (other["status"], other["reason"]) == ("skipped", "identity"), other
     assert "rows" not in other or not other["rows"]
