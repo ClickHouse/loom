@@ -4748,9 +4748,6 @@ type OrgGetInput = wire.OrgGetInput
 // OrgGetOutput is the response from org.get.
 type OrgGetOutput = wire.OrgGetOutput
 
-// OrgHTTPResponse is a model used by Loom operations.
-type OrgHTTPResponse = wire.OrgHTTPResponse
-
 // OrgIssuer is a model used by Loom operations.
 type OrgIssuer = wire.OrgIssuer
 
@@ -4882,6 +4879,9 @@ type OrgUpdateInput = wire.OrgUpdateInput
 
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = wire.OrgUpdateOutput
+
+// OrgWithDeletion is a model used by Loom operations.
+type OrgWithDeletion = wire.OrgWithDeletion
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim

@@ -386,8 +386,12 @@ export function Orgs() {
                 label: "Delete",
                 icon: "trash",
                 danger: true,
-                // The server refuses it: the suspension would refuse the token's cancel.
-                reason: o.name === own ? "Your token acts in this org; delete it with a token of another org." : null,
+                // The server refuses it: the suspension would refuse the token's cancel. Its
+                // org admin deletes it from Users › Operator access, with the grace.
+                reason:
+                  o.name === own
+                    ? "Your token acts in this org; delete it from Users › Operator access as its org admin, or with a token of another org."
+                    : null,
                 onSelect: () => setDialog({ remove: o }),
               });
             }

@@ -48,7 +48,8 @@ class Deletion:
     rounds: int = 0
     final_sums: dict[str, Any] | None = None
     completed_at: datetime | None = None
-    # The receipt the count step stores: rows found left in each store, and when.
+    # The receipt the count step stores once it found nothing left: each store it counted,
+    # at 0, and when.
     counts: dict[str, int] | None = None
     verified_at: datetime | None = None
     version: int = 1  # ClickHouse's row version

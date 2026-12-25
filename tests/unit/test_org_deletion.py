@@ -1773,7 +1773,8 @@ def _org_holds(monkeypatch: pytest.MonkeyPatch, *, repository: bool, transfer: b
 @pytest.mark.parametrize(
     ("repository", "transfer", "operator", "expected"),
     [
-        (False, False, False, 60.0),  # a picked worker alone
+        # The picked workers alone: a CLI upload's batches need no repository entry.
+        (False, False, False, 120.0),
         (True, False, False, 7200.0),  # a repository registry row, active or removed
         (False, False, True, 7200.0),  # an operator entry names the org
         (False, True, False, 900.0),  # a transfer names the org
@@ -1791,16 +1792,13 @@ async def test_the_stop_bound_counts_the_workers_that_can_write_the_orgs_rows(
 
     deadlines = {
         "memory_consolidation": 60.0,
-        "code_scip_full": 7200.0,
+        "code_scip_apply": 120.0,
+        "code_scip_full": 7200.0,  # a repository worker
         "instance_transfers": 900.0,
         "erasure": 99999.0,  # writes no org's rows
     }
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(deadlines))
-    monkeypatch.setattr(
-        registry,
-        "ORG_PICKS",
-        dict.fromkeys(["memory_consolidation", "code_scip_full", "instance_transfers"]),
-    )
+    monkeypatch.setattr(registry, "ORG_PICKS", dict.fromkeys(set(deadlines) - {"erasure"}))
     monkeypatch.setattr(registry, "pass_deadline_seconds", deadlines.__getitem__)
 
     async def _rows(**_k: Any) -> list[dict[str, Any]]:

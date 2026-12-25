@@ -313,7 +313,9 @@ describe("Orgs", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "Suspend" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(screen.getByText(/suspend it with a token of another org/)).toBeInTheDocument();
-    expect(screen.getByText(/delete it with a token of another org/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/from Users › Operator access as its org admin, or with a token of another org/),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "Delete acme" })).toBeNull();
     expect(api.updateOrg).not.toHaveBeenCalled();
   });

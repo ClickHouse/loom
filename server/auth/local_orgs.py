@@ -96,7 +96,8 @@ _UNREGISTERED = (
 )
 
 
-# A row's deletion columns while no deletion is scheduled: a reactivation writes them back.
+# A row's deletion columns while no deletion is scheduled: a reactivation, and a suspension
+# of an active org, write them back.
 _NO_DELETION = {
     "delete_after": None,
     "delete_requested_by": "",
@@ -364,9 +365,10 @@ async def update(
     claim at the next claim version, which leaves the org unclaimed and, with `opens`, opens
     the org whatever it holds (`owner_claim_opens_at`, the host's claim), or with `state` a
     suspension or a reactivation, which sets or clears `suspended_at` (a repeated suspension
-    keeps the first time) and cancels a scheduled deletion. A suspension waits (503) while
-    a live replica runs a build before STATE_MIGRATION, which would serve the org. The row
-    at the next version."""
+    keeps the first time). A reactivation cancels a scheduled deletion, and a suspension of
+    an active org leaves it with none, as the router's directory does. A suspension waits
+    (503) while a live replica runs a build before STATE_MIGRATION, which would serve the
+    org. The row at the next version."""
     if state == "suspended" and not instances.every_live_replica_at(STATE_MIGRATION):
         raise BackendUnavailableError(
             "a live replica runs a build that does not refuse a suspended org: suspend the "
@@ -411,7 +413,7 @@ async def update(
             return await _write(new, actor, "update", **detail)
         new["state"] = state
         new["suspended_at"] = (row["suspended_at"] or now) if state == "suspended" else None
-        if state == "active":
+        if state == "active" or row["state"] == "active":
             new.update(_NO_DELETION)
         written = await _write(new, actor, "update", **detail, state=state)
         org_registry.note_local_change()

@@ -7933,7 +7933,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Days from an org.delete call until the org's deletion starts, in which a platform admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0 = no grace."
+          "description": "Days from an org.delete call until the org's deletion starts, in which a platform admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0 = no grace for a platform admin's call; an org admin's always takes at least 1 day."
         },
         "org_delete_interval_seconds": {
           "default": 3600,

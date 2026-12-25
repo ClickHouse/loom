@@ -3435,7 +3435,8 @@ settings:
 
   # Days from an org.delete call until the org's deletion starts, in which a platform
   # admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0
-  # = no grace. [live]
+  # = no grace for a platform admin's call; an org admin's always takes at least 1 day.
+  # [live]
   # org_delete_grace_days: 30
 
   # Seconds between passes of the org_delete job, which erases the rows of orgs being

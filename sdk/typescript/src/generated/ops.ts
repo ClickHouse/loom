@@ -22721,29 +22721,6 @@ export interface OrgCreateInput {
   owner_email?: string;
 }
 
-export interface OrgDeletion {
-  /** The org's name. */
-  org: string;
-  /** `suspended` while scheduled, then `deleting`, `deleted`. */
-  state: string;
-  /** When the scheduled deletion starts (ISO 8601); null for one started at once. */
-  delete_after: string | null;
-  /** When the deletion started (ISO 8601); null while scheduled. */
-  deleting_at: string | null;
-  /** When nothing of the org was left and it became `deleted` (ISO 8601). */
-  deleted_at: string | null;
-  /** The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, `close`, `done` or `stuck`; empty before it starts, and where the org's own cell is not the */
-  step: string;
-  /** When the job's stop wait ends and erasing may start (ISO 8601); null before the job starts. */
-  wait_ends_at: string | null;
-  /** Once the job counted nothing left: the rows it found in each store, each 0; null before. */
-  counts: Record<string, number> | null;
-  /** Once the job counted nothing left: the org's usage meter totals per month and meter, read before its meter rows went; null before. */
-  final_sums: Record<string, Record<string, number>> | null;
-  /** When the job counted nothing left of the org (ISO 8601); null before. */
-  verified_at: string | null;
-}
-
 export interface OrgClaimed {
   /** The org's name. */
   name: string;
@@ -22781,8 +22758,6 @@ export interface OrgClaimed {
   delete_requested_by?: string;
   /** The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. */
   delete_reason?: string;
-  /** org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. */
-  deletion?: OrgDeletion | null;
   /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. Alwa */
   owner_claim: string;
   /** Where the owner posts the claim. */
@@ -22844,8 +22819,6 @@ export interface OrgDeleteOutput {
   delete_requested_by?: string;
   /** The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. */
   delete_reason?: string;
-  /** org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. */
-  deletion?: OrgDeletion | null;
   /** The deletion receipt: a secret that opens its progress at `receipt_url` with the org's name and no token, from the schedule to the count that found nothing left */
   receipt: string;
   /** Where the receipt is posted, with `org` and `receipt`. */
@@ -22926,6 +22899,29 @@ export interface OrgGetInput {
   name: string;
 }
 
+export interface OrgDeletion {
+  /** The org's name. */
+  org: string;
+  /** `suspended` while scheduled, then `deleting`, `deleted`. */
+  state: string;
+  /** When the scheduled deletion starts (ISO 8601); null for one started at once. */
+  delete_after: string | null;
+  /** When the deletion started (ISO 8601); null while scheduled. */
+  deleting_at: string | null;
+  /** When nothing of the org was left and it became `deleted` (ISO 8601). */
+  deleted_at: string | null;
+  /** The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, `close`, `done` or `stuck`; empty before it starts, and where the org's own cell is not the */
+  step: string;
+  /** When the job's stop wait ends and erasing may start (ISO 8601); null before the job starts. */
+  wait_ends_at: string | null;
+  /** Once the job counted nothing left: each store it counted (`clickhouse`, `postgres`, `pre_copy`, `objects`), each 0, since only a count that found no row is kept */
+  counts: Record<string, number> | null;
+  /** Once the job counted nothing left: the org's usage meter totals per month and meter, read before its meter rows went; null before. */
+  final_sums: Record<string, Record<string, number>> | null;
+  /** When the job counted nothing left of the org (ISO 8601); null before. */
+  verified_at: string | null;
+}
+
 export interface OrgGetOutput {
   /** The org's name. */
   name: string;
@@ -22963,8 +22959,8 @@ export interface OrgGetOutput {
   delete_requested_by?: string;
   /** The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. */
   delete_reason?: string;
-  /** org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. */
-  deletion?: OrgDeletion | null;
+  /** The deletion's receipt, as its link answers it; null while no deletion was asked. */
+  deletion: OrgDeletion | null;
 }
 
 export interface OrgIssuersDeleteInput {
@@ -23040,9 +23036,48 @@ export interface OrgListInput {
   unclaimed_before?: string;
 }
 
+export interface Org {
+  /** The org's name. */
+  name: string;
+  /** `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`) */
+  state: string;
+  /** The name shown for the org. */
+  display_name: string;
+  /** A name from before the name rule, or a reserved one: it serves, and gets no org host. */
+  legacy_name: boolean;
+  /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
+  origin: string;
+  /** The cell the org is placed on; empty with no router. */
+  cell: string;
+  /** The row's version, which org.update names. */
+  version: number;
+  /** When the row was written (ISO 8601). */
+  created_at: string;
+  /** When the row last changed (ISO 8601). */
+  updated_at: string;
+  /** How many owner claims were issued for the org; 0 for none. */
+  owner_claim_version: number;
+  /** When the unredeemed owner claim expires (ISO 8601); null when none is live. */
+  owner_claim_expires_at: string | null;
+  /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
+  claimed_at: string | null;
+  /** When the org was suspended (ISO 8601); null while it is active. */
+  suspended_at?: string | null;
+  /** When org.delete started the org's deletion (ISO 8601); null before. */
+  deleting_at?: string | null;
+  /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
+  deleted_at?: string | null;
+  /** When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. */
+  delete_after?: string | null;
+  /** Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. */
+  delete_requested_by?: string;
+  /** The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. */
+  delete_reason?: string;
+}
+
 export interface OrgListOutput {
   /** The page, in name order. */
-  orgs: OrgGetOutput[];
+  orgs: Org[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
   /** With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. On the first page with no filter, in name or */

@@ -71,6 +71,12 @@ CLAIM = ("owner_claim_sha256", "owner_claim_expires_at", "owner_claim_version", 
 # The fields a carry posts back beside its version, and the state, which a cell of the
 # build before suspension does not post.
 CARRIED = ("display_name", "legacy_name", "origin", *CLAIM)
+# Clears a scheduled deletion: a reactivation, a suspension of an active org and a carried
+# active or suspended state write it.
+_NO_DELETION = (
+    "UPDATE loom_router.org_directory SET delete_after = NULL, delete_requested_by = '', "
+    "delete_reason = '', delete_receipt_sha256 = NULL WHERE org = $1"
+)
 
 
 class OrgRefused(directory.Refusal):
@@ -453,9 +459,10 @@ async def update(
     display name; with `claim` (hash, claim version, lifetime in seconds) a reissued owner
     claim, which must be the next claim version and leaves the org unclaimed, so its redeem
     adds an org admin; with `state` a suspension or a reactivation, which sets or clears
-    `suspended_at` (a repeated suspension keeps the first time), and a reactivation cancels
-    a scheduled deletion. Only an active or suspended org changes. The row at the next
-    version."""
+    `suspended_at` (a repeated suspension keeps the first time). A reactivation cancels a
+    scheduled deletion, and a suspension of an active org leaves it with none, whatever the
+    row held: only org.delete schedules one. Only an active or suspended org changes. The
+    row at the next version."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, first=True)
@@ -507,13 +514,8 @@ async def update(
                 name,
                 state,
             )
-        if state == ACTIVE:
-            await conn.execute(
-                "UPDATE loom_router.org_directory SET delete_after = NULL, "
-                "delete_requested_by = '', delete_reason = '', delete_receipt_sha256 = NULL "
-                "WHERE org = $1",
-                name,
-            )
+        if state == ACTIVE or (state == SUSPENDED and row["state"] == ACTIVE):
+            await conn.execute(_NO_DELETION, name)
         await conn.execute(
             "UPDATE loom_router.org_directory SET version = version + 1, updated_at = now() "
             "WHERE org = $1",
@@ -818,8 +820,11 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     version and drops its live claim: the restore may have rewound a redeem, and a platform
     admin reissues. A copy with a state carries a suspension, a reactivation or a deletion
     the restore rewound; one with none keeps the directory's state, and a deleting or
-    deleted row takes no state but a later one. A carried deletion that ended frees the
-    slot again, as the deleted post did before the restore."""
+    deleted row takes no state but a later one. A carried active or suspended state clears
+    a scheduled deletion: the copy holds none, so the carry cannot tell one still asked for
+    from one a rewound reactivation cancelled, and the org stays suspended for a platform
+    admin. A carried deletion that ended frees the slot again, as the deleted post did
+    before the restore."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await calling_cell(conn, cell_name, presented)
@@ -876,11 +881,13 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
             *claim,
             state,
         )
+        if state in (ACTIVE, SUSPENDED):
+            await conn.execute(_NO_DELETION, org)
         if state == DELETED:
             await conn.execute(
                 "UPDATE loom_router.org_directory SET display_name = '', request_hash = NULL, "
-                "owner_claim_sha256 = NULL, owner_claim_expires_at = NULL, owner_email = '' "
-                "WHERE org = $1",
+                "owner_claim_sha256 = NULL, owner_claim_expires_at = NULL, owner_email = '', "
+                "delete_requested_by = '', delete_reason = '' WHERE org = $1",
                 org,
             )
             await conn.execute(

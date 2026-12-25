@@ -37,8 +37,9 @@ class OrgDeletion(BaseModel):
         "before the job starts."
     )
     counts: dict[str, int] | None = Field(
-        description="Once the job counted nothing left: the rows it found in each store, "
-        "each 0; null before."
+        description="Once the job counted nothing left: each store it counted "
+        "(`clickhouse`, `postgres`, `pre_copy`, `objects`), each 0, since only a count that "
+        "found no row is kept; null before."
     )
     final_sums: dict[str, dict[str, int]] | None = Field(
         description="Once the job counted nothing left: the org's usage meter totals per "
@@ -107,10 +108,14 @@ class Org(BaseModel):
         description="The reason the deletion was asked with; empty while none is scheduled, "
         "and once the org is deleted.",
     )
+
+
+class OrgWithDeletion(Org):
+    """What org.get answers: the row and where its deletion is."""
+
     deletion: OrgDeletion | None = Field(
-        default=None,
-        description="org.get alone: the deletion's receipt, as its link answers it; null "
-        "while no deletion was asked.",
+        description="The deletion's receipt, as its link answers it; null while no deletion "
+        "was asked."
     )
 
 

@@ -15,7 +15,7 @@ keeps its place. A pass takes the steps in order:
    its Postgres too.
 5. Count what is left, in the pre-copy too; rows found, or a failed step, send the org round
    again, ROUNDS times. A count that finds nothing is the deletion's receipt, kept on the
-   record: each store's count and when it ran.
+   record: each store it counted, at 0, and when it ran.
 6. Close: the router, or the deployment's directory, moves the org to `deleted`.
 """
 
@@ -89,15 +89,16 @@ def serves() -> bool:
 async def stop_bound_s(org: str) -> float:
     """D for `org`: the largest pass deadline, now or in their last passes, of the enabled
     workers that can still write its rows (`registry.ORG_PICKS`; an `ORG_FREE_WORKERS` row
-    writes no org's). The repository workers count only for an org that holds a repository
-    registry row, active or removed, or that an operator entry names; `instance_transfers`
-    only while a transfer names it."""
+    writes no org's). The workers that write only for a configured repository
+    (`registry.REPOSITORY_WORKERS`) count only for an org that holds a repository registry
+    row, active or removed, or that an operator entry names; `instance_transfers` only
+    while a transfer names it."""
     from server.code.domain.index import repos
     from server.workers import registry, status_store
 
     names = set(registry.enabled_worker_names()) & set(registry.ORG_PICKS)
     if org not in repos.operator_orgs() and not await store.held_repository(org):
-        names = {n for n in names if not n.startswith("code_")}
+        names -= registry.REPOSITORY_WORKERS
     if "instance_transfers" in names and not await store.transfer_names(org):
         names.discard("instance_transfers")
     deadlines = [registry.pass_deadline_seconds(n) for n in names]
@@ -499,7 +500,7 @@ async def _count(work: _Pass) -> None:
     except Exception as e:  # noqa: BLE001 — an unread marker holds the batch, not the pass
         await _marker_failed(batch, e)
         return
-    # The stores counted, which a count that found nothing answers in the receipt.
+    # The stores counted: a count that found nothing keeps each, at 0, as the receipt.
     stores = ["clickhouse", *([] if org_admins.local() else ["postgres"])]
     stores += [*([] if copy is None else ["pre_copy"]), "objects"]
     for record in batch:
@@ -583,8 +584,8 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
     """Where the deletion of the org whose directory row is `row` is, as its receipt link
     and org.get answer it: None while no deletion was asked. Scheduled, the row's
     `delete_after`; once deleting, the record's step and when its stop wait ends; once the
-    count found nothing left, each store's count, the org's final usage sums and when. The
-    record is this deployment's: a cell holds those of the orgs placed on it."""
+    count found nothing left, each store it counted at 0, the org's final usage sums and
+    when. The record is this deployment's: a cell holds those of the orgs placed on it."""
     retired = row["state"] in org_names.RETIRED
     if row.get("delete_after") is None and not retired:
         return None

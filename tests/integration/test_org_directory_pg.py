@@ -510,6 +510,91 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
         await conn.close()
 
 
+async def test_no_carry_or_suspension_leaves_a_stale_schedule_due(router_db: str) -> None:
+    """A cell's copy holds no scheduled deletion, so a carried active or suspended state
+    clears the directory's, and a suspension of an active org leaves none: a schedule a
+    reactivation cancelled before a directory restore never comes due."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _reconcile(conn, FIRST)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1)", FIRST
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1)"
+        )
+        first = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        # Due at once, so a schedule left anywhere below would be listed.
+        await orgs.delete(
+            FIRST,
+            first,
+            name="acme",
+            actor="human:ann",
+            grace_s=0,
+            immediate=False,
+            reason="moving off",
+            receipt_sha256=hashlib.sha256(b"receipt").digest(),
+            due=False,
+        )
+        scheduled = await conn.fetchrow(
+            "SELECT state, suspended_at, delete_after, delete_requested_by, delete_reason, "
+            "delete_receipt_sha256 FROM loom_router.org_directory"
+        )
+        assert scheduled["delete_after"] is not None
+
+        async def _restore() -> None:
+            """The restore: the directory's row back at version 2, scheduled."""
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET state = $1, suspended_at = $2, "
+                "delete_after = $3, delete_requested_by = $4, delete_reason = $5, "
+                "delete_receipt_sha256 = $6, version = 2",
+                *scheduled.values(),
+            )
+
+        async def _carry(version: int, state: str) -> dict[str, Any]:
+            claim = {"owner_claim_sha256": None, "owner_claim_expires_at": None}
+            claim |= {"owner_claim_version": 0, "claimed_at": None}
+            body = {"version": version, "display_name": "acme", "legacy_name": False}
+            row = {**body, **claim, "origin": "admin", "state": state}
+            return await orgs.carry(FIRST, first, "acme", row)
+
+        listed: dict[str, Any] = {"after": "", "limit": 10, "state": None, "origin": None}
+        assert len(await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed)) == 1
+        # The operator reactivates it at version 3; the restore rewinds that.
+        await orgs.update(FIRST, first, name="acme", version=2, actor="ops", state="active")
+        await _restore()
+        carried = await _carry(3, "active")
+        assert (carried["state"], carried["version"]) == ("active", 4)
+        assert carried["delete_after"] is None and carried["delete_receipt_sha256"] is None
+        assert (carried["delete_requested_by"], carried["delete_reason"]) == ("", "")
+        suspended = await orgs.update(
+            FIRST, first, name="acme", version=4, actor="ops", state="suspended"
+        )
+        assert suspended["delete_after"] is None
+        assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+        # A carried suspension (reactivated, then suspended again, at version 5) clears it.
+        await _restore()
+        carried = await _carry(5, "suspended")
+        assert carried["state"] == "suspended" and carried["delete_after"] is None
+        assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+        # A suspension of an active row that holds a schedule leaves none.
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET state = 'active', suspended_at = NULL, "
+            "delete_after = now(), delete_requested_by = 'human:ann'"
+        )
+        version = await conn.fetchval("SELECT version FROM loom_router.org_directory")
+        again = await orgs.update(
+            FIRST, first, name="acme", version=version, actor="ops", state="suspended"
+        )
+        assert again["delete_after"] is None and again["delete_requested_by"] == ""
+        assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+    finally:
+        await conn.close()
+
+
 async def test_each_route_takes_only_its_cells_credential(router_db: str) -> None:
     await directory.migrate()
     conn = await _connect(router_db)

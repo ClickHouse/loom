@@ -1769,6 +1769,23 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
 }
 
+# The ORG_PICKS workers that write only for a configured repository entry, a registry row
+# or an operator entry: the compiler tiers, whose passes run over `configured_repos`. An
+# org's stop wait leaves them out for an org that never held one
+# (`org_delete.stop_bound_s`); every other code worker counts for every org, as
+# `code_scip_apply` applies the batches a namespace indexed by the CLI alone uploads
+# (tests/unit/test_worker_org_picks.py).
+REPOSITORY_WORKERS = frozenset(
+    {
+        "code_scip_delta",
+        "code_scip_ts_delta",
+        "code_scip_py_delta",
+        "code_scip_go_delta",
+        "code_scip_jvm_delta",
+        "code_scip_full",
+    }
+)
+
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
 # leaves out the refused orgs and each pass step checks its claims (`_Pass.takes`).
 LANE_PICKS = _picks(

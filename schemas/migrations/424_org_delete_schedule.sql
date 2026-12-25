@@ -8,8 +8,8 @@ ALTER TABLE loom.org_directory
     ADD COLUMN IF NOT EXISTS delete_reason String DEFAULT '',
     ADD COLUMN IF NOT EXISTS delete_receipt_sha256 String DEFAULT '';
 
--- The deletion's receipt, which its count step stores: JSON of the rows it found left in
--- each store, all zero, and when it found them.
+-- The deletion's receipt, which its count step stores only once it found nothing left:
+-- JSON of each store it counted, each 0, and when.
 ALTER TABLE loom.org_deletions
     ADD COLUMN IF NOT EXISTS counts String DEFAULT '',
     ADD COLUMN IF NOT EXISTS verified_at Nullable(DateTime64(3));

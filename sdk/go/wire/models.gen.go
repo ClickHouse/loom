@@ -21222,25 +21222,24 @@ type OptOutEntryOut struct {
 
 // Org is a model used by Loom operations.
 type Org struct {
-	Name                string                `json:"name"`
-	State               string                `json:"state"`
-	DisplayName         string                `json:"display_name"`
-	LegacyName          bool                  `json:"legacy_name"`
-	Origin              string                `json:"origin"`
-	Cell                string                `json:"cell"`
-	Version             int64                 `json:"version"`
-	CreatedAt           string                `json:"created_at"`
-	UpdatedAt           string                `json:"updated_at"`
-	OwnerClaimVersion   int64                 `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string               `json:"owner_claim_expires_at"`
-	ClaimedAt           *string               `json:"claimed_at"`
-	SuspendedAt         Optional[string]      `json:"suspended_at,omitempty"`
-	DeletingAt          Optional[string]      `json:"deleting_at,omitempty"`
-	DeletedAt           Optional[string]      `json:"deleted_at,omitempty"`
-	DeleteAfter         Optional[string]      `json:"delete_after,omitempty"`
-	DeleteRequestedBy   *string               `json:"delete_requested_by,omitempty"`
-	DeleteReason        *string               `json:"delete_reason,omitempty"`
-	Deletion            Optional[OrgDeletion] `json:"deletion,omitempty"`
+	Name                string           `json:"name"`
+	State               string           `json:"state"`
+	DisplayName         string           `json:"display_name"`
+	LegacyName          bool             `json:"legacy_name"`
+	Origin              string           `json:"origin"`
+	Cell                string           `json:"cell"`
+	Version             int64            `json:"version"`
+	CreatedAt           string           `json:"created_at"`
+	UpdatedAt           string           `json:"updated_at"`
+	OwnerClaimVersion   int64            `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string          `json:"owner_claim_expires_at"`
+	ClaimedAt           *string          `json:"claimed_at"`
+	SuspendedAt         Optional[string] `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string] `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string] `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string] `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string          `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string          `json:"delete_reason,omitempty"`
 }
 
 // OrgAdminAddInput is the request to org.admin.add.
@@ -21275,32 +21274,31 @@ type OrgAdminRemoveOutput = OrgAdminChangeOutput
 
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed struct {
-	IgnoredArgs         *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                 `json:"mirrored,omitempty"`
-	Degraded            *[]string             `json:"degraded,omitempty"`
-	Name                string                `json:"name"`
-	State               string                `json:"state"`
-	DisplayName         string                `json:"display_name"`
-	LegacyName          bool                  `json:"legacy_name"`
-	Origin              string                `json:"origin"`
-	Cell                string                `json:"cell"`
-	Version             int64                 `json:"version"`
-	CreatedAt           string                `json:"created_at"`
-	UpdatedAt           string                `json:"updated_at"`
-	OwnerClaimVersion   int64                 `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string               `json:"owner_claim_expires_at"`
-	ClaimedAt           *string               `json:"claimed_at"`
-	SuspendedAt         Optional[string]      `json:"suspended_at,omitempty"`
-	DeletingAt          Optional[string]      `json:"deleting_at,omitempty"`
-	DeletedAt           Optional[string]      `json:"deleted_at,omitempty"`
-	DeleteAfter         Optional[string]      `json:"delete_after,omitempty"`
-	DeleteRequestedBy   *string               `json:"delete_requested_by,omitempty"`
-	DeleteReason        *string               `json:"delete_reason,omitempty"`
-	Deletion            Optional[OrgDeletion] `json:"deletion,omitempty"`
-	OwnerClaim          string                `json:"owner_claim"`
-	ClaimURL            string                `json:"claim_url"`
-	Emailed             *bool                 `json:"emailed,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Name                string             `json:"name"`
+	State               string             `json:"state"`
+	DisplayName         string             `json:"display_name"`
+	LegacyName          bool               `json:"legacy_name"`
+	Origin              string             `json:"origin"`
+	Cell                string             `json:"cell"`
+	Version             int64              `json:"version"`
+	CreatedAt           string             `json:"created_at"`
+	UpdatedAt           string             `json:"updated_at"`
+	OwnerClaimVersion   int64              `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
+	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string]   `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string            `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string            `json:"delete_reason,omitempty"`
+	OwnerClaim          string             `json:"owner_claim"`
+	ClaimURL            string             `json:"claim_url"`
+	Emailed             *bool              `json:"emailed,omitempty"`
 }
 
 // OrgCreateInput is the request to org.create.
@@ -21325,33 +21323,32 @@ type OrgDeleteOutput = OrgDeleted
 
 // OrgDeleted is a model used by Loom operations.
 type OrgDeleted struct {
-	IgnoredArgs         *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                 `json:"mirrored,omitempty"`
-	Degraded            *[]string             `json:"degraded,omitempty"`
-	Name                string                `json:"name"`
-	State               string                `json:"state"`
-	DisplayName         string                `json:"display_name"`
-	LegacyName          bool                  `json:"legacy_name"`
-	Origin              string                `json:"origin"`
-	Cell                string                `json:"cell"`
-	Version             int64                 `json:"version"`
-	CreatedAt           string                `json:"created_at"`
-	UpdatedAt           string                `json:"updated_at"`
-	OwnerClaimVersion   int64                 `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string               `json:"owner_claim_expires_at"`
-	ClaimedAt           *string               `json:"claimed_at"`
-	SuspendedAt         Optional[string]      `json:"suspended_at,omitempty"`
-	DeletingAt          Optional[string]      `json:"deleting_at,omitempty"`
-	DeletedAt           Optional[string]      `json:"deleted_at,omitempty"`
-	DeleteAfter         Optional[string]      `json:"delete_after,omitempty"`
-	DeleteRequestedBy   *string               `json:"delete_requested_by,omitempty"`
-	DeleteReason        *string               `json:"delete_reason,omitempty"`
-	Deletion            Optional[OrgDeletion] `json:"deletion,omitempty"`
-	Receipt             string                `json:"receipt"`
-	ReceiptURL          string                `json:"receipt_url"`
-	Emailed             *bool                 `json:"emailed,omitempty"`
-	LegalHolds          *[]OrgLegalHold       `json:"legal_holds"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Name                string             `json:"name"`
+	State               string             `json:"state"`
+	DisplayName         string             `json:"display_name"`
+	LegacyName          bool               `json:"legacy_name"`
+	Origin              string             `json:"origin"`
+	Cell                string             `json:"cell"`
+	Version             int64              `json:"version"`
+	CreatedAt           string             `json:"created_at"`
+	UpdatedAt           string             `json:"updated_at"`
+	OwnerClaimVersion   int64              `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
+	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string]   `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string            `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string            `json:"delete_reason,omitempty"`
+	Receipt             string             `json:"receipt"`
+	ReceiptURL          string             `json:"receipt_url"`
+	Emailed             *bool              `json:"emailed,omitempty"`
+	LegalHolds          *[]OrgLegalHold    `json:"legal_holds"`
 }
 
 // OrgDeletion is a model used by Loom operations.
@@ -21447,34 +21444,7 @@ type OrgGetInput struct {
 }
 
 // OrgGetOutput is the response from org.get.
-type OrgGetOutput = OrgHTTPResponse
-
-// OrgHTTPResponse is a model used by Loom operations.
-type OrgHTTPResponse struct {
-	IgnoredArgs         *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored            *bool                 `json:"mirrored,omitempty"`
-	Degraded            *[]string             `json:"degraded,omitempty"`
-	Name                string                `json:"name"`
-	State               string                `json:"state"`
-	DisplayName         string                `json:"display_name"`
-	LegacyName          bool                  `json:"legacy_name"`
-	Origin              string                `json:"origin"`
-	Cell                string                `json:"cell"`
-	Version             int64                 `json:"version"`
-	CreatedAt           string                `json:"created_at"`
-	UpdatedAt           string                `json:"updated_at"`
-	OwnerClaimVersion   int64                 `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string               `json:"owner_claim_expires_at"`
-	ClaimedAt           *string               `json:"claimed_at"`
-	SuspendedAt         Optional[string]      `json:"suspended_at,omitempty"`
-	DeletingAt          Optional[string]      `json:"deleting_at,omitempty"`
-	DeletedAt           Optional[string]      `json:"deleted_at,omitempty"`
-	DeleteAfter         Optional[string]      `json:"delete_after,omitempty"`
-	DeleteRequestedBy   *string               `json:"delete_requested_by,omitempty"`
-	DeleteReason        *string               `json:"delete_reason,omitempty"`
-	Deletion            Optional[OrgDeletion] `json:"deletion,omitempty"`
-}
+type OrgGetOutput = OrgWithDeletion
 
 // OrgIssuer is a model used by Loom operations.
 type OrgIssuer struct {
@@ -21835,6 +21805,33 @@ type OrgUpdateInput struct {
 
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = OrgClaimed
+
+// OrgWithDeletion is a model used by Loom operations.
+type OrgWithDeletion struct {
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Name                string             `json:"name"`
+	State               string             `json:"state"`
+	DisplayName         string             `json:"display_name"`
+	LegacyName          bool               `json:"legacy_name"`
+	Origin              string             `json:"origin"`
+	Cell                string             `json:"cell"`
+	Version             int64              `json:"version"`
+	CreatedAt           string             `json:"created_at"`
+	UpdatedAt           string             `json:"updated_at"`
+	OwnerClaimVersion   int64              `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
+	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string]   `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string            `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string            `json:"delete_reason,omitempty"`
+	Deletion            *OrgDeletion       `json:"deletion"`
+}
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim struct {

@@ -120,6 +120,29 @@ async def test_a_platform_admin_does_not_delete_the_org_its_token_acts_in(
     assert not first_cell.sent
 
 
+async def test_the_orgs_own_org_admin_deletes_it_as_one_though_a_platform_admin_too(
+    first_cell: _Deleting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sign-in that is both deletes its own org as its org admin: with the grace, at least
+    a day of it whatever the setting says, and never at once. A platform admin's call from
+    another org takes the setting as it is."""
+    monkeypatch.setattr(settings, "org_delete_grace_days", 0)
+    both = principal(Role.PLATFORM_ADMIN, Role.ORG_ADMIN, org="acme", namespaces=())
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        await handlers.handle_create(OrgCreateInput(name="beta"))
+    with acting_as(both):
+        with pytest.raises(ValidationError, match="immediate is a platform admin's alone"):
+            await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True, reason="x"))
+        row = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+    assert row.state == "suspended" and row.delete_requested_by.endswith(both.subject)
+    assert len(row.receipt) == 64
+    assert first_cell.sent[-1]["grace_s"] == 86400 and first_cell.sent[-1]["immediate"] is False
+    with acting_as(ADMIN):
+        await handlers.handle_delete(OrgDeleteInput(name="beta"))
+    assert first_cell.sent[-1]["grace_s"] == 0
+
+
 async def test_a_platform_admins_call_schedules_and_its_immediate_deletes_an_active_org(
     first_cell: _Deleting, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -331,6 +354,27 @@ async def test_org_get_answers_the_receipt(
         await handlers.handle_delete(OrgDeleteInput(name="acme"))
         got = await handlers.handle_get(OrgGetInput(name="acme"))
     assert got.deletion is not None and got.deletion.delete_after == got.delete_after
+
+
+async def test_another_cell_refuses_org_get_for_an_org_placed_elsewhere(
+    first_cell: _Deleting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The router reads an org placed on another cell to a later cell as missing: the cell
+    answers that it is not the first cell, as for any org op, never 404."""
+    from server.core.errors import NotFoundError, OrgRegistryUnavailableError
+
+    first_cell.place_on = ("eu-2", "")
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    monkeypatch.setattr(settings, "cell", "eu-2")
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    with acting_as(ADMIN):
+        assert (await handlers.handle_get(OrgGetInput(name="acme"))).name == "acme"
+        with pytest.raises(OrgRegistryUnavailableError, match="not the first cell"):
+            await handlers.handle_get(OrgGetInput(name="beta"))
+    monkeypatch.setattr(cell, "is_first", lambda: True)
+    with acting_as(ADMIN), pytest.raises(NotFoundError):
+        await handlers.handle_get(OrgGetInput(name="beta"))
 
 
 class _NoLimit:

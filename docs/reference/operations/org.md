@@ -76,7 +76,6 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
 | `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
 | `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
-| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 | `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
@@ -113,7 +112,6 @@ Delete an org: a platform admin's call, or an org admin's for its own org, suspe
 | `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
 | `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
 | `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
-| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
 | `receipt` | `str` | The deletion receipt: a secret that opens its progress at `receipt_url` with the org's name and no token, from the schedule to the count that found nothing left. |
 | `receipt_url` | `str` | Where the receipt is posted, with `org` and `receipt`. |
 | `emailed` | `bool` | Whether the receipt was mailed to the caller's sign-in address too. |
@@ -216,7 +214,7 @@ The org's row with its deletion's receipt.
 | `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
 | `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
 | `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
-| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
+| `deletion` | `OrgDeletion \| None` | The deletion's receipt, as its link answers it; null while no deletion was asked. |
 
 ## `org.issuers.delete`
 
@@ -548,7 +546,6 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
 | `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
 | `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
-| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 | `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |

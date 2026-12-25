@@ -1992,7 +1992,7 @@ def test_a_cell_of_the_build_before_reads_a_row_carrying_host_unchanged() -> Non
         "owner_claim_sha256": None,
     }
     with_host = {**row, "host": "eu-2.loom.example"}
-    assert handlers._org(with_host) == handlers._org(row)
+    assert handlers._fields(with_host) == handlers._fields(row)
     assert org_replica.stored(with_host) == org_replica.stored(row)
 
 

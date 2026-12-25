@@ -35,8 +35,11 @@ export interface Org {
   delete_after?: string | null;
   delete_requested_by?: string;
   delete_reason?: string;
-  /** The deletion's schedule, progress and receipt: org.get alone answers it. */
-  deletion?: OrgDeletion | null;
+}
+
+/** What org.get answers: the row with its deletion's schedule, progress and receipt. */
+export interface OrgWithDeletion extends Org {
+  deletion: OrgDeletion | null;
 }
 
 /** A deletion's schedule, then its progress, then its receipt. */
@@ -50,7 +53,7 @@ export interface OrgDeletion {
   step: string | null;
   /** When the wait for the org's in-flight work ends. */
   wait_ends_at: string | null;
-  /** Rows left per store once the count found none. */
+  /** Once the count found nothing left: each store it counted, each 0. */
   counts: Record<string, number> | null;
   final_sums: Record<string, Record<string, number>> | null;
   verified_at: string | null;
@@ -93,8 +96,8 @@ export function listOrgs(filters: OrgFilters, cursor = "", signal?: AbortSignal)
   return post<OrgPage>("/v1/org.list", { ...filters, cursor }, signal);
 }
 
-export function getOrg(name: string): Promise<Org> {
-  return post<Org>("/v1/org.get", { name });
+export function getOrg(name: string): Promise<OrgWithDeletion> {
+  return post<OrgWithDeletion>("/v1/org.get", { name });
 }
 
 /** With `ownerEmail` the server mails the claim there and answers none. */

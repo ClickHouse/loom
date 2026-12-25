@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 from server.identity.api.models_org import (
-    Org,
     OrgClaimed,
     OrgCreateInput,
     OrgDeleted,
@@ -17,6 +16,7 @@ from server.identity.api.models_org import (
     OrgListInput,
     OrgListOutput,
     OrgUpdateInput,
+    OrgWithDeletion,
 )
 from server.identity.app import orgs as h
 from server.operations.base import Operation, Role
@@ -52,7 +52,7 @@ OPERATIONS: list[Operation] = [
         audit_subject=h.audit_subject,
         retains_no_payload=True,
     ),
-    _op("org.get", OrgGetInput, Org, h.handle_get, idempotent=True),
+    _op("org.get", OrgGetInput, OrgWithDeletion, h.handle_get, idempotent=True),
     _op("org.list", OrgListInput, OrgListOutput, h.handle_list, idempotent=True),
     # At a version: a resend after a lost answer is refused as stale, never applied twice.
     _op(

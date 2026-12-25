@@ -1,11 +1,11 @@
 """An org's scheduled deletion with no router, against a real ClickHouse (LOOM_CELL unset,
-the ClickHouse authority, ClickHouse migration 412), with the grace shortened in the test's
-settings: an org admin deletes its own org, which is refused from then on; the receipt link
-answers the schedule, then the org_delete job's wait, whose bound leaves out the code
-workers for an org with no repository, then the count that found nothing in any store. An
-org that held a repository counts the code workers in its wait, and an operator's
-reactivation cancels a schedule. Under the Postgres authority with no router, org.delete
-answers 503. Needs LOOM_CH_HOST."""
+the ClickHouse authority, ClickHouse migration 424), with the grace and its floor shortened
+in the test: an org admin deletes its own org, which is refused from then on; the receipt
+link answers the schedule, then the org_delete job's wait, whose bound leaves out the
+repository workers for an org with no repository, then the count that found nothing in any
+store. An org that held a repository counts them in its wait, an operator's reactivation
+cancels a schedule, and a suspension of an active org leaves none. Under the Postgres
+authority with no router, org.delete answers 503. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -64,12 +64,12 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 def _bound(*, code: bool) -> float:
-    """D as the registry's deadlines give it, with or without the code workers; no transfer
-    names a test org."""
-    names = [n for n in registry.ORG_PICKS if n != "instance_transfers"]
-    return max(
-        registry.pass_deadline_seconds(n) for n in names if code or not n.startswith("code_")
-    )
+    """D as the registry's deadlines give it, with or without the repository workers; no
+    transfer names a test org."""
+    names = set(registry.ORG_PICKS) - {"instance_transfers"}
+    if not code:
+        names -= registry.REPOSITORY_WORKERS
+    return max(registry.pass_deadline_seconds(n) for n in names)
 
 
 async def _created(org: str) -> Any:
@@ -111,6 +111,7 @@ async def test_an_org_admin_deletes_its_org_and_the_receipt_follows_it_to_nothin
         [{"org": n, "namespace": "ns", "subject": "s"} for n in (org, other)],
     )
     monkeypatch.setattr(settings, "org_delete_grace_days", 0)
+    monkeypatch.setattr(handlers, "ORG_ADMIN_GRACE_FLOOR_DAYS", 0)
     owner = principal(Role.ORG_ADMIN, org=org, namespaces=())
     with acting_as(owner):
         row = await handlers.handle_delete(OrgDeleteInput(name=org, reason="moving off"))
