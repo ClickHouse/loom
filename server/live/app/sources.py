@@ -38,10 +38,11 @@ from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from server.auth import authz
+from server.auth import authz, machines
 from server.auth.context import current_auth, principal_of
 from server.auth.jwt import AuthInfo
 from server.core.background import gather_or_cancel
+from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -54,6 +55,8 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
+from server.live.api.models_catalogues import LiveCatalogueState
 from server.live.api.models_sources import (
     RESERVED_NAMES,
     LiveOperationCard,
@@ -74,6 +77,7 @@ from server.live.api.models_sources import (
 from server.live.app import (
     broker,
     cards,
+    catalogues,
     checklist,
     egress_hosts,
     engines,
@@ -967,17 +971,11 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
     return answer(head, operations, left)
 
 
-async def _operation_cards(
-    ns: str, name: str, ops: Iterable[ActiveOp], reach: LiveReach
-) -> list[LiveOperationCard]:
+async def _admitted(ns: str, ops: Iterable[ActiveOp], reach: LiveReach) -> list[ActiveOp]:
     """The approved operations of one registration that the caller's role and subject
     admit: an operation whose audience the caller is not in, or whose verdict could not
     be read, is left out."""
-    return [
-        _operation_card(ns, name, a)
-        for a in ops
-        if await reach.audience_admits(ns, a.operation.audience)
-    ]
+    return [a for a in ops if await reach.audience_admits(ns, a.operation.audience)]
 
 
 def _operation_card(ns: str, name: str, active: ActiveOp) -> LiveOperationCard:
@@ -1145,6 +1143,43 @@ def _pending(
     )
 
 
+async def _catalogue_cards(
+    org: str,
+    ns: str,
+    rows: Sequence[SourceRow],
+    hidden: Mapping[str, AbstractSet[str]],
+    *,
+    admin: bool,
+) -> dict[str, list[LiveCatalogueState]]:
+    """{source name: its catalogue cards} (`catalogues.namespace_cards`): the catalogues a
+    reader's approved spec declares, or a namespace admin's spec waiting for approval,
+    else the approved one, from one read of the specs' headers and one of the
+    namespace's catalogue states, less the cards of the operations `hidden` from the
+    caller by source name. A read that failed leaves every row's empty, noted
+    `catalogues_unread`."""
+    newest = {
+        r.source_name: (r.pending_spec if admin and r.pending_spec else r.active_spec) for r in rows
+    }
+    try:
+        heads = await spec_store.headers(org, [(ns, n, d) for n, d in newest.items()])
+        declared = {
+            r.source_name: (
+                catalogues.readable(heads.get((ns, r.source_name), {}).get(spec.CATALOGUES, []))[0],
+                newest[r.source_name] == r.active_spec,
+            )
+            for r in rows
+        }
+        found = await catalogues.namespace_cards(org, ns, declared, admin=admin)
+    except Exception as e:  # noqa: BLE001 — catalogue cards must not fail the list; they read empty
+        log.info("live.source.list: catalogues unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "catalogues_unread", type(e).__name__)
+        return {}
+    return {
+        name: [c for c in cards if c.operation not in hidden.get(name, ())]
+        for name, cards in found.items()
+    }
+
+
 async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
     org, ns = input.org, input.namespace
     # An unknown field is refused before any read. A projection that leaves out the
@@ -1160,21 +1195,30 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
     rows = [SourceRow.of({**r, "credential_enc": ""}) for r in found]
     keys = [(r.namespace, r.source_name, r.active_spec) for r in rows]
     shows_ops = "operations" in asked
-    active = await spec_store.active_operations(org, keys) if shows_ops else {}
+    shows_catalogues = "catalogues" in asked and bool(rows)
+    # A catalogue card names its operation: one the caller is not shown hides its card.
+    active = await spec_store.active_operations(org, keys) if shows_ops or shows_catalogues else {}
     reach = broker.request_reach(current_auth())
+    ops = {r.source_name: active.get(r.key[1:], ()) for r in rows}
+    admitted = {name: await _admitted(ns, held, reach) for name, held in ops.items()}
     shown = [
         view(
             r,
             admin=admin,
-            operations=await _operation_cards(
-                r.namespace, r.source_name, active.get(r.key[1:], ()), reach
-            ),
+            operations=[_operation_card(ns, r.source_name, a) for a in admitted[r.source_name]],
         )
         for r in rows
     ]
     if admin and rows:
         columns = await _admin_columns(org, ns, rows, asked)
         shown = [v.model_copy(update=c) for v, c in zip(shown, columns, strict=True)]
+    if shows_catalogues:
+        hidden = {
+            name: {a.operation.id for a in held} - {a.operation.id for a in admitted[name]}
+            for name, held in ops.items()
+        }
+        cards = await _catalogue_cards(org, ns, rows, hidden, admin=admin)
+        shown = [v.model_copy(update={"catalogues": cards.get(v.name, [])}) for v in shown]
     if keep is not None:
         for v in shown:
             v._projection = keep
@@ -1222,15 +1266,15 @@ def approve_audit_subject(
 
 
 def _spec_engine(engine: str) -> tuple[SpecParser, SpecCheck]:
-    """How an engine parses a spec and proves it with golden parameters; an engine
-    without both serves no spec."""
+    """How an engine parses a spec, its entity catalogues read around the engine's parser,
+    and proves it with golden parameters; an engine without both serves no spec."""
     a = engines.adapter(engine)
     if a is None or a.parse_spec is None or a.check_spec is None:
         raise ValidationError(
             f"this deployment does not serve specs for {engine} sources",
             reason="engine_unavailable",
         )
-    return a.parse_spec, a.check_spec
+    return spec.with_catalogues(a.parse_spec), a.check_spec
 
 
 async def _live_head(org: str, ns: str, name: str) -> SourceRow:
@@ -1317,9 +1361,25 @@ def _diff_output(
             "removed": list(diff.removed),
             "changes": [asdict(c) for c in diff.changes],
             "header": asdict(diff.header) if diff.header is not None else None,
+            "catalogue_changes": [asdict(c) for c in diff.catalogue_changes],
             "hosts_added": egress_hosts.pending_hosts(source),
         }
     )
+
+
+async def _check_catalogues(org: str, ns: str, head: SourceRow, parsed: Spec) -> None:
+    """Refuse a spec's entity catalogues until every live replica reads them (503
+    `rollout_incomplete`: an older build would approve or rewrite the spec without them),
+    and any catalogue a check refuses (422, `reason` the first problem's code), before
+    anything is stored."""
+    await machines.require_fleet(get_client(), ENTITY_CATALOG_MIGRATION)
+    found = await catalogues.problems(org, ns, head, parsed)
+    if found:
+        raise ValidationError(
+            "; ".join(p.text for p in found),
+            reason=found[0].code,
+            problems=[{"code": p.code, "operation": p.operation} for p in found],
+        )
 
 
 def _golden_stands(row: SourceRow) -> bool:
@@ -1348,6 +1408,8 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
         raise _spec_refusal(parsed)
     _check_card_tables(parsed, head)
     _lint_cards(parsed)
+    if parsed.header.get(spec.CATALOGUES):
+        await _check_catalogues(org, ns, head, parsed)
     active = await spec_store.read(org, ns, name, head.active_spec)
     async with registrations.writing(org, ns):
         cur = await registrations.row(org, ns, name, fresh=True)

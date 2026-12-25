@@ -1,0 +1,415 @@
+"""An entity catalogue's pure rules: the checks of a declaration against its spec and
+kind, the records a run's rows give (declared columns only, the first row of a key, every
+refusal counted and no value kept), what a leg's outcome means for a run, and the state
+row a run, a failure and a missed declaration leave."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core import keyed_hash
+from server.core.datetimes import iso_utc_ms
+from server.knowledge.domain import entity_catalog as ec
+from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration
+from server.knowledge.domain.entity_catalog import CatalogState, CatalogueRef, PartitionState
+from server.live.domain.model import LegResult, Operation, Param, ResultTable
+from server.memory.domain.entity_kinds import PUT_ROWS_MAX, EntitySpec
+
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+SERVICE = EntitySpec(
+    key_pattern="[a-z][a-z0-9-]{1,62}",
+    names=["title"],
+    match_keys=[{"name": "repo_url"}],  # type: ignore[list-item]
+    context=["team"],
+    identity_attributes=["tier"],
+)
+DECL = CatalogueDeclaration.model_validate(
+    {
+        "operation": "services",
+        "entity_kind": "service",
+        "columns": {
+            "key": "id",
+            "names": ["title"],
+            "aliases": ["former_id"],
+            "match_keys": {"repo_url": "repo"},
+            "attributes": {"tier": "tier"},
+        },
+        "partition_column": "region",
+        "identity_attributes": ["tier"],
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def entity_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
+
+def _op(
+    *params: Param,
+    columns: tuple[str, ...] = ("id", "title", "former_id", "repo", "tier", "region"),
+    audience: tuple[str, ...] = (),
+) -> Operation:
+    return Operation(
+        id="services",
+        kind="query",
+        title="Services",
+        description="",
+        audience=audience,
+        body={"sql": "SELECT 1"},
+        params=params,
+        columns=tuple((c, "String") for c in columns),
+    )
+
+
+def _codes(decl: CatalogueDeclaration = DECL, **kw: Any) -> list[str]:
+    args: dict[str, Any] = {
+        "kind": SERVICE,
+        "op": _op(),
+        "credential_mode": "service",
+        "namespace": "eng",
+    } | kw
+    return [p.code for p in ec.validate_declaration(decl, **args)]
+
+
+def _decl(**changes: Any) -> CatalogueDeclaration:
+    return CatalogueDeclaration.model_validate({**DECL.model_dump(), **changes})
+
+
+# ---- a declaration's checks
+
+
+def test_a_declaration_a_catalogue_can_run_has_no_problem() -> None:
+    assert _codes() == []
+    # A parameter with a default is no obstacle: the run sends none.
+    assert _codes(op=_op(Param(name="limit", type="int", required=False))) == []
+
+
+@pytest.mark.parametrize(
+    ("kw", "code"),
+    [
+        ({"op": None}, "catalogue_operation_unknown"),
+        (
+            {"op": _op(Param(name="since", type="string", required=True))},
+            "catalogue_operation_parameters",
+        ),
+        # Its records would reach every reader of the namespace.
+        ({"op": _op(audience=("role:admin",))}, "catalogue_operation_audience"),
+        ({"op": _op(audience=("subject:sam@example.com",))}, "catalogue_operation_audience"),
+        ({"credential_mode": "connected"}, "catalogue_needs_service_identity"),
+        ({"credential_mode": "obo"}, "catalogue_needs_service_identity"),
+        ({"kind": None}, "catalogue_kind_unknown"),
+        ({"op": _op(columns=("id", "title"))}, "catalogue_column_unknown"),
+    ],
+)
+def test_each_problem_of_the_spec_and_the_registration(kw: dict[str, Any], code: str) -> None:
+    assert code in _codes(**kw)
+
+
+def test_a_catalogue_stores_only_the_kinds_identity_attributes() -> None:
+    """Fails when a declaration could copy a column the kind does not hold as identity."""
+    decl = _decl(
+        columns={**DECL.columns.model_dump(), "attributes": {"tier": "tier", "owner": "title"}},
+        identity_attributes=["tier", "owner"],
+    )
+    assert _codes(decl) == ["catalogue_attribute_not_identity"]
+    unmapped = _decl(identity_attributes=["tier", "team"])
+    assert _codes(unmapped) == ["catalogue_attribute_unmapped"]
+
+
+def test_a_match_key_the_kind_does_not_declare_is_refused() -> None:
+    decl = _decl(columns={**DECL.columns.model_dump(), "match_keys": {"ticket": "repo"}})
+    assert _codes(decl) == ["catalogue_match_key_unknown"]
+
+
+def test_each_problem_names_its_operation_and_never_a_row_value() -> None:
+    found = ec.validate_declaration(DECL, None, None, "obo", "eng")
+    assert {p.operation for p in found} == {"services"}
+    assert all(p.text.startswith("catalogue services: ") for p in found)
+
+
+def test_the_declared_columns_are_every_column_a_run_reads() -> None:
+    assert ec.declared_columns(DECL) == {"id", "title", "former_id", "repo", "tier", "region"}
+
+
+# ---- a run's rows as records
+
+
+def _project(rows: Sequence[Mapping[str, Any]], decl: CatalogueDeclaration = DECL) -> ec.Projected:
+    """`project_rows` of `rows` as a leg's table holds them: every column any row names,
+    each row's cells in that order."""
+    columns = list(dict.fromkeys(c for r in rows for c in r))
+    return ec.project_rows(
+        columns, [tuple(r.get(c) for c in columns) for r in rows], decl, SERVICE, "acme"
+    )
+
+
+def _row(key: str, **cells: Any) -> dict[str, Any]:
+    base = {
+        "id": key,
+        "title": f"Service {key}",
+        "tier": "1",
+        "region": "north",
+        "note": "do-not-copy",
+    }
+    return base | cells
+
+
+def test_a_run_keeps_only_the_declared_columns() -> None:
+    """Fails when a column the declaration does not name reaches a record."""
+    out = _project([_row("api", repo="https://git.example.com/api")])
+    (rec,) = out.records
+    assert rec.key == "api"
+    assert rec.names == ("Service api",)
+    assert rec.attributes == (("tier", "1"),)
+    assert rec.partition == "north"
+    assert len(rec.match_keys) == 1
+    assert "do-not-copy" not in repr(out)
+    assert out.counts["columns_dropped"] == 1
+    assert out.partitions == {"north": 1}
+
+
+def test_the_first_row_of_a_key_wins() -> None:
+    rows = [_row("api", tier="1"), _row("api", tier="2"), _row("web")]
+    out = _project(rows)
+    assert [(r.key, r.attributes) for r in out.records] == [
+        ("api", (("tier", "1"),)),
+        ("web", (("tier", "1"),)),
+    ]
+    assert out.counts["duplicate_key"] == 1
+
+
+def test_a_refused_row_is_counted_under_its_reason_and_kept_out() -> None:
+    rows = [
+        _row("Not A Key!"),
+        _row("bob@example.com"),
+        _row("api", tier="ops@example.com"),
+        _row("web", former_id="line\nbreak"),
+        _row("db"),
+    ]
+    out = _project(rows)
+    assert [r.key for r in out.records] == ["db"]
+    assert out.counts["key_invalid"] == 1
+    assert out.counts["contact_in_clear"] == 2
+    assert out.counts["alias_invalid"] == 1
+
+
+def test_an_alias_is_an_address_of_the_kind_and_a_contact_alias_is_dropped() -> None:
+    out = _project([_row("api", former_id="legacy-api"), _row("web", former_id="ann@example.com")])
+    assert [r.aliases for r in out.records] == [("entity:service/legacy-api",), ()]
+    assert out.counts["contact"] == 1
+
+
+def test_cells_are_read_as_text_and_an_empty_one_as_absent() -> None:
+    out = _project([_row("api", tier=2, region=None, title=True)])
+    (rec,) = out.records
+    assert rec.attributes == (("tier", "2"),)
+    assert rec.names == ("true",)
+    assert rec.partition == ""
+    assert out.partitions == {"": 1}
+
+
+def test_a_declaration_without_a_partition_column_is_one_partition() -> None:
+    decl = _decl(partition_column=None)
+    out = _project([_row("api"), _row("web", region="south")], decl)
+    assert out.partitions == {"": 2}
+
+
+def test_only_the_records_the_write_took_count_in_their_partition() -> None:
+    rows = [_row("api"), _row("web"), _row("db", region="south")]
+    out = _project(rows)
+    kept = ec.accepted(out, {1, 2})
+    assert kept.partitions == {"north": 1, "south": 0}
+    assert kept.records == out.records
+
+
+class _Watched(tuple[Any, ...]):
+    """A row that notes the position of every cell read."""
+
+    read: set[int]
+
+    def __getitem__(self, i: Any) -> Any:
+        self.read.add(i)
+        return super().__getitem__(i)
+
+
+def test_a_run_reads_no_cell_of_an_undeclared_column() -> None:
+    """Fails when a cell of a column the declaration does not name is read, or a cell is
+    taken for another column than its own."""
+    columns = ["note", "id", "secret", "tier", "title", "region"]
+    row = _Watched(("do-not-copy", "api", "hidden", "1", "API", "north"))
+    row.read = set()
+    (rec,) = ec.project_rows(columns, [row], DECL, SERVICE, "acme").records
+    assert row.read == {1, 3, 4, 5}
+    assert (rec.key, rec.names, rec.attributes, rec.partition) == (
+        "api",
+        ("API",),
+        (("tier", "1"),),
+        "north",
+    )
+
+
+# ---- a leg's outcome
+
+
+def _leg(
+    state: str, *, reason: str | None = None, rows: int = 1, exact: bool = True, table: bool = True
+) -> LegResult:
+    held = (
+        ResultTable(
+            columns=(("id", "String"),),
+            rows=tuple(("a",) for _ in range(rows)),
+            total=rows,
+            total_exact=exact,
+        )
+        if table
+        else None
+    )
+    return LegResult(
+        id="l1",
+        namespace="eng",
+        registration_id="r1",
+        source_name="inventory",
+        engine="clickhouse",
+        operation_id="services",
+        credential_mode="service",
+        state=state,  # type: ignore[arg-type]
+        reason=reason,
+        rows=rows,
+        bytes=0,
+        locators=(),
+        table=held,
+    )
+
+
+@pytest.mark.parametrize(
+    ("leg", "code"),
+    [
+        (_leg("searched"), ""),
+        (_leg("searched", exact=False), "row_cap"),
+        (_leg("searched", table=False), "failed"),
+        (_leg("partial"), "row_cap"),
+        (_leg("cut_off", reason="bytes"), "too_large"),
+        (_leg("cut_off", reason="deadline"), "timeout"),
+        (_leg("rate_limited"), "rate_limited"),
+        (_leg("unavailable", reason="breaker_open"), "unavailable"),
+        (_leg("skipped", reason="budget"), "unavailable"),
+        (_leg("refused", reason="registration_refused"), "refused"),
+        (_leg("not_found"), "not_found"),
+    ],
+)
+def test_a_run_that_did_not_read_the_whole_catalogue_is_a_failure(
+    leg: LegResult, code: str
+) -> None:
+    assert ec.classify(leg) == code
+
+
+def test_a_run_past_the_record_bound_is_cut() -> None:
+    assert ec.classify(_leg("searched", rows=PUT_ROWS_MAX + 1)) == "row_cap"
+
+
+def test_every_failure_code_has_a_sentence() -> None:
+    codes = {"row_cap", "too_large", "too_many_partitions", "timeout", "rate_limited"}
+    codes |= {"unavailable", "refused", "not_found", "busy", "limit", "kind_removed", "failed"}
+    assert set(ec.ERROR_TEXT) == codes
+    assert all(text.endswith(".") for text in ec.ERROR_TEXT.values())
+
+
+# ---- the state row
+
+
+def test_a_catalogue_is_due_when_never_run_asked_for_respecified_or_past_its_refresh() -> None:
+    ran = CatalogState(spec_digest="d1", last_attempt_at=iso_utc_ms(NOW - timedelta(seconds=600)))
+    assert ec.is_due(None, "d1", NOW, 3600)
+    assert not ec.is_due(ran, "d1", NOW, 3600)
+    assert ec.is_due(ran, "d1", NOW, 600)
+    assert ec.is_due(ran, "d2", NOW, 3600)
+    assert ec.is_due(ran.model_copy(update={"requested": True}), "d1", NOW, 3600)
+    assert ec.is_due(ran.model_copy(update={"last_attempt_at": ""}), "d1", NOW, 3600)
+
+
+def _accepted() -> CatalogState:
+    out = _project([_row("api"), _row("web", region="south")])
+    return ec.after_success(CatalogState(), out, {}, NOW, "d1", "service")
+
+
+def test_a_failed_run_waits_for_the_next_refresh_and_two_make_it_stale() -> None:
+    """Fails when a failing catalogue is run again every pass, or a failure moves a count."""
+    first = ec.after_failure(_accepted(), "timeout", NOW, "d1")
+    assert (first.state, first.failures, first.last_error) == ("fresh", 1, "timeout")
+    assert first.last_attempt_at == iso_utc_ms(NOW)
+    assert not ec.is_due(first, "d1", NOW + timedelta(seconds=60), 3600)
+    second = ec.after_failure(first, "row_cap", NOW + timedelta(hours=1), "d1")
+    assert (second.state, second.failures, second.last_error) == ("stale", 2, "row_cap")
+    assert second.partitions == _accepted().partitions
+    assert second.rows == 2
+
+
+def test_a_failure_under_a_newly_approved_spec_waits_for_the_next_refresh() -> None:
+    """Fails when a catalogue whose approved spec changed is run again on every pass while
+    its runs under the new spec fail."""
+    accepted = _accepted()
+    assert ec.is_due(accepted, "d2", NOW + timedelta(seconds=60), 3600)
+    failed = ec.after_failure(accepted, "rate_limited", NOW + timedelta(seconds=60), "d2")
+    assert failed.spec_digest == "d2"
+    assert not ec.is_due(failed, "d2", NOW + timedelta(seconds=120), 3600)
+    assert ec.is_due(failed, "d2", NOW + timedelta(seconds=3660), 3600)
+    assert (failed.rows, failed.partitions) == (accepted.rows, accepted.partitions)
+
+
+def test_an_accepted_run_keeps_unreturned_partitions_and_never_lowers_a_baseline() -> None:
+    state = _accepted()
+    assert (state.state, state.rows, state.failures) == ("fresh", 2, 0)
+    assert state.partitions["north"] == PartitionState(
+        rows=1, baseline=1, accepted_at=iso_utc_ms(NOW)
+    )
+    later = NOW + timedelta(hours=1)
+    smaller = _project([])
+    smaller = ec.Projected(smaller.records, {"north": 0}, smaller.counts)
+    after = ec.after_success(
+        ec.after_failure(state, "timeout", NOW, "d1"),
+        smaller,
+        {"foreign_origin": 2},
+        later,
+        "d1",
+        "service",
+    )
+    assert after.partitions["north"].rows == 0
+    assert after.partitions["north"].baseline == 1
+    assert after.partitions["south"] == state.partitions["south"]
+    assert (after.failures, after.last_error, after.state) == (0, "", "fresh")
+    assert after.dropped == {"foreign_origin": 2}
+    assert after.rows == 1
+
+
+def test_a_missed_declaration_is_removed_only_on_a_second_miss_a_refresh_later() -> None:
+    state = _accepted()
+    first = ec.after_miss(state, NOW, 3600)
+    assert first is not None and first.missing_since == iso_utc_ms(NOW)
+    assert first.state == "fresh"
+    assert ec.after_miss(first, NOW + timedelta(seconds=60), 3600) is None
+    removed = ec.after_miss(first, NOW + timedelta(seconds=3600), 3600)
+    assert removed is not None and removed.state == "removed"
+    assert removed.partitions == state.partitions
+    assert ec.after_miss(removed, NOW + timedelta(days=1), 3600) is None
+
+
+def test_a_key_a_later_build_adds_to_the_state_survives_a_rewrite() -> None:
+    stored = CatalogState.model_validate_json('{"state": "fresh", "held_until": "x"}')
+    again = ec.after_failure(stored, "timeout", NOW, "d1")
+    assert '"held_until":"x"' in again.model_dump_json()
+
+
+def test_the_lease_names_hold_no_tenant_value() -> None:
+    ref = CatalogueRef("acme", "eng", "inventory", "d1", DECL)
+    assert ref.key == "inventory:services"
+    assert ref.origin == "catalog:inventory/services"
+    for name in (ec.run_lease(ref), ec.state_lease("acme", "eng", ref.key)):
+        assert not any(part in name for part in ("acme", "eng", "inventory", "services"))
+    assert ec.run_lease(ref) != ec.run_lease(CatalogueRef("acme", "ops", "inventory", "d1", DECL))
+    assert ec.state_lease("acme", "eng", ref.key).startswith("entity-catalog-state:")

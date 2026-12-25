@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { LiveCheckItem, LiveOpChange } from "../api/live";
+import type { LiveCatalogueChange, LiveCheckItem, LiveOpChange } from "../api/live";
 import { liveRow } from "../test/liveRows";
 import { repositoryText } from "../test/opNames";
 import {
   addBody,
   audienceLabel,
   breakerLine,
+  catalogueChangeLines,
+  catalogueChip,
+  catalogueDetailLine,
   changedFields,
   choosesMode,
   diffRows,
@@ -169,6 +172,84 @@ describe("diffRows", () => {
     const long = { ...changed, fields: ["columns"], before: { columns: "x".repeat(500) }, after: { columns: [] } };
     const [block] = diffRows({ changes: [long] });
     expect(block.fields[0].before?.length).toBe(200);
+  });
+});
+
+describe("entity catalogues", () => {
+  const declaration = {
+    operation: "accounts",
+    entity_kind: "instance",
+    columns: { key: "id", names: ["name"], aliases: [], match_keys: {}, attributes: { region: "region" } },
+    partition_column: null,
+    identity_attributes: ["region"],
+  };
+
+  it("words each state as its chip, and a state it does not know as it is", () => {
+    expect(["awaiting_approval", "first_run", "fresh", "stale", "removed", "held"].map(catalogueChip)).toEqual([
+      "Awaiting approval",
+      "First run pending",
+      "Fresh",
+      "Stale",
+      "Removed",
+      "held",
+    ]);
+  });
+
+  it("names what a catalogue reads, with one partition when it declares no partition column", () => {
+    const columns = { key: "id", names: ["name", "title"], aliases: [], match_keys: {}, attributes: { tier: "tier" } };
+    expect(catalogueDetailLine({ columns, partition_column: "region" })).toBe(
+      "Key id · names name, title · attributes tier=tier · partition column region",
+    );
+    expect(catalogueDetailLine({ columns: { ...columns, names: [], attributes: {} }, partition_column: "" })).toBe(
+      "Key id · no names · no attributes · one partition",
+    );
+    expect(catalogueDetailLine({ columns: null, partition_column: "" })).toBeNull();
+  });
+
+  // Fails when an approval could add, change or remove a catalogue its reader never saw.
+  it("words an added, a changed and a removed catalogue", () => {
+    const changes: LiveCatalogueChange[] = [
+      { operation: "accounts", change: "added", fields: Object.keys(declaration), before: null, after: declaration },
+      {
+        operation: "hosts",
+        change: "changed",
+        fields: ["partition_column"],
+        before: { partition_column: "region" },
+        after: { partition_column: "zone" },
+      },
+      {
+        operation: "teams",
+        change: "removed",
+        fields: [],
+        before: { ...declaration, entity_kind: "team" },
+        after: null,
+      },
+    ];
+    expect(catalogueChangeLines(changes)).toEqual([
+      {
+        operation: "accounts",
+        line: "New catalogue: accounts -> instance · key id · names name · attributes region=region · one partition",
+        fields: [],
+      },
+      { operation: "hosts", line: "Changed catalogue: hosts", fields: ["partition_column: region -> zone"] },
+      { operation: "teams", line: "Removed catalogue: teams -> team", fields: [] },
+    ]);
+    expect(catalogueChangeLines(undefined)).toEqual([]);
+  });
+
+  it("cuts a long value of a changed catalogue and marks a side without one", () => {
+    const [block] = catalogueChangeLines([
+      {
+        operation: "hosts",
+        change: "changed",
+        fields: ["columns", "partition_column"],
+        before: { columns: { key: "x".repeat(500) }, partition_column: null },
+        after: { columns: { key: "id" }, partition_column: "zone" },
+      },
+    ]);
+    expect(block.fields[0].length).toBeLessThan(230);
+    expect(block.fields[0]).toContain("…");
+    expect(block.fields[1]).toBe("partition_column: - -> zone");
   });
 });
 

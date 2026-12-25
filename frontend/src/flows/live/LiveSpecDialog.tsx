@@ -12,6 +12,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   approveLiveSpec,
   setLiveSpec,
+  type LiveCatalogueChange,
   type LiveCheckItem,
   type LiveHeaderChange,
   type LiveOpChange,
@@ -44,6 +45,7 @@ interface Review {
   digest: string;
   changes: LiveOpChange[];
   header: LiveHeaderChange | null;
+  catalogueChanges: LiveCatalogueChange[];
   hostsAdded: string[];
   setBy: string;
   setAt: string | null;
@@ -59,6 +61,7 @@ const reviewOf = (pending: LivePendingSpec): Review => ({
   digest: pending.digest,
   changes: pending.diff.changes,
   header: pending.diff.header,
+  catalogueChanges: pending.diff.catalogue_changes ?? [],
   hostsAdded: pending.hosts_added,
   setBy: pending.set_by,
   setAt: pending.set_at,
@@ -118,6 +121,7 @@ export function LiveSpecDialog({
         digest: a.digest,
         changes: a.changes,
         header: a.header,
+        catalogueChanges: a.catalogue_changes ?? [],
         hostsAdded: a.hosts_added,
         setBy: "",
         setAt: null,
@@ -202,7 +206,7 @@ export function LiveSpecDialog({
               <p className="m-0 text-sm">{ALREADY_ACTIVE}</p>
             ) : (
               <SpecDiffView
-                diff={{ changes: review.changes, header: review.header }}
+                diff={{ changes: review.changes, header: review.header, catalogue_changes: review.catalogueChanges }}
                 hostsAdded={review.hostsAdded}
                 empty={NO_OPERATION_CHANGES}
               />

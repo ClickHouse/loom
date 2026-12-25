@@ -19815,6 +19815,27 @@ in ClickHouse as before.
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
      not check this rule.
 
+823. **A live spec's entity catalogues and an entity kind's live binding are stored once
+     every process reads them** (`411_entity_catalog_gate.sql`, no statement;
+     `entity_catalog.ENTITY_CATALOG_MIGRATION`). N stores a spec's `catalogues` in its
+     header row and in its digest, and an entity kind's `live` binding in its stored spec.
+     N-1 refuses a spec document with `catalogues` as a shape error, recomputes a stored
+     spec's digest without them (so its approve answers 422 `spec_incomplete` for a
+     pending spec that holds some), and reads a stored kind without its binding. So N
+     answers `live.source.set_spec` with catalogues and `namespace.register_ontology`
+     with `entity.live` with 503 `OVERLOADED`, reason `rollout_incomplete`, the text
+     `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, storing nothing, until
+     `machines.fleet_at` says every live process runs migration 411; a spec without
+     catalogues keeps its canonical form and its digest, so it is stored and approved on
+     either build. N's `entity_catalog` worker runs no catalogue until then either. A
+     catalogue's state row is a `loom.code_index_state` row under the `entity_catalog:`
+     prefix, which `CodeRepo.state_generation` leaves out; a key a later build adds to it
+     survives N's rewrite. After a rollback N-1 runs no catalogue, serves a stored kind
+     without its binding and an approved spec without its catalogues, and leaves the
+     state rows and the records catalogues wrote as they are.
+     `tests/unit/test_entity_catalog_validate.py` checks both gates, and the mixed-version
+     gate checks that N refuses a live binding while N-1 serves.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

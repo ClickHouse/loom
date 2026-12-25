@@ -389,6 +389,9 @@ type CatalogSearchSection = wire.CatalogSearchSection
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
 
+// CatalogueColumns is a model used by Loom operations.
+type CatalogueColumns = wire.CatalogueColumns
+
 // CatchUpCaller is a model used by Loom operations.
 type CatchUpCaller = wire.CatchUpCaller
 
@@ -3653,6 +3656,9 @@ type LintView = wire.LintView
 // ListingDecision is a model used by Loom operations.
 type ListingDecision = wire.ListingDecision
 
+// LiveBinding is a model used by Loom operations.
+type LiveBinding = wire.LiveBinding
+
 // LiveCallEstimate is a model used by Loom operations.
 type LiveCallEstimate = wire.LiveCallEstimate
 
@@ -3670,6 +3676,15 @@ type LiveCallStats = wire.LiveCallStats
 
 // LiveCardView is a model used by Loom operations.
 type LiveCardView = wire.LiveCardView
+
+// LiveCatalogueChange is a model used by Loom operations.
+type LiveCatalogueChange = wire.LiveCatalogueChange
+
+// LiveCataloguePartition is a model used by Loom operations.
+type LiveCataloguePartition = wire.LiveCataloguePartition
+
+// LiveCatalogueState is a model used by Loom operations.
+type LiveCatalogueState = wire.LiveCatalogueState
 
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem = wire.LiveCheckItem

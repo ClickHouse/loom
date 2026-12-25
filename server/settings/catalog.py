@@ -4151,6 +4151,12 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # Seconds between refreshes of each entity catalogue a live source's approved spec
+    # declares, 300 to 86,400. The worker checks every minute which catalogues are due, so
+    # a change applies at the next check; a failed run also waits this long.
+    knowledge_entity_catalog_refresh_s: Annotated[int, LIVE] = Field(
+        default=3600, ge=300, le=86_400
+    )
     # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
     # open suggestion is dropped and counted.
     knowledge_entity_suggestions_max: Annotated[int, LIVE] = Field(

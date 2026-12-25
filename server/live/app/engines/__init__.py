@@ -72,7 +72,8 @@ class EngineAdapter:
     # changes it sends the credential again and drops the golden check.
     target_of: Callable[[str], tuple[Any, ...]] = _no_target
     # How a spec of the engine is parsed, and its golden check; None: the engine serves
-    # no spec.
+    # no spec. The parser never sees the document's entity catalogues, which the handlers
+    # read around it for every engine (`spec.with_catalogues`).
     parse_spec: SpecParser | None = None
     check_spec: SpecCheck | None = None
     # What runs one approved operation of a leg; None: the engine runs none.

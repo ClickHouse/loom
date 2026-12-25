@@ -1442,6 +1442,15 @@ type CatalogTable struct {
 	Columns []CatalogColumn `json:"columns"`
 }
 
+// CatalogueColumns is a model used by Loom operations.
+type CatalogueColumns struct {
+	Key        string             `json:"key"`
+	Names      *[]string          `json:"names,omitempty"`
+	Aliases    *[]string          `json:"aliases,omitempty"`
+	MatchKeys  *map[string]string `json:"match_keys,omitempty"`
+	Attributes *map[string]string `json:"attributes,omitempty"`
+}
+
 // CatchUpCaller is a model used by Loom operations.
 type CatchUpCaller struct {
 	Symbol string `json:"symbol"`
@@ -8982,14 +8991,15 @@ type EntityResolution struct {
 
 // EntitySpec is a model used by Loom operations.
 type EntitySpec struct {
-	KeyPattern         string          `json:"key_pattern"`
-	Names              *[]string       `json:"names,omitempty"`
-	MatchKeys          *[]MatchKeySpec `json:"match_keys,omitempty"`
-	Context            *[]string       `json:"context,omitempty"`
-	IdentityAttributes *[]string       `json:"identity_attributes,omitempty"`
-	TieRule            *TieRule        `json:"tie_rule,omitempty"`
-	SuggestMinScore    *float64        `json:"suggest_min_score,omitempty"`
-	Person             *bool           `json:"person,omitempty"`
+	KeyPattern         string                `json:"key_pattern"`
+	Names              *[]string             `json:"names,omitempty"`
+	MatchKeys          *[]MatchKeySpec       `json:"match_keys,omitempty"`
+	Context            *[]string             `json:"context,omitempty"`
+	IdentityAttributes *[]string             `json:"identity_attributes,omitempty"`
+	TieRule            *TieRule              `json:"tie_rule,omitempty"`
+	SuggestMinScore    *float64              `json:"suggest_min_score,omitempty"`
+	Person             *bool                 `json:"person,omitempty"`
+	Live               Optional[LiveBinding] `json:"live,omitempty"`
 }
 
 // EntitySuggestionsInput is the request to entity.suggestions.
@@ -15889,6 +15899,13 @@ type ListingDecision struct {
 	Retired       int64  `json:"retired"`
 }
 
+// LiveBinding is a model used by Loom operations.
+type LiveBinding struct {
+	Registration string `json:"registration"`
+	Operation    string `json:"operation"`
+	KeyParam     string `json:"key_param"`
+}
+
 // LiveCallEstimate is a model used by Loom operations.
 type LiveCallEstimate struct {
 	Rows           Optional[int64] `json:"rows,omitempty"`
@@ -15971,6 +15988,39 @@ type LiveCardView struct {
 	Operations  *[]LiveOperationView `json:"operations,omitempty"`
 	SchemaCards *[]string            `json:"schema_cards,omitempty"`
 	AdHocSQL    *bool                `json:"ad_hoc_sql,omitempty"`
+}
+
+// LiveCatalogueChange is a model used by Loom operations.
+type LiveCatalogueChange struct {
+	Operation string                               `json:"operation"`
+	Change    string                               `json:"change"`
+	Fields    *[]string                            `json:"fields,omitempty"`
+	Before    Optional[map[string]json.RawMessage] `json:"before,omitempty"`
+	After     Optional[map[string]json.RawMessage] `json:"after,omitempty"`
+}
+
+// LiveCataloguePartition is a model used by Loom operations.
+type LiveCataloguePartition struct {
+	Name       string `json:"name"`
+	Rows       int64  `json:"rows"`
+	AcceptedAt string `json:"accepted_at"`
+}
+
+// LiveCatalogueState is a model used by Loom operations.
+type LiveCatalogueState struct {
+	Operation       string                     `json:"operation"`
+	EntityKind      string                     `json:"entity_kind"`
+	State           *string                    `json:"state,omitempty"`
+	Rows            *int64                     `json:"rows,omitempty"`
+	LastAcceptedAt  *string                    `json:"last_accepted_at,omitempty"`
+	LastRunAt       *string                    `json:"last_run_at,omitempty"`
+	Failures        *int64                     `json:"failures,omitempty"`
+	Partitions      *[]LiveCataloguePartition  `json:"partitions,omitempty"`
+	LastError       *string                    `json:"last_error,omitempty"`
+	LastErrorText   *string                    `json:"last_error_text,omitempty"`
+	Dropped         *map[string]int64          `json:"dropped,omitempty"`
+	Columns         Optional[CatalogueColumns] `json:"columns,omitempty"`
+	PartitionColumn *string                    `json:"partition_column,omitempty"`
 }
 
 // LiveCheckItem is a model used by Loom operations.
@@ -16344,6 +16394,7 @@ type LiveSourceRow struct {
 	Outcomes24H       Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
 	OrgCap            Optional[int64]               `json:"org_cap,omitempty"`
 	Rate              Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Catalogues        *[]LiveCatalogueState         `json:"catalogues,omitempty"`
 }
 
 // LiveSourceRowHTTPResponse is a model used by Loom operations.
@@ -16391,6 +16442,7 @@ type LiveSourceRowHTTPResponse struct {
 	Outcomes24H       Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
 	OrgCap            Optional[int64]               `json:"org_cap,omitempty"`
 	Rate              Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Catalogues        *[]LiveCatalogueState         `json:"catalogues,omitempty"`
 }
 
 // LiveSourceSetSpecInput is the request to live.source.set_spec.
@@ -16403,28 +16455,30 @@ type LiveSourceSetSpecInput struct {
 
 // LiveSourceSetSpecOutput is the response from live.source.set_spec.
 type LiveSourceSetSpecOutput struct {
-	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                      `json:"mirrored,omitempty"`
-	Degraded    *[]string                  `json:"degraded,omitempty"`
-	Name        string                     `json:"name"`
-	Digest      string                     `json:"digest"`
-	State       string                     `json:"state"`
-	Added       *[]string                  `json:"added,omitempty"`
-	Changed     *[]string                  `json:"changed,omitempty"`
-	Removed     *[]string                  `json:"removed,omitempty"`
-	Changes     *[]LiveOpChange            `json:"changes,omitempty"`
-	Header      Optional[LiveHeaderChange] `json:"header,omitempty"`
-	HostsAdded  *[]string                  `json:"hosts_added,omitempty"`
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	Name             string                     `json:"name"`
+	Digest           string                     `json:"digest"`
+	State            string                     `json:"state"`
+	Added            *[]string                  `json:"added,omitempty"`
+	Changed          *[]string                  `json:"changed,omitempty"`
+	Removed          *[]string                  `json:"removed,omitempty"`
+	Changes          *[]LiveOpChange            `json:"changes,omitempty"`
+	Header           Optional[LiveHeaderChange] `json:"header,omitempty"`
+	CatalogueChanges *[]LiveCatalogueChange     `json:"catalogue_changes,omitempty"`
+	HostsAdded       *[]string                  `json:"hosts_added,omitempty"`
 }
 
 // LiveSpecDiff is a model used by Loom operations.
 type LiveSpecDiff struct {
-	Added   *[]string                  `json:"added,omitempty"`
-	Changed *[]string                  `json:"changed,omitempty"`
-	Removed *[]string                  `json:"removed,omitempty"`
-	Changes *[]LiveOpChange            `json:"changes,omitempty"`
-	Header  Optional[LiveHeaderChange] `json:"header,omitempty"`
+	Added            *[]string                  `json:"added,omitempty"`
+	Changed          *[]string                  `json:"changed,omitempty"`
+	Removed          *[]string                  `json:"removed,omitempty"`
+	Changes          *[]LiveOpChange            `json:"changes,omitempty"`
+	Header           Optional[LiveHeaderChange] `json:"header,omitempty"`
+	CatalogueChanges *[]LiveCatalogueChange     `json:"catalogue_changes,omitempty"`
 }
 
 // LostName is a model used by Loom operations.

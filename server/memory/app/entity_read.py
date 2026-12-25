@@ -40,7 +40,9 @@ from server.memory.domain.entity_kinds import (
     ENTITY_PAIRS_MIGRATION,
     EntityRecord,
     EntitySpec,
+    LiveCall,
     address_of,
+    live_call,
     parse_address,
     tie_break,
     verified_join,
@@ -166,6 +168,9 @@ class RecordView:
     retired_at: datetime | None
     origin: str
     joined: tuple[str, ...]
+    # The live call that reads the record's current state, from its kind's live binding:
+    # served for the caller's own live read to make, never run or looked up here.
+    live: LiveCall | None = None
 
 
 async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
@@ -702,8 +707,9 @@ async def resolve(
 
 async def describe(org: str, address: str, *, namespace: str | None = None) -> RecordView | None:
     """The record at `address` the caller may read: the one in `namespace` when given,
-    else the one last changed among the namespaces of its kind. None when there is none
-    or it cannot be read, which the caller answers as missing."""
+    else the one last changed among the namespaces of its kind, with its kind's live
+    binding as a call to make (`live`). None when there is none or it cannot be read,
+    which the caller answers as missing."""
     ref = parse_address(address)
     if ref is None:
         return None
@@ -714,6 +720,7 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
         return None
     r = max(found, key=lambda r: (r.last_seen, r.namespace))
     joined = await _joined(org, [r])
+    spec = (await load_entity_kinds(org, r.namespace)).get(r.kind)
     return RecordView(
         address=r.address,
         kind=r.kind,
@@ -726,6 +733,7 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
         retired_at=r.retired_at,
         origin=r.origin,
         joined=joined.get((r.namespace, r.key), ()),
+        live=live_call(spec.live, r.key) if spec is not None and spec.live is not None else None,
     )
 
 

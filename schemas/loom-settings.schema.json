@@ -4316,6 +4316,13 @@
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
+        "knowledge_entity_catalog_refresh_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 300,
+          "type": "integer",
+          "description": "Seconds between refreshes of each entity catalogue a live source's approved spec declares, 300 to 86,400. The worker checks every minute which catalogues are due, so a change applies at the next check; a failed run also waits this long."
+        },
         "knowledge_entity_name_candidates_max": {
           "default": 4,
           "maximum": 10,

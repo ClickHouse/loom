@@ -159,6 +159,7 @@ value:
 | `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. |
 | `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                           |
 | `person`              | The kind's records are people.                                                                                     |
+| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.    |
 
 A register checks the whole spec and answers 422 with the first refusal's `reason` and `field`
 and every refusal in `refusals`: `key_pattern_invalid`, `field_name_invalid`, `duplicate_name` (a
@@ -173,6 +174,24 @@ so a changed spec reaches another replica's writes and reads once that time has 
 `(org, namespace, kind, key)`. A record's address is `entity:<kind>/<key>`
 (`server/knowledge/domain/addresses.py`). One origin owns each key: a catalogue's operation
 (`catalog:<source>/<operation>`) or an identity stream (`stream:<source>`).
+
+A catalogue's origin is an [entity catalogue](../features/knowledge.md#entity-catalogues): a
+live source's approved spec declares which columns of one of its operations hold a record's
+key, names, aliases, match keys and identity attributes, and the `entity_catalog` worker
+(`server/knowledge/workers/entity_catalog.py`) runs it under the registration's service
+identity. A run reads only the declared columns of each row, builds the records with
+`record_input` and writes them through `put_records` as the pipeline actor
+`process:entity-catalog`, holding a lease per catalogue across the live call and its commit.
+Its state (counts per partition, the last failure's code, the times of the last attempt and
+the last accepted run) is a `loom.code_index_state` row keyed
+`entity_catalog:<source>:<operation>`. A second lease spans the commit: the state row read
+again with sequential reads, the records write and the state row write. A failed live call
+changes no record; a write that fails part way may leave some of its chunks of records written
+and the state as it was, which the next accepted run completes. Either failure waits for the
+next refresh, and a refresh never retires a record. A kind's `live` binding is checked against
+the registration's approved spec when it is registered (an operation with an `audience` is
+refused, since every reader of a record is handed it), and `entity_read.describe` carries it
+with the record's key as the parameter, never running it.
 
 The caller builds each record with `record_input`, after loading the entity hash key: the key,
 trimmed, matches `key_pattern` and holds no contact (`contact_in_clear`); attributes are the

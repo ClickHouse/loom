@@ -167,6 +167,7 @@ from server.knowledge.store import (
     document_facets,
     document_removals,
     documents,
+    entity_catalog_state,
     held_items,
     ingestions,
     item_links,
@@ -2417,6 +2418,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which entity catalogues run, and which ones no approved spec declares any more.
+    "live approved catalogues": lambda c: live_specs.approved_catalogues(ch=c),  # type: ignore[arg-type]
+    # The state an entity catalogue's commit, failure or removal rewrites.
+    "entity catalogue state": lambda c: entity_catalog_state.read_state(
+        "acme", "team", "events:services", ch=c
+    ),  # type: ignore[arg-type]
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]

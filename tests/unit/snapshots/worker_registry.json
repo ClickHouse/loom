@@ -1434,6 +1434,25 @@
    "sharded": false
   },
   {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": null,
+   "max_pass_seconds": 900.0,
+   "name": "entity_catalog",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.entity_catalog:run_pass"
+   },
+   "sharded": false
+  },
+  {
    "behind_interval_seconds": 30,
    "deadline_seconds()": 900.0,
    "due_scope": null,
@@ -2935,6 +2954,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_governance:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": null,
+   "max_pass_seconds": 900.0,
+   "name": "entity_catalog",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.entity_catalog:run_pass"
    },
    "sharded": false
   },
@@ -5014,6 +5052,25 @@
    "sharded": false
   },
   {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": null,
+   "max_pass_seconds": 900.0,
+   "name": "entity_catalog",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.entity_catalog:run_pass"
+   },
+   "sharded": false
+  },
+  {
    "behind_interval_seconds": 30,
    "deadline_seconds()": 900.0,
    "due_scope": null,
@@ -6629,6 +6686,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_governance:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_live": null,
+   "max_pass_seconds": 900.0,
+   "name": "entity_catalog",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.entity_catalog:run_pass"
    },
    "sharded": false
   },

@@ -110,9 +110,11 @@ from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
 from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
     EntitySpec,
+    LiveBinding,
     stored_spec,
     validate_spec,
 )
@@ -367,6 +369,8 @@ async def handle_namespace_register_ontology(
     if input.entity is not None:
         # Uncached: an older build's register would write the row without the spec.
         await machines.require_fleet(get_client(), ENTITY_RECORDS_MIGRATION)
+        if input.entity.live is not None:
+            await _check_live_binding(input.org, input.namespace, input.name, input.entity.live)
     if input.vocabulary_fields():
         # Uncached, as the registry's gate: a build before the columns would drop them.
         await machines.require_fleet(get_client(), VOCABULARY_MIGRATION)
@@ -635,6 +639,19 @@ def _check_entity(input: NamespaceRegisterOntologyInput) -> None:
                 {"field": r.field, "reason": r.reason, "message": r.message} for r in refusals
             ],
         )
+
+
+async def _check_live_binding(org: str, namespace: str, kind: str, binding: LiveBinding) -> None:
+    """Refuse a live binding until every live replica keeps it (an older build would
+    rewrite the kind without it), and one whose operation the kind's records cannot call
+    with their key (422 `live_binding_invalid`)."""
+    # Lazy: the live plane imports this module to read entity kinds.
+    from server.live.app import catalogues
+
+    await machines.require_fleet(get_client(), ENTITY_CATALOG_MIGRATION)
+    problem = await catalogues.binding_problem(org, namespace, kind, binding)
+    if problem is not None:
+        raise ValidationError(problem, reason="live_binding_invalid", field="entity.live")
 
 
 def _entity_spec(input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None) -> str:

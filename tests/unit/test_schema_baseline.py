@@ -18,6 +18,7 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
@@ -508,6 +509,7 @@ def test_the_journal_files() -> None:
         "408_working_memory_labels_gate.sql",
         "409_ontology_types.sql",
         "410_write_trace.sql",
+        "411_entity_catalog_gate.sql",
     ]
 
 
@@ -538,6 +540,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

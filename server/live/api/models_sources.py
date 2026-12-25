@@ -25,6 +25,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 
 # A wire model alone, so the live plane still loads no knowledge app module at import time.
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.live.api.models_catalogues import LiveCatalogueChange, LiveCatalogueState
 from server.live.domain import promql
 from server.live.domain.model import (
     COLUMN_PATTERN,
@@ -429,6 +430,8 @@ class LiveSpecDiff(BaseModel):
     # The same, field by field.
     changes: list[LiveOpChange] = Field(default_factory=list)
     header: LiveHeaderChange | None = None
+    # The entity catalogues approving adds, changes or removes.
+    catalogue_changes: list[LiveCatalogueChange] = Field(default_factory=list)
 
 
 class LivePendingSpec(BaseModel):
@@ -521,6 +524,11 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     # The upstream budget the source's legs draw on, filled only in `live.source.list` for
     # a namespace admin; null elsewhere and when the budget store did not answer.
     rate: KnowledgeSourceRate | None = None
+    # The entity catalogues the source's spec declares, with each one's state, filled only
+    # in `live.source.list`: the approved spec's for a reader, the spec waiting for
+    # approval, else the approved one, for a namespace admin, who also sees each one's
+    # detail; empty elsewhere and when unread.
+    catalogues: list[LiveCatalogueState] = Field(default_factory=list)
 
 
 class LiveSourceListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -567,8 +575,9 @@ class LiveSourceSetSpecInput(BaseModel):
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
     spec: dict[str, Any] = Field(
         description="The spec: `operations`, each with its statement or view, typed "
-        "parameters, declared columns and golden parameters, and the card texts "
-        "`description` and `cards`; at most 256 KiB of JSON."
+        "parameters, declared columns and golden parameters, the card texts "
+        "`description` and `cards`, and `catalogues`, the entity catalogues it refreshes "
+        "from its operations; at most 256 KiB of JSON."
     )
 
     @field_validator("spec")
@@ -591,6 +600,8 @@ class LiveSourceSetSpecOutput(BaseModel):
     # What approving the digest would change, field by field.
     changes: list[LiveOpChange] = Field(default_factory=list)
     header: LiveHeaderChange | None = None
+    # The entity catalogues approving the digest would add, change or remove.
+    catalogue_changes: list[LiveCatalogueChange] = Field(default_factory=list)
     # The source's hosts that approving the digest adds to those listed for the org's live
     # calls, sorted (none under `enforce` or while `outbound_hosts_implicit` is false, when
     # an approval lists none): read for each answer, never stored. A host approved while

@@ -1,6 +1,7 @@
 /**
  * One live source, opened from its list row: its summary, the checklist with Check, the
- * active and pending spec, the approved operations with their probe state, and health.
+ * active and pending spec, the approved operations with their probe state, the entity
+ * catalogues its spec declares, and health.
  * Everything comes from the list row; only Check calls the server, and the actions open
  * the tab's dialogs. A reader below namespace admin sees no checklist, pending spec,
  * health or action, as the row carries none.
@@ -12,6 +13,7 @@ import { ColumnValue } from "../../components/ColumnValue";
 import { CredentialRows } from "../../components/CredentialRows";
 import { Alert } from "../../components/ui/Alert";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { Chip } from "../../components/ui/Chip";
 import { ListTime } from "../../components/ui/ListTime";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
 import { refusalLine } from "../../lib/errorWords";
@@ -19,6 +21,8 @@ import { useMounted } from "../../lib/hooks";
 import { rateWords } from "../../lib/knowledgeSources";
 import {
   breakerLine,
+  catalogueChip,
+  catalogueDetailLine,
   CHECKING,
   MAY_HAVE_FINISHED,
   outcomeTitle,
@@ -232,6 +236,46 @@ export function LiveSourceDetail({
           </div>
         )}
       </section>
+
+      {(row.catalogues?.length ?? 0) > 0 && (
+        <section className="space-y-2">
+          <h3 className="m-0 text-sm font-semibold">Catalogues</h3>
+          <ul aria-label={`Catalogues of ${row.name}`} className="m-0 list-none space-y-3 p-0">
+            {(row.catalogues ?? []).map((c) => {
+              const reads = admin ? catalogueDetailLine(c) : null;
+              const dropped = Object.entries(c.dropped ?? {});
+              return (
+                <li key={c.operation} className="space-y-1 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">{c.operation}</span>
+                    <span className="text-text-muted">{`→ ${c.entity_kind || ABSENT}`}</span>
+                    <Chip label={catalogueChip(c.state)} />
+                  </div>
+                  <div className="text-xs">
+                    <span className="tabular">{`${c.rows.toLocaleString()} records`}</span>
+                    {", last accepted "}
+                    {c.last_accepted_at ? <ListTime time={c.last_accepted_at} quiet /> : "never"}
+                    {c.failures > 0 && `, ${c.failures} failed ${c.failures === 1 ? "run" : "runs"} in a row`}
+                  </div>
+                  {reads && <div className="font-mono text-xs break-words">{reads}</div>}
+                  {admin && c.partitions.length > 0 && (
+                    <div className="text-xs">
+                      {"Partitions: "}
+                      {c.partitions.map((p) => `${p.name || "one partition"} ${p.rows.toLocaleString()}`).join(", ")}
+                    </div>
+                  )}
+                  {admin && c.last_error_text && <p className="m-0 text-xs text-warn">{c.last_error_text}</p>}
+                  {admin && dropped.length > 0 && (
+                    <div className="text-xs text-text-muted">
+                      {`Left out: ${dropped.map(([reason, n]) => `${reason} ${n.toLocaleString()}`).join(", ")}`}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {admin && (breaker || row.outcomes_24h || row.rate) && (
         <section className="space-y-2">

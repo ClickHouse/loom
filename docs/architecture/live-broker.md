@@ -989,6 +989,19 @@ another format reads as no spec and no card texts. The approved spec sent again 
 rows active and withdraws another pending spec; it is the pending one itself only where
 its golden item does not stand, after a move to another target.
 
+A spec may also declare `catalogues`, the [entity
+catalogues](../features/knowledge.md#entity-catalogues) refreshed from its operations.
+`spec.with_catalogues` reads them around every engine's parser, which never sees them, so
+no engine's shape refuses or drops them; the header row stores them in canonical form,
+sorted by operation, and the digest covers them, while a spec without them keeps the
+canonical form and digest it had. `live.source.set_spec` checks each one against the
+spec's operations, the registration's credential mode and the namespace's entity kinds
+before anything is stored, and the diff lists the catalogues approving adds, changes and
+removes. The catalogue worker reads the approved declarations of the deployment in one
+statement (`specs.approved_catalogues`) and runs each through `broker.run_service` with a
+row bound of 50,000, the entity records write path's: a run with more rows is cut and
+fails.
+
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
 registration's limits as they are now, and runs the golden check (item 12,

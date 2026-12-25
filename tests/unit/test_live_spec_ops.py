@@ -878,6 +878,42 @@ async def test_the_list_shows_the_operations_each_caller_may_call(
     assert sum("operation != ''" in sql for sql, _ in ch.statements) == 2
 
 
+async def test_the_list_shows_no_catalogue_of_an_operation_the_caller_may_not_call(
+    store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a catalogue card names an operation the list hides from its caller."""
+    from server.knowledge.app import entity_catalog as catalog_app
+    from server.knowledge.domain.entity_catalog import CatalogState
+
+    store.seed(check_items=_PASSED)
+    raw = copy.deepcopy(RAW)
+    raw["operations"][3]["audience"] = ["subject:sam@example.com"]
+    await handlers.handle_set_spec(_set(raw))
+    with _as("dana@example.com", Role.ADMIN):
+        await handlers.handle_approve(_approve(_digest(raw)))
+
+    # The states of catalogues an earlier spec declared, which this one declares no more.
+    async def namespace_states(org: str, ns: str) -> dict[str, CatalogState]:
+        return {
+            f"events:{op}": CatalogState(state="removed", entity_kind="service")
+            for op in ("recent", "search_events")
+        }
+
+    async def viewer(org: str, ns: str, role: Any = None) -> bool | None:
+        return role in (None, Role.VIEWER)
+
+    monkeypatch.setattr(catalog_app, "namespace_states", namespace_states)
+    monkeypatch.setattr(authz, "row_reach", viewer)
+    listing = LiveSourceListInput(org="acme", namespace="team")
+    with _as("sam@example.com", Role.VIEWER):
+        [row] = (await handlers.handle_list(listing)).sources
+    assert [c.operation for c in row.catalogues] == ["recent", "search_events"]
+    with _as("lee@example.com", Role.VIEWER):
+        [row] = (await handlers.handle_list(listing)).sources
+    assert [c.operation for c in row.catalogues] == ["recent"]
+    assert "search_events" not in row.model_dump_json()
+
+
 async def test_active_operations_keep_namespaces_apart(store: Store, ch: SpecCH) -> None:
     store.seed()
     store.seed(namespace="other")

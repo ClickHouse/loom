@@ -543,10 +543,13 @@ async def run_service(
     operation: str,
     params: Mapping[str, Any],
     deadline: float,
+    *,
+    max_rows: int | None = None,
 ) -> LegResult:
-    """One call of an approved operation for Loom's own work (a probe, a link pass), by
-    name: under no caller's reach, through `run_service_legs`, and always from the
-    upstream. Parameters its declaration refuses read `refused` with the refusal's
+    """One call of an approved operation for Loom's own work (a probe, a link pass, an
+    entity catalogue), by name: under no caller's reach, through `run_service_legs`, and
+    always from the upstream, reading at most `max_rows` rows (None: no row bound but the
+    answer's bytes). Parameters its declaration refuses read `refused` with the refusal's
     reason, and an engine this build runs no operation of reads `unavailable:
     registration_refused`; neither sends anything. Raises LookupError for a registration
     or an approved operation that is not there."""
@@ -584,6 +587,7 @@ async def run_service(
         runner=adapter.runner,
         operation=op,
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
+        max_rows=max_rows,
     )
     if not isinstance(bound, spec_domain.Bound):
         return not_run(leg, "refused", bound.reason)

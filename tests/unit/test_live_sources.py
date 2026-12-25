@@ -1505,6 +1505,8 @@ async def test_admin_row_carries_edit_fields(store: Store, monkeypatch: pytest.M
         "pending_spec",
         "operations",
         "ad_hoc_sql",
+        # The approved spec's entity catalogues, which a reader sees too.
+        "catalogues",
     }
 
 

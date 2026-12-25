@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCredentials } from "../../api/credentials";
-import { checkLiveSource, type LiveOperationRow, type LiveSourceRow } from "../../api/live";
+import { checkLiveSource, type LiveCatalogueState, type LiveOperationRow, type LiveSourceRow } from "../../api/live";
 import { ApiError } from "../../lib/errors";
 import { CHECKING, MAY_HAVE_FINISHED } from "../../lib/liveSources";
 import { orgCapLine } from "../../lib/sourceHealthWords";
@@ -39,6 +39,23 @@ const op = (over: Partial<LiveOperationRow> = {}): LiveOperationRow => ({
   probe_state: "ok",
   probed_at: null,
   probe_reason: "",
+  ...over,
+});
+
+const catalogue = (over: Partial<LiveCatalogueState> = {}): LiveCatalogueState => ({
+  operation: "accounts",
+  entity_kind: "instance",
+  state: "fresh",
+  rows: 1200,
+  last_accepted_at: "2026-12-01T10:00:00Z",
+  last_run_at: "2026-12-01T10:00:00Z",
+  failures: 0,
+  partitions: [],
+  last_error: "",
+  last_error_text: "",
+  dropped: {},
+  columns: null,
+  partition_column: "",
   ...over,
 });
 
@@ -280,6 +297,78 @@ describe("a live source's detail", () => {
     expect(health).toHaveTextContent("Opened at");
     expect(health).not.toHaveTextContent(orgCapLine(4));
     expect(health).not.toHaveTextContent(/in flight/i);
+  });
+});
+
+describe("a live source's entity catalogues", () => {
+  it("shows one chip per catalogue in its state's words", () => {
+    const states = ["awaiting_approval", "first_run", "fresh", "stale", "removed"];
+    detail(liveRow({ catalogues: states.map((state) => catalogue({ operation: `op_${state}`, state })) }));
+    const list = screen.getByRole("list", { name: "Catalogues of events" });
+    for (const words of ["Awaiting approval", "First run pending", "Fresh", "Stale", "Removed"]) {
+      expect(within(list).getByText(words)).toBeInTheDocument();
+    }
+  });
+
+  // Fails when an admin reads a bare failure code, or no line of what the catalogue reads.
+  it("shows an admin what a catalogue reads, its partitions, its failure and what it left out", () => {
+    detail(
+      liveRow({
+        catalogues: [
+          catalogue({
+            state: "stale",
+            failures: 2,
+            columns: { key: "id", names: ["name"], aliases: [], match_keys: {}, attributes: { region: "region" } },
+            partition_column: "region",
+            partitions: [{ name: "north", rows: 1200, accepted_at: "2026-12-01T10:00:00Z" }],
+            last_error: "row_cap",
+            last_error_text: "The operation returned too many rows.",
+            dropped: { duplicate_key: 3 },
+          }),
+          catalogue({
+            operation: "teams",
+            columns: { key: "id", names: [], aliases: [], match_keys: {}, attributes: {} },
+          }),
+        ],
+      }),
+    );
+    const list = screen.getByRole("list", { name: "Catalogues of events" });
+    expect(
+      within(list).getByText("Key id · names name · attributes region=region · partition column region"),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("Key id · no names · no attributes · one partition")).toBeInTheDocument();
+    expect(list).toHaveTextContent("Partitions: north 1,200");
+    expect(list).toHaveTextContent("2 failed runs in a row");
+    expect(within(list).getByText("The operation returned too many rows.")).toBeInTheDocument();
+    expect(list).not.toHaveTextContent("row_cap");
+    expect(list).toHaveTextContent("Left out: duplicate_key 3");
+  });
+
+  it("shows a viewer the chip, the records and the last accepted time only", () => {
+    detail(
+      liveRow({
+        checks: null,
+        catalogues: [
+          catalogue({
+            columns: { key: "id", names: [], aliases: [], match_keys: {}, attributes: {} },
+            last_error_text: "The run failed.",
+            dropped: { duplicate_key: 3 },
+          }),
+        ],
+      }),
+      { admin: false },
+    );
+    const list = screen.getByRole("list", { name: "Catalogues of events" });
+    expect(within(list).getByText("Fresh")).toBeInTheDocument();
+    expect(list).toHaveTextContent("1,200 records, last accepted");
+    expect(list).not.toHaveTextContent("Key id");
+    expect(list).not.toHaveTextContent("The run failed.");
+    expect(list).not.toHaveTextContent("Left out");
+  });
+
+  it("draws no section for a source without catalogues", () => {
+    detail(liveRow());
+    expect(screen.queryByRole("heading", { name: "Catalogues" })).toBeNull();
   });
 });
 
