@@ -18,6 +18,7 @@ whose checkout expires, is no client error: it leaves the reader, and
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Mapping
 from typing import Any
 
 from server.clients import gdrive, linear, notion, slack
@@ -26,7 +27,7 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import read_item, source_sync_notion, source_sync_slack
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
-from server.knowledge.domain import access_list, convert
+from server.knowledge.domain import access_list, convert, source_fields
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.sources import (
@@ -111,18 +112,26 @@ def linear_issue(address: str) -> bool:
     return found is not None and found.kind == "issue"
 
 
-def linear_item(address: str) -> bool:
+def linear_issue_or_document(address: str) -> bool:
     """An issue's address or a project document's link; a project, a project update and a
     customer request have none of their own to re-read."""
     return linear_issue(address) or linear_document(address)
 
 
-async def linear_item_read(
+async def linear_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
     """The issue at a `linear://` address, else the project document at its link."""
     read = linear_issue_item if linear_issue(address) else linear_document_item
     return await read(src, address, opts)
+
+
+def linear_stored(metadata: Mapping[str, Any]) -> dict[str, str]:
+    """The newest comment change an issue's copy recorded when it was written
+    (`commented_at`, '' for an issue with none); nothing for a copy that recorded none,
+    whose fresh read compares the issue's own time alone."""
+    at = metadata.get(source_fields.SOURCE_COMMENTED_AT)
+    return {} if at is None else {"commented_at": str(at)}
 
 
 async def linear_issue_item(
@@ -132,10 +141,11 @@ async def linear_issue_item(
     a team whose issues the source reads for its readers (`reads_team`); in any other
     team, a private one the source withholds included, it reads `moved` and nothing else,
     and its sync judges the copy. Its revision is the one a turn would stamp the copy with
-    (`issue_revision`), so a comment changed since the copy reads changed as the issue's
-    own change does. An archived issue reads `gone` on a source that retires archived
-    issues and `present`, status `archived`, on one that keeps them. Its text is never
-    read: every issue copy holds a revision."""
+    (`issue_revision`): it moves when the issue's own change is later than the copy's
+    revision, or a comment's is later than the one the copy recorded (`linear_stored`).
+    An archived issue reads `gone` on a source that retires archived issues and
+    `present`, status `archived`, on one that keeps them. Its text is never read: every
+    issue copy holds a revision."""
     issue_id, key = opts.upstream_id, opts.credential
     if not linear.valid_id(issue_id):
         return _UNKNOWN
@@ -159,7 +169,8 @@ async def linear_issue_item(
     archived = bool(state.get("archivedAt"))
     if archived and linear_kind.retires_archived(src):
         return ItemRead(state="gone", status="archived")
-    revision = _value(linear_kind.issue_revision(state, opts.stored_revision))
+    commented_at = opts.stored.get("commented_at")
+    revision = _value(linear_kind.issue_revision(state, opts.stored_revision, commented_at))
     return ItemRead(
         state="present",
         revision=revision,
@@ -314,6 +325,6 @@ async def gdrive_file_item(
 read_item.register(
     "slack", slack_thread_item, binds=slack_thread, stored=source_sync_slack.stored_of
 )
-read_item.register("linear", linear_item_read, binds=linear_item)
+read_item.register("linear", linear_item, binds=linear_issue_or_document, stored=linear_stored)
 read_item.register("notion", notion_page_item)
 read_item.register("gdrive", gdrive_file_item, reads_access=True)

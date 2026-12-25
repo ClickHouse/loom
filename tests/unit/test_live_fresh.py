@@ -566,9 +566,9 @@ async def test_a_thread_asks_its_sync_only_when_the_sync_would_fetch_it_again(
 PROJECT = "0f3c2b1a-1111-4222-8333-444455556666"
 
 
-def _tracker_copy(uri: str, upstream_id: str, revision: str) -> FreshItem:
-    """The tracker source's copy at `uri`, named from its document row as a read names it
-    (`fresh.item_of`)."""
+def _tracker_copy(uri: str, upstream_id: str, revision: str, **metadata: str) -> FreshItem:
+    """The tracker source's copy at `uri`, with `metadata` beside the keys every copy
+    holds, named from its document row as a read names it (`fresh.item_of`)."""
     row = {
         "namespace": "team",
         "source_uri": uri,
@@ -579,6 +579,7 @@ def _tracker_copy(uri: str, upstream_id: str, revision: str) -> FreshItem:
             "source_name": "tracker",
             "source_revision": revision,
             "ingested_from": upstream_id,
+            **metadata,
         },
         "content_sha256": sha256_text("stored text"),
     }
@@ -602,7 +603,9 @@ async def test_a_tracker_issue_is_read_again_at_its_address(
     """An issue's copy reads present and unchanged at its revision, in one request; a
     comment posted since, which moves no issue time, reads changed and asks the sync."""
     issue = tracker.issue(7, next(iter(tracker.teams)), updated=10)
-    item = _tracker_copy(linear_kind.address(ORG_ID, "issue", issue), issue, at(10))
+    # Written when the issue had no comment.
+    address = linear_kind.address(ORG_ID, "issue", issue)
+    item = _tracker_copy(address, issue, at(10), source_commented_at="")
     got = await _verify(item)
     assert isinstance(got, Fresh)
     assert (got.state, got.changed, got.revision, got.permalink) == (

@@ -458,23 +458,36 @@ LATER = "2026-02-03T10:00:00.000Z"
 
 
 @pytest.mark.parametrize(
-    ("state", "stored", "revision"),
+    ("state", "stored", "recorded", "revision"),
     [
-        # A comment the stream read moved the copy's revision past the issue's own.
-        (_issue_state(COMMENTED), COMMENTED, COMMENTED),
-        # A comment changed since the copy, which the issue's own time does not show.
-        (_issue_state(LATER), COMMENTED, LATER),
+        # A team's first turn stamps the copy with the issue's own change and records its
+        # later comment, which no comment stream named: unchanged.
+        (_issue_state(COMMENTED), ISSUE_UPDATED, COMMENTED, ISSUE_UPDATED),
+        # The comment stream moved the copy's revision to its comment.
+        (_issue_state(COMMENTED), COMMENTED, COMMENTED, COMMENTED),
+        # A comment changed since the copy recorded its newest one.
+        (_issue_state(LATER), ISSUE_UPDATED, COMMENTED, LATER),
+        # The first comment on an issue whose copy recorded none.
+        (_issue_state(COMMENTED), ISSUE_UPDATED, "", COMMENTED),
         # The issue changed since the copy.
-        (_issue_state(COMMENTED, updatedAt=LATER), COMMENTED, LATER),
+        (_issue_state(COMMENTED, updatedAt=LATER), COMMENTED, COMMENTED, LATER),
         # The newest comment was deleted: the copy's revision stays, as a turn keeps it.
-        (_issue_state(), COMMENTED, COMMENTED),
+        (_issue_state(), COMMENTED, COMMENTED, COMMENTED),
+        # A copy that recorded no comment change compares the issue's own time alone.
+        (_issue_state(LATER), ISSUE_UPDATED, None, ISSUE_UPDATED),
+        (_issue_state(COMMENTED, updatedAt=LATER), ISSUE_UPDATED, None, LATER),
     ],
 )
 async def test_a_linear_issue_reads_the_revision_its_turn_stamps(
-    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], stored: str, revision: str
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    stored: str,
+    recorded: str | None,
+    revision: str,
 ) -> None:
     _linear_issue(monkeypatch, state)
-    opts = _opts(upstream_id=ISSUE_ID, stored_revision=stored)
+    kept = {} if recorded is None else {"commented_at": recorded}
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=stored, stored=kept)
     got = await native.linear_issue_item(_team_source(), ISSUE_ADDRESS, opts)
     assert isinstance(got, ItemRead)
     assert (got.state, got.revision, got.source_modified_at) == (
@@ -482,6 +495,21 @@ async def test_a_linear_issue_reads_the_revision_its_turn_stamps(
         revision,
         parse_iso_aware(revision),
     )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "kept"),
+    [
+        ({"source_commented_at": COMMENTED}, {"commented_at": COMMENTED}),
+        ({"source_commented_at": ""}, {"commented_at": ""}),  # written with no comment
+        ({"source_revision": ISSUE_UPDATED}, {}),  # written without the field
+    ],
+)
+def test_a_linear_copy_hands_its_reader_the_comment_change_it_recorded(
+    metadata: dict[str, Any], kept: dict[str, str]
+) -> None:
+    entry = read_item.reader_for("linear")
+    assert entry is not None and entry.stored(metadata) == kept
 
 
 @pytest.mark.parametrize(

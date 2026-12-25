@@ -820,6 +820,10 @@ async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_i
     extra = {
         source_fields.SOURCE_CONTAINER: team_id,
         source_fields.SOURCE_COMMENT_COUNT: sum(1 for c in comments if not c.get("archivedAt")),
+        # A fresh read compares the issue's newest comment with it (`kind.issue_revision`).
+        source_fields.SOURCE_COMMENTED_AT: kind.later(
+            *(str(c.get("updatedAt") or "") for c in comments)
+        ),
     }
     return await _write(t, f, _placed(t, doc, team_id), extra)
 

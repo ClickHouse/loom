@@ -256,17 +256,20 @@ def later(*stamps: str) -> str:
     return max(timed)[1] if timed else ""
 
 
-def issue_revision(state: Mapping[str, Any], stored: str) -> str:
+def issue_revision(state: Mapping[str, Any], stored: str, commented_at: str | None) -> str:
     """The revision a turn would stamp an issue's copy with now, from the issue's state
-    and its newest comment (`linear.issue_state`): the later of the issue's own change,
-    that comment's and `stored`, the copy's revision, which a comment the comment stream
-    read may have moved past both (`revision_of`). A deleted comment moves none of them:
-    the comment reconcile finds it."""
+    and its newest comment (`linear.issue_state`): `stored`, the copy's revision, unless
+    the issue's own change is later, moved on as the comment stream moves it by a comment
+    later than `commented_at`, the newest comment change the copy recorded when it was
+    written (`revision_of`). A turn reads a comment's time only off its comment stream, so
+    an older comment moves nothing. A copy that recorded none (None) compares the issue's
+    own time alone, and a deleted comment moves nothing: the comment reconcile finds it."""
     comments = state.get("comments")
     nodes = comments.get("nodes") if isinstance(comments, Mapping) else None
     newest = nodes[0] if isinstance(nodes, list) and nodes else None
-    commented = str(newest.get("updatedAt") or "") if isinstance(newest, Mapping) else ""
-    return revision_of(state, later(commented, stored))
+    live = str(newest.get("updatedAt") or "") if isinstance(newest, Mapping) else ""
+    moved = commented_at is not None and later(live, commented_at) != commented_at
+    return revision_of(state, later(live if moved else "", stored))
 
 
 def _status(node: Mapping[str, Any]) -> Literal["current", "archived"]:

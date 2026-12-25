@@ -20089,22 +20089,30 @@ in ClickHouse as before.
      `tests/unit/test_chunk_hits_resolve_to_parent.py` check N's side; the mixed-version
      gate does not check this rule.
 
-831. **A fresh read re-reads a tracker issue** (no migration; no stored form or wire field
-     differs). N's `linear` reader binds an issue's `linear://<organization>/issue/<id>`
-     address beside a project document's link, so N reads an issue copy's state through
-     its source's credential and answers it in `fresh`, where N-1 binds no issue address
-     and answers `fresh_unavailable: no_binding` with nothing sent
-     ([tracker teams](document-sources.md#tracker-teams-and-workspaces)). While both
-     builds serve, the same `knowledge.get` with `fresh` answers an issue copy's state from
-     N and `no_binding` from N-1, and a search's permission recheck of a connected
-     source's issue copy reads it on N and names it in `coverage.recheck_unavailable` on
-     N-1. An issue N finds changed, gone or moved asks its source's sync, which a turn of
-     either build runs alike. N's issue state read, which a turn's lookup of an absent
-     issue copy shares, also asks for the issue's last change, link and newest comment;
-     the lookup of either build decides on the fields it read before. Nothing is stored,
-     so a rollback needs no step. `tests/unit/test_read_item_native.py` and
-     `tests/unit/test_live_fresh.py` check N's side; the mixed-version gate does not check
-     this rule.
+833. **A fresh read re-reads a tracker issue, and an issue's copy records its newest
+     comment change** (no migration; no wire field differs; a stored form: the copy's
+     metadata key `source_commented_at`). N's `linear` reader binds an issue's
+     `linear://<organization>/issue/<id>` address beside a project document's link, so N
+     reads an issue copy's state through its source's credential and answers it in
+     `fresh`, where N-1 binds no issue address and answers `fresh_unavailable: no_binding`
+     with nothing sent ([tracker teams](document-sources.md#tracker-teams-and-workspaces)).
+     N's turn writes an issue's copy with the newest change among its comments in
+     `source_commented_at`, and N's fresh read moves the copy's revision by a comment
+     later than it. N-1 writes no such key, so a copy N-1 wrote or wrote again carries
+     none, and N's fresh read of it compares the issue's own change alone: a comment
+     posted after that write reads unchanged until a turn writes the issue again. No copy
+     is written again for the key; each gains it at N's next write of its issue. While
+     both builds serve, the same `knowledge.get` with `fresh` answers an issue copy's
+     state from N and `no_binding` from N-1, and a search's permission recheck of a
+     connected source's issue copy reads it on N and names it in
+     `coverage.recheck_unavailable` on N-1. An issue N finds changed, gone or moved asks
+     its source's sync, which a turn of either build runs alike. N's issue state read,
+     which a turn's lookup of an absent issue copy shares, also asks for the issue's last
+     change, link and newest comment; the lookup of either build decides on the fields it
+     read before. A rollback leaves the key on the copies N wrote, which N-1 reads nowhere
+     and drops at its next write of each. `tests/unit/test_read_item_native.py`,
+     `tests/unit/test_live_fresh.py` and `tests/unit/test_linear_teams_turn.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
