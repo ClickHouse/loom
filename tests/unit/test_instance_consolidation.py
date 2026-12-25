@@ -2920,7 +2920,8 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
         "leave this namespace on the source: o/n. Found: o/n (documents owed: 'held.md'; "
         "erasures: e1)."
     ), lone
-    # A namespace that also owes documents is told to stay, not to wait for its hold.
+    # A namespace whose copies no confirmation finds is told to stay even when it also owes
+    # documents, not to wait for its hold.
     stays = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [lost]}, 1))
     assert stays.startswith("The namespace to export, marked"), stays
     assert "still owes" not in stays, stays
