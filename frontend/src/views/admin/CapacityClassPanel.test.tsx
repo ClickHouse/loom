@@ -162,7 +162,10 @@ describe("CapacityClassIncident", () => {
     cleanup();
     reads.sharedHealth.mockResolvedValue(health(ABOVE));
     render(<CapacityClassIncident />);
-    expect(await screen.findByText(/^Capacity class 10m: past its vectors bound/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/^Capacity class 10m: past its vectors bound; published SLOs read not admitted;/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not_admitted/)).not.toBeInTheDocument();
   });
 
   it("draws nothing while the check passes, and nothing for a viewer", async () => {

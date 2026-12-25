@@ -648,7 +648,7 @@ def test_check_needs_capacity_and_runs_with_it(
     args = argparse.Namespace(check=True, capacity=False)
     assert doctor._cmd_doctor(args) == 1
     assert "--check requires --capacity" in capsys.readouterr().out
-    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns: [])
+    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns, *, check: [])
     vector_report["entries"] = [_entry("over")]
     args = argparse.Namespace(check=True, capacity=True, capacity_org=None, capacity_namespace=None)
     assert doctor._cmd_doctor(args) == 1

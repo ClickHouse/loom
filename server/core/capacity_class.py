@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, cast
 
-from server.core.vectors.index.classes import VECTOR_COLUMNS, Excluded, VectorClass
+from server.core.vectors.index.classes import VectorClass
 
 
 class Target(NamedTuple):
@@ -126,15 +126,12 @@ SLOS: Final[tuple[Slo, ...]] = (
     Slo("other_cpu_s", "Entities, tracker, other CPU per search", 0.5, "cpu_s", True),
 )
 
-# The base table of every vector column a search ranks: graph, staging and copy tables
-# hold copies of these rows, so counting them would count a vector two or three times.
-VECTOR_TABLES: Final[tuple[str, ...]] = tuple(
-    sorted({table for (table, _), cls in VECTOR_COLUMNS.items() if not isinstance(cls, Excluded)})
-)
-# A deployment's size, from part metadata and the namespaces table: no tenant row's
-# content is read. Part rows count unmerged versions and rows a lightweight delete
-# masks, so the reading can only overstate, and the warning only come early. Bound with
-# `{loom_db:String}` and `{vector_tables:Array(String)}` (`VECTOR_TABLES`).
+# A deployment's size, from part metadata and the active namespaces: no tenant row's
+# content is read. The vectors are the rows of the tables whose rows are corpus vectors,
+# bound as `{vector_tables:Array(String)}` (`classes.SIZED_TABLES`): a graph, staging or
+# copy table, a rollup or an event stream would count a vector again, or count what is
+# none. Part rows count unmerged versions and rows a lightweight delete masks, so the
+# reading can only overstate, and the warning only come early.
 READING_SQL: Final = """
             (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
              WHERE database = {loom_db:String} AND active
@@ -142,17 +139,17 @@ READING_SQL: Final = """
             (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
              WHERE database = {loom_db:String} AND active
                AND table = 'documents') AS class_documents,
-            (SELECT uniqExact(org, namespace) FROM loom.namespaces) AS class_namespaces"""
+            (SELECT count() FROM loom.namespaces FINAL WHERE active) AS class_namespaces"""
 READING_KEYS: Final = ("class_vectors", "class_documents", "class_namespaces")
 
 
 @dataclass(frozen=True)
 class Observed:
-    # Active, non-patch part rows of every base vector table.
+    # Active, non-patch part rows of the tables of corpus vectors.
     vectors: int
     # Active, non-patch part rows of `documents`.
     documents: int
-    # Distinct (org, namespace) in `namespaces`.
+    # The active namespaces.
     namespaces: int
 
 

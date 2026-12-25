@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 
 from server.core import capacity_class as cc
+from server.core.vectors.index.classes import SIZED_TABLES
 from server.insights.api.models_ops import OpsHealthInput
 from server.insights.app import ops as ops_mod
-from server.insights.store import ops as ops_store
 from server.settings import settings
 
 
@@ -60,10 +60,10 @@ def test_10m_at_85_percent_warns_and_carries_the_summary(monkeypatch: pytest.Mon
     assert check.data == cc.summary(j)
     assert check.detail == cc.detail(j)
     assert check.repair == cc.next_run(j)
-    # One read, of part metadata and the namespaces table, bound to the base vector tables.
+    # One read, of part metadata and the namespaces table, bound to the corpus vector tables.
     [(sql, params)] = ch.reads
     assert "FROM system.parts" in sql and "loom.namespaces" in sql
-    assert params["vector_tables"] == list(cc.VECTOR_TABLES) and params["loom_db"]
+    assert params["vector_tables"] == list(SIZED_TABLES) and params["loom_db"]
 
 
 def test_a_failed_read_fails_the_check_and_the_other_checks_still_run(
@@ -84,10 +84,3 @@ def test_no_class_admitted_is_ok_with_every_mark_not_admitted(
     assert check.detail.startswith("no capacity class admitted")
     assert check.data["state"] == "none_admitted" and check.data["class"] is None
     assert {m["mark"] for m in check.data["slos"]} == {"not_admitted"}
-
-
-def test_the_store_reads_the_shared_statement() -> None:
-    ch = _CH(vectors=7)
-    got = asyncio.run(ops_store.capacity_class_reading(ch=ch))  # type: ignore[arg-type]
-    assert got == {"class_vectors": 7, "class_documents": 400_000, "class_namespaces": 2_300}
-    assert cc.READING_SQL in ch.reads[0][0]

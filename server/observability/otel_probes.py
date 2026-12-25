@@ -21,7 +21,7 @@ from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import warm
-from server.core.vectors.index.classes import CLASS_TABLES
+from server.core.vectors.index.classes import CLASS_TABLES, SIZED_TABLES
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -37,10 +37,10 @@ def _probe_state() -> dict[str, Any]:
 
     Deliberately a single query rather than one per gauge: the metric reader
     exports every 3s, and the caller wraps this in a 30s TTL cache, so the
-    steady-state cost is two queries a minute regardless of gauge count. No
-    statement here reads a table's rows but the namespace keys the capacity class
-    counts. On the lease holder the integrity
-    census (`_probe_invariants_cached`) rides along on its own clocks.
+    steady-state cost is two queries a minute regardless of gauge count. It reads
+    part metadata, server counters and the query log, the newest rows of the two audit
+    tables, and the active namespaces the capacity class counts. On the lease holder the
+    integrity census (`_probe_invariants_cached`) rides along on its own clocks.
 
     `loom.*` here, unlike the rest of this module, which writes to `default`.
     """
@@ -104,7 +104,7 @@ def _probe_state() -> dict[str, Any]:
             -- The deployment's size against its capacity class (loom.capacity.class_share).
         """
         + capacity_class.READING_SQL,
-        parameters={"vector_tables": list(capacity_class.VECTOR_TABLES)},
+        parameters={"vector_tables": list(SIZED_TABLES)},
     ).result_rows
     if not row:
         return {}

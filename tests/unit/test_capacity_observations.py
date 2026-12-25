@@ -516,8 +516,8 @@ def test_doctor_consumes_same_request_units_and_one_scope(
     selected = json.loads(checks["capacity_scope"]["detail"])
     assert selected["org"] == "org" and selected["namespace"] == "private"
     assert selected["live_heads"]["value"] == 8 and selected["vector_physical_rows"]["value"] == 12
-    # Two reads of the stored overrides, the class reading, and the scope's three.
-    assert len(observed.calls) == 6
+    # One read of the stored overrides, the class reading, and the scope's three.
+    assert len(observed.calls) == 5
 
 
 def test_doctor_rejects_partial_scope_without_reading_stores(
@@ -638,6 +638,21 @@ def test_doctor_check_fails_past_80_percent_and_exits_1(
     observed.overrides = [_override("capacity_class", "10m", _NOW)]
     code, checks = _doctor(observed, monkeypatch, capsys, check=True)
     assert (code, checks["capacity_class"]["grade"]) == (1, "FAIL")
+
+
+def test_doctor_check_leaves_an_unread_class_a_warning(
+    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.insights.app import capacity_class as capacity_class_app
+
+    async def unread(_ch: Any) -> Any:
+        raise RuntimeError("system.parts away")
+
+    monkeypatch.setattr(capacity_class_app, "observe", unread)
+    code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    line = checks["capacity_class"]
+    assert (code, line["grade"]) == (0, "WARN")
+    assert line["detail"] == "unavailable: the deployment's size could not be read"
 
 
 def test_doctor_passes_with_no_class_admitted_and_names_the_first_run(

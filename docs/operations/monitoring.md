@@ -163,7 +163,8 @@ deployment's size against its admitted class ([capacity class](#capacity-class))
 thresholds with where each came from (`default`, `env`, or `set <date>` for an override,
 which the class run's `--apply-settings` writes). Both read the runtime overrides in
 force, not the command's environment. With `--check` the `capacity_class` line fails
-past 80% of the class's bound, and the command exits 1.
+past 80% of the class's bound, and the command exits 1; a size that could not be read
+stays a `WARN`.
 
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is
@@ -229,11 +230,13 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 An org admin cannot set it, and `1b` or larger is refused with 422. Loom never sets it
 itself: the class run prints the value to set, and the declaration is the operator's.
 
-Loom compares the deployment's size with the class's bounds: the rows of every base
-vector table and of `documents` from the active parts' metadata, and the distinct
-namespaces. Part rows count unmerged versions and rows a lightweight delete masks, so the
-reading can only overstate, and the warning only come early. The largest of the three
-shares is the one used. The `capacity_class` check of [`ops.health`](#opshealth) reads:
+Loom compares the deployment's size with the class's bounds: the rows of each table that
+holds corpus vectors and of `documents` from the active parts' metadata, and the active
+namespaces. A graph, staging or copy table, a cut of another table, a rollup of queries
+and the event stream are not counted, so each vector counts once (`SIZED_TABLES` in
+`server/core/vectors/index/classes.py`). Part rows count unmerged versions and rows a
+lightweight delete masks, so the reading can only overstate, and the warning only come
+early. The largest of the three shares is the one used. The `capacity_class` check of [`ops.health`](#opshealth) reads:
 
 | State           | When                                   | Status |
 | --------------- | -------------------------------------- | ------ |

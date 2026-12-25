@@ -20,8 +20,8 @@ later one are withheld. With `--admission` the report also carries `admission`: 
 target a capacity class publishes (`server/core/capacity_class.py`) with the figure of
 the leg row that measured it (`SOURCES`) and whether it meets it, and each leg's
 verdict. It is admissible only when every leg passed and every target was measured and
-met; the run then prints the `capacity_class` value a platform admin sets. The bench
-never sets it.
+met; the run then prints the `capacity_class` value a platform admin sets, and otherwise
+the targets and legs that keep it from admitting its class. The bench never sets it.
 
 The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
@@ -126,8 +126,7 @@ from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
 from server.core.vectors.index.domain import neighbours_found
 from server.core.vectors.search_settings import shortlist_multiplier
 
-ClassName = capacity_class.Admitted
-CAPACITY_CLASSES: Final[tuple[ClassName, ...]] = get_args(ClassName)
+CAPACITY_CLASSES: Final[tuple[capacity_class.Admitted, ...]] = get_args(capacity_class.Admitted)
 
 
 @dataclass(frozen=True)
@@ -144,7 +143,7 @@ def _size(bounds: capacity_class.ClassBounds) -> ClassSize:
     return ClassSize(bounds.vectors, bounds.largest_collection, bounds.namespaces)
 
 
-CLASS_SIZES: Final[Mapping[ClassName, ClassSize]] = MappingProxyType(
+CLASS_SIZES: Final[Mapping[capacity_class.Admitted, ClassSize]] = MappingProxyType(
     {cls: _size(capacity_class.BOUNDS[cls]) for cls in CAPACITY_CLASSES}
 )
 
@@ -549,7 +548,7 @@ def limits_over(statements: Iterable[str], ceiling: int) -> list[int]:
     return out
 
 
-def ivf_vs_scan_withheld(cls: ClassName) -> str:
+def ivf_vs_scan_withheld(cls: capacity_class.Admitted) -> str:
     return "" if cls == "100m" else "runs at class 100m only"
 
 
@@ -747,7 +746,7 @@ class ClassRun:
     base_url: str
     env: dict[str, str]
     ch: Any
-    cls: ClassName
+    cls: capacity_class.Admitted
     corpus: cf.CorpusSpec
     dim: int
     shape: ds.Shape
@@ -1408,6 +1407,22 @@ def merge_cpu(run: ClassRun, table: str, rows: int) -> float:
     return round(float(cpu_us or 0) / 1e6 / max(1, int(merged or 0)) * 1e6, 3)
 
 
+def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float:
+    """The p95 over the op's calls in the window of the ClickHouse CPU each call's
+    statements used, in milliseconds: a call's statements share the request id that
+    follows the op in their `log_comment`."""
+    ((p95,),) = ch.query(
+        "SELECT if(count() = 0, 0, quantileExact(0.95)(cpu_ms)) FROM ("
+        "SELECT splitByChar(' ', log_comment)[2] AS call, "
+        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 AS cpu_ms "
+        "FROM system.query_log WHERE type != 'QueryStart' AND startsWith(log_comment, {op:String}) "
+        "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
+        "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY call)",
+        parameters={"op": op + " ", "a": int(since * 1e6), "b": int(until * 1e6)},
+    ).result_rows
+    return round(float(p95 or 0), 2)
+
+
 def graph_cell(run: ClassRun, bodies: list[dict[str, Any]], exact: list[dict[str, float]]) -> Row:
     got = searches(run, bodies)
     recall = found_recall(got, exact)
@@ -1415,6 +1430,7 @@ def graph_cell(run: ClassRun, bodies: list[dict[str, Any]], exact: list[dict[str
         **recall.figures(),
         "p95_ms": got.p95_ms,
         "cpu_ms": got.reads["clickhouse_cpu_ms_per_call"],
+        "cpu_ms_p95": call_cpu_p95(run.ch, ds.SEARCH, got.started, got.ended),
         "failed": got.failed,
         "misses": recall.misses() + ([f"searches failed: {got.failed}"] if got.failed else []),
     }
@@ -2097,7 +2113,7 @@ SOURCES: Final[Mapping[str, Callable[[Legs], float | None]]] = MappingProxyType(
         "sync_docs_per_hour": _unmeasured,
         "backfill_days": _unmeasured,
         "vector_warm_p95_ms": _figure("graph", "documents", "chosen", "p95_ms"),
-        "vector_warm_cpu_s": _figure("graph", "documents", "chosen", "cpu_ms", scale=0.001),
+        "vector_warm_cpu_s": _figure("graph", "documents", "chosen", "cpu_ms_p95", scale=0.001),
         "vector_cold_p95_ms": _unmeasured,
         "lexical_p95_ms": _unmeasured,
         "lexical_cpu_s": _unmeasured,
@@ -2158,6 +2174,19 @@ def admission(result: Mapping[str, Any]) -> dict[str, Any]:
         "targets": targets,
         "legs": verdicts,
     }
+
+
+def admission_line(block: Mapping[str, Any]) -> str:
+    """What the run prints of its admission block: the value a platform admin sets, or the
+    targets and legs that keep the class from being admitted."""
+    if block["admissible"]:
+        return f"admit: set capacity_class to {block['class']} through settings.set"
+    missed = [t["key"] for t in block["targets"] if not t["met"]]
+    failed = [f"{leg} ({v})" for leg, v in block["legs"].items() if v != "pass"]
+    return (
+        f"not admissible: targets not met or not measured: {', '.join(missed) or 'none'}; "
+        f"legs not passed: {', '.join(failed) or 'none'}"
+    )
 
 
 # --- setup --------------------------------------------------------------------------------
@@ -2285,11 +2314,7 @@ def run_class(args: argparse.Namespace) -> int:
     if args.admission:
         block = admission(run.result)
         run.keep("admission", block)
-        if block["admissible"]:
-            print(f"admit: set capacity_class to {args.capacity_class} through settings.set")
-        else:
-            missed = [t["key"] for t in block["targets"] if not t["met"]]
-            print(f"not admissible: {len(missed)} targets not met or not measured", flush=True)
+        print(admission_line(block), flush=True)
     print(f"class run {args.capacity_class}: {verdict}; wrote {out}")
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
 
@@ -2318,7 +2343,10 @@ def parser() -> argparse.ArgumentParser:
         "--shape", choices=tuple(ds.SIZES), default="full", help="the load mix's corpus shape"
     )
     p.add_argument(
-        "--admission", action="store_true", help="refuse a corpus that is no evidence (exit 3)"
+        "--admission",
+        action="store_true",
+        help="refuse a corpus that is no evidence (exit 3); write the admission block and "
+        "print the capacity_class value to set, or why the run does not admit its class",
     )
     p.add_argument("--apply-settings", action="store_true", help="store the measured settings")
     p.add_argument(

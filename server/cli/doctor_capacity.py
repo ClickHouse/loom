@@ -7,6 +7,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from server.cli import cell as cell_cli
@@ -32,11 +33,18 @@ from server.knowledge.domain.vector_search_option import percent
 from server.memory.app import capacity
 from server.settings import settings
 
-# The keys of the deployment-wide readings `_observe` adds before the scope's; each
-# reading's line is `capacity_<key>`, as the scope's are.
-CLASS = "class"
-THRESHOLDS = "method_thresholds"
+# The name every vector method threshold setting starts with.
 THRESHOLD = "vector_method_threshold_"
+
+
+@dataclass(frozen=True)
+class Deployment:
+    """The deployment-wide readings `_observe` takes before the scope's."""
+
+    # The deployment against its capacity class; None when its size could not be read.
+    judged: capacity_class.Judgement | None
+    # Each vector class's stored method thresholds with their source (`threshold_settings`).
+    thresholds: str
 
 
 def _placement() -> tuple[str, str, str]:
@@ -78,7 +86,9 @@ def _placement() -> tuple[str, str, str]:
     )
 
 
-async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
+async def _observe(
+    org: str | None, namespace: str | None
+) -> tuple[Deployment | None, dict[str, object]]:
     from server.auth import tenancy
 
     ch = get_client()
@@ -93,7 +103,9 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
         if pg.enabled():
             before = await asyncio.wait_for(doctor_cell._deployment_check(ch), timeout=10)
             if before:
-                return {"deployment": {"status": "unknown", "reason": "deployment has not booted"}}
+                return None, {
+                    "deployment": {"status": "unknown", "reason": "deployment has not booted"}
+                }
         if settings.cell:
             async with asyncio.timeout(10):
                 cell.set_deployment_id(await pg_profile.deployment_id())
@@ -102,13 +114,15 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
                 raise ValueError("configured stores do not match the cell")
 
         # The class and the thresholds read the overrides in force, not this process's
-        # environment.
-        await settings_overrides.refresh(ch=ch)
+        # environment; the thresholds' write times come from the same read.
+        stored, versions = await runtime_overrides.stored(ch=ch)
+        settings_overrides.adopt(stored)
         try:
             judged: capacity_class.Judgement | None = await capacity_class_app.observe(ch)
         except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
             judged = None
-        written = await runtime_overrides.written_at(runtime_overrides.SETTING, ch=ch)
+        written = runtime_overrides.written_at(runtime_overrides.SETTING, stored, versions)
+        deployment = Deployment(judged, threshold_settings(written))
 
         async def authorized_scope() -> ReadFilters:
             assert org is not None  # observe calls this only with both names
@@ -117,7 +131,7 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
             return WHOLE_NAMESPACE
 
         observed = await capacity.observe(org, namespace, authorize=authorized_scope, ch=ch)
-        return {CLASS: judged, THRESHOLDS: threshold_settings(written), **observed}
+        return deployment, observed
     finally:
         first = sys.exception()
         try:
@@ -135,20 +149,16 @@ def capacity_checks(
     method thresholds of `org` (every org's with None) are checked too."""
     if not capacity.selection_valid(org, namespace):
         return [("capacity_scope", FAIL, "select exactly one named org and namespace")]
-    out = _capacity(org, namespace)
-    if not check:
-        return out
-    near = f"capacity_{CLASS}"
-    return [
-        (n, FAIL if n == near and g == WARN else g, d) for n, g, d in out
-    ] + vector_method_checks(org)
+    out = _capacity(org, namespace, check=check)
+    return out + vector_method_checks(org) if check else out
 
 
-def class_line(j: capacity_class.Judgement | None) -> tuple[str, str, str]:
-    """The deployment against its capacity class: WARN past 80% of the class's bound, or
-    when it could not be read. No class admitted is the default state, and passes."""
+def class_line(j: capacity_class.Judgement | None, *, check: bool = False) -> tuple[str, str, str]:
+    """The deployment against its capacity class: WARN past 80% of the class's bound, FAIL
+    with `check`. A size that could not be read is a WARN, as any unread capacity reading
+    is; no class admitted is the default state, and passes."""
     if j is None:
-        return f"capacity_{CLASS}", WARN, "unavailable: the deployment's size could not be read"
+        return "capacity_class", WARN, "unavailable: the deployment's size could not be read"
     text = capacity_class.detail(j)
     if j.state == "near_bound":
         text += (
@@ -160,7 +170,9 @@ def class_line(j: capacity_class.Judgement | None) -> tuple[str, str, str]:
             "; past the class bound: published SLOs read not_admitted; the next class needs "
             + capacity_class.next_run(j)
         )
-    return f"capacity_{CLASS}", WARN if capacity_class.warns(j) else PASS, text
+    if not capacity_class.warns(j):
+        return "capacity_class", PASS, text
+    return "capacity_class", FAIL if check else WARN, text
 
 
 def threshold_settings(written: Mapping[tuple[str, ...], datetime]) -> str:
@@ -238,19 +250,17 @@ def vector_method_checks(org: str | None) -> list[tuple[str, str, str]]:
     return [(name, PASS, "no vector scope is past its report share")]
 
 
-def _capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
+def _capacity(org: str | None, namespace: str | None, *, check: bool) -> list[tuple[str, str, str]]:
     """The capacity observations of the deployment, its capacity class and stored method
     thresholds, and the one scope selected."""
     try:
-        answer = asyncio.run(_observe(org, namespace))
+        deployment, answer = asyncio.run(_observe(org, namespace))
     except Exception:  # noqa: BLE001 — unread or mismatched stores are not capacity evidence
         return [("capacity", WARN, "unavailable: stores or deployment could not be verified")]
     out = [_placement()]
-    if CLASS in answer:
-        judged = answer.pop(CLASS)
-        assert judged is None or isinstance(judged, capacity_class.Judgement)
-        out.append(class_line(judged))
-        out.append(("vector_method_threshold_settings", PASS, str(answer.pop(THRESHOLDS))))
+    if deployment is not None:
+        out.append(class_line(deployment.judged, check=check))
+        out.append(("vector_method_threshold_settings", PASS, deployment.thresholds))
     for name, value in answer.items():
         grade = WARN if isinstance(value, dict) and value.get("status") == "unknown" else PASS
         if name == "scope" and isinstance(value, dict):

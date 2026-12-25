@@ -171,9 +171,16 @@ export function CapacityClassIncident() {
   if (!seesOrg || !reason) return null;
   return (
     <section className="mb-5" aria-label="Capacity class">
-      <Alert state="warning" text={reason.charAt(0).toUpperCase() + reason.slice(1)} />
+      <Alert state="warning" text={incidentWords(reason)} />
     </section>
   );
+}
+
+/** The readiness reason as a sentence of the page: capitalized, and a mark in words, as the
+ *  SLO table words it. */
+export function incidentWords(reason: string): string {
+  const words = reason.replaceAll("not_admitted", "not admitted");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** The failing `capacity_class` readiness check's reason in a `/v1/health` answer; "" when it

@@ -10,6 +10,7 @@ from server.core import capacity_class, readiness
 from server.core.ch import get_client
 from server.core.repo_base import _CHClient
 from server.insights.api.models_ops import OpsHealthCheck
+from server.insights.app.ops import _probe_error
 from server.insights.store import ops as ops_store
 from server.settings import settings
 
@@ -26,8 +27,6 @@ async def health_check(ch: _CHClient) -> OpsHealthCheck:
     """`warn` past 80% of the admitted class's bound, naming the run the next class
     needs; `ok` within it and with no class admitted. Every count in it is the
     deployment's: no org's name or row."""
-    from server.insights.app.ops import _probe_error
-
     try:
         j = await observe(ch)
     except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run

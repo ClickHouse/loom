@@ -12,7 +12,7 @@ import yaml
 from pydantic import ValidationError
 
 from server.core import capacity_class as cc
-from server.core.vectors.index.classes import VECTOR_COLUMNS, Excluded
+from server.core.vectors.index.classes import SIZED_TABLES, UNSIZED, VECTOR_COLUMNS, Excluded
 from server.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -165,12 +165,22 @@ def test_the_summary_is_the_health_checks_data_block() -> None:
     }
 
 
-def test_the_reading_counts_base_vector_tables_alone() -> None:
-    bases = {t for (t, _), c in VECTOR_COLUMNS.items() if not isinstance(c, Excluded)}
-    assert set(cc.VECTOR_TABLES) == bases and "chunks" in bases
-    # A graph or staging table holds a copy of a base table's vectors: never counted.
+def test_every_table_of_a_class_states_whether_it_counts_toward_the_size() -> None:
+    tables = {t for (t, _), c in VECTOR_COLUMNS.items() if not isinstance(c, Excluded)}
+    assert set(SIZED_TABLES) | set(UNSIZED) == tables
+    assert not set(SIZED_TABLES) & set(UNSIZED)
+    assert len(SIZED_TABLES) == len(set(SIZED_TABLES))
+
+
+def test_the_reading_counts_each_corpus_vector_once() -> None:
+    # A cut of code_chunks, a rollup of queries and the event stream are no corpus.
+    assert {"code_chunks_prefix", "query_nodes", "events"} <= UNSIZED.keys()
+    # A graph or staging table holds a copy of a base table's vectors.
     copies = {"chunk_vectors", "chunk_vectors_2", "memory_vectors", "code_hnsw"}
-    assert not copies & set(cc.VECTOR_TABLES)
+    assert not (copies | UNSIZED.keys()) & set(SIZED_TABLES)
+    assert {"chunks", "memory_embeddings", "code_chunks"} <= set(SIZED_TABLES)
+    # The namespaces counted are the active ones, each once.
+    assert "FROM loom.namespaces FINAL WHERE active" in cc.READING_SQL
     assert cc.observed({"class_vectors": 3, "class_documents": None}) == cc.Observed(3, 0, 0)
 
 

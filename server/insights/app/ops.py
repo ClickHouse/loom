@@ -26,7 +26,6 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
-from server.insights.app import capacity_class as capacity_class_app
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
@@ -611,6 +610,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     from server.auth.context import current_auth
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
+    from server.insights.app import capacity_class as capacity_class_app
     from server.operations.base import Role
     from server.workers.status import get_registry, shown_worker_row
 

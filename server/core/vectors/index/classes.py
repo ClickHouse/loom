@@ -147,6 +147,33 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
     }
 )
 
+# The tables of the classes' columns whose rows count toward a deployment's size against
+# its capacity class (`server/core/capacity_class.py`): each row is one vector of the
+# corpus a search ranks, and no other counted table holds it again. Every other such table
+# is in `UNSIZED` with the reason it does not count; tests/unit/test_capacity_class.py
+# fails on a table in neither, so a new table states whether it counts.
+SIZED_TABLES: Final[tuple[str, ...]] = (
+    "chunks",
+    "memory_embeddings",
+    "memory_chunks",
+    "code_chunks",
+    "code_summaries",
+    "code_answers",
+    "conversation_embeddings",
+    "session_summaries",
+    "entity_vectors",
+    "entity_summaries",
+    "qa_item_embeddings",
+    "categories",
+)
+UNSIZED: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "code_chunks_prefix": "a cut of code_chunks.embedding: the same chunks again",
+        "query_nodes": "a rollup of query vectors, not a corpus",
+        "events": "the budget-violation event stream, whose rows hold no vector",
+    }
+)
+
 VersionUnit = Literal["", "ms", "s"]
 # How `item_key` writes a key column of each type, in ClickHouse: in an order-preserving
 # text. Text as the upper-case hex of its bytes; an integer as 16 hex digits; a UUID as

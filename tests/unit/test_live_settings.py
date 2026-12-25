@@ -5,11 +5,11 @@ function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called, as the
-name `readiness.register` gives a check or an `OpsHealthCheck` carries, and as the
-`setting` an answer's `Applied`
-or a `ValidationError` names, which read no setting. A field
-passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
-replaced by the calibrated value whenever there is one. A field with any of these
+name `readiness.register` gives a check, an `OpsHealthCheck` or a `loom doctor` line
+carries, and as the `setting` an answer's `Applied` or a `ValidationError` names, which
+read no setting.
+A field passed as the fallback of a calibration (`embedder_calibration.effective_*`)
+is replaced by the calibrated value whenever there is one. A field with any of these
 is not LIVE.
 
 The LIVE set is pinned in tests/unit/snapshots/live_settings.json, so making a
@@ -36,6 +36,8 @@ LIVE_FIELDS = frozenset(n for n, f in Settings.model_fields.items() if is_live(f
 _ONCE = {"__init__", "__post_init__"}
 # The calibration helpers that return the calibrated value over their fallback.
 CALIBRATED = frozenset(n for n in dir(embedder_calibration) if n.startswith("effective_"))
+# The grades of a `loom doctor` line, `(name, grade, detail)`.
+GRADES = frozenset({"PASS", "WARN", "FAIL"})
 
 
 def _cached(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -76,12 +78,13 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
     four: the key of a dict whose value there is `settings.<the same field>` (an answer
     that names a setting by its own name, `/v1/health`, whose read the attribute is
     checked as), the name a readiness check is registered under
-    (`readiness.register("<name>", check)`) or an ops.health check carries
-    (`OpsHealthCheck(name="<name>", ...)`), the setting an answer's `Applied` names as
-    the bound of an option (`Applied(..., setting="<name>")`) or a refusal names as the
-    bound it hit (`ValidationError(..., setting="<name>")`), and a key of the governance
-    inventory's `GOVERNED_SETTINGS`, which names a setting whose override it classifies:
-    the last three read no setting.
+    (`readiness.register("<name>", check)`), an ops.health check carries
+    (`OpsHealthCheck(name="<name>", ...)`) or a `loom doctor` line carries
+    (`("<name>", PASS, detail)`, a grade of `GRADES` in the middle), the setting an
+    answer's `Applied` names as the bound of an option (`Applied(..., setting="<name>")`)
+    or a refusal names as the bound it hit (`ValidationError(..., setting="<name>")`),
+    and a key of the governance inventory's `GOVERNED_SETTINGS`, which names a setting
+    whose override it classifies: the last three read no setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -115,6 +118,13 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
             if isinstance(node, ast.Call) and ast.unparse(node.func) == "OpsHealthCheck"
             for keyword in node.keywords
             if keyword.arg == "name"
+        }
+        | {
+            id(node.elts[0])
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Tuple)
+            and len(node.elts) == 3
+            and {n.id for n in ast.walk(node.elts[1]) if isinstance(n, ast.Name)} & GRADES
         }
         | {
             id(key)
@@ -243,8 +253,10 @@ def v():
     raise ValidationError("too many", reason="limit_exceeded", setting="v")
 def w():
     return OpsHealthCheck(name="w", status="ok", detail="x"), Check(name="x")
+def y():
+    return ("y", FAIL if check else WARN, "past"), ("z", grade, "past")
 """
-    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopqrstuvwx"))}
+    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopqrstuvwxyz"))}
     assert seen == {
         ("a", "module level"),
         ("b", "class level"),
@@ -271,4 +283,6 @@ def w():
         ("u", "a string"),
         # So does the name an ops.health check carries; another call's `name` still counts.
         ("x", "a string"),
+        # So does a doctor line's name; another triple's first string still counts.
+        ("z", "a string"),
     }

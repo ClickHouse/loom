@@ -79,7 +79,7 @@ def test_an_overrides_write_time_is_its_version(monkeypatch: pytest.MonkeyPatch)
         await ro.put(ro.BUDGET_OP, ("memory.set",), 60, ch=ch)
         await ro.clear(ro.BUDGET_OP, ("memory.set",), ch=ch)
         await ro.put(ro.BUDGET_CONSUMER, ("bench", "*"), "3x", ch=ch)
-        return await ro.written_at(ro.BUDGET_OP, ch=ch)
+        return ro.written_at(ro.BUDGET_OP, *await ro.stored(ch=ch))
 
     got = asyncio.run(go())
     assert list(got) == [("memory.get",)]

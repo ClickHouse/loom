@@ -11,6 +11,7 @@ from server.core import capacity_class
 from server.core.ch_names import database
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
+from server.core.vectors.index.classes import SIZED_TABLES
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -49,7 +50,7 @@ async def capacity_class_reading(*, ch: _CHClient | None = None) -> dict[str, in
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT {capacity_class.READING_SQL}",
-        params={"loom_db": database(), "vector_tables": list(capacity_class.VECTOR_TABLES)},
+        params={"loom_db": database(), "vector_tables": list(SIZED_TABLES)},
     )
     return {k: int((row or {}).get(k) or 0) for k in capacity_class.READING_KEYS}
 

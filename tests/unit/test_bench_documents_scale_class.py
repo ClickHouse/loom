@@ -57,7 +57,7 @@ class _Ch:
         return _Result([(self.count,)])
 
 
-def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.ClassRun:
+def _run(ch: Any = None, cls: capacity_class.Admitted = "10m", cap: float = 10.0) -> dsc.ClassRun:
     ch = ch or _Ch()
     return dsc.ClassRun(
         "http://bench",
@@ -622,7 +622,7 @@ def _passing_legs() -> dict[str, Any]:
     legs["graph"]["documents"] = {
         "verdict": "pass",
         "reason": "",
-        "chosen": {"recall_mean": 0.97, "p95_ms": 120.0, "cpu_ms": 300.0},
+        "chosen": {"recall_mean": 0.97, "p95_ms": 120.0, "cpu_ms": 300.0, "cpu_ms_p95": 900.0},
     }
     legs["metadata-filter"]["documents"] = {
         "verdict": "pass",
@@ -656,7 +656,8 @@ def test_the_admission_block_reads_each_target_from_its_leg_row() -> None:
     got = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
     assert got["recall_at_10"] == (0.97, True)
     assert got["vector_warm_p95_ms"] == (120.0, True)
-    assert got["vector_warm_cpu_s"] == (pytest.approx(0.3), True)
+    # The CPU of a call at p95, not the mean of the calls.
+    assert got["vector_warm_cpu_s"] == (pytest.approx(0.9), True)
     # The slowest filter is the metadata-filtered figure.
     assert got["metadata_filtered_p95_ms"] == (400.0 + len(dsc.FILTERS) - 1, True)
     assert got["memory_cpu_s"] == (pytest.approx(0.2), True)
@@ -685,3 +686,34 @@ def test_admission_needs_every_leg_passed_and_every_target_met(
     del legs["ivf-vs-scan"]
     block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
     assert block["legs"]["ivf-vs-scan"] == "withheld" and block["admissible"] is False
+
+
+def test_a_run_says_what_keeps_it_from_admitting_its_class() -> None:
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": _passing_legs()})
+    block["legs"] = {**block["legs"], "graph": "fail", "ivf-vs-scan": "withheld"}
+    line = dsc.admission_line(block)
+    assert line.startswith("not admissible: targets not met or not measured: knowledge_p95_ms, ")
+    assert "memory_conflict_cpu_s" in line
+    assert line.endswith("; legs not passed: graph (fail), ivf-vs-scan (withheld)")
+    # Every target met: the legs alone keep the class from being admitted.
+    held = {**block, "targets": [{**t, "met": True} for t in block["targets"]]}
+    assert dsc.admission_line(held) == (
+        "not admissible: targets not met or not measured: none; "
+        "legs not passed: graph (fail), ivf-vs-scan (withheld)"
+    )
+    admitted = {**block, "admissible": True}
+    assert dsc.admission_line(admitted) == "admit: set capacity_class to 10m through settings.set"
+
+
+def test_a_calls_cpu_is_the_sum_of_its_statements_at_p95() -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+            sent.append((sql, parameters))
+            return _Result([(812.3456,)])
+
+    assert dsc.call_cpu_p95(_Ch(), "knowledge.search", 10.0, 12.5) == 812.35
+    ((sql, params),) = sent
+    assert "splitByChar(' ', log_comment)[2] AS call" in sql and "GROUP BY call" in sql
+    assert params == {"op": "knowledge.search ", "a": 10_000_000, "b": 12_500_000}
