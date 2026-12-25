@@ -28,6 +28,21 @@ A row leaves the served set only when:
   `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
+With `LOOM_PLUGIN_RUN_RETAIN=expire`, the coding plugins request
+`demote_after_capture` on each `observe.record`, even after the run closes or without
+a run. The reply's `capture_demote_days` gives the interval from receipt
+(`LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`, 7 by default). Null means no timer. This
+includes a setting too large to fit in an unsigned 32-bit day count. Wait for every
+server and worker to upgrade before relying on it.
+
+The expiry sweep lowers confidence once and leaves an already lower score alone.
+The observation remains readable. Repeating the same value keeps its timer. Editing
+the text, pinning, verifying or explicitly setting or clearing expiry cancels it.
+Only the original observation has the timer. A copy, a summary and a restored
+snapshot start without one. The timer never sets `expires_at`, so a
+[table deletion window](#configured-retention) keeps its own deadline even if
+an admin changes the window after capture.
+
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
 rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
 that expiry passes until the sweep clears it and lowers its confidence
@@ -184,10 +199,10 @@ worker then applies the writer's `on_expire` as a new version:
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05). |
 | `anonymize`           | The value is replaced by a marker and embeddings dropped; the row stays as proof it existed.                                 |
 
-Under the ClickHouse authority the sweep leaves out a namespace with its own
-`retention_days`: that namespace's table TTL deletes its rows at their `expires_at`.
-Under the Postgres authority no TTL deletes memory, and the sweep acts on every expired
-row.
+In a ClickHouse namespace with its own `retention_days`, the table TTL handles
+rows with an `expires_at`. The sweep still processes observation timers there.
+Under the Postgres authority no table TTL deletes memory. The sweep handles both
+expiries and observation timers.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
@@ -273,7 +288,7 @@ All off by default (0 = keep forever).
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                                                                                                     |
 | Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                                                                                                        |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. It skips pinned, verified, promoted, locked, episodic and reflection rows. An observation can request a separate confidence timer at capture.                                       |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
 | The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks` with the coded copy of its vectors in `chunk_ivf` (no warm tier), `documents`.                        |
@@ -1813,10 +1828,10 @@ are not held: those that quote the person go at once, even from a held document.
    documents a hold keeps, the namespaces it reached and the decisions and derived
    records outside the namespaces this erasure could reach, which it records: an org-wide
    admin's confirmation erases them, or a later preview of the person by an admin of their
-   namespace, which lists them; a preview lists those an erasure by upstream ids alone
-   leaves only where it matches one of those ids in a namespace it searches. It ends with
-   `user_erasure_sentence`, what a
-   user erasure erases, which no person erasure does. Find it later by email:
+   namespace, which lists them; those left by an erasure that named the person by
+   upstream ids alone are listed only by a preview that matches one of those ids in a
+   namespace it searches. It ends with `user_erasure_sentence`, what a user erasure
+   erases, which no person erasure does. Find it later by email:
    `loom erasure list --email ana@acme.com`.
 6. For a request that covers all of a Loom user's personal data, once every erasure of
    the person's words has completed and the person has been answered, an org admin also

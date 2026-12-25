@@ -63,7 +63,7 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
-import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -240,6 +240,7 @@ export function buildObservation(event, payload, scope) {
     // The session's run (loom-run.mjs opens it on the first prompt), so the
     // observation joins the run ledger without the agent doing anything.
     run_id: sessionRunId(payload.session_id) || "-",
+    ...(retainFor() === "expire" ? { demote_after_capture: true } : {}),
     // Heuristic, zero-token. Server defers embedding/extraction.
     memory_type: "episodic",
     action_type: actionType,

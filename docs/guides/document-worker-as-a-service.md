@@ -8,10 +8,10 @@ source, start the process and read the status.
 
 The worker is `loom-source-sync`, an entry point of the `loom-source-worker` package
 ([source worker](../../source_worker/README.md#running-the-sync-worker)). It claims the
-sources assigned to its service account, one turn at a time, over `POST /v1/{op}`. It
-opens no listener, writes no file and keeps no state: Loom holds each source's
-checkpoint and status. What it holds and what it is trusted with are in the
-[worker boundary](../architecture/mcp-source-worker-boundary.md#the-sync-worker).
+sources assigned to its service account, up to `turn_concurrency` turns at once, over
+`POST /v1/{op}`. It opens no listener, writes no file and keeps no state: Loom holds
+each source's checkpoint and status. What it holds and what it is trusted with are in
+the [worker boundary](../architecture/mcp-source-worker-boundary.md#the-sync-worker).
 
 ## 1. Write a profile and print its digest
 
@@ -103,7 +103,8 @@ The settings file, named by `LOOM_SOURCE_SYNC_CONFIG`:
   "profiles_dir": "/etc/loom-source-sync/profiles",
   "poll_seconds": 60,
   "documents_per_turn": 500,
-  "batch_entries": 500
+  "batch_entries": 500,
+  "turn_concurrency": 1
 }
 ```
 
@@ -124,9 +125,16 @@ helm upgrade --install docs-sync source_worker/chart -f sync-values.yaml
 The Pod has no Service and no ingress rule, and its egress is limited to the DNS servers
 and HTTPS destinations the values list: Loom and each profile's origin.
 
-One process runs one turn at a time. A second process under the same subject only
-claims what the first left; for more throughput run more processes under more service
-accounts, each with its own assignments. A subject is offered 2,000 sources at most.
+A process runs `turn_concurrency` turns at once, 1 to 16, each claiming a source of its
+own: Loom holds a source to one turn whatever claims race. Raise it when many sources
+are due and each turn spends its time waiting on its upstream; the turns at once share
+the namespace's rate limits and each upstream's budget. Each turn holds its own uploads
+waiting for a batch, up to 16 MiB of JSON, and the answer its reader is reading, up to
+64 MiB from a table, so raise the Pod's memory limit with the turns: `sync.memoryLimit`
+in the chart, 512 MiB by default. A second process under the same subject only claims
+what the first left; for more throughput beyond that run more processes under more
+service accounts, each with its own assignments. A subject is offered 2,000 sources at
+most.
 
 ## How the worker runs
 
@@ -753,8 +761,10 @@ does not hold.
   request of the turn goes to that address, and the certificate is verified for the
   origin's name. An origin with a private, loopback or link-local address is not asked:
   the turn ends `failed` with `upstream_unavailable`.
-- **One request at a time.** The next request waits `delay_ms`, and no profile sets
-  less than 200.
+- **One request at a time a turn.** A turn's next request waits `delay_ms`, and no
+  profile sets less than 200. Turns of sources over one origin that run at once
+  (`turn_concurrency`) each keep that pace, so the origin may get one request from each
+  at once, and they share the upstream's budget.
 - **Bounded reads.** A page is read up to `max_page_bytes`, `robots.txt` up to 500 KiB,
   and a sitemap file up to 50 MiB and 50,000 entries. The reader stops at the bound: a
   longer page is not copied, and a longer sitemap file is not read whole. A turn reads
@@ -851,11 +861,12 @@ Every write of a row must move `updated_at` forward, or the edit is listed in th
 and missed until the next full listing. On a `ReplacingMergeTree`, map `updated_at` to
 the version column and set `final`.
 
-Each listing statement orders the item's rows by `(updated_at, id)`, and each read
-finds one row by its id. A large table needs a sort key or a projection that serves
-both, such as `ORDER BY (container, updated_at, id)` with a projection ordered by
-`(container, id)`. Without one every statement scans the item's rows, and a statement
-that takes 30 seconds ends the turn `failed` with `timeout` or `upstream_unavailable`.
+Each listing statement orders the item's rows by `(updated_at, id)`, newest first or
+oldest first, and each read finds one row by its id. A large table needs a sort key or
+a projection that serves both, such as `ORDER BY (container, updated_at, id)` with a
+projection ordered by `(container, id)`. Without one every statement scans the item's
+rows, and a statement that takes 30 seconds ends the turn `failed` with `timeout` or
+`upstream_unavailable`.
 
 Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
 table or view:
@@ -1050,11 +1061,17 @@ rows, and `snapshot` only for a table that holds every document.
   documents now: nothing is listed and no copy is retired. The worker's log has the
   line `table source is stale` with the source and that newest value. An item with no
   row is not stale.
-- **It lists what changed.** Rows are listed in the order of `(updated_at, id)`,
-  `page_rows` a statement. A listing by time starts 60 seconds before the newest row an
-  earlier listing named, so a row written slightly out of order is not missed. A full
-  listing starts at the table's first row. A listing that a turn's end or a failure cut
-  goes on from its checkpoint, which holds a time and an id and no text.
+- **It walks the table newest first.** A full listing walks the rows from the newest
+  `updated_at` down to 1970, `page_rows` a statement, so a first import makes the newest
+  documents searchable first; a row whose `updated_at` is before 1970 is never listed. A
+  walk that a turn's end or a failure cut goes on from its checkpoint, which holds times
+  and ids and no text.
+- **It lists what changed.** A turn also lists, oldest first, the rows written since the
+  walk began: from the walk's newest row on, and later from 60 seconds before the newest
+  row a listing named, so a row written slightly out of order is not missed. A turn that
+  goes on with a walk lists these first, so a row edited while a walk of many turns runs
+  is listed at its new revision by the next turn, even when the walk had not reached it
+  yet.
 - **It reads what changed.** A row whose copy has the row's revision is not read. Any
   other row is read by its id, with the container's value again, and uploaded with its
   title, link, date and tags, and with its author and creation time to a server that
@@ -1065,12 +1082,21 @@ rows, and `snapshot` only for a table that holds every document.
   it is never read, it is not counted as a failure, and the copy of a row that turned
   private is retired by the turn that lists it.
 - **A snapshot table retires what it no longer holds.** With `deletion_mode: snapshot`,
-  a row that is no longer in the table loses its copy when a full listing that one turn
-  read from the table's first row to its last no longer names it. A listing that took
-  more than one turn retires nothing by absence, so a table too large to list in one
-  turn must mark its deleted rows and use `deletion_mode: column`. With `column`, no
-  copy is retired by absence, and the next turn clears a retirement the share guard
-  held for the source, as one held while its profile was `snapshot`.
+  a row that is no longer in the table loses its copy when a walk that one turn read
+  from the newest row to the oldest, and then the rows written while it ran, no longer
+  names it, and the table, asked by id, holds no row of it that the source may read. A
+  walk that took more than one turn retires nothing by absence, and neither does one
+  whose listing of the rows written while it ran took the next turn, so a table too
+  large for both in one turn must mark its deleted rows and use `deletion_mode: column`.
+  With `column`, no copy is retired by absence, and the next turn clears a retirement
+  the share guard held for the source, as one held while its profile was `snapshot`.
+- **It asks the table about each copy a walk did not name.** Before a snapshot table's
+  turn retires any, it asks the table which of those ids a row of the item that the
+  source may read still holds, up to 500 short ids a statement and fewer long ones. A
+  deletion that needs more statements than the rest of the turn allows retires nothing:
+  the turn ends with `sync.cut_reason` `absence_check`, and the next full turn walks and
+  asks again from the first id. Its copies stay until the table marks those rows deleted
+  or a turn gets more time (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).
 
 A tag of a row is left out of the upload when it is over 64 characters, starts with
 `source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd
@@ -1113,7 +1139,7 @@ does not hold.
 | A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended                                         | The turn ends `failed` with `upstream_unavailable`.                                                                     |
 | A stale table                                                                                                                                                                                      | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                             |
 | A wrong password, a missing grant, a column that does not exist                                                                                                                                    | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                                    |
-| An `updated_at` column finer than a millisecond                                                                                                                                                    | The turn ends `failed` with `protocol` at the first row that sorts before the cursor, and no copy is retired.           |
+| An `updated_at` column finer than a millisecond                                                                                                                                                    | The turn ends `failed` with `protocol` at the first row out of its statement's order, and no copy is retired.           |
 | A row whose body is over 4,000,000 bytes                                                                                                                                                           | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
 | A row whose body is `NULL`                                                                                                                                                                         | The row is counted in `sync.unconverted`, and the turn goes on.                                                         |
 | A row whose title, link, date or revision is `NULL`                                                                                                                                                | The row is imported without that value.                                                                                 |

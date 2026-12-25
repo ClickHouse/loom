@@ -932,6 +932,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_revision_row(
             existing,
             memory_row,
+            clear_expiry=input.clear_expiry,
             capture_origin=app_provenance.revision_capture_origin(
                 str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),

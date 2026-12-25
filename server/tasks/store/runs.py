@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import governance_journal, label_scope, pg
+from server.core import governance_journal, label_scope, pg, session_sql
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
@@ -927,7 +927,7 @@ async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[st
 @dataclass(frozen=True)
 class ReceiptLabel:
     """Which receipts a read of `loom.read_receipts` takes: those under a run's labels,
-    or those of one request."""
+    or those of one request that its caller may list."""
 
     # The condition over the label columns, with `{window}` where it has one.
     where: str
@@ -977,11 +977,20 @@ def run_label(run_id: str, window: tuple[datetime, datetime], session: str = "")
     )
 
 
-def request_label(request_id: str) -> ReceiptLabel:
-    """The receipts of one request, by the id its answer carried. Parts written before
-    the request-id index was added are read whole, under the caller-shaped limits."""
+def request_label(
+    request_id: str, *, admin: Sequence[str], own_subjects: Sequence[str]
+) -> ReceiptLabel:
+    """The receipts of one request, by the id its answer carried, that the caller may
+    list: every reader's in a namespace of `admin`, those the caller administers, and
+    elsewhere those whose `actor` is one of `own_subjects`, the caller's own subjects in
+    lower case (`session_sql.seen`). A request id is its caller's to choose, so it finds
+    receipts and opens none; every read that takes the label holds the term. Parts
+    written before the request-id index was added are read whole, under the
+    caller-shaped limits."""
     return ReceiptLabel(
-        "request_id = {req:String}", {"req": request_id}, "one request id for each request"
+        f"request_id = {{req:String}} AND {session_sql.seen('actor')}",
+        {"req": request_id, "admin": list(admin), "own_subjects": list(own_subjects)},
+        "one request id for each request",
     )
 
 

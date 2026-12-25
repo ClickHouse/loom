@@ -6338,7 +6338,7 @@ async def test_a_clickhouse_restore_whose_document_fails_is_announced_once_and_l
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(restore, "_restore_landed", _reread)
-    row = {"version": 7, "memory_key": "k", "memory_type": "semantic", "sensitivity": ""}
+    row = _row("k", version=7, sensitivity="")
     await restore._insert_restore(
         None,
         row,
@@ -6378,7 +6378,7 @@ async def test_a_clickhouse_restore_that_lost_its_answer_still_announces_and_mir
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(restore, "_restore_landed", _landed)
-    row = {"version": 7, "memory_key": "k", "memory_type": "semantic", "sensitivity": ""}
+    row = _row("k", version=7, sensitivity="")
     await restore._insert_restore(
         None, row, None, ch=None, what="the restore", mirror=_mirror, landed=_announce
     )
@@ -9842,7 +9842,7 @@ async def test_a_postgres_bulk_batch_of_high_rows_is_fenced_once_its_commit_may_
         "unavailable": pg.PostgresUnavailableError("down"),
     }
 
-    async def _commit(state: Any, retire: Any) -> Any:
+    async def _commit(state: Any, retire: Any, entries: Any) -> Any:
         if outcome in errors:
             raise errors[outcome]
         return SimpleNamespace()
@@ -10027,11 +10027,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
         seen.append(targets)
         return SimpleNamespace()
 
-    async def _no_reach(_state: Any) -> list[Any]:
-        return []
-
     monkeypatch.setattr(pg_publish, "commit", _commit)
-    monkeypatch.setattr(bulk_set, "_reach_of", _no_reach)
     key = {
         "org": "o",
         "namespace": "n",
@@ -10054,7 +10050,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
         generations={},
         retry=SimpleNamespace(start=lambda: None),
     )
-    await bulk_set._commit_batch(state, {})
+    await bulk_set._commit_batch(state, {}, [])
     row = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     doc = row | pg_memory.SEARCH_DOC
     assert seen == [[doc if both_embedded else row, doc]]
@@ -10111,12 +10107,10 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
         asked.append((kw["peer_ids"], kw["user_id"], kw["deadline"]))
         return {("o", "n"): 12}
 
-    async def _reach(_state: Any) -> list[Any]:
-        return [pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)]
+    entries = [pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)]
 
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_admission, "gap_is_clear", _gap_is_clear)
-    monkeypatch.setattr(bulk_set, "_reach_of", _reach)
     state = SimpleNamespace(
         strict_append=False,
         memory_rows=[_row("mine", user_id="bob", content_sha256="a")],
@@ -10128,7 +10122,7 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
         peer_ids={str(peer["memory_id"])},
         retry=SimpleNamespace(start=lambda: 1234.5, passed=lambda: False),
     )
-    await bulk_set._commit_batch(state, {})
+    await bulk_set._commit_batch(state, {}, entries)
     assert judged == [False, True, True] * 2
     assert asked == [({str(peer["memory_id"])}, "bob", 1234.5)]
 

@@ -1318,11 +1318,11 @@ class _Runner:
         self.ch = ch
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        self.ch.calls.append(("query_all", sql, dict(parameters or {})))
+        self.ch.calls.append(("query_all", sql, dict(parameters or {}), None))
         return SimpleNamespace(result_rows=[(1,)])
 
     def command(self, sql: str, settings: Any = None) -> None:
-        self.ch.calls.append(("command", sql, {}))
+        self.ch.calls.append(("command", sql, {}, None))
 
     def close(self) -> None: ...
 
