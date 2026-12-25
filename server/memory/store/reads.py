@@ -18,13 +18,14 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
-from server.core.naming import is_shadow, key_names, named, target_of
+from server.core.naming import is_shadow, key_names, named, shadow_of, target_of
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     ReadFilters,
+    row_in_read_scope,
     scope_and,
     scope_where,
 )
@@ -2288,6 +2289,50 @@ async def evidence_marks(
         {str(r["memory_key"]) for r in rows if int(r["high"])},
         {str(r["memory_key"]) for r in rows if int(r["own"])},
     )
+
+
+# Each live row of some keys under the plain filter of a namespace and its derived shadow:
+# the label columns `label_scope.admits` tests and the identity columns the read scope
+# tests, once per distinct set of them.
+_KEY_LABELS_SQL = """
+        SELECT DISTINCT memory_key, namespace, user_id, session_id,
+               label_set_id, reach_removed, input_namespaces
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND /*label*/
+          AND memory_key IN {keys:Array(String)}
+          AND tombstoned_at IS NULL
+        """
+
+
+async def hidden_keys(
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `keys`, those the request reads no row of in `namespace`: a live row of the
+    namespace or of its derived shadow holds the key, and the request's label scope and
+    read scope (`scope`) admit none of them, so memory.list and memory.keys leave the key
+    out. A key no live row holds is not hidden: a typed link or a chunk can name a digest
+    or a deleted row. It reads every live row of the keys whatever their labels, serves
+    none, and reads ClickHouse's copy under the Postgres authority, as memory.keys does."""
+    if not keys:
+        return set()
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    every = label_scope.every_row(namespace, shadow_of(namespace))
+    sql = label_scope.fill(_KEY_LABELS_SQL, every, params)
+    with query_step_tag("hidden_keys"), decision_reads():
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    label = await label_scope.scope(org, [namespace])
+    read = {
+        str(r["memory_key"])
+        for r in rows
+        if label_scope.admits(r, label) and row_in_read_scope(scope, r["user_id"], r["session_id"])
+    }
+    return {str(r["memory_key"]) for r in rows} - read
 
 
 async def high_memory_ids(

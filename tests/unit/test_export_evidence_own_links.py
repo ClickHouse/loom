@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+import server.memory.store as memory_repo
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
@@ -17,6 +18,11 @@ from server.memory.app import evidence_transfer
 from server.memory.store import operator_edges
 
 _ROW = {"from_key": "a", "to_key": "b", "relation": "supports", "explanation": "ana wrote it"}
+
+
+async def _none_hidden(*_a: Any, **_k: Any) -> set[str]:
+    """Both ends of every link are rows the caller reads."""
+    return set()
 
 
 @pytest.mark.parametrize("kind", ["chunks", "digests"])
@@ -36,6 +42,7 @@ async def test_own_reads_the_calling_subjects_rows_and_the_answer_says_so(
         return [_ROW]
 
     monkeypatch.setattr(operator_edges, "list_live", list_live)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
     claims = {"org": "o", "namespaces": ("team",), "roles": (), "is_service_account": True}
     said = []
     for subject, own in (("ana", True), ("", True), ("ana", False)):

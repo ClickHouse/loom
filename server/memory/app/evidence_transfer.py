@@ -1,8 +1,10 @@
 """Handlers for memory.export_evidence / memory.import_evidence.
 
 Export pages `loom.memory_chunks` (with the chunk provenance links per chunk, in either
-link layout: per chunk, or compact per session) or `loom.session_summaries` for one
-namespace without embeddings.
+link layout: per chunk, or compact per session), `loom.session_summaries` or
+`loom.operator_edges` for one namespace without embeddings. A chunk or a typed link
+follows the rows it names: one of a row the caller does not read is left out, and so is a
+chunk's link to such a row (`hidden_keys`).
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -19,7 +21,7 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, Literal
 
@@ -29,6 +31,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.naming import named
 from server.embedding.documents import document_vectors
+from server.identity.app.request_scope import request_scope
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -121,6 +124,9 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     )
     has_more = len(rows) > input.limit
     rows = rows[: input.limit]
+    # A link follows the rows at its ends: one that names a row the caller does not read is
+    # left out, with nothing that says so.
+    hidden = await _hidden_keys(input, [k for r in rows for k in (r["from_key"], r["to_key"])])
     edges = [
         EvidenceEdge(
             from_key=str(r["from_key"]),
@@ -133,11 +139,14 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
             source_class=COPIED_EVIDENCE,
         )
         for r in rows
+        if str(r["from_key"]) not in hidden and str(r["to_key"]) not in hidden
     ]
     next_cursor = ""
-    if has_more and edges:
-        raw = json.dumps([edges[-1].from_key, edges[-1].to_key, edges[-1].relation]).encode()
-        next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    if has_more:
+        # After the last link read, kept or not, so a page whose links all name hidden
+        # rows still moves on.
+        last = [str(rows[-1][c]) for c in ("from_key", "to_key", "relation")]
+        next_cursor = base64.urlsafe_b64encode(json.dumps(last).encode()).decode().rstrip("=")
     return MemoryExportEvidenceOutput(
         edges=edges, has_more=has_more, next_cursor=next_cursor, own=input.own
     )
@@ -213,6 +222,16 @@ async def handle_memory_export_evidence(
         namespace=input.namespace,
         chunks=[(str(r["session_id"]), int(r["chunk_index"])) for r in rows],
     )
+    # A chunk follows its row: one whose parent the caller does not read is left out, and
+    # so is a link to such a row, with nothing that says so.
+    hidden = await _hidden_keys(
+        input,
+        [
+            *(r.get("parent_memory_key") or "" for r in rows),
+            *(k for v in links.values() for k in v),
+        ],
+    )
+    shown = [r for r in rows if str(r.get("parent_memory_key") or "") not in hidden]
     chunks = [
         EvidenceChunk(
             session_id=str(r["session_id"]),
@@ -228,15 +247,29 @@ async def handle_memory_export_evidence(
             created_at=_iso(r.get("created_at")),
             source_url=str(r.get("source_url") or ""),
         )
-        for r in rows
+        for r in shown
     ]
-    next_cursor = _encode_cursor(chunks[-1].session_id, chunks[-1].chunk_index) if has_more else ""
+    # After the last chunk read, kept or not.
+    last = rows[-1] if has_more else None
+    next_cursor = _encode_cursor(str(last["session_id"]), int(last["chunk_index"])) if last else ""
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
-    kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in rows])
+    kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown])
+    # Held back by every row it is linked to, and named with the rows the caller reads.
+    for chunk in kept:
+        chunk.memory_keys = [k for k in chunk.memory_keys if k not in hidden]
     return MemoryExportEvidenceOutput(
         chunks=kept, has_more=has_more, next_cursor=next_cursor, held_high=len(chunks) - len(kept)
     )
+
+
+async def _hidden_keys(input: MemoryExportEvidenceInput, keys: Iterable[str]) -> set[str]:
+    """Of `keys`, those of rows memory.list leaves out of the caller's view of the
+    namespace (`hidden_keys`), which an export names nowhere."""
+    import server.memory.store as memory_repo
+
+    asked = {k for k in keys if k}
+    return await memory_repo.hidden_keys(input.org, input.namespace, asked, scope=request_scope())
 
 
 def _trace(item: Any) -> str:

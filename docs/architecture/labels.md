@@ -407,6 +407,14 @@ withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serv
 the request's, and a write passes the plain filter of the namespace it rewrites
 (`label_scope.every_row`).
 
+An evidence export (`memory.export_evidence`) serves a typed link or a chunk only beside
+the rows it names: a link with an end, or a chunk with a parent, that is a row the caller
+does not read is left out, with nothing that says so, and a chunk's links name only the
+rows it reads. `reads.hidden_keys` decides it from every live row of those keys in the
+namespace and its shadow, under the plain filter, each tested with `admits` and the read
+scope, so a key no live row holds (a digest's, a deleted row's) hides nothing. The `high`
+guard judges a chunk by every row it is linked to before those links are dropped.
+
 The other labelled tables follow the same placement:
 
 - `conversations` is append-only, so a turn's condition applies to each row. A turn the

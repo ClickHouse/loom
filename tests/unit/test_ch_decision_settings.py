@@ -227,6 +227,7 @@ from server.memory.store import (
     MemoryRow,
     decision_sources,
     entity_records,
+    hidden_keys,
     history,
     label_heads_by_keys,
     label_sets,
@@ -2710,6 +2711,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The heads of the memories and documents a write cites decide its label.
     "label heads of cited memories": lambda c: label_heads_by_keys(
         Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The rows an evidence export's links and chunks name decide which it leaves out.
+    "hidden keys of exported evidence": lambda c: hidden_keys(
+        "acme",
+        "team",
         ["k1", "k2"],
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
