@@ -2655,28 +2655,29 @@ async def _sections_by(
     until: float | None, sections: dict[str, Awaitable[Any]], advisory: Collection[str]
 ) -> tuple[list[Any], list[str], bool]:
     """Each section's result, in the dict's order, once every section but the `advisory`
-    ones has finished, or at loop time `until`; the sections still running then, and
-    whether `until` came first. A section still running yields None and its task is
-    cancelled; an inference thread or a ClickHouse statement it started is not stopped
-    with it. A section that ends cancelled ends the wait, and its cancellation is raised
-    once the others are cancelled. With `until`, the sections are started with that cut
-    declared, a fixed one (`cut_deadline`): a search's wait for the local reranker's slot
-    ends before it, and no wait is taken for an inference that would end past it."""
+    ones has finished, or at loop time `until`; the sections still running then, and whether
+    `until` came first. A section still running yields None and its task is cancelled; an
+    inference thread or a ClickHouse statement it started is not stopped with it. A section
+    the wait holds (one not `advisory`) that ends cancelled ends the wait: the others are
+    cancelled, then `CancelledError` is raised. With `until`, the sections are started with
+    that cut declared, a fixed one (`cut_deadline`): a search's wait for the local
+    reranker's slot ends before it, and no wait is taken for an inference that would end
+    past it."""
     loop = asyncio.get_running_loop()
     with cut_deadline.cut_at(until) if until is not None else nullcontext():
         tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
         held = {task for name, task in tasks.items() if name not in advisory}
-        late = False
         while held:
             left = None if until is None else max(0.0, until - loop.time())
             done, held = await asyncio.wait(held, timeout=left, return_when=asyncio.FIRST_COMPLETED)
-            late = not done
-            if late or any(task.cancelled() for task in done):
+            if not done:
                 break
+            if any(task.cancelled() for task in done):
+                raise asyncio.CancelledError
         stopped = [name for name, task in tasks.items() if not task.done()]
         answers = [task.result() if task.done() else None for task in tasks.values()]
-        return answers, stopped, late
+        return answers, stopped, bool(held)
     finally:
         for task in tasks.values():
             task.cancel()

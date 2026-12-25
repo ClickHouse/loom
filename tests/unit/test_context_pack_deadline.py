@@ -309,7 +309,7 @@ async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(
 async def test_a_section_cancelled_on_its_own_escapes_once_the_others_stop(
     deadline_s: float | None,
 ) -> None:
-    """At once, not at the deadline, and with no deadline at all."""
+    """Before the deadline, and with no deadline at all."""
     sibling_stopped = asyncio.Event()
 
     async def waits() -> None:
