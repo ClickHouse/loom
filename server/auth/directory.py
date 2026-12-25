@@ -213,7 +213,7 @@ def repositories_read() -> dict[str, frozenset[str]] | None:
 
 def code_entries_once() -> AbstractContextManager[None]:
     """`NamespaceDirectory.code_entries_once` of the wired directory, for a caller about to
-    ask the gate about many namespaces; nothing without one."""
+    ask the gate about many namespaces; an empty block without one."""
     return nullcontext() if _directory is None else _directory.code_entries_once()
 
 
