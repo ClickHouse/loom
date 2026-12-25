@@ -85,6 +85,7 @@ CARRIED: frozenset[str] = frozenset(
         "knowledge_source_retirements",
         "knowledge_sources",
         "knowledge_uploads",
+        "label_item_sets",
         "label_removals",
         "label_sets",
         "learning_candidates",
