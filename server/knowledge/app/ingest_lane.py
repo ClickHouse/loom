@@ -305,10 +305,12 @@ async def _put_batch(lane: _Lane) -> None:
 
 async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> Planned:
     """Entry `i` decoded and checked, writing nothing: Answered for an entry answered
-    without a write, ValidationError for invalid input (no field echoed), and a
+    without a write, ValidationError for invalid input (no field echoed) and for any
+    entry but the access probe of a turn bound to a revision (`revision_turn`), and a
     derived source's entry that declares nothing refused (DerivationRequiredError)
     before anything of it is read. The first list a mirrored source with no mirror
     accepts makes the mirror, as a put of it does, and the call's copies live there."""
+    turns.refuse_revision_put(lane.turn, entry.document_id)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(src, entry)
     try:

@@ -2169,9 +2169,10 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
     return policy
 
 
-def _refuse_revision_put(turn: Turn, document_id: str) -> None:
-    """A turn bound to a revision of the source's spec puts its access probe alone: any
-    other copy would be read through a spec no namespace admin approved."""
+def refuse_revision_put(turn: Turn, document_id: str) -> None:
+    """A turn bound to a revision of the source's spec puts its access probe alone, by
+    put or in a batch: any other copy would be read through a spec no namespace admin
+    approved."""
     if _revision_digest(turn) and document_id != _canary_id(
         _claimed_qualification(turn.detail, turn.holder)
     ):
@@ -2184,7 +2185,7 @@ def _refuse_revision_put(turn: Turn, document_id: str) -> None:
 
 
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
-    _refuse_revision_put(turn, input.document_id)
+    refuse_revision_put(turn, input.document_id)
     now = utc_now()
     declared = write_labels.source_entry_declaration(turn.src, input)
     try:

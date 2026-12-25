@@ -934,7 +934,8 @@ def test_a_mirrored_batch_is_stored_in_the_mirror_with_each_entrys_list(
         ("ann@example.com",),
         ("bob@example.com",),
     ]
-    assert mirror.made == 1 and (ops.ORG, mirrored.MIRROR, "source_worker") in mirror.billed
+    billed = (ops.ORG, mirrored.MIRROR, "source_worker", src.source_id)
+    assert mirror.made == 1 and billed in mirror.billed
     assert [r for r in lane.stored_at_reads if r[0] == "batch"] == [("batch", sorted(uris))]
     assert counted == [("absent", 1)]
 
