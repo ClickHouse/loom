@@ -245,18 +245,20 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
 
     if not pg.enabled():
         return False
+    # A copy rule can propose into the destination's readable shadow.
+    namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
     listing = await unconfirmed.listing()
     owed = pg_memory.MEMORY_ROW
     # A release makes a parked row due again. Check both states in the same snapshot.
     seen = await pg_memory.barrier(
-        org, [namespace], owed, parked="history", marked=listing is not None
+        org, namespaces, owed, parked="history", marked=listing is not None
     )
     if seen.parked:
         raise ProjectionBehindError(
             "A memory delivery is parked. Ask an operator to restore publication before retrying."
         )
     return await pg_validation.admit_seen(
-        org, [namespace], seen, listing, None, owed, require_published_history=True
+        org, namespaces, seen, listing, None, owed, require_published_history=True
     )
 
 

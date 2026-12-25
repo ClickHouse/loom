@@ -1399,8 +1399,9 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 for the lanes, at most a lane pass and an insert after the write.
 A proposal list or count must also see a rejection or deletion that the lanes stopped
 trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
-namespace still owes a memory row. The barrier checks parked and due deliveries in one
-snapshot. After waiting it checks both again through the same generation before
+namespace still owes a memory row. For proposals from copy rules, the barrier covers
+the destination and each shadow the caller can read. It checks parked and due deliveries
+in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm.
 The graph's fences project a write's edges and facts only while the row holds its

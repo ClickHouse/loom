@@ -9862,18 +9862,27 @@ async def test_the_proposal_queue_waits_only_for_the_generation_it_read(
     assert await pg_memory.search_backlog(org, ns, newest, pg_memory.MEMORY_ROW)
 
 
+@pytest.mark.parametrize("in_shadow", [False, True])
 async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
-    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, in_shadow: bool
 ) -> None:
     """A delivery parks during the wait. Publication on one replica clears it before
     the queue checks what is still due. Its marker must reach the replica check."""
-    from server.core import unconfirmed
+    from server.core import label_scope, naming, unconfirmed
     from server.memory.app import proposals_ops
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory, visibility
 
-    ns = f"pg-{uuid.uuid4().hex[:8]}"
-    await _commit(_written(org, ns, "review", "A rotation"))
+    target = f"pg-{uuid.uuid4().hex[:8]}"
+    ns = naming.shadow_of(target) if in_shadow else target
+    if in_shadow:
+
+        async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+            assert targets == [target]
+            return label_scope.LabelScope(targets=(target,), shadows={ns: (7,)})
+
+        monkeypatch.setattr(label_scope, "scope", scope)
+    await _commit(_written(org, ns, "review", "A rotation", label_set_id=7 if in_shadow else 0))
     monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("replicas", False, {}))
     backlog = pg_memory.search_backlog
     checked: list[str] = []
@@ -9902,8 +9911,40 @@ async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
     monkeypatch.setattr(pg_validation, "wait_searchable", park)
     monkeypatch.setattr(pg_memory, "search_backlog", clear)
     monkeypatch.setattr(visibility, "settle", confirm)
-    assert await proposals_ops._admit_proposals(org, ns)
+    assert await proposals_ops._admit_proposals(org, target)
     assert checked == [ns]
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_parked_copy_holds_the_queue_only_for_readers_of_its_shadow(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy rule can propose into the destination's shadow. A caller who
+    cannot read that shadow must still be able to read the destination."""
+    from server.core import label_scope, naming
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    shadow = naming.shadow_of(ns)
+    await _commit(_written(org, shadow, "review", "A rotation", status="proposed", label_set_id=7))
+    await own_pg.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled",
+        org,
+        shadow,
+    )
+    readable: dict[str, tuple[int, ...]] = {}
+
+    async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+        assert targets == [ns]
+        return label_scope.LabelScope(targets=(ns,), shadows=readable)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    assert not await proposals_ops._admit_proposals(org, ns)
+    readable[shadow] = (7,)
+    with pytest.raises(ProjectionBehindError, match="parked"):
+        await proposals_ops._admit_proposals(org, ns)
 
 
 async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
