@@ -204,15 +204,16 @@ test("loom-memory names the report op and the fields of the memory a report is a
   }
 });
 
-test("loom-memory rewrites a memory a stated change ends, and only asks about one it infers", () => {
-  // The bullet stands before the report bullet: a memory of the session's own is rewritten,
-  // another person's is reported.
+test("loom-memory rewrites a fact a stated change ends, and asks about a decision or one it infers", () => {
+  // The bullet stands before the report bullet: a fact of the session's own is rewritten,
+  // another person's is reported. A decision changes only on the user's answer.
   const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
-  const [bullet] = memory.match(/^- The user or a source you read states a change[^]*?(?=^- A fact or passage that is wrong)/m);
-  const said = bullet.replace(/\s+/g, " ");
-  assert.match(said, /ends a memory of yours: rewrite it under its key to what holds now/);
-  assert.match(said, /tell the user which/);
-  assert.match(said, /If you only infer it, ask or leave it\. Only related: leave it\./);
+  const bullet = memory.match(/^- The user or a source states a change[^]*?(?=^- A fact or passage that is wrong)/m);
+  assert.ok(bullet, "loom-memory has a bullet, before the report bullet, for a stated change that ends a fact");
+  const said = bullet[0].replace(/\s+/g, " ");
+  assert.match(said, /ends a fact of yours: rewrite it under its key to what holds now/);
+  assert.match(said, /tell the user which\. A decision: ask first\./);
+  assert.match(said, /Only inferred: ask or leave it\. Only related: leave it\./);
 });
 
 test("loom-memory saves a stated fact without waiting for the word remember", () => {

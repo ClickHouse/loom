@@ -117,9 +117,9 @@ you one.
   by saying so, which the session's capture adopts, or by pinning it.
 - When the user corrects you, fix the work: Loom counts it as a user
   correction and offers a pin once it repeats.
-- The user or a source you read states a change that ends a memory of yours:
-  rewrite it under its key to what holds now, do not just add a new one, and tell
-  the user which. If you only infer it, ask or leave it. Only related: leave it.
+- The user or a source states a change that ends a fact of yours: rewrite it under
+  its key to what holds now, do not just add a new one, and tell the user which. A
+  decision: ask first. Only inferred: ask or leave it. Only related: leave it.
 - A fact or passage that is wrong or out of date and not yours to change:
   report it, never rewrite it. A memory: `knowledge.reports.submit` via
   `loom_op` with `kind` (`incorrect` or `outdated`), `problem`,

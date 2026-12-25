@@ -44,7 +44,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from server.cli._client import _NOT_HEADER_TEXT, token_refusal
 from server.code.api.models_repos import CodeReposInput
-from server.code.domain.anchor import mentions
+from server.code.domain.anchor import Definition, mentions, resolve
 from server.code.domain.index.remote import REFERENCE_CHARS_MAX, RepoReference
 from server.core.invisible_chars import json_literal
 from server.knowledge.api.models_knowledge import (
@@ -578,8 +578,10 @@ def test_the_report_bullet_names_what_the_op_takes() -> None:
 
 def test_the_code_name_bullet_says_what_links_a_memory() -> None:
     """Fails when the memory skill's reference tells a writer that a spelling links a
-    memory to a function and the server reads no code name in it, or that one links only
-    the file and the server reads a name: the memory then misses the function's changes."""
+    memory to a function and the server reads no code name in it or cannot tell which
+    definition it is, or that one links only the file and the server reads a name: the
+    memory then misses the function's changes. Fails too when it leaves out that a memory
+    with no repository is never linked."""
     reference = (SKILL / "reference.md").read_text(encoding="utf-8")
     found = re.search(
         r"^- \*\*Code names in backticks.*?(?=^- )", reference, re.DOTALL | re.MULTILINE
@@ -595,6 +597,11 @@ def test_the_code_name_bullet_says_what_links_a_memory() -> None:
     assert "(or record())" in bullet
     assert names(plain) == names("`run` stops the worker") == []
     assert "`Worker.run`" in bullet and names("`Worker.run`") == ["Worker.run"]
+    twice = [Definition("results.py", f"results.{c}.record", "record") for c in ("Log", "Run")]
+    assert resolve("record", twice, ["results.py"]) is None
+    assert resolve("Run.record", twice, ["results.py"]) == twice[1]
+    assert "or one the files define more than once, takes its class or module" in bullet
+    assert "only when it is tagged `repo:<id>`" in bullet and "code namespace" in bullet
 
 
 def test_the_document_search_section_names_what_the_op_takes() -> None:

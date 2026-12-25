@@ -513,11 +513,13 @@ recorded by then) from the version history, with what the answer covers
   keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit, and `memory.get` and `memory.bulk_get` return the list. Unset, files are
-  detected from the value. In an indexed repository, write each function or class the
-  fact is about in backticks (`` `record` ``) or as `record()`: the memory is then linked
-  to it and marked when it changes. A one-word name in plain prose is read as a word, which
-  leaves the link to the file, and a name under four letters needs its class or module, as
-  in `` `Worker.run` `` ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)).
+  detected from the value. In a memory tagged `repo:<id>` for an indexed repository, or
+  written in its code namespace, write each function or class the fact is about in
+  backticks (`` `record` ``) or as `record()`: the memory is then linked to it and marked
+  when it changes. A one-word name in plain prose is read as a word, which leaves the link
+  to the file. A name under four letters, or one the files define more than once, needs its
+  class or module, as in `` `Worker.run` ``
+  ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)).
   The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
   (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
