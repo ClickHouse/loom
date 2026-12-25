@@ -175,6 +175,45 @@ async def test_marking_a_capture_ready_keeps_the_current_timer(
     assert saved["confidence"] == current.confidence
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"expires_at": None},
+        {"expires_at": _NOW + timedelta(days=30)},
+        {"content_sha256": "cd" * 32},
+    ],
+    ids=["clear", "expiry", "value"],
+)
+def test_an_edit_cannot_overwrite_the_start_of_a_new_capture(edit: dict[str, Any]) -> None:
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import build_revision_row
+
+    read = _row(memory_type="episodic", expires_at=None, capture_demote_days=7)
+    replay = read.model_copy(
+        update={"memory_id": "33333333-3333-3333-3333-333333333333", "created_at": _NOW}
+    )
+    current = build_memory_version_row(replay, version=102)
+    pending = build_revision_row(
+        read, {"version": 104, **edit}, clear_expiry=edit == {"expires_at": None}
+    )
+    assert pending["capture_demote_days"] is None
+    recheck = pg_memory.write_recheck(read, pending, restates="content_sha256" not in edit)
+    with pytest.raises(pg_memory.HeadMoved):
+        recheck(current)
+    if edit.get("expires_at") is not None or "content_sha256" in edit:
+        # A batch can choose its version after lookup and after the recapture.
+        from server.memory.app import bulk_set
+        from server.memory.app.bulk_rows import _BulkWriteState
+
+        batch = _BulkWriteState(
+            memory_rows=[pending],
+            existing_rows={read.memory_key: read},
+            existing_sha={read.memory_key: read.content_sha256},
+        )
+        with pytest.raises(pg_memory.HeadMoved):
+            bulk_set._batch_recheck(batch)(identity_key(read), current)
+
+
 def test_capture_timer_cannot_delete_or_override_expiry() -> None:
     from server.memory.store.rows import build_memory_version_row
 
