@@ -13,9 +13,11 @@ first copy whose bound is within the age ends the pass, since every later copy w
 checked later still.
 
 A stopped pass, by the turn's bounds or by the upstream's rate or budget, hands fewer
-copies next time (`next_take`), as many as it got through, and each pass that completes
-doubles that back toward the setting: a pass stopped every turn would otherwise never
-complete, and only a complete pass retires a copy.
+copies next time (`next_take`), as many as it got through, 50 at the least; a pass whose
+retirements the turn's bounds stop sets it to the copies before the first one it did not
+retire, 50 at the least. Each pass that completes doubles that back toward the setting: a
+pass stopped every turn would otherwise never complete, and only a complete pass retires
+a copy.
 """
 
 from __future__ import annotations

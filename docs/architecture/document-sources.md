@@ -429,13 +429,15 @@ runs none.
   retire. Each is recorded `partial`.
 - **Fewer copies after a stop.** The pass hands at most the rotation's `take`, the
   setting's count when it holds none. A pass that stopped, on the turn's bounds or on the
-  upstream's rate or budget, sets `take` to the copies it got through, 50 at the least,
-  and each complete pass doubles it until it reaches the setting's count again. A pass
-  stopped the same way every turn would otherwise never complete, and so never retire a
-  copy. A pass that stopped behind a copy it reported first, with none of its copies done,
-  sets `take` to exactly the copies it got through, below 50 too: the next pass starts on
-  that copy and hands no more than this one got through, so it completes and applies the
-  report even when the budget lets a pass read fewer than 50 copies.
+  upstream's rate or budget, sets `take` to the copies it got through, 50 at the least;
+  a pass whose retirements the turn's bounds stop sets it to the copies before the first
+  one it did not retire, 50 at the least. Each complete pass doubles it until it reaches
+  the setting's count again. A pass stopped the same way every turn would otherwise never
+  complete, and so never retire a copy. A pass that stopped behind a copy it reported
+  first, with none of its copies done, sets `take` to exactly the copies it got through,
+  below 50 too: the next pass starts on that copy and hands no more than this one got
+  through, so it completes and applies the report even when the budget lets a pass read
+  fewer than 50 copies.
 - **Failures.** A failure that is not one copy's, such as a store failure, is logged with
   the source's id and the error's type, counted as `error`, and leaves the rotation as
   stored; the turn's status stands, and the next turn tries again.

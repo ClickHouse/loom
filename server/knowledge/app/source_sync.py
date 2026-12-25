@@ -1961,9 +1961,9 @@ async def _retire_or_defer(
         into.retired |= retired
         # Refused: no longer the source's, or a hold placed since keeps it.
         refused = [uri for uri in page[:reached] if uri not in retired]
-        if refused and (now := await _held_now(src, namespace, refused, None)):
-            await _defer_retired(src, now, decided, pass_id)
-            into.deferred.update(now)
+        if refused and (newly_held := await _held_now(src, namespace, refused, None)):
+            await _defer_retired(src, newly_held, decided, pass_id)
+            into.deferred.update(newly_held)
         if reached < len(page):
             into.done = uris.index(page[reached])
             return
