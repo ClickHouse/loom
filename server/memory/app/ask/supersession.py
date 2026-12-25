@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.domain.definitions import joined_chars, unspaced
+from server.memory.domain.passage_trim import SPEAKER_TAG
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -289,11 +290,18 @@ def split_pool_by_state(hits: list[Any]) -> tuple[list[Any], list[Any]]:
     return cur, old
 
 
-# Where a sentence ends within its line: past the space after its mark, or at
-# the mark of a script that puts no space there.
-_SENTENCE_END_RE = re.compile(r"(?<=[.!?]\s)|(?<=[。！？])")
+# Where a sentence ends within its line: past the space after its mark, at the
+# mark of a script that puts no space there, and past the space between two
+# letters of Thai or Lao, which write no mark.
+_SENTENCE_END_RE = re.compile(
+    r"(?<=[.!?؟۔।॥።။។]\s)|(?<=[。！？｡])|(?<=[\u0e00-\u0eff]\s)(?=[\u0e00-\u0eff])"
+)
 # What a chunk writes before each turn: `[user] ` or `[user @ 2026-02-10 08:10] `.
-_TURN_TAG_RE = re.compile(r"\[\w+(?: @ [\d: -]+)?\] ")
+# Only the time tells a role of any other name from a bracket in what is said.
+_TIMED_TAG = r"\[[^\[\]\n]+ @ \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]"
+_TURN_TAG_RE = re.compile(rf"(?:{SPEAKER_TAG}|{_TIMED_TAG}) ", re.IGNORECASE)
+# The trim of a search excerpt can put turns with a time on one line.
+_BEFORE_TIMED_TURN_RE = re.compile(rf"\s(?={_TIMED_TAG} )")
 
 
 class _Mask(NamedTuple):
@@ -303,13 +311,14 @@ class _Mask(NamedTuple):
     old: set[str]  # those its successor lacks: the retired value
     new: set[str]  # those only its successor has: the current value
     need: int  # how many of `words` a sentence that restates the row holds
+    need_old: int  # and how many of `old`
 
     def hides(self, sentence: set[str]) -> bool:
         """Whether a sentence of these words states the retired value and not
         the current one: "moved from 7777 to 8123" is not out of date."""
         return (
             len(sentence & self.words) >= self.need
-            and not sentence.isdisjoint(self.old)
+            and len(sentence & self.old) >= self.need_old
             and sentence.isdisjoint(self.new)
         )
 
@@ -337,10 +346,13 @@ def _masks_of(hits: list[Any], superseded: list[Any]) -> list[_Mask]:
         # The whole statement must be restated (four of five words) without a
         # known successor, so an update the extractor missed is not masked by
         # the row it should have replaced, and in a script read as pairs of
-        # characters, where three shared pairs can be one word.
+        # characters, where three shared pairs can be one word. There another
+        # value can start with the old one's first character, so most of the old
+        # value must be restated too.
         whole = not succ or any(unspaced(w[0]) for w in words)
         need = max(3, -(-len(words) * 4 // 5)) if whole else 3
-        masks.append(_Mask(words, old, succ - words, need))
+        need_old = len(old) // 2 + 1 if whole else 1
+        masks.append(_Mask(words, old, succ - words, need, need_old))
     return masks
 
 
@@ -356,16 +368,17 @@ def _without_stale(text: str, masks: list[_Mask]) -> tuple[str, list[str]]:
     lines: list[str] = []
     dropped: list[str] = []
     tag = ""  # of a turn no line of which is kept yet, so the rest keeps its speaker
-    for line in text.splitlines():
+    for line in _BEFORE_TIMED_TURN_RE.sub("\n", text).splitlines():
         if m := _TURN_TAG_RE.match(line):
             tag, line = m[0], line[m.end() :]
-        sentences = _SENTENCE_END_RE.split(line)
         kept: list[str] = []
-        for sentence in sentences:
+        for sentence in _SENTENCE_END_RE.split(line):
             words = _stale_tokens(sentence)
             (dropped if any(m.hides(words) for m in masks) else kept).append(sentence)
-        if any(kept) or len(kept) == len(sentences):
-            lines.append(tag + "".join(kept))
+        rest = "".join(kept)
+        # What a cut leaves says something only in letters; an empty line takes no tag.
+        if any(c.isalpha() for c in rest) or (rest == line and (line.strip() or not tag)):
+            lines.append(tag + rest)
             tag = ""
     return "\n".join(lines).strip(), dropped
 
@@ -375,7 +388,8 @@ def mask_stale_sentences(hits: list[Any], superseded: list[Any]) -> tuple[list[A
     superseded row. A sentence restates one when it shares at least three of
     the row's content words and at least one word the row's successor (the
     current row under the same key, when in the pool) does not carry — the
-    distinguishing value — and holds no word that only the successor carries.
+    distinguishing value — and holds no word that only the successor carries;
+    `_masks_of` says when it must share more.
     Fact rows are left alone (they carry state). Returns the hits (wire
     objects copied, not mutated) and the mask count. Pure."""
     masks = _masks_of(hits, superseded)

@@ -11,6 +11,7 @@ import pytest
 from server.memory.app.ask.supersession import mask_stale_sentences, split_pool_by_state
 from server.memory.app.chunk_projection import _conversation_text
 from server.memory.app.key_supersession import strip_variant_suffix
+from server.memory.domain.passage_trim import trim_chunk_excerpt
 
 
 def _hit(key, text, source="fact", status="active"):
@@ -341,9 +342,20 @@ def test_what_is_left_of_a_turn_keeps_its_speaker() -> None:
         "[user] status?\n[assistant] Lint is clean.\n\n- Postgres 16 runs on db-3",
         1,
     )
-    turn = "The default server port is 7777\nPostgres 16 runs on db-3"
-    text, n = _masked(*PORT, _turns(("user", "status?"), ("assistant", turn)))
-    assert (text, n) == ("[user] status?\n[assistant] Postgres 16 runs on db-3", 1)
+    # A bracket that names no speaker goes with its line; an empty line takes no tag.
+    for between in ("\n", "\n\n", "\n[1] "):
+        turn = f"The default server port is 7777{between}Postgres 16 runs on db-3"
+        text, n = _masked(*PORT, _turns(("user", "status?"), ("assistant", turn)))
+        rest = f"{between.strip()} Postgres 16 runs on db-3".lstrip()
+        assert (text, n) == (f"[user] status?\n[assistant] {rest}", 1)
+    cited = "[1] The default server port is 7777\nPostgres 16 runs on db-3"
+    assert _masked(*PORT, cited) == ("Postgres 16 runs on db-3", 1)
+
+
+@pytest.mark.parametrize("said", ["{}  ", "1. {}"])
+def test_a_line_with_no_words_left_goes_too(said) -> None:
+    placeholder = "[statements superseded by later memories removed]"
+    assert _masked(*PORT, _turns(("user", said.format(PORT[0])))) == (placeholder, 1)
 
 
 def test_a_sentence_that_also_states_the_new_value_stays() -> None:
@@ -365,6 +377,27 @@ def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
     assert _masked(old, new, turns) == (_turns(said, at=at), 1)
 
 
+def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
+    at = "2026-02-10 08:10"
+    conversation = _turns(
+        ("user", "Please keep a short log of what we decide in this conversation today."),
+        ("assistant", "Noted."),
+        ("user", "I work at Acme as a data engineer. Lint is clean."),
+        ("assistant", "Passwords rotate monthly, and the next rotation is on the first Monday."),
+        ("user", "The integration suite needs a ClickHouse of its own on another port."),
+        at=at,
+    )
+    excerpt = trim_chunk_excerpt(conversation, "who is a data engineer")
+    noted = f"[assistant @ {at}] Noted."
+    assert excerpt == f"{noted} [user @ {at}] I work at Acme as a data engineer. Lint is clean."
+
+    old = "User works at Acme as a data engineer"
+    new = "User works at Globex as a data engineer since 2026-03-01"
+    assert _masked(old, new, excerpt) == (f"{noted}\n[user @ {at}] Lint is clean.", 1)
+    day = ("The release is planned for 2026-02-10", "The release is planned for 2026-03-01")
+    assert _masked(*day, excerpt) == (excerpt, 0)
+
+
 @pytest.mark.parametrize(
     ("old", "new", "text", "left"),
     [
@@ -380,12 +413,19 @@ def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
             "测试通过了。默认服务器端口是7777。默认服务器端口从7777改为8123。",
             "测试通过了。默认服务器端口从7777改为8123。",
         ),
+        # Another place that starts with the character of the retired one.
+        (
+            "张伟住在北京",
+            "张伟住在上海",
+            "张伟住在北海道的时候学会了滑雪。张伟住在北京。",
+            "张伟住在北海道的时候学会了滑雪。",
+        ),
         # Vowel signs are part of their word.
         (
             "सर्वर का डिफ़ॉल्ट पोर्ट 7777 है",
             "सर्वर का डिफ़ॉल्ट पोर्ट 8123 है",
-            "सर्वर का डिफ़ॉल्ट पोर्ट 7777 है\nपासवर्ड हर महीने बदलता है",
-            "पासवर्ड हर महीने बदलता है",
+            "सर्वर का डिफ़ॉल्ट पोर्ट 7777 है। पासवर्ड हर महीने बदलता है।",
+            "पासवर्ड हर महीने बदलता है।",
         ),
         # A trip to the city shares many pairs of characters with living there.
         (
@@ -394,14 +434,22 @@ def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
             "ユーザーは東京に行きました。ユーザーは東京に住んでいます。",
             "ユーザーは東京に行きました。",
         ),
+        # The iteration mark is part of the name.
+        (
+            "担当者は佐々木です",
+            "担当者は鈴木です",
+            "担当者は佐藤です。担当者は佐々木です。",
+            "担当者は佐藤です。",
+        ),
+        # Only a space ends a sentence.
         (
             "ผู้ใช้อาศัยอยู่ที่กรุงเทพ",
             "ผู้ใช้อาศัยอยู่ที่เชียงใหม่",
-            "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน\nผู้ใช้อาศัยอยู่ที่กรุงเทพ",
-            "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน",
+            "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน ผู้ใช้อาศัยอยู่ที่กรุงเทพ ผู้ใช้ชอบกาแฟ",
+            "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน ผู้ใช้ชอบกาแฟ",
         ),
     ],
-    ids=["russian", "chinese", "hindi", "japanese", "thai"],
+    ids=["russian", "chinese", "chinese-place", "hindi", "japanese", "japanese-name", "thai"],
 )
 def test_a_restatement_in_any_script_is_masked_alone(old, new, text, left) -> None:
     assert _masked(old, new, text) == (left, 1)
