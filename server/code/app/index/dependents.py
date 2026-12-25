@@ -179,12 +179,9 @@ def derive_dependents(
     """Union of the sources, sorted so a cap is deterministic;
     per-source counts for the log line.
 
-    The commit's own paths are NOT excluded. Touched files are derived one at a time
-    against a name table the same commit is still changing, so a caller ingested before
-    its definer is declined at the commit that added the definition — excluding them
-    would leave exactly those sites behind. A touched path appears here only when a live
-    miss or edge of ITS OWN depends on the delta, which is precisely the case where
-    re-deriving it changes a row."""
+    Include touched callers because the same commit may add their definitions
+    after the caller was ingested. An import edge can also qualify after a
+    body-only edit, even if resolving it again leaves the same target."""
     src = {
         "a_declined_sites": set(miss_paths),
         "b_tombstoned_targets": set(tombstoned_edge_paths),
