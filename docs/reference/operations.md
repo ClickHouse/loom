@@ -250,7 +250,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.paths_ingest`](operations/code.md#codepaths_ingest) | Accept one part of an index that another Loom instance built and ships for an entry. | writer | idempotent | hidden | yes |
 | [`code.paths_status`](operations/code.md#codepaths_status) | Report a shipped index: a batch's parts and how far it is applied, and, asked with no batch id, the entry it ships to and its newest batch. | viewer | read | hidden |  |
 | [`code.pr_check`](operations/code.md#codepr_check) | A PR draft asks whether a PR like it already exists. | viewer | read | no |  |
-| [`code.read`](operations/code.md#coderead) | Read indexed lines. | viewer | read | no |  |
+| [`code.read`](operations/code.md#coderead) | Read path:start-end or path + [[start,end]]. | viewer | read | no |  |
 | [`code.recent_commits`](operations/code.md#coderecent_commits) | List the most recently indexed commits of a repository, decorated with subject and time from the clone. | viewer | read | yes |  |
 | [`code.refresh`](operations/code.md#coderefresh) | CI calls this right after a merge lands: run one ingest pass now instead of waiting for the poll interval. | writer | write | hidden | yes |
 | [`code.reindex`](operations/code.md#codereindex) | Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to a specific sha). | admin | write | hidden | yes |

@@ -1389,6 +1389,7 @@ class MemoryClient:
         tags: builtins.list[str] | None = None,
         tags_soft: bool = False,
         tag_boost: float | None = None,
+        include_superseded: bool = False,
         timeout_s: float | None = None,
     ) -> MemoryAskOutput:
         """Ask memory a question: retrieval plus a grounded synthesized answer.
@@ -1403,6 +1404,11 @@ class MemoryClient:
         synthesized from to rows carrying any of them — the same predicate
         `search(tags=...)` applies; `tags_soft=True` turns it into a rank
         boost of `tag_boost` instead of a filter.
+
+        `include_superseded=True` also reads the facts a later write replaced, each
+        labelled as superseded: for what was used before, or why it changed. The label
+        names the day and the key that replaced it in a call with no time field. A
+        value its own writer rewrote under the same key is read with `history`.
 
         A time field answers from the version history of this namespace alone.
         `known_as_of` is a record time: the answer is written from what was
@@ -1449,6 +1455,8 @@ class MemoryClient:
                 payload["tags_soft"] = True
             if tag_boost is not None:
                 payload["tag_boost"] = float(tag_boost)
+        if include_superseded:
+            payload["include_superseded"] = True
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
         if not at_a_time:
             credit_answer(result)
@@ -3096,6 +3104,7 @@ class MemoryClient:
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
+        include_superseded: bool = False,
         exclude_keys: builtins.list[str] | None = None,
         explain: bool | None = None,
         coverage: Literal["summary", "full"] | None = None,
@@ -3161,6 +3170,11 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
+        `include_superseded=True` also serves the facts a later write replaced, each
+        hit with `status` "superseded". In a call with no time field it also carries
+        `superseded_by` (the key that replaced it) and `superseded_at` (when). A value
+        its own writer rewrote under the same key is read with `history`.
+
         Hits carry `explanation` / `score_components` only under `explain=True`.
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
@@ -3213,6 +3227,7 @@ class MemoryClient:
             include_tags=include_tags,
             include_usage=include_usage,
             include_duplicates=include_duplicates,
+            include_superseded=include_superseded,
             # Keys the caller already holds leave the pool before the window
             # is cut, so the window is still top_k long.
             exclude_keys=exclude_keys,

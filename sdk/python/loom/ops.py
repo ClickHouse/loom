@@ -12809,6 +12809,7 @@ class CodeSymbolOutput(TypedDict, total=False):
     neighbour_tokens: NotRequired[int]
     presence: NotRequired[list[dict[str, Any]]]
     summary: NotRequired[dict[str, list[str]]]
+    edit_budget: NotRequired[dict[str, Any]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
     at_commit: NotRequired[dict[str, Any]]
     names_not_read: NotRequired[list[str]]
@@ -12819,7 +12820,7 @@ class CodeSymbolOutput(TypedDict, total=False):
 
 
 class CodeUnit(TypedDict, total=False):
-    "One whole semantic unit of code, as returned by every code.* op."
+    "An indexed unit or an explicitly marked source window."
 
     unit_id: NotRequired[str]
     path: Required[str]
@@ -14023,6 +14024,7 @@ class CodeReadInput(TypedDict, total=False):
     consumer: NotRequired[str]
     ranges: NotRequired[Union[list[str], list[Union["CodeReadRangeInput", str]], list[list[int]]]]
     path: NotRequired[Optional[str]]
+    expected_commit: NotRequired[str]
     start_line: NotRequired[Optional[int]]
     end_line: NotRequired[Optional[int]]
     prefix: NotRequired[Optional[str]]
@@ -14049,6 +14051,7 @@ class CodeReadBody(TypedDict, total=False):
     consumer: NotRequired[str]
     ranges: NotRequired[Union[list[str], list[Union["CodeReadRangeInput", str]], list[list[int]]]]
     path: NotRequired[Optional[str]]
+    expected_commit: NotRequired[str]
     start_line: NotRequired[Optional[int]]
     end_line: NotRequired[Optional[int]]
     prefix: NotRequired[Optional[str]]
@@ -45367,6 +45370,7 @@ class SearchQueryInput(TypedDict, total=False):
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
+    include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
@@ -45444,6 +45448,7 @@ class SearchQueryBody(TypedDict, total=False):
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
+    include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[

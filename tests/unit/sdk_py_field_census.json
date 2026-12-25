@@ -496,7 +496,6 @@
   "memory.ask::digest_descent": 1,
   "memory.ask::gh_items_fallback": 1,
   "memory.ask::include_per_item": 1,
-  "memory.ask::include_superseded": 1,
   "memory.ask::knowledge": 1,
   "memory.ask::llm_cache": 1,
   "memory.ask::mid_model": 1,

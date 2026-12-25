@@ -154,7 +154,7 @@ and any reranker that is not an LLM.
 | `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).                     |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                                         |
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)).                  |
-| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                                      |
+| `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides ([replaced facts](#replaced-facts)).                                                                                                  |
 | `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                                   |
 | `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                                   |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).                       |
@@ -474,6 +474,23 @@ without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) sta
 <key or phrase> --namespace <ns>` and the dashboard's memory panel (**More actions**, **Apply
 everywhere**) call it ([scoped memories](../../architecture/memory-architecture.md#scoped-memories)).
 
+#### Replaced facts
+
+A search serves what holds now. To read what held before, or why it changed, send
+`include_superseded: true` to `memory.search`, `memory.ask`, `memory.list` or
+[`loom_search`](../unified-search.md#replaced-facts): a fact that a later write replaced
+under another key is served too, with `status: superseded`. A hit of `loom_search`,
+`memory.search` or `memory.ask` sent with no time field also names the key that replaced
+it in `superseded_by` and when in `superseded_at`; an entry of `memory.list` carries the
+status alone. In a search or an ask with a time field no hit names a successor, and
+`superseded_at` is when the key's next version was committed.
+
+A value its writer rewrote under the same key leaves no such row:
+[`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
+of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the
+fact may have been replaced since; `known_as_of` answers what Loom served then
+([past-time reads](./past-time-reads.md#search-and-ask)).
+
 ### Kinds
 
 A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
@@ -688,7 +705,9 @@ ranked list: when `top_k` ends before it, the first page serves the key's better
 rows and the newest is on a later page. Only rows in the search's pool are dated, so a
 newer row that no leg retrieved takes no place, and a row the entity and date anchor
 pool added carries no `created_at`: without the other two dates it counts as undated.
-The key's other rows are on later pages. With `paging=true`, a larger pool is parked and
+The key's other rows are on later pages. Under `include_superseded` the bound counts a
+key's replaced rows apart from those that hold, and a replaced row whose text the key
+still holds is on a later page too. With `paging=true`, a larger pool is parked and
 `next_page` returns a handle to pass as `page=`. The `loom_search` tool always asks, and
 names the memory leg's next page in `memory.cut.next`, the call to send as it is. A page
 serves its rows in their parked rank order and applies
@@ -771,9 +790,9 @@ answer; it reads no budget and calls no model ([no server-side LLM](../../archit
 Superseded rows leave synthesis, and a sentence or line of a chunk or summary that
 restates a retired value is masked unless it also states the current one
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
-former values. A question whose premise no memory records is answered with that fact
-first (per request `presupposition_rule`). Cited keys get a `used_cited` usage event, so
-ranking follows use.
+former values ([replaced facts](#replaced-facts)). A question whose premise no memory
+records is answered with that fact first (per request `presupposition_rule`). Cited keys
+get a `used_cited` usage event, so ranking follows use.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given

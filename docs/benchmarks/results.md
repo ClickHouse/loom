@@ -655,7 +655,7 @@ more accurate than full history.
 **Coding agents on ClickHouse, with and without Loom.** Claude Code (`claude-sonnet-5`) answers
 each question twice in a stock session (no user or project settings): with Bash, Read, Grep and
 Glob, and with the same tools plus the Loom plugin (hooks, and the MCP `coding` toolset with
-`code.search` and `code.symbol` loaded up front). Sub-agents are off in both arms. Cost is the
+`code.search` and `code.symbol` loaded up front). The protocol excludes sub-agents in both arms. The conceptual set records exceptions below. Cost is the
 Claude Code session's model bill (Loom's server-side model calls are not in it); every tool
 call is counted per run, and a run that ends out of turns without an answer
 counts as a miss at its full cost.
@@ -687,6 +687,14 @@ verified at (history questions keep full history), so neither arm can read a fix
 | — tests that cover a change   | 0.76 → **0.81**              | $0.193 → **$0.154** (−21%)              |                       |
 | — call chains                 | 0.87 → **0.89**              | $0.266 → **$0.223** (−16%)              |                       |
 | — bug to fix, release branch  | 0.53 → **0.57**              | $0.811 → $0.811                         |                       |
+
+The 21% difference on conceptual questions describes all 360 pairs. The tool logs
+record 37 `Agent` requests in 32 sessions without Loom and none with Loom. They
+cannot establish which requests ran or how the client billed them. Those 32 pairs
+account for $6.49 of the $7.31 difference. Excluding them leaves a 3.2% difference.
+That is a sensitivity check only. Selecting pairs by tool use after the run can bias
+the estimate, since the treatment can affect tool choice. The harness reports requests
+for `Agent` and `Task` by arm and exits unsuccessfully on a request or incomplete log.
 
 Per question, the cost is compared against the same arm's run-to-run noise: two batches of the
 without arm differ by more than 10% on a third of the questions at three runs each, so a question

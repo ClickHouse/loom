@@ -56,11 +56,12 @@ def held_back_of(counts: Mapping[str, int]) -> HeldBack | None:
 
 def _is_home_fact(h: Any, home_ns: str) -> bool:
     """A one-claim fact row of `home_ns`. A session's hint note holds several claims, so it
-    is no single answer."""
+    is no single answer, nor is a replaced fact, which says what held before."""
     return (
         isinstance(h, dict)
         and str(h.get("source") or "fact") == "fact"
         and str(h.get("namespace") or "") == home_ns
+        and h.get("status") != "superseded"
         and not is_hint_key(h.get("memory_key"))
     )
 
@@ -209,7 +210,8 @@ def cap_chunks_behind_fact(
     most MAX_CHUNKS_BEHIND_FACT transcript chunks after it (the best ranked):
     the fact is the answer, one chunk is its evidence, the rest repeat the
     same session. A fact the search ranked down for its stale code (`moved`)
-    is not taken as the answer, nor is a hint note. Returns the number withheld."""
+    is not taken as the answer, nor is a replaced fact or a hint note. Returns the number
+    withheld."""
     mem = payload.get("memory")
     if not isinstance(mem, dict) or not isinstance(mem.get("results"), list):
         return 0
@@ -218,6 +220,7 @@ def cap_chunks_behind_fact(
         isinstance(h, dict)
         and str(h.get("source") or "fact") == "fact"
         and str(h.get("namespace") or home_ns) == home_ns
+        and h.get("status") != "superseded"
         and not is_hint_key(h.get("memory_key"))
         and id(h) not in moved
         for h in rows
