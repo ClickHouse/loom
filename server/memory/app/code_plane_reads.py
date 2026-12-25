@@ -203,6 +203,7 @@ async def lessons_for_symbol(
         org,
         [row for _, row, _ in ranked],
         local_code_changes=local_code_changes,
+        verified_at=(code_namespace, fresh_at_commit) if fresh_at_commit else None,
         unchecked=trunk_only,  # the branch's files were not read: trunk's check is not theirs
         # A definition comparison applies only to the namespace the whole read addresses.
         namespace=namespaces[0] if fresh_at_commit and len(namespaces) == 1 else "",
