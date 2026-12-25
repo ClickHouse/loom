@@ -1400,7 +1400,8 @@ synced document or form into it, so its upstream-account and comment counts read
 hash. An entry that keeps documents out whole (synced documents its erasure deleted as
 added rows) counts those Loom does not store, as "2 documents kept out whole"
 (`documents_held_out`); a document stored again once its source's version held none of
-the person's identifiers is not counted. An entry written in a namespace its erasure's
+the person's identifiers is not counted, and a copy in the namespace's mirror is counted
+while the entry holds it, whether or not the mirror stores it again. An entry written in a namespace its erasure's
 preview did not search (`limited_to_added_rows`) keeps the person out only of the
 documents added from that namespace, and says so on its own line (`limited_line`). A
 page holds up to 200 entries, and `next_cursor` reads the next: the CLI's last line is

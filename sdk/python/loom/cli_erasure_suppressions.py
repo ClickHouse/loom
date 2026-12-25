@@ -92,7 +92,8 @@ def _day(value: object) -> str:
 def entry_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     """Two lines per entry: the fields a reader splits on two spaces (the full id, the
     day it was written, what it kept out), then, indented, the identifiers it holds, the
-    reference, the erasure and its requester."""
+    reference, the erasure and its requester; and a third, indented, with the limited line
+    of an entry limited to its erasure's added rows."""
     out: list[str] = []
     for e in entries:
         kept = (
@@ -148,9 +149,8 @@ async def _holders(args: argparse.Namespace, base_url: str | None) -> list[dict[
     does not check links."""
     async with _session(args, base_url) as agent:
         try:
-            answer = await agent.transport.post(
-                "/v1/knowledge.source.locate",
-                {"org": agent.org, "namespace": args.namespace, "entries": [args.address]},
+            answer = await agent.client.knowledge.source_locate(
+                {"namespace": args.namespace, "entries": [args.address]}
             )
         except NotFound as e:
             if e.code == "UNKNOWN_OP":  # a server a release behind
@@ -165,7 +165,7 @@ async def _holders(args: argparse.Namespace, base_url: str | None) -> list[dict[
     return list(others.values())
 
 
-def holder_line(holder: Mapping[str, Any]) -> str:
+def _holder_line(holder: Mapping[str, Any]) -> str:
     """An entry that holds a document, by id and date, as Check a link names it."""
     date = _day(holder.get("created_at")) or "date unknown"
     turns = "" if holder.get("whole") else ", the person's turns only"
@@ -178,7 +178,7 @@ def _dialog(args: argparse.Namespace, base_url: str | None) -> None:
     print(REMOVE_DIALOG)
     if others:
         print("Other entries that hold this document:")
-        print("\n".join(f"  {holder_line(h)}" for h in others))
+        print("\n".join(f"  {_holder_line(h)}" for h in others))
 
 
 def run_list(args: argparse.Namespace, base_url: str | None) -> int:
@@ -290,4 +290,4 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return run_remove(args, base_url)
 
 
-__all__ = ["add_parsers", "entry_lines", "holder_line", "run", "run_list", "run_remove"]
+__all__ = ["add_parsers", "entry_lines", "run", "run_list", "run_remove"]

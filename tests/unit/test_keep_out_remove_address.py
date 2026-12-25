@@ -20,7 +20,9 @@ from server.erasure.store import speaker_suppressions as store
 from server.knowledge.app import source_locate
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.source_locate import Resolved
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.source_locate import UNRECOGNISED_WORDS
+from server.knowledge.domain.sources import mirror_uri
 
 ORG = "acme"
 NS = "eng"
@@ -30,6 +32,11 @@ LINK = "https://wiki.example.com/p/1"
 WIKI = "wiki:page:1"
 SITEMAP = "https://example.com/handbook/p1"
 DEC_3 = datetime(2026, 12, 3, 10, 12)
+# A worker source's copy: the entries hold it at its namespace address, and a mirrored
+# source stores it with its own suffix.
+WORKER = "0b7e3c1a-5d2f-4e8a-9c6b-1f2a3b4c5d6e"
+COPY = assigned_uri(WORKER, "handbook/p1")
+MIRRORED_COPY = mirror_uri(COPY, WORKER)
 
 
 def _row(state: str = "active", *added: str) -> dict[str, Any]:
@@ -197,6 +204,31 @@ async def test_a_link_with_two_copies_is_refused_naming_both_even_when_one_is_no
     out = await _let_back(SITEMAP, SITEMAP)
     assert out.address == SITEMAP
     assert world.calls[-1] == ("remove_address", address_sha256(SITEMAP))
+
+
+async def test_a_mirrored_copy_is_let_back_at_the_address_the_entries_hold(
+    world: World,
+) -> None:
+    """Check a link answers a mirrored worker copy's stored address and reads its holders
+    without the suffix: the let-back checks, removes and audits the same unsuffixed address,
+    and answers the stored one."""
+    world.rows = [_row("active", COPY)]
+    world.resolved = Resolved(
+        addresses=(("handbook", MIRRORED_COPY),), unrecognised="", listing_only=()
+    )
+    world.holders = {COPY: (Holder(ENTRY, DEC_3, whole=True),)}
+    request = ErasureSuppressionsRemoveInput(
+        org=ORG, namespace=NS, entry_id=ENTRY, confirm=MIRRORED_COPY, address=MIRRORED_COPY
+    )
+    out = await suppressions.handle_erasure_suppressions_remove(request)
+    assert (out.removed, out.address) == (True, MIRRORED_COPY)
+    assert world.calls[2:] == [
+        ("holding", [COPY]),
+        ("entry", ENTRY),
+        ("remove_address", address_sha256(COPY)),
+    ]
+    subject = suppressions.remove_audit_subject(request, out.model_dump())
+    assert subject["address_sha256"] == address_sha256(COPY)
 
 
 async def test_an_address_the_entry_does_not_hold_is_refused_naming_the_entry(

@@ -10,7 +10,8 @@ each is stored at its next sync, the list counts two documents fewer, and a meet
 written after still stores none of the person's turns. The third page, let back by the
 first entry, stays out while the second entry holds it, and Check a link then names that
 entry alone. The entry id as the confirmation, and the page the entry holds for the
-person's words alone, are refused and remove nothing.
+person's words alone, are refused and remove nothing. No let-back wrote the entries'
+table outside the governance journal (`ops.health`'s `governance_journal_bypass`).
 
 Entries are written in this process with `speaker_suppressions.insert_entry`, as an
 erasure that erased the pages whole writes them; the pages and the meeting are written
@@ -19,7 +20,8 @@ in-process as their sources' syncs write them.
 A defect these fail on: a link resolved to another address than the one the entry hashed,
 a let-back after which the next sync is still kept out, one that lets the person's turns
 back or ends the entry, a document let back past another entry that still holds it, a
-list that counts a stored document as kept out, and a refused request that writes.
+list that counts a stored document as kept out, a refused request that writes, and an
+entry version written past `governed_write`.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -127,6 +129,14 @@ async def _sync(org: str, ns: str, uri: str) -> bool:
     return bool(written)
 
 
+def _bypassed(url: str, token: str, org: str) -> list[dict[str, Any]]:
+    """The server's writes of the entries' table outside the governance journal, as the
+    platform admin's `ops.health` check lists them."""
+    checks = _post(url, token, "ops.health", {"org": org})["checks"]
+    [check] = [c for c in checks if c["name"] == "governance_journal_bypass"]
+    return [s for s in check["data"]["sites"] if s["table"] == speaker_suppressions.TABLE]
+
+
 def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_stay_out(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
@@ -218,3 +228,6 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     params = {"org": org, "ns": ns, "uri": meeting}
     [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
     assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
+
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    assert _bypassed(url, platform, org) == []

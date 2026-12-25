@@ -20,7 +20,7 @@ same whether or not Loom stores the item (`catalog_card.visible_item`), and a mi
 named only by its stored link adds nothing for that admin. A platform admin sees every
 state and address; with sign-in off the caller is no platform admin. Keep-out entries
 and exclusion lists are read for every address, a mirror copy's included, at the address
-a write tests against them (`_tested_at`), the entries from the home namespace, where an
+a write tests against them (`tested_at`), the entries from the home namespace, where an
 erasure writes them. A failed read, or an access plan that failed or could not be
 prepared, answers 503 with nothing partial: an unread keep-out list or plan would turn
 `excluded` into `not_seen`, or drop an admitted admin's mirror matches. Any other
@@ -524,12 +524,12 @@ async def _holders(view: _View, matches: Sequence[_Match]) -> dict[Pair, tuple[H
     """The active keep-out entries holding each lookup form of `matches`, oldest first,
     by the match's `(namespace, address)`. Every form, a mirror copy's included, is read
     from the home namespace's entries at the address a write tests against them
-    (`_tested_at`): an erasure writes one in each namespace it covers and none in a mirror.
+    (`tested_at`): an erasure writes one in each namespace it covers and none in a mirror.
     Past `erasure_keep_out_max_entries`, or an entry that does not decode: 503."""
     wanted: dict[str, set[Pair]] = {}  # tested address: the match forms it answers for
     for m in matches:
         for address in m.forms:
-            wanted.setdefault(_tested_at(address), set()).add((m.namespace, address))
+            wanted.setdefault(tested_at(address), set()).add((m.namespace, address))
     try:
         held = await speaker_entries.holding(view.org, [view.namespace], sorted(wanted))
     except ValueError as e:  # a partial list could answer a held document as free
@@ -537,7 +537,7 @@ async def _holders(view: _View, matches: Sequence[_Match]) -> dict[Pair, tuple[H
     return {pair: h for a, h in held.items() for pair in wanted[a]}
 
 
-def _tested_at(address: str) -> str:
+def tested_at(address: str) -> str:
     """The address a write tests the copy at `address` at, against the keep-out entries
     and the source's exclusion list: a worker copy's address in the namespace, without the
     suffix a mirrored source stores it under (`source_worker_turns._kept_out`,
@@ -759,7 +759,7 @@ def _state(
     listing's unread row, else not seen."""
     if any(h.whole for h in holders) and not _live(head):
         match.state, match.reason = "excluded", "person"
-    elif (names := found.excluded.get(_tested_at(match.address))) and (
+    elif (names := found.excluded.get(tested_at(match.address))) and (
         not match.source or match.source in names
     ):
         match.state, match.reason, match.rule_id = "excluded", "excluded", domain.EXCLUDE_LIST_RULE
