@@ -136,8 +136,9 @@ async def holding(
             raise _past(cap)
     found: dict[str, list[Holder]] = {}
     for row in rows:
-        whole = set(_strings(row["whole_hits"]))
-        for h in dict.fromkeys([*_strings(row["whole_hits"]), *_strings(row["unit_hits"])]):
+        whole_hits = _strings(row["whole_hits"])
+        whole = set(whole_hits)
+        for h in dict.fromkeys([*whole_hits, *_strings(row["unit_hits"])]):
             if (address := by_hash.get(h)) is not None:
                 held = Holder(str(row["entry_id"]), row["created_at"], whole=h in whole)
                 found.setdefault(address, []).append(held)

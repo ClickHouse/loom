@@ -40,9 +40,11 @@ export interface LocateAnswer {
   entries: LocateEntry[];
 }
 
-/** The most entries one check sends (`LOCATE_MAX_ENTRIES` of the server). */
+/** The most entries one check sends (`LOCATE_MAX_ENTRIES` of the server); a test holds
+ *  it equal to the server's. */
 export const LOCATE_MAX_ENTRIES = 20;
-/** The longest entry the server reads (`ENTRY_MAX_CHARS` of the server). */
+/** The longest entry the server reads (`ENTRY_MAX_CHARS` of the server); a test holds it
+ *  equal to the server's. */
 export const ENTRY_MAX_CHARS = 2048;
 
 /** Each state the server answers (`LocateState` of `server.knowledge.domain.source_locate`),

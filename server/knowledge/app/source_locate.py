@@ -50,7 +50,7 @@ from server.core import ch_params, request_work
 from server.core.ch import current_query_tag, decision_reads, query_tag, sequential_reads
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
-from server.core.errors import BackendUnavailableError, NotFoundError
+from server.core.errors import BackendUnavailableError
 from server.erasure.app import speaker_entries
 from server.erasure.app.speaker_entries import Holder
 from server.knowledge.api.models_source_locate import (
@@ -89,7 +89,7 @@ from server.knowledge.domain.sources import (
     mirror_synced,
     mirror_uri_suffix,
     normalize_name,
-    shown,
+    source_not_found,
     source_tag,
     source_tags,
 )
@@ -279,9 +279,7 @@ def _named(namespace: str, name: str, listed: Iterable[KnowledgeSource]) -> Know
     """The listed source named `name`, matched as the source ops match a name; else 404."""
     key = normalize_name(name)
     if (src := next((s for s in listed if s.name == key), None)) is None:
-        raise NotFoundError(
-            f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
-        )
+        raise source_not_found(namespace, name)
     return src
 
 
