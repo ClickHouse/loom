@@ -307,8 +307,10 @@ def test_the_recognizer_asks_for_the_kernel_that_does_not_saturate(
             self.entries[key] = value
 
     def load_model(**kw: Any) -> SimpleNamespace:
-        # the entries as they are when the sessions open: one added later reaches none
-        loaded.update(kw, entries=dict(kw["sess_options"].entries))
+        # the options as they are when the sessions open: what is set later reaches none
+        options = kw["sess_options"]
+        threads = (options.intra_op_num_threads, options.inter_op_num_threads)
+        loaded.update(kw, entries=dict(options.entries), threads=threads)
         model = SimpleNamespace()
         model.with_timestamps = lambda: model
         return model
@@ -316,7 +318,6 @@ def test_the_recognizer_asks_for_the_kernel_that_does_not_saturate(
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=_Options))
     monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load_model))
     assert align.recognize([], [], "/models", 4) == []
-    options = loaded["sess_options"]
     assert loaded["entries"] == {"session.x64quantprecision": "1"}
-    assert (options.intra_op_num_threads, options.inter_op_num_threads) == (4, 1)
+    assert loaded["threads"] == (4, 1)
     assert (loaded["path"], loaded["quantization"]) == ("/models/asr", "int8")

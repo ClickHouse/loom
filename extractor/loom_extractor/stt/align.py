@@ -58,9 +58,9 @@ def recognize(
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
     # The int8 model multiplies unsigned activations by signed weights. On an x86-64 CPU
-    # with AVX2 or AVX-512 and no VNNI the runtime's kernel saturates that product, which
-    # changes the words; with this entry it uses the kernel that does not. The runtime
-    # acts on the entry on such a CPU only.
+    # with AVX2 or AVX-512 and no VNNI the runtime's kernel can saturate inside that
+    # product, which changes the words; with this entry it uses the kernel that does not.
+    # The runtime acts on the entry on such a CPU only.
     options.add_session_config_entry("session.x64quantprecision", "1")
     # The model type comes from the pinned config.json beside the model files.
     model = onnx_asr.load_model(

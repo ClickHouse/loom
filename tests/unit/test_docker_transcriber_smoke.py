@@ -153,14 +153,21 @@ def test_the_docker_smoke_workflow_builds_the_stt_target_and_runs_the_smoke() ->
 
 
 def test_the_smoke_names_the_cpu_features_that_pick_the_kernel(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    flags = "flags\t\t: fpu sse4_1 avx avx2 avx512f avx512_vnni\nflags\t\t: fpu avx2\n"
-    assert smoke._kernel_features(flags) == "avx2 avx512f avx512_vnni"
-    assert smoke._kernel_features("flags\t\t: fpu sse4_1 avx avx2 bmi2\n") == "avx2"
-    assert smoke._kernel_features("Features\t: fp asimd evtstrm aes\n") == "none"
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text(
+        "flags\t\t: fpu sse4_1 avx avx2 avx512f avx512_vnni\nflags\t\t: fpu avx2 avx_vnni\n"
+    )
+    assert smoke._kernel_features(cpuinfo) == "avx2 avx512f avx_vnni avx512_vnni"
+    cpuinfo.write_text("Features\t: fp asimd evtstrm aes\n")
+    assert smoke._kernel_features(cpuinfo) == "none"
+    assert smoke._kernel_features(tmp_path / "absent") == "none"
+    cpuinfo.write_text("model name\t: avx512 cpu\nflags\t\t: fpu sse4_1 avx avx2 bmi2\n")
+    monkeypatch.setattr(smoke, "_CPUINFO", cpuinfo)
     _run(monkeypatch, _Docker())
-    assert "the host CPU names: " in capsys.readouterr().out
+    line = "transcriber: of avx2, avx512f, avx_vnni, avx512_vnni the host CPU names: avx2\n"
+    assert line in capsys.readouterr().out
 
 
 def test_startup_refusal_reaches_the_smoke_when_the_service_writes_to_stderr(

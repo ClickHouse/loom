@@ -632,8 +632,8 @@ median and how many of the reference's words matched, or that none matched, or t
 only once it passed.
 
 **Sizing.** The `cpu` profile runs a 0.6-billion-parameter transducer quantized to 8 bits, for 25 European languages
-recognized without a hint. On an x86-64 CPU with AVX2 or AVX-512 and no VNNI, the runtime's default kernel saturates a
-product of 8-bit values and the model answers other words, so the recognizer asks for the kernel that does not
+recognized without a hint. On an x86-64 CPU with AVX2 or AVX-512 and no VNNI, the runtime's default kernel can saturate
+inside an 8-bit matrix product and the model answers other words, so the recognizer asks for the kernel that does not
 (`session.x64quantprecision`), which the runtime calls the slower one. A job wants 2 cores; its model process needs
 6 GiB of address space for media up to 7,200 s and 8 GiB up to 10,800 s, as speaker clustering's memory grows with the
 square of the length, so `LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` is at most 10,800 and the service refuses to start with
