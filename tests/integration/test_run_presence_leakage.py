@@ -59,7 +59,12 @@ from tests.integration._eventually import (  # noqa: E402
     overrides_adopted_sync,
     registry_change_adopted,
 )
-from tests.integration._resources import grant_rows, register_rows, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    grant_row,
+    grant_rows,
+    register_rows,
+    unique_org,
+)
 
 SHARED, QUIET, SYMBOL = "src/shared.py", "src/quiet.py", "pkg.shared_fn"
 # The file only the run of the restricted namespace changes.
@@ -228,19 +233,7 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
         )
         await grant_rows(
             get_client(),
-            [
-                {
-                    "org": org,
-                    "namespace": nss["vault"],
-                    "subject": f"vault-{tag}",
-                    "role": "admin",
-                    "granted_at": now,
-                    "granted_by": "presence-suite",
-                    "revoked_at": None,
-                    "version": 1,
-                    "status": "active",
-                }
-            ],
+            [grant_row(org, nss["vault"], f"vault-{tag}", "admin")],
         )
         await repo_registry.insert_entry(
             org=org,
