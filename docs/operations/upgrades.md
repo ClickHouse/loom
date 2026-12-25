@@ -1183,20 +1183,20 @@ A replica of the previous build serves no shadow row to any read, so a labelled 
 hidden from it, but it computes no label: it stores the same write unlabelled in the
 target, where every reader of the target reads it, and names the label fields in
 `ignored_args`. A working-memory write whose label names a namespace also waits, the same
-way, for every live replica to run migration 406, the first that reads a block under both
-names; a replica at migration 394 and below 406 stores a working-memory block unlabelled.
+way, for every live replica to run migration 408, the first that reads a block under both
+names; a replica at migration 394 and below 408 stores a working-memory block unlabelled.
 `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until every live
-replica runs migration 406, the first that labels each of these writes, and `enforced`
+replica runs migration 408, the first that labels each of these writes, and `enforced`
 after. A bot whose labelled writes must wait builds its client with
 `require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
 working-memory writes until it reads `enforced`; every other write of content, such as
 `knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
 ([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
-migration 394 and below 406 answers `enforced` once every live replica runs 394, and the
+migration 394 and below 408 answers `enforced` once every live replica runs 394, and the
 client keeps that answer: during an upgrade from such a release, finish the upgrade
 before relying on the option for working-memory writes, or send a label field, which
 such a replica names in `ignored_args`, so the client raises its not-applied error with
-the block stored. Do not roll back below migration 406 once a working-memory block is
+the block stored. Do not roll back below migration 408 once a working-memory block is
 stored in a shadow: a build below it keeps only its own text when it appends to that
 block, so the block's earlier text is lost
 ([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
@@ -3619,7 +3619,7 @@ upstream ids and mirrors).
 
 Three releases are named by their migrations: the release that reads labels (migration
 350), the release that writes them (migration 394) and the release that reads a
-working-memory block in a shadow (migration 406). A build below the block release reads a
+working-memory block in a shadow (migration 408). A build below the block release reads a
 block under its namespace alone; a build below the writing release stores a bot's write
 without the label its reads call for; a build below the reading release serves labelled
 rows to every reader of the namespace. Before any rollback, run the check on the build you

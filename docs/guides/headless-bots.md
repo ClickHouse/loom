@@ -828,7 +828,7 @@ the previous release does during an upgrade, stores the write unlabelled in the 
 names the label fields in `ignored_args`. A bot whose derived writes must never be stored
 unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
 TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
-enforced`, which it does once every live replica runs migration 406 and so labels each of
+enforced`, which it does once every live replica runs migration 408 and so labels each of
 these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert` and the
 working-memory writes with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`

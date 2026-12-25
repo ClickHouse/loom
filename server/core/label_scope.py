@@ -49,11 +49,11 @@ LABEL_MIGRATION: Final = 373
 # unlabelled in its target, so the write-labels capability is enforced only from here.
 WRITE_LABELS_MIGRATION: Final = 394
 # The first build that reads a working-memory block under its namespace and the namespace's
-# derived shadow (schemas/migrations/406_working_memory_labels_gate.sql, no statement). The
+# derived shadow (schemas/migrations/408_working_memory_labels_gate.sql, no statement). The
 # builds before it store a working-memory write unlabelled in its target and keep only their
 # own text when they append to a block stored in the shadow, so a labelled block is stored,
 # and the write-labels capability is enforced, only once every live build runs it.
-LABELLED_BLOCKS_MIGRATION: Final = 406
+LABELLED_BLOCKS_MIGRATION: Final = 408
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(

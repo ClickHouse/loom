@@ -1910,7 +1910,7 @@ class _LabelledBlockBuilds:
             ["N stores the block in the shadow", "N-1 reads"],
             id="the-target-row-stays-live",
         ),
-        pytest.param(("406_working_memory_labels_gate.sql",), {}, [], id="base-carries-it"),
+        pytest.param(("408_working_memory_labels_gate.sql",), {}, [], id="base-carries-it"),
     ],
 )
 def test_a_labelled_block_waits_for_every_build_to_read_the_shadow(
