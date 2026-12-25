@@ -48,8 +48,8 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import _search_body, _search_hits, _typed_hits_only
-from loom.memory import _recall_body, _search_result
+from loom.knowledge import search_body, search_hits, typed_hits_only
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -191,7 +191,7 @@ class LoomKnowledgeRetriever(_LoomRetriever):
         self.namespace_scope = namespace_scope
         self.search_kwargs = dict(search_kwargs or {})
         # The hits are parsed as `SearchHit`s: a projection or a table is refused here.
-        _typed_hits_only(self.search_kwargs)
+        typed_hits_only(self.search_kwargs)
 
     def _body(self, query: str, k: int) -> dict[str, Any]:
         kwargs: dict[str, Any] = {**self.search_kwargs, "top_k": k}
@@ -201,14 +201,14 @@ class LoomKnowledgeRetriever(_LoomRetriever):
             kwargs["uri_prefix"] = list(self.uri_prefix)
         # Always sent: the server's own default is `all_mine`.
         kwargs["namespace_scope"] = self.namespace_scope
-        return _search_body(query, **kwargs)
+        return search_body(query, **kwargs)
 
     def _rows(
         self, sent: dict[str, Any], answer: dict[str, Any], k: int
     ) -> list[tuple[str, str, float, dict[str, Any]]]:
         warn_left_out(self, answer)
         rows = []
-        for hit in _search_hits(sent, answer)[:k]:
+        for hit in search_hits(sent, answer)[:k]:
             # A hit names its namespace only on a fan-out; otherwise it is the agent's.
             namespace = hit.namespace or self.agent.namespace
             score = round(float(hit.similarity), 4)
@@ -266,7 +266,7 @@ class LoomMemoryRetriever(_LoomRetriever):
         self.honour_abstain = honour_abstain
 
     def _body(self, query: str, k: int) -> dict[str, Any]:
-        return _recall_body(
+        return recall_body(
             query, top_k=k, tags=self.search_tags, memory_type=self.memory_type or None
         )
 
@@ -281,7 +281,7 @@ class LoomMemoryRetriever(_LoomRetriever):
     def _rows(
         self, sent: dict[str, Any], answer: dict[str, Any], k: int
     ) -> list[tuple[str, str, float, dict[str, Any]]]:
-        result = _search_result(answer)
+        result = search_result(answer)
         hits = list(result)
         if self.honour_abstain:
             if result.abstain:

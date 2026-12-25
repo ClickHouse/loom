@@ -50,8 +50,8 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import STALE_FIELDS, stale_signal
-from loom.knowledge import _search_body, _search_hits, _typed_hits_only
-from loom.memory import _recall_body, _search_result
+from loom.knowledge import search_body, search_hits, typed_hits_only
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -109,7 +109,7 @@ class LoomRetriever(BaseRetriever):
         # Always sent: the server's own default is `all_mine`.
         self._search_kwargs["namespace_scope"] = namespace_scope
         # The hits are parsed as `SearchHit`s: a projection or a table is refused here.
-        _typed_hits_only(self._search_kwargs)
+        typed_hits_only(self._search_kwargs)
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
         if not isinstance(self._agent, SyncAgent):
@@ -117,7 +117,7 @@ class LoomRetriever(BaseRetriever):
                 "LoomRetriever.retrieve needs a loom.SyncAgent; with a loom.Agent, call aretrieve"
             )
         with _callback_scope(self._agent, self._protection):
-            body = _search_body(query_bundle.query_str, **self._search_kwargs)
+            body = search_body(query_bundle.query_str, **self._search_kwargs)
             return self._answered(body, self._agent.automatic_read("knowledge.search", body))
 
     async def _aretrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
@@ -125,12 +125,12 @@ class LoomRetriever(BaseRetriever):
             if isinstance(self._agent, SyncAgent):
                 # A SyncAgent blocks; its own loop thread serves the call.
                 return await asyncio.to_thread(self._retrieve, query_bundle)
-            body = _search_body(query_bundle.query_str, **self._search_kwargs)
+            body = search_body(query_bundle.query_str, **self._search_kwargs)
             return self._answered(body, await self._agent.automatic_read("knowledge.search", body))
 
     def _answered(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[NodeWithScore]:
         warn_left_out(self, answer)
-        return _nodes(_search_hits(sent, answer), self._agent.namespace)
+        return _nodes(search_hits(sent, answer), self._agent.namespace)
 
 
 _BOOKKEEPING = ("chunk_idx", "namespace", "tags")
@@ -232,11 +232,11 @@ class LoomMemoryBlock(BaseMemoryBlock[str]):
                 return ""
             # Read the namespace the block writes to, whatever the deployment's default;
             # with no agent_id the search reads every agent's memories there.
-            body = _recall_body(query, top_k=self.top_k, tags=self.tags, namespace_scope="this")
+            body = recall_body(query, top_k=self.top_k, tags=self.tags, namespace_scope="this")
             answer = await self._run(
                 self.agent.automatic_read, "memory.search", body, user_id=self.user_id
             )
-            result = _search_result(answer)
+            result = search_result(answer)
             hits = list(result)
             if self.honour_abstain:
                 if result.abstain:

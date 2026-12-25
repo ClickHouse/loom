@@ -36,7 +36,7 @@ class LoomPerItemWarning(UserWarning):
     `automatic_per_item` is `"own"` or `False`."""
 
 
-def checked(value: object) -> AutomaticPerItem | None:
+def as_setting(value: object) -> AutomaticPerItem | None:
     """`value` as a setting of `automatic_per_item`, or None when it is not one."""
     if value is True or value is False:
         return value

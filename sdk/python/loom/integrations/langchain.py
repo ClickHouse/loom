@@ -49,8 +49,8 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import _search_body, _search_hits, _typed_hits_only
-from loom.memory import _recall_body, _search_result
+from loom.knowledge import search_body, search_hits, typed_hits_only
+from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
@@ -141,7 +141,7 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     @classmethod
     def _typed_hits(cls, search_kwargs: dict[str, Any]) -> dict[str, Any]:
         # The hits are parsed as `SearchHit`s: a projection or a table is refused here.
-        _typed_hits_only(search_kwargs)
+        typed_hits_only(search_kwargs)
         return search_kwargs
 
     def _body(self, query: str) -> dict[str, Any]:
@@ -152,12 +152,12 @@ class LoomKnowledgeRetriever(_LoomRetriever):
             kwargs["uri_prefix"] = list(self.uri_prefix)
         # Always sent: the server's own default is `all_mine`.
         kwargs["namespace_scope"] = self.namespace_scope
-        return _search_body(query, **kwargs)
+        return search_body(query, **kwargs)
 
     def _documents(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[Document]:
         warn_left_out(self, answer)
         docs = []
-        for hit in _search_hits(sent, answer):
+        for hit in search_hits(sent, answer):
             # A hit names its namespace only on a fan-out; otherwise it is the agent's.
             namespace = hit.namespace or self.agent.namespace
             docs.append(
@@ -205,7 +205,7 @@ class LoomMemoryRetriever(_LoomRetriever):
     """Leave out memories below Loom's floor; no documents when Loom abstains."""
 
     def _body(self, query: str) -> dict[str, Any]:
-        return _recall_body(
+        return recall_body(
             query, top_k=self.k, tags=self.search_tags, memory_type=self.memory_type or None
         )
 
@@ -218,7 +218,7 @@ class LoomMemoryRetriever(_LoomRetriever):
         }
 
     def _documents(self, sent: dict[str, Any], answer: dict[str, Any]) -> list[Document]:
-        result = _search_result(answer)
+        result = search_result(answer)
         hits = list(result)
         if self.honour_abstain:
             if result.abstain:

@@ -3,11 +3,11 @@ the hits: a pending extraction, a degraded provider, the run's next step."""
 
 from __future__ import annotations
 
-from loom.memory import _search_result
+from loom.memory import search_result
 
 
 def test_envelope_signals_ride_the_result() -> None:
-    res = _search_result(
+    res = search_result(
         {
             "results": [],
             "pending_extraction": 2,
@@ -22,7 +22,7 @@ def test_envelope_signals_ride_the_result() -> None:
 
 def test_taken_up_hits_ride_the_result_apart_from_the_home_hits() -> None:
     hit = {"memory_type": "semantic", "content_excerpt": "x", "distance": 0.1, "similarity": 0.9}
-    res = _search_result(
+    res = search_result(
         {
             "results": [hit | {"memory_key": "home", "namespace": "mine"}],
             "taken_up_results": [
@@ -41,7 +41,7 @@ def test_taken_up_hits_ride_the_result_apart_from_the_home_hits() -> None:
 def test_the_searched_and_skipped_namespaces_and_the_next_page_ride_the_result() -> None:
     """Fails when the result drops a namespace the search left out, or the handle a
     search sent with `paging` asked for."""
-    res = _search_result(
+    res = search_result(
         {
             "results": [],
             "namespaces_searched": ["mine", "team-a"],
@@ -63,7 +63,7 @@ def test_a_typed_search_hands_back_its_type_check() -> None:
 
 
 def test_an_older_server_leaves_the_defaults() -> None:
-    res = _search_result({"results": []})
+    res = search_result({"results": []})
     assert (res.pending_extraction, res.degraded, res.next) == (0, (), "")
     assert res.taken_up_results == ()
     assert (res.namespaces_searched, res.namespaces_skipped, res.next_page) == ((), (), "")
