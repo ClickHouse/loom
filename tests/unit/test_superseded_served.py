@@ -262,6 +262,15 @@ async def test_successor_statement_scopes_both_reads() -> None:
     assert sql.count("user_id = {scope_uid:String}") == 2
     assert sql.count("session_id = {scope_sid:String}") == 2
     assert params["scope_uid"] == "u" and params["scope_sid"] == "s"
+    # the successors' FINAL read takes the keys that hold a named id, found without FINAL
+    successors = sql.split("LEFT JOIN", 1)[1]
+    keys, judged = successors.split("PREWHERE", 1)[1].split("tombstoned_at IS NULL", 1)
+    assert "FINAL" not in keys and "memory_id IN (SELECT toUUIDOrZero(superseded_by)" in keys
+    assert "superseded_by != ''" in keys  # a version that names nothing adds no id to look for
+    assert "{scope_uid:String}" not in keys and "{scope_uid:String}" in judged
+    # one snapshot for the key set and the read, whose granules no cached condition skips
+    assert "enable_shared_storage_snapshot_in_query = 1" in sql
+    assert "use_query_condition_cache = 0" in sql
 
 
 @pytest.mark.asyncio

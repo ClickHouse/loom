@@ -256,7 +256,7 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
     tally = Tally()
     await _retired_links(budget.phase(1.0 - RETIRED_LINKS_SHARE), tally, reads)
     now = utc_now()
-    found = [s for s in await reads.active_sources() if domain.served(s)]
+    found = [s for s in await reads.active_sources() if domain.retention_governed(s)]
     last = await gov_store.pass_order()
     # A source with an active rule is rechecked as one whose controls can delete: a rule's
     # sweep and its stale copies are found by the visit.
@@ -1522,8 +1522,9 @@ async def _settle(
 
 
 async def _settle_orphan(org: str, ns: str, name: str, tally: Tally) -> None:
-    """A governance row with no active served source and `unsettled` ids: cancel each id's
-    candidates by the id itself, outside any lease, then drop the ids from the row."""
+    """A governance row with no active source that takes retention and `unsettled` ids:
+    cancel each id's candidates by the id itself, outside any lease, then drop the ids
+    from the row."""
     with customer.for_org(org, namespace=ns), pipeline_actor(SYNC_WORKER_ACTOR):
         set_worker_identity(WORKER, org=org, namespace=ns)
         with sequential_reads():
@@ -1694,7 +1695,7 @@ async def retention_verdicts(
     """A released deferral of cause `retention`: remove while the source's retention still
     says so on the head now, cancel once it does not, keep while the controls cannot be
     read."""
-    if src is None or not src.active or not domain.served(src):
+    if src is None or not src.active or not domain.retention_governed(src):
         return {r.removal_id: "cancel" for r in removals}
     try:
         controls = await source_controls.controls_of(src)
@@ -1812,7 +1813,7 @@ async def hold_conflicts(
         return {key: HoldConflicts(revocation_purge=revoked[key]) for key in targets}
     with sequential_reads():
         found = await store.active_sources_in(org, sorted({ns for ns, _ in names | ruled}))
-    live = {(s.namespace, s.name): s for s in found if domain.served(s)}
+    live = {(s.namespace, s.name): s for s in found if domain.retention_governed(s)}
     wanted = sorted(k for k in names if k in live)
     rows = await store_controls.read_controls_across(org, wanted) if wanted else {}
     states = await gov_store.read_states_across(org, wanted) if wanted else {}

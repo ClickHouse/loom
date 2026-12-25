@@ -4362,7 +4362,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `exclude_authors` Array(String) DEFAULT ['answer_app'],
     `bot_threads_exclude` UInt8 DEFAULT 0,
     `bot_threads_keep_channels` Array(String) DEFAULT [],
-    `bot_threads_keep_authors` Array(String) DEFAULT []
+    `bot_threads_keep_authors` Array(String) DEFAULT [],
+    `backfill_days` Nullable(UInt16) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -6264,6 +6265,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_webhooks
     `url` String,
     `secret_ref` String,
     `events` Array(LowCardinality(String)),
+    `required_tag` String DEFAULT '',
+    `tagged_events` Array(LowCardinality(String)) DEFAULT [],
     `created_at` DateTime64(3) DEFAULT now64(3),
     `is_deleted` UInt8 DEFAULT 0,
     `version` UInt64

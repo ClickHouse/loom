@@ -444,7 +444,11 @@ class LabelScope:
     read whole. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those."""
+    the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
+    the label sets, or the grant of a namespace one names, could not be read, so `shadows`
+    may lack a set the request reads: a read serves fewer rows, while a caller that keeps
+    the readable sets past the request (an erasure's plan) refuses instead. The condition
+    does not read it, so `cache_key` leaves it out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -454,6 +458,7 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    shadows_unread: bool = False
 
     @property
     def narrows(self) -> bool:

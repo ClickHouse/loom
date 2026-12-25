@@ -13987,8 +13987,9 @@ in ClickHouse as before.
      rewritten remote names. An operator's entry whose remote is a path on
      the machine and whose name is written as a URL on a host in brackets takes the
      id a checkout names on N and another on N-1: name an entry over a path
-     `[host]/owner/name`, which both builds read alike, and key by that name where
-     the address holds no `.`. A square bracket stands in a
+     `[host]/owner/name`, which both builds read alike, and key by that name; for an
+     address that holds a `.`, the rule "A name that starts with an IPv6 address in
+     brackets is keyed by the whole address" holds. A square bracket stands in a
      remote only around the address in its host position: N refuses, with the same
      code, and the same words where no other sentence of the parser refuses the
      value first, a remote that holds one anywhere else, written or
@@ -20548,7 +20549,153 @@ in ClickHouse as before.
      `source_worker/tests/test_api_version.py` the worker's choice of error, and the
      mixed-version gate N-1's answer to the commit a worker sends it.
 
-NNN. **A worker's put whose embedding call was not sent for its endpoint answers that
+850. **A source assigned to a worker takes retention and a first-run window once every
+     process reads them** (`421_source_controls_backfill.sql`;
+     `source_controls.SOURCE_BACKFILL_MIGRATION`). The migration adds
+     `knowledge_source_controls.backfill_days`, `Nullable(UInt16)` and null by default,
+     which reads every item. N applies retention to such a source whose copies live in
+     the namespace: its claim answers `item_floor`, its put and each `put_batch` entry
+     answer `unchanged` for an upload past retention or before the window, and its
+     governance pass visits the source. N-1 does none of this: it neither selects nor
+     writes `backfill_days`, its decoder reads a retention above 0 on such a source as
+     unreadable, and its put reads the source's controls for the secret policy. So N
+     answers `set_retention` on such a source, except a dry run, with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live process runs migration 421, and no retention or window exists on one
+     while N-1 serves. `backfill_days` and `backfill_all` are request fields N-1 does
+     not know: it names them in `ignored_args` on a source it serves, and the SDK CLI
+     reports them as not applied; on an assigned source it answers `not_governable`
+     before applying anything, so the dashboard, which sends a window for an assigned
+     source only, never meets an ignored one. The claim's `item_floor`, the answer's
+     `backfill_days` and the upload's `moved_from` are additive. A worker that does not
+     know the floor fetches every item and the put keeps it out; it sends no
+     `moved_from` either, so it reports gone the listed copy of a document it finds
+     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
+     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
+     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
+     writes no `backfill_days` and so clears the window; none happens once the gate
+     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
+     fails on the unreadable controls and stores nothing, and N-1 refuses
+     `set_retention` on it (`not_governable`), so a namespace admin turns the retention
+     off on N before the rollback; a window alone is ignored.
+     `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
+     gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
+     build lists a window while N-1 serves.
+
+851. **A webhook limited to one tag** (`422_memory_webhook_tag.sql`): the new columns
+     `required_tag` and `tagged_events` default to the empty string and an empty list.
+     A registration without a tag uses `events` as before. One with a tag leaves
+     `events` empty, so an older writer cannot announce an unrelated memory to it.
+     N-1 rejects the object form of `events` on registration. N waits for every live
+     replica to run migration 422 before accepting that form (`machines.require_fleet`).
+     Until then a registration with a tag returns 503 `rollout_incomplete`. An older
+     server could replace a subscription at the same URL without its tag. Remove
+     filtered registrations before rolling back.
+     `tests/unit/test_memory_webhooks.py` checks both the empty `events` list and
+     the refusal during an upgrade. The mixed-version gate does not check this rule.
+
+852. **An erasure tells a table or push source's owner webhook once every process sends
+     its notice as one** (`423_owner_notice_gate.sql`, no statement;
+     `owner_notices.OWNER_NOTICE_MIGRATION`). N's namespace and person erasure sagas run
+     `source_owner.capture` and `source_owner.notify`, which record the notices to the
+     owners of the table and push sources they reach in the ledger row's `detail`
+     (`owner_notices`, and `owner_notices_cut` past 1000) and enqueue a
+     `source.erasure_notice` for each owner webhook. N-1's delivery worker reads such an
+     event as a memory event: under the ClickHouse authority it finds no history for the
+     key column, which holds the source's name, and gives the event up as erased; under
+     the Postgres authority N files the job in namespace '' with the source's name as the
+     payload's `memory_key`, which N-1 does not read, so N-1 would POST it with an empty
+     `source`. So N leaves a webhook notice `pending` until `machines.fleet_at` says every
+     live process runs migration 423, and N's `erasure_recovery` pass sends the pending
+     notices of completed erasures then; N sends an email notice at once, since no other
+     build takes part in it. N-1 knows neither step: a saga N captured that N-1 resumes
+     completes without the notify step, its notices left `pending` for N's recovery pass to
+     send (two passes that overlap during the deploy may both send such an email, as a
+     crash just after the send may; a webhook notice keeps its event id and reaches the
+     receiver once), and a saga N-1 started records none, as before. N-1 reads the
+     receipt by its own keys and ignores these, and the status fields `owner_notices` and
+     `owner_notices_cut` are additions an N-1 client ignores. After a rollback, N-1 gives
+     up or sends without a source name each notice still in the outbox or the job table,
+     as above, and settles none: their receipts read `enqueued` until N's recovery pass,
+     after a new upgrade, settles them from their deliveries, or `webhook_unknown` once
+     the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
+     the mixed-version gate does not check this rule.
+
+853. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
+     (no migration; no stored form: the registry stores no key and no id). The rule is
+     about an operator's entry whose remote `repo_key` reads no host from (a path, a
+     `file://` URL, or any other text it reads neither as a URL with a host nor as
+     `login@host:path`) and whose name has a path after a first part that holds a `.` and,
+     percent-decoded, is an IPv6 address in brackets with nothing, or a `:` with digits or
+     without, after them, such as `[2001:db8::0.0.0.1]/owner/name`, written with a dotted
+     quad, and about a branch `code.repo.add_branch` copies from such an entry. N keys
+     such a name as written, percent-decoded and lower-cased, with the port that follows
+     the brackets (`repo_key`), as both builds key a name whose address holds no `.`, and
+     where the remote is a path on the machine N gives the entry the id a checkout names
+     whose remote spells the address as the name spells it, percent-decoded. N keys the
+     name so where the key keeps its first part: no `..` segment follows the address, and
+     the first part holds no `@`, `?` or `#`, each written or percent-encoded; any other
+     name both builds key alike. N-1, the build before this rule, derives another key for
+     such a name and, over a path on the machine, another id. Both are derived at each
+     read from the stored name and remote, so N reads a row N-1 wrote with N's key and id,
+     and no registry row is rewritten. Each build compares the keys it derives itself, so
+     which entries are one repository, and which trunk a branch of such an entry is given,
+     follow the build that serves the call. What rule 619 says of the two keys of an entry
+     on a host in brackets holds for these two: the name of the claim an add holds on the
+     repository and branch, so the branches of such an entry are added one call at a time
+     until every replica runs N, and again during a rollback; the shape
+     `code.paths_status` answers and the header a staged batch of an `external` entry
+     keeps, so a complete snapshot of such an entry is shipped once the indexer instance
+     and every replica and worker run N; the mirror of a branch row, which each host of N
+     clones again under N's name before its sweep removes the directory under N-1's (rule
+     583); and the `repo_key` `code.repos` answers, which the clients compare with the
+     host and path of a checkout's origin, with the key a shown reference states. The
+     Markdown documents of such an entry follow its id on the build whose worker leads
+     (rules 403 and 416), and the documents of a synced source on its trunk take the
+     `repo:<id>` tag of the build that writes or rewrites them (the rule "Card tags reach
+     every copy"); the rest stays under the id it was written with, as
+     [operator-configured repositories](../features/code-index/repositories.md#operator-configured-repositories)
+     says for an edit of such an entry's `repo`. A legal hold placed on the repository and
+     an instruction ref keep the id they stored: an operator places the hold again by the
+     entry's `repo:<id>` after the first ingest pass of N. The provider, the PR source and
+     the coverage host of such an entry are the same on both builds. No fleet gate. After
+     a rollback N-1 derives its own key and id again: its next pass brings the Markdown
+     documents back under its id and retires those under N's, a source's documents take
+     its tag again, and the other rows keep the id they were written with. To keep one key
+     and one id while both builds serve, write the address in the name in hex groups
+     before the upgrade (`[2001:db8::1]/owner/name`): both builds read that name alike,
+     and the entry has the id of that spelling. `tests/unit/test_code_remote_spec.py` and
+     `tests/unit/test_repo_config_inheritance.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+854. **`namespace.register` answers whether it created the namespace, and its audit row
+     records it** (no migration; a wire field added: `created` on the answer; a stored
+     form: the audit subject keys `registered` and `created`). N's `namespace.register`
+     answers `created`, true when the call created the namespace and false when it wrote
+     the settings of a registered one or wrote nothing, and the call's audit row holds
+     the answer's `registered` and `created`. `registered` is false for a call that wrote
+     nothing: a dry run, or a previewed change sent without `preview_sha256`. N-1 answers
+     without `created`, whichever the call did, and stores its row without the two keys:
+     a client that reads an absent `created` as false takes a creation N-1 served for a
+     change until the upgrade ends, and on a retry of a key N-1 answered until that
+     stored answer expires (24 hours). N's dashboard words a `namespace.register` row by
+     them: a preview for `registered` false or an input that holds `dry_run` true, else a
+     creation for `created` true, a change of the namespace's settings for `created`
+     false, and "Created or changed namespace" for a row without `created`. That last
+     wording is every other row N-1 stores, the row of a previewed change sent without
+     `preview_sha256` included, though that call wrote nothing. A tab on N-1's bundle
+     words every `namespace.register` row as a creation, N's rows included, until it
+     reloads. A creation whose call fails after the registry row is written leaves no
+     audit row on either build, and N records the retry, which finds the namespace
+     registered, as a change. A row's hash is taken over its subject as stored, so the
+     verifier passes rows with the keys and rows without them on both builds. A rollback
+     leaves N's rows with the keys, which N-1 serves as stored and words as a creation;
+     it needs no step. `tests/unit/test_identity_audit_subjects.py`,
+     `frontend/src/views/admin/Audit.test.tsx` and
+     `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
+     gate does not check this rule.
+
+855. **A worker's put whose embedding call was not sent for its endpoint answers that
      error** (`knowledge.source.worker.put` and `knowledge.source.worker.put_batch`; no
      migration; no stored form, wire field or setting differs). A put's embedding call
      for a restricted scope (a mirror, or a namespace classified restricted) is not sent

@@ -10,6 +10,7 @@ import asyncio
 import base64
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -39,19 +40,25 @@ from server.knowledge.api.models_source_worker import (
 )
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
 from server.knowledge.app import (
+    document_effects,
     extractors,
     ingest_lane,
+    item_links_write,
     legal_holds,
     screening,
     source_push_turns,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
@@ -218,6 +225,91 @@ def test_a_batch_stores_each_entry_as_its_put_would_in_one_write(
     assert not any(u in json.dumps(audit, default=str) for u in uris)
 
 
+def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
+    world: ops._World, lane: ops._Library
+) -> None:
+    """Fails when a batch entry's copy keeps a malformed link or facet value, leaves out
+    a well-formed one, its result counts other than what it left out, or one whose text
+    is too large to store counts any, as a put's does not."""
+    src = world.assign()
+    claim = ops._claim().claim
+    link = {"relation": "cites", "target": "https://acme.example.com/a"}
+    entries = {"links": [link, {"relation": "cites"}], "facets": {"team": [3]}}
+    declared = _entry("page-1", **entries)
+    over = "a" * (MAX_LIVE_TEXT_BYTES + 1)
+    large = _entry("page-3", over, payload=ops._gzip(over), payload_encoding="gzip", **entries)
+    answer = _batch(claim, declared, _entry("page-2"), large)
+    assert [(r.status, r.links_invalid, r.facets_invalid) for r in answer.results] == [
+        ("stored", 1, 1),
+        ("stored", 0, 0),
+        ("too_large", 0, 0),
+    ]
+    metadata = json.loads(lane.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
+    assert metadata["entry_links"] == [{**link, "attributes": {}}]
+    assert "entry_facets" not in metadata
+    # An entry answered without a write counts them as a put would.
+    again = _batch(claim, declared)
+    assert [(r.status, r.links_invalid, r.facets_invalid) for r in again.results] == [
+        ("unchanged", 1, 1)
+    ]
+
+
+# What the derive of each copy a write stores counts in `_derives`: a link the registry
+# refused, one the write found invalid, one past the item's cap, a facet value its rule
+# dropped and one of a field no rule's id names.
+DERIVED = WriteCounts(
+    invalid=1,
+    refused={"relation_unknown": 1},
+    capped=1,
+    facets_dropped=1,
+    reasons={"attribute_type": 1, "relation_unknown": 1, "facet:undeclared": 1},
+)
+
+
+def _derives(monkeypatch: pytest.MonkeyPatch, *, clean: Sequence[str] = ()) -> list[str]:
+    """Each copy a write stores derived, among its effects, as `DERIVED`, or with
+    nothing to count when its address is among `clean`, its counts kept where the
+    write's link writes keep them (`item_links_write.counts_into`); the copies derived,
+    in order. A put's answer is held to the real derive in `test_entry_links_derive.py`:
+    this one keys each count to its batch entry."""
+    derived: list[str] = []
+
+    async def effects(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+        owners = item_links_write._OWNERS.get()
+        for c in ctxs:
+            if owners is not None and c.row is not None:
+                owners[c.source_uri] = WriteCounts() if c.source_uri in clean else DERIVED
+                derived.append(c.source_uri)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", effects)
+    return derived
+
+
+def test_each_stored_entry_answers_what_its_copys_derive_did_not_store(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch entry's result leaves out what its copy's derive did not
+    store, answers another entry's, or answers it for an entry no write derived, as a
+    put's answer does not."""
+    src = world.assign()
+    claim = ops._claim().claim
+    copies = [assigned_uri(src.source_id, d) for d in ("page-1", "page-2")]
+    derived = _derives(monkeypatch, clean=copies[1:])
+    malformed = _entry("page-1", links=[{"relation": ""}])
+    answer = _batch(claim, malformed, _entry("page-2"))
+    assert derived == copies
+    assert [
+        (r.status, r.links_invalid, r.links_refused, r.links_capped, r.facets_dropped)
+        for r in answer.results
+    ] == [("stored", 2, {"relation_unknown": 1}, 1, 2), ("stored", 0, {}, 0, 0)]
+    again = _batch(claim, malformed)
+    assert [
+        (r.status, r.links_invalid, r.links_refused, r.links_capped, r.facets_dropped)
+        for r in again.results
+    ] == [("unchanged", 1, {}, 0, 0)]
+
+
 def test_a_batch_sent_again_is_unchanged_and_writes_nothing(
     world: ops._World, lane: ops._Library
 ) -> None:
@@ -235,6 +327,136 @@ def test_a_batch_sent_again_is_unchanged_and_writes_nothing(
     changed = _batch(claim, entries[0], _entry("page-2", "# page-2\n\nA new text."))
     assert _statuses(changed) == ["unchanged", "stored"]
     assert lane.embedder.calls == calls + 1
+
+
+def test_the_sources_retention_and_window_keep_entries_out_as_a_put_does(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry past retention, or before the first-run window with no copy, is
+    written, or one with a copy or with no item time is kept out: each is answered as
+    its put would be, and the batch goes on."""
+    src = world.assign()
+    claim = ops._claim().claim
+
+    def days(n: int) -> str:
+        return (ops.START - timedelta(days=n)).isoformat()
+
+    assert _statuses(_batch(claim, _entry("page-1", modified_at=days(100)))) == ["stored"]
+
+    async def controls_of(s: Any) -> Controls:
+        return Controls(s.source_id, 365, "all", backfill_days=10)
+
+    monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
+    turns._turn_controls.clear()
+    try:
+        answer = _batch(
+            claim,
+            _entry("page-1", "# page-1\n\nA new text.", modified_at=days(100)),
+            _entry("page-2", modified_at=days(100)),
+            _entry("page-3", modified_at=days(400)),
+            _entry("page-4", modified_at=""),
+            _entry("page-5", modified_at=days(5)),
+        )
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["stored", "unchanged", "unchanged", "stored", "stored"]
+    assert lane.copies(src.source_id) == [
+        assigned_uri(src.source_id, page) for page in ("page-1", "page-4", "page-5")
+    ]
+
+
+def test_a_moved_entry_is_held_for_the_window_by_its_listed_copy(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry before the window at an id with no copy is kept out although it
+    names as `moved_from` a listed id the source holds its copy at, as a put of it is
+    stored, or when one naming an id with no copy, or with a document another writer
+    made, is stored; the listed copies are read in the batch's one read."""
+    src = world.assign()
+    claim = ops._claim().claim
+    old = (ops.START - timedelta(days=100)).isoformat()
+    assert _statuses(_batch(claim, _entry("page-1", modified_at=old))) == ["stored"]
+    theirs = documents_repo.build_document_row(
+        prior=None,
+        org=ops.ORG,
+        namespace=ops.HOME,
+        source_uri=assigned_uri(src.source_id, "page-9"),
+        content="A member's own.",
+        actor="human:wes",
+        version=1,
+    )
+    lane.docs[theirs["source_uri"]] = dict(theirs)
+
+    async def controls_of(s: Any) -> Controls:
+        return Controls(s.source_id, backfill_days=10)
+
+    monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
+    turns._turn_controls.clear()
+    lane.stored_at_reads.clear()
+    try:
+        answer = _batch(
+            claim,
+            _entry("page-2", modified_at=old, moved_from="page-8"),
+            _entry("page-3", modified_at=old, moved_from="page-9"),
+            _entry("page-4", modified_at=old, moved_from="page-1"),
+        )
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["unchanged", "unchanged", "stored"]
+    assert lane.copies(src.source_id) == [
+        assigned_uri(src.source_id, page) for page in ("page-1", "page-4")
+    ]
+    pages = ("page-1", "page-2", "page-3", "page-4", "page-8", "page-9")
+    assert [read for read in lane.stored_at_reads if read[0] == "batch"] == [
+        ("batch", sorted(assigned_uri(src.source_id, page) for page in pages))
+    ]
+
+
+def test_an_entry_past_retention_is_answered_as_its_put_before_any_screen(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when put and put_batch decide in different orders: an upload past retention
+    whose address another writer holds, or whose text the source's policy refuses, is
+    answered `unchanged` by both, and neither screens it."""
+    src = world.assign()
+    claim = ops._claim().claim
+    taken = assigned_uri(src.source_id, "page-1")
+    theirs = documents_repo.build_document_row(
+        prior=None,
+        org=ops.ORG,
+        namespace=ops.HOME,
+        source_uri=taken,
+        content="A member's own.",
+        actor="human:wes",
+        version=1,
+    )
+    lane.docs[taken] = dict(theirs)
+    screened: list[str] = []
+
+    async def screen_text(**kw: Any) -> Any:
+        screened.append("put")
+        raise AssertionError("an upload kept out is screened")
+
+    async def screen_until_refused(*_: Any, **__: Any) -> Any:
+        screened.append("batch")
+        raise AssertionError("an entry kept out is screened")
+
+    async def controls_of(s: Any) -> Controls:
+        return Controls(s.source_id, 30, "all", secret_policy="refuse")
+
+    monkeypatch.setattr(screening, "screen_text", screen_text)
+    monkeypatch.setattr(screening, "screen_until_refused", screen_until_refused)
+    monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
+    old = (ops.START - timedelta(days=40)).isoformat()
+    entries = (_entry("page-1", modified_at=old), _entry("page-2", f"key {CLOUD}", modified_at=old))
+    turns._turn_controls.clear()
+    try:
+        batch = _statuses(_batch(claim, *entries))
+        puts = [ops._put(claim, entry).status for entry in entries]
+    finally:
+        turns._turn_controls.clear()
+    assert batch == puts == ["unchanged", "unchanged"]
+    assert screened == [] and lane.docs[taken] == dict(theirs)
 
 
 def test_the_batch_stops_at_the_first_entry_that_fails(
@@ -599,11 +821,11 @@ def test_an_entry_its_policy_refuses_ends_the_batch_as_its_put_answers(
         return Controls(s.source_id, secret_policy="refuse")
 
     monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     try:
         answer = _batch(claim, _entry("page-1"), _entry("page-2", f"key {CLOUD}"), _entry("page-3"))
     finally:
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     failed = answer.results[1]
     assert (failed.error_code, failed.reason) == ("VALIDATION_FAILED", "secret_refused")
@@ -1165,7 +1387,7 @@ def test_a_list_withheld_after_the_entry_that_ended_the_batch_is_not_counted(
         return Controls(s.source_id, secret_policy="refuse")
 
     monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     try:
         answer = _batch(
             claim,
@@ -1174,7 +1396,7 @@ def test_a_list_withheld_after_the_entry_that_ended_the_batch_is_not_counted(
             _entry("page-3"),
         )
     finally:
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     assert counted == []
 
@@ -1316,13 +1538,13 @@ def test_no_value_the_screen_takes_out_reaches_the_embedder(
     monkeypatch.setattr(knowledge_repo, "insert_chunks", inserted)
     monkeypatch.setattr(held_items, "insert_held", insert_held)
     monkeypatch.setattr(held_items, "stored_rows", stored_rows)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     try:
         answer = _batch(
             claim, _entry("page-1"), _entry("page-2", f"Moorings.\n\nkey {CLOUD}"), _entry("page-3")
         )
     finally:
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
     assert _statuses(answer) == ["stored"] * 3
     uri = assigned_uri(src.source_id, "page-2")
     assert sent and not any(CLOUD in text for text in sent)

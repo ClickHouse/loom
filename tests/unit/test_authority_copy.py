@@ -1061,7 +1061,7 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     step is skipped."""
     from server.core import namespace_write_marks
     from server.erasure.app import backends as erasure_backends
-    from server.erasure.app import saga
+    from server.erasure.app import owner_notices, saga
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import pg_ledger as erasure_pg_ledger
 
@@ -1109,6 +1109,10 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(saga, "pin_person_hashes", bump)  # no directory to read
     monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
+    # A namespace saga's owner steps, which run under either authority.
+    capture, notify = owner_notices.CAPTURE_STEP, owner_notices.NOTIFY_STEP
+    monkeypatch.setattr(owner_notices, "capture_namespace", step(capture)[1])
+    monkeypatch.setattr(owner_notices, "notify_namespace", step(notify)[1])
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
     own = [n for n, _ in steps if n != skipped]
@@ -1131,15 +1135,15 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     checkpoints.clear()
     reopened.clear()
     await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
-    expected = [*own, "verify.residue"]
+    expected = [capture, *own, notify, "verify.residue"]
     checkpointed = len(expected) + 1
     assert ran == expected
     assert len(checkpoints) == checkpointed
     assert all(skipped not in names for names in checkpoints)
     assert reopened == reopens(checkpointed)
-    # One read per step that runs: `erasure_hold_waits.record` and `verify.residue` enter
-    # the erased scope too.
-    assert len(mirror_reads) == checkpointed
+    # One read per step that runs but the notify step, which enters no scope:
+    # `erasure_hold_waits.record` and `verify.residue` enter the erased scope too.
+    assert len(mirror_reads) == checkpointed - 1
 
 
 @pytest.mark.asyncio

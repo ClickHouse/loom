@@ -28,6 +28,7 @@ from server.erasure.domain.ledger_sql import (
     LIVE_LEDGER_DAYS,
     PG_FENCE_SCOPE_VALUE,
 )
+from server.erasure.domain.owner_notices import without_notices
 from server.erasure.store.ledger import LIVE_LEDGER
 from server.settings import settings
 
@@ -64,8 +65,11 @@ _OPEN_CHECK_AFTER = timedelta(minutes=10)
 
 
 def _kept_detail(row: Mapping[str, Any]) -> str:
-    """The `detail` of `row` this ledger keeps: a namespace erasure's ('' for none)."""
-    return str(row.get("detail") or "") if row["scope_type"] in _PLANNED_SCOPES else ""
+    """The `detail` of `row` this ledger keeps: a namespace erasure's ('' for none),
+    without the owner notices its run records, which are progress too."""
+    if row["scope_type"] not in _PLANNED_SCOPES:
+        return ""
+    return without_notices(str(row.get("detail") or ""))
 
 
 # On a conflict, a privacy mark is promoted, and an empty `detail` takes the one given: a

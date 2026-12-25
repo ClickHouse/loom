@@ -1,7 +1,9 @@
 """The facets contributor of a derive (docs/architecture/links.md#facets): a source
-profile's facet rules over one stored item's title, text and metadata. It reads the
-compiled patterns, the path lookups and the per-item bound its input carries and no
-cache or setting, so a wave may run it in a worker thread with the other contributors."""
+profile's facet rules over one stored item's title, text and metadata, and the facet
+values a worker's row declares (`entry_links.ENTRY_FACETS_KEY`) under the rules their
+fields name. It reads the compiled patterns, the path lookups and the per-item bound its
+input carries and no cache or setting, so a wave may run it in a worker thread with the
+other contributors."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.knowledge.domain import facets, hidden_text, reference_rules
+from server.knowledge.domain.entry_links import ENTRY_FACETS_KEY
 from server.knowledge.domain.facets import (
     COUNT_PREFIX,
     EXPLAIN_SOURCES,
@@ -18,8 +21,11 @@ from server.knowledge.domain.facets import (
     INPUT_TEXT,
     RULE_UNKNOWN,
     TEMPLATE_UNMATCHED,
+    UNDECLARED_COUNT,
     FacetInput,
+    FacetRule,
     FacetValue,
+    FieldRule,
 )
 from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.section_split import Section, detect_sections
@@ -33,12 +39,17 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     write tombstones every other facet the item still holds. The rules read the text a
     read serves (`DeriveInput.text`), and give no value across a place where a passage
     was cut out of it, which no read serves; a value's span over it is kept as offsets
-    into the stored text (`_at_stored`), as a read of the values places it."""
+    into the stored text (`_at_stored`), as a read of the values places it. A field a
+    worker's row declares is read by the rule of its id (`_declared`)."""
     stored = item.profile
-    rules = stored.profile.facets
+    rules, undeclared = _declared(stored.profile.facets, item.metadata)
     unread = stored.unread_facet_rules()
+    undeclared_counts = {UNDECLARED_COUNT: undeclared} if undeclared else {}
     if not rules:
-        return Contribution(facets=facets.FacetResult(unread=unread), counts=_unread(len(unread)))
+        return Contribution(
+            facets=facets.FacetResult(unread=unread),
+            counts={**_unread(len(unread)), **undeclared_counts},
+        )
     # One character for one, a lone surrogate as `?`: RE2 reads UTF-8, and every span
     # stays an offset into the text read.
     title = reference_rules.prepare(item.title).text
@@ -83,8 +94,34 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     if unmatched := sum(res.unmatched.values()):
         counts[f"{COUNT_PREFIX}{TEMPLATE_UNMATCHED}"] += unmatched
     counts.update(_unread(len(unread)))
+    counts.update(undeclared_counts)
     values = [_at_stored(v, item.cuts) for v in res.values] if item.cuts else res.values
     return Contribution(facets=replace(res, values=values, unread=unread), counts=dict(counts))
+
+
+def _declared(
+    rules: Sequence[FacetRule], metadata: Mapping[str, Any]
+) -> tuple[Sequence[FacetRule], int]:
+    """`rules` with each rule whose id names a field the item's row declares
+    (`ENTRY_FACETS_KEY`, as the put kept them) reading those values in place of its own
+    input, so they are typed, bounded and counted as the rule's; and how many declared
+    values no rule's id names, which are not stored."""
+    fields = metadata.get(ENTRY_FACETS_KEY)
+    if not isinstance(fields, Mapping) or not fields:
+        return rules, 0
+    ids = {r.id for r in rules}
+    undeclared = sum(
+        len(values) if isinstance(values, list) else 1
+        for name, values in fields.items()
+        if name not in ids
+    )
+    return [_reads_declared(r) if r.id in fields else r for r in rules], undeclared
+
+
+def _reads_declared(r: FacetRule) -> FacetRule:
+    """`r` reading the values the row declares under its id."""
+    path = f"{ENTRY_FACETS_KEY}.{r.id}"
+    return r.model_copy(update={"rule": FieldRule(kind="field", path=path)})
 
 
 def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:

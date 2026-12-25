@@ -336,6 +336,85 @@ def collect(
     return session.receipt(context)
 
 
+def collect_turns(
+    stream: Iterable[bytes],
+    context: Row,
+    checkout: Path,
+    *,
+    codex: bool,
+    include_hooks: bool = False,
+) -> Row:
+    """Follow resumed turns with one checkout and a repeated native session identity."""
+    spans = Spans(checkout, context)
+    turns: list[Row] = []
+    identity = None
+    session = None
+    complete = True
+    for line in stream:
+        if not line.strip():
+            continue
+        if session is None:
+            session = Session(spans, codex=codex, include_hooks=include_hooks)
+        session.consume((line,))
+        if session.terminal is None:
+            continue
+        if not session.session or (identity is not None and identity != session.session):
+            raise MixedSessions
+        identity = session.session
+        turn = _turn(session, complete)
+        turns.append(turn)
+        complete = turn["rereads"] is not None
+        spans.next_turn()
+        session = None
+    if session is not None:
+        if not session.session or (identity is not None and session.session != identity):
+            raise MixedSessions
+        turns.append(_turn(session, False))
+        complete = False
+    if not turns:
+        raise MixedSessions
+    return {
+        **{
+            k: context.get(k)
+            for k in ("task", "arm", "repetition", "client", "revision", "model", "cache_policy")
+        },
+        "turns": turns,
+        "coverage_complete": complete,
+    }
+
+
+def _turn(session: Session, complete: bool) -> Row:
+    # Terminal usage can be cumulative on resume. Never join these as distinct bills.
+    receipt = session.receipt({})
+    spans = session.spans
+    known = complete and receipt["rereads"] is not None
+    return {
+        "turn": spans.turn,
+        "reported_dollars": receipt["dollars"],
+        "prior_turn_rereads": spans.prior_turn_rereads if known else None,
+        "same_turn_rereads": spans.same_turn_rereads if known else None,
+        "rereads": receipt["rereads"] if known else None,
+        **{
+            k: receipt[k]
+            for k in (
+                "stream_complete",
+                "listed",
+                "plugins",
+                "tool_calls",
+                "answered_requests",
+                "hooks",
+                "pointers_delivered",
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+                "spans",
+                "unknown_spans",
+            )
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("format", choices=("stream-json", "exec-json"))
@@ -346,10 +425,12 @@ def main() -> None:
         action="store_true",
         help="the benchmark client was run with hook events included",
     )
+    parser.add_argument("--turns", action="store_true", help="inspect resumed turns of one session")
     args = parser.parse_args()
     context = json.loads(args.context.read_text())
     try:
-        receipt = collect(
+        reader = collect_turns if args.turns else collect
+        receipt = reader(
             sys.stdin.buffer,
             context,
             args.checkout,
@@ -357,6 +438,8 @@ def main() -> None:
             include_hooks=args.include_hook_events,
         )
     except MixedSessions:
+        if args.turns:
+            parser.error("expected turns of one declared session")
         parser.error("expected one benchmark session and one terminal result")
     print(json.dumps(receipt, allow_nan=False))
 

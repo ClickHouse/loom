@@ -21,10 +21,12 @@ import { CACHE_TTL_MS } from "./repo-due.mjs";
 import { lastLookup, namesRemote, ownIndexed, remoteAt } from "./repo-scope.mjs";
 import { callFiles } from "./session-paths.mjs";
 import { noRecallNow } from "./session-switches.mjs";
-import { normalizeToolName } from "./shell-command.mjs";
+import { commandText, normalizeToolName, parseBashBulk } from "./shell-command.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
-import { parseLines, readTail } from "./transcript.mjs";
+import { parseLines, readRange, readTail } from "./transcript.mjs";
 
+const focusOn = () => process.env.LOOM_PROMPT_FOCUS === "on";
+const overlapOn = () => process.env.LOOM_PROMPT_OVERLAP === "on";
 const KIND = "prompt-focus";
 const LIMIT = 8;
 const TTL = 10 * 60 * 1000;
@@ -33,7 +35,7 @@ const hash = (value) => createHash("sha256").update(JSON.stringify(value)).diges
 function enabled(payload, view) {
   return (
     process.env.LOOM_PROMPT_PLAN === "compact" &&
-    process.env.LOOM_PROMPT_FOCUS === "on" &&
+    (focusOn() || overlapOn()) &&
     planeEnabled("code") &&
     promptPointersMode() !== "off" &&
     typeof payload.session_id === "string" &&
@@ -73,6 +75,8 @@ function identity(root, repo, token, sessionId, deadline) {
   return hash([
     sessionId,
     hookClient(),
+    focusOn(),
+    overlapOn(),
     root,
     origin,
     head,
@@ -118,23 +122,37 @@ function recent(session, scope) {
   return state.entries.slice(0, LIMIT).filter((e) => e?.at <= now && now - e.at < TTL);
 }
 
-function readReceipt(payload) {
-  const file = payload.tool_response?.file;
+function readReceipt(payload, at) {
+  const id = payload.tool_use_id;
+  const result = payload.tool_response;
+  if (
+    !payload.transcript_path ||
+    typeof id !== "string" ||
+    !id ||
+    result.truncated ||
+    result.isTruncated ||
+    result.deferred
+  )
+    return;
+  const call = hash([payload.transcript_path, id]);
+  if (hookClient() === "codex" && overlapOn() && normalizeToolName(payload.tool_name) === "Bash") {
+    const command = commandText(payload.tool_input).trim();
+    if (!/^(?:cat|sed)\s/.test(command) || /[\n\r]/.test(command)) return;
+    const part = parseBashBulk(command);
+    if (part?.kind !== "read") return;
+    return { at, call, mode: "shell", first: part.offset ?? 1, count: part.limit ?? null };
+  }
+  const file = result.file;
   if (
     payload.tool_name !== "Read" ||
-    !payload.transcript_path ||
-    typeof payload.tool_use_id !== "string" ||
-    !payload.tool_use_id ||
     !Number.isSafeInteger(file?.startLine) ||
     file.startLine < 1 ||
     !Number.isSafeInteger(file.numLines) ||
     file.numLines < 1 ||
-    file.numLines > 2000 ||
-    payload.tool_response.truncated ||
-    payload.tool_response.isTruncated
+    file.numLines > 2000
   )
-    return undefined;
-  return { call: hash([payload.transcript_path, payload.tool_use_id]), first: file.startLine, count: file.numLines };
+    return;
+  return { at, call, mode: "numbered", first: file.startLine, count: file.numLines };
 }
 
 // An unsuccessful Codex patch can return plain text. Only the success
@@ -174,6 +192,9 @@ export function noteFocus(event, payload, view) {
       result.exitCode
     )
       return;
+    const at = Date.now();
+    const read = readReceipt(payload, at);
+    if (!read && !focusOn()) return;
     const cwd = path.resolve(payload.cwd, payload.tool_input?.workdir || payload.tool_input?.cwd || ".");
     const deadline = Date.now() + 1500;
     const batches = fileBatches(payload, cwd);
@@ -184,8 +205,6 @@ export function noteFocus(event, payload, view) {
     const repo = lastLookup(root);
     const scope = identity(root, repo, token, session, deadline);
     if (!scope) return;
-    const read = readReceipt(payload);
-    const at = Date.now();
     // A shell result with no status can also be an error. Only an
     // actual excerpt of this file shows it was read.
     const shell = normalizeToolName(payload.tool_name) === "Bash";
@@ -204,7 +223,20 @@ export function noteFocus(event, payload, view) {
       }
     }
     if (!accepted.size) return;
-    const entries = [...accepted.values(), ...recent(session, scope).filter((e) => !accepted.has(e.path))];
+    const previous = recent(session, scope);
+    // A new read may add a disjoint range. Only its latest receipt can
+    // qualify for the bare edit shortcut, even when overlap is on.
+    if (read && overlapOn()) {
+      for (const old of previous) {
+        const next = accepted.get(old.path);
+        if (next?.stamp === old.stamp && old.read) {
+          next.earlier = [old.read, ...(old.earlier || [])]
+            .filter((r) => r.call !== read.call && at - r.at < TTL)
+            .slice(0, 3);
+        }
+      }
+    }
+    const entries = [...accepted.values(), ...previous.filter((e) => !accepted.has(e.path))];
     writeSessionState(KIND, session, { scope, entries: entries.slice(0, LIMIT) });
   } catch {
     // Missing or changing files cost a hint, never a tool result.
@@ -241,36 +273,155 @@ function containsLine(file, output) {
   );
 }
 
-function delivered(payload, read, file, blob) {
-  if (!read || !payload.transcript_path || hookClient() !== "claude-code") return false;
+// Follow the completed conversation branch. A bare edit still requires
+// the immediately preceding result. Older turns qualify only for ranking.
+function claudeResults(rows, session, latest, add) {
+  const main = rows.filter((r) => r?.sessionId === session && !r.isSidechain && r.uuid);
+  let reply = main.pop();
+  // A Stop hook can leave its summary after the reply. It belongs to
+  // that reply only when the parent link reaches it directly.
+  if (reply?.type === "system" && reply.subtype === "stop_hook_summary") {
+    if (
+      reply.isCompactSummary ||
+      reply.isApiErrorMessage ||
+      reply.preventedContinuation ||
+      reply.hookErrors?.length ||
+      reply.failedHookErrorIndexes?.length ||
+      reply.parentUuid !== main.at(-1)?.uuid
+    )
+      return;
+    reply = main.pop();
+  }
+  if (reply?.type !== "assistant" || reply.isApiErrorMessage || reply.message?.stop_reason !== "end_turn") return;
+  for (let row = main.pop(); row; row = main.pop()) {
+    if (
+      row.uuid !== reply.parentUuid ||
+      row.isCompactSummary ||
+      row.isApiErrorMessage ||
+      row.message?.stop_reason === "max_tokens" ||
+      row.subtype === "compact_boundary"
+    )
+      break;
+    reply = row;
+    if (row.type === "attachment") continue;
+    if (row.type === "user" && Array.isArray(row.message?.content)) {
+      for (const block of row.message.content) {
+        if (
+          block?.type === "tool_result" &&
+          !block.is_error &&
+          !block.truncated &&
+          !block.isTruncated &&
+          !block.deferred
+        ) {
+          add(block.tool_use_id, block.content);
+        }
+      }
+    }
+    if (latest) break;
+  }
+}
+
+// A Codex tool event has no exit status. Require the inline result in
+// a completed turn of this rollout, including a successful process exit.
+function codexResults(rows, payload, add) {
+  const head = readRange(payload.transcript_path, 0, 64 * 1024).toString("utf8");
+  const end = head.indexOf("\n");
+  if (end < 0) return;
+  const meta = parseLines(head.slice(0, end))[0];
+  if (meta?.type !== "session_meta" || meta.payload?.id !== payload.session_id) return;
+  let completed = false;
+  for (const row of rows.reverse()) {
+    const item = row?.payload;
+    if (
+      ["compacted", "session_meta"].includes(row?.type) ||
+      ["context_compacted", "thread_rolled_back"].includes(item?.type)
+    )
+      break;
+    if (row?.type === "event_msg") {
+      if (item?.type === "task_complete") completed = true;
+      if (item?.type === "turn_aborted" || item?.type === "task_started") completed = false;
+    }
+    if (
+      !completed ||
+      row?.type !== "response_item" ||
+      item?.type !== "function_call_output" ||
+      item.truncated ||
+      item.isTruncated ||
+      item.deferred ||
+      item.is_error ||
+      typeof item.output !== "string"
+    )
+      continue;
+    const match =
+      /^(?:Chunk ID: [^\n]+\n)?(?:Wall time: [^\n]+\n)?Process exited with code 0\n(?:Original token count: \d+\n)?Output:\n([\s\S]*)$/.exec(
+        item.output,
+      );
+    if (match) add(item.call_id, match[1]);
+  }
+}
+
+function inlineResults(payload, latest) {
+  const results = new Map();
+  const add = (id, text) => {
+    if (typeof id === "string" && id && typeof text === "string")
+      results.set(hash([payload.transcript_path, id]), text);
+  };
   const tail = readTail(payload.transcript_path, 128 * 1024);
   const rows = parseLines(tail.slice(0, tail.lastIndexOf("\n") + 1));
-  // The client can attach a prompt snapshot between the Read and the
-  // reply. Follow only that conversation branch, never a prior answer.
-  const main = rows.filter((r) => r?.sessionId === payload.session_id && !r.isSidechain && r.uuid);
-  let reply = main.pop();
-  if (reply?.type !== "assistant" || reply.isApiErrorMessage || reply.message?.stop_reason !== "end_turn") return false;
-  let result = main.pop();
-  while (result?.type === "attachment" && reply.parentUuid === result.uuid) {
-    reply = result;
-    result = main.pop();
-  }
-  if (result?.type !== "user" || reply.parentUuid !== result.uuid) return false;
-  const blocks = result.message?.content;
-  const block =
-    Array.isArray(blocks) &&
-    blocks.find((b) => b?.type === "tool_result" && hash([payload.transcript_path, b.tool_use_id]) === read.call);
-  if (!block || block.is_error || block.truncated || block.deferred || typeof block.content !== "string") return false;
-  const lines = block.content.replace(/\n$/, "").split("\n");
-  if (lines.length !== read.count) return false;
-  const bytes = smallSource(file);
-  if (!bytes || createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== blob) return false;
-  const source = bytes.toString("utf8").split(/\r?\n/);
+  if (hookClient() === "claude-code") claudeResults(rows, payload.session_id, latest, add);
+  else if (!latest && hookClient() === "codex") codexResults(rows, payload, add);
+  return results;
+}
+
+function verifiedLines(read, content, source) {
+  const first = read.first;
+  const count = Math.min(read.count ?? source.length, source.length - first + 1);
+  if (count <= 0 || count > 2000 || (read.mode === "numbered" && count !== read.count)) return 0;
+  const lines = content.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (lines.length !== count) return 0;
   return lines.every((line, i) => {
+    const n = first + i;
+    if (read.mode === "shell") return line === source[n - 1];
     const numbered = /^ *(\d+)[→\t](.*)$/.exec(line);
-    const n = read.first + i;
     return numbered && Number(numbered[1]) === n && numbered[2] === source[n - 1];
-  });
+  })
+    ? count
+    : 0;
+}
+
+// Neither the transcript nor source text goes in the session cache.
+// Count each delivered line once, even for intersecting reads.
+function delivered(payload, root, active, files, deadline, latest = false) {
+  const spans = new Map();
+  if (!payload.transcript_path || !active.some((e) => e.read)) return spans;
+  const results = inlineResults(payload, latest);
+  for (const entry of active) {
+    if (Date.now() >= deadline) break;
+    const reads = [entry.read, ...(latest ? [] : entry.earlier || [])].filter(
+      (read) => read && results.has(read.call) && read.at <= Date.now() && Date.now() - read.at < TTL,
+    );
+    if (!reads.length) continue;
+    const bytes = smallSource(path.join(root, entry.path));
+    if (
+      !bytes ||
+      createHash("sha1")
+        .update("blob " + bytes.length + "\0")
+        .update(bytes)
+        .digest("hex") !== files.get(entry.path).blob
+    )
+      continue;
+    const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+      .decode(bytes)
+      .replace(/\r?\n$/, "")
+      .split(/\r?\n/);
+    const lines = new Set();
+    for (const read of reads) {
+      const count = verifiedLines(read, results.get(read.call), source);
+      for (let i = 0; i < count; i++) lines.add(read.first + i);
+    }
+    if (lines.size) spans.set(entry.path, lines);
+  }
+  return spans;
 }
 
 /** Only the bare edit instruction is eligible. A request to read, check,
@@ -284,6 +435,7 @@ export function promptFocus(payload, view, root, repo, lookup, token, deadline) 
       !(lookup.op === "code.symbol" && /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(payload.prompt))
     )
       return {};
+    if (!search && (!focusOn() || hookClient() !== "claude-code")) return {};
     const scope = identity(root, repo, token, payload.session_id, deadline);
     if (!scope) return {};
     const entries = recent(payload.session_id, scope);
@@ -295,11 +447,25 @@ export function promptFocus(payload, view, root, repo, lookup, token, deadline) 
       deadline,
     );
     const active = entries.filter((e) => files.get(e.path)?.stamp === e.stamp && e.stamp);
-    if (search) return { paths: active.map((e) => e.path) };
+    if (search) {
+      const out = focusOn() ? { paths: active.map((e) => e.path) } : {};
+      if (
+        overlapOn() &&
+        !view.everOff &&
+        !/\b(?:verify|verification|confirm|check|re-?(?:check|read|view|visit|verify)|read|inspect|again|repeat|independent(?:ly)?)\b/i.test(
+          payload.prompt,
+        )
+      ) {
+        const spans = delivered(payload, root, active, files, deadline);
+        if (spans.size) out.overlap = { spans, commit: repo.asOf };
+      }
+      return out;
+    }
     const [p, line] = lookup.name.split(":");
-    const read = active.find((e) => e.path === p)?.read;
+    const entry = active.find((e) => e.path === p);
+    const read = entry?.read;
     if (!read || line < read.first || line >= read.first + read.count || view.everOff) return {};
-    return { visible: delivered(payload, read, path.join(root, p), files.get(p).blob) };
+    return { visible: delivered(payload, root, [entry], files, deadline, true).get(p)?.has(Number(line)) };
   } catch {
     return {};
   }
