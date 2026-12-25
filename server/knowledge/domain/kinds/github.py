@@ -287,11 +287,17 @@ def _labels(entry: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(n for n in names if n)[:MAX_LABELS]
 
 
+def ignored_label(entry: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    """The first of a listed issue's labels the repository item's ignore list names, as the
+    list holds it (lower-cased); '' when it names none."""
+    ignore = set(item.get("ignore_labels") or ())
+    return next((n for n in (lb.lower() for lb in _labels(entry)) if n in ignore), "")
+
+
 def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
     """Why the repository item's ignore lists keep a listed issue out: `label` for one of
     its labels, `issue_author` for its author; '' when neither does."""
-    labels = {n.lower() for n in _labels(entry)}
-    if not labels.isdisjoint(item.get("ignore_labels") or ()):
+    if ignored_label(entry, item):
         return "label"
     if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
         return "issue_author"
@@ -893,6 +899,7 @@ __all__ = [
     "ignore_digest",
     "ignore_lists",
     "ignored",
+    "ignored_label",
     "is_pull",
     "issue_facts",
     "login_of",

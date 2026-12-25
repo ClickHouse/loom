@@ -128,6 +128,24 @@ async def active_entries(
         )
 
 
+async def created_at_of(
+    org: str, namespace: str, entry_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` was created, by id: an id with no active row
+    (an entry removed since) is absent. Reads no hash of the person."""
+    ids = sorted(set(entry_ids))
+    if not ids:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT entry_id, created_at FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND entry_id IN {ids:Array(String)} LIMIT {n:UInt32}",
+            {"org": org, "ns": namespace, "ids": ids, "n": len(ids)},
+        )
+    return {str(r["entry_id"]): r["created_at"] for r in rows}
+
+
 async def entries_erased_whole_at(
     org: str, namespace: str, address_sha256: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
