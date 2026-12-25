@@ -354,6 +354,19 @@ def test_a_route_is_pinned_side_by_side() -> None:
     ]
 
 
+def test_a_route_side_that_comes_or_goes_is_named_at_its_root() -> None:
+    route = RouteContract("/v1/x", 1, response=_Out, events={"hit": _Out})
+    pinned = {"version": 1, "ops": {}, "routes": {route.key: route_entry(route)}}
+    quiet = dataclasses.replace(route, events={})
+    after = {"version": 1, "ops": {}, "routes": {route.key: route_entry(quiet)}}
+    assert diff_contract(pinned, after) == [
+        ContractChange("route:/v1/x", "event:hit", "$", "removed", True)
+    ]
+    assert diff_contract(after, pinned) == [
+        ContractChange("route:/v1/x", "event:hit", "$", "added", False)
+    ]
+
+
 def test_a_renamed_model_is_no_change() -> None:
     assert diff_contract(_snap(), _snap(_In, _OutItemsRenamed)) == []
     # A path added under a new field is named once, at the field.

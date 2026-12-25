@@ -695,7 +695,13 @@ fn a_released_decoder_reads_a_search_answer_with_evidence_fields() {
 
 #[test]
 fn a_document_answer_from_a_server_one_release_behind_reads_its_coverage_as_absent() {
-    let report = json!({"pages": 3, "parsed": 3});
+    let report = json!({
+        "complete": false,
+        "unit": "pages",
+        "total": 14,
+        "extracted": 12,
+        "lost": ["images"],
+    });
     let older: KnowledgeGetOutput = serde_json::from_value(json!({
         "found": true,
         "source_uri": "handbook/refunds.md",

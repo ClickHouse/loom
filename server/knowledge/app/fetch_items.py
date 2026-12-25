@@ -52,6 +52,7 @@ from server.core.errors import ReplyBudgetTooSmallError
 from server.core.escaped_text import escaped_len
 from server.core.read_envelope import (
     PAGE_MARGIN_CHARS,
+    Coverage,
     Cut,
     CutReason,
     NextCall,
@@ -477,19 +478,23 @@ def _answer(
     max_items: int,
     *,
     capped: bool = False,
+    coverage: Coverage | None = None,
 ) -> KnowledgeGetOutput:
     """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`:
     reason `cap` when `rest` is past the `max_items` documents one call reads (`capped`),
-    else the budget's, and the coverage of both: the documents found, read partly when an
-    item was deferred or its text cut, and the live source each fresh read of an entity
-    read now. The room of the documents and the cut is held once (`_held`), and each
-    item's read measured what its live source adds beside its page."""
-    coverage = fetch_coverage(
-        found=sum(bool(item.found) for item in served),
-        deferred=len(rest),
-        paged=any(item.truncated for item in served),
-        fresh_legs=[item._fresh_leg for item in served if item._fresh_leg is not None],
-    )
+    else the budget's, and `coverage`, by default that of both: the documents found, read
+    partly when an item was deferred, for the cap or the budget, or its text cut, and the
+    live source each fresh read of an entity read now. The room of the documents and the
+    cut is held once (`_held`), and each item's read measured what its live source adds
+    beside its page."""
+    if coverage is None:
+        coverage = fetch_coverage(
+            found=sum(bool(item.found) for item in served),
+            deferred=len(rest),
+            capped=capped,
+            paged=any(item.truncated for item in served),
+            fresh_legs=[item._fresh_leg for item in served if item._fresh_leg is not None],
+        )
     deferred = [
         FetchItemOut(source_uri=item.source_uri, namespace=_namespace(input, item), deferred=True)
         for item in rest
@@ -559,11 +564,11 @@ def _held(
     (`_sent_size`). Every continuation names `reply_chars` at the widest a call may send
     (`item_links_read.widest_continuations`), so the least budget a refusal names serves
     the call when it is sent back as `reply_chars`, whatever its digits, and the least
-    graph fits beside the items. Its coverage is the widest the answer's own can be: every
-    item counted found, and the read cut."""
+    graph fits beside the items. Its coverage is the widest the answer's own can be
+    (`_widest_coverage`)."""
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
-    skeleton = _answer(input, [], items, budget, max_items)
-    skeleton.coverage = fetch_coverage(found=len(items), deferred=len(items))
+    coverage = _widest_coverage(len(items))
+    skeleton = _answer(input, [], items, budget, max_items, coverage=coverage)
     if walk is None:
         return _sent_size(skeleton, budget) + PAGE_MARGIN_CHARS
     item_links_read.note_walk(skeleton, walk, input)
@@ -571,6 +576,14 @@ def _held(
     assert budget.chars is not None and room is not None  # only a bounded read holds room
     least = item_links_read.widest_continuations(walk.graph(0, room.reason))
     return budget.chars - room.chars + room.measure(least)
+
+
+def _widest_coverage(n: int) -> Coverage:
+    """The widest coverage a read of `n` items answers: every item counted found and the
+    read cut, by the item cap or by the budget, whichever reads longer as dumped and on
+    the summary's own line."""
+    cuts = (fetch_coverage(found=n, deferred=n, capped=capped) for capped in (False, True))
+    return max(cuts, key=lambda cov: len(cov.model_dump_json()) + len(cov.summary))
 
 
 def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:

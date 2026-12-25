@@ -31,7 +31,7 @@ def id_read_coverage(found: bool) -> Coverage:
     audience (`authz.row_reach`), so a mark would tell a row held where the audience does
     not read from an id nothing holds, and the two answer alike."""
     leg = LegCoverage(leg="memory", state="searched", hits=int(found))
-    return present_coverage([leg], empty=not found, view="summary", narrowed=reach.narrowed())
+    return present_coverage([leg], empty=not found, view="summary")
 
 
 __all__ = ["id_read_coverage", "present_read_coverage"]

@@ -73,6 +73,12 @@ async def test_every_item_seeds_the_graph_read_or_deferred(
     assert [i.get("deferred", False) for i in dumped["items"]] == [False] * 20 + [True] * 10
     # Deferred past the documents one call reads, not past a budget.
     assert (dumped["cut"]["reason"], dumped["cut"]["remaining"]) == ("cap", 10)
+    assert dumped["coverage"]["legs"] == [
+        {"leg": "knowledge", "state": "partial", "reason": "hits", "hits": 20}
+    ]
+    assert dumped["coverage"]["summary"].startswith(
+        "Partly searched: documents (result cap reached)."
+    )
     nxt = dumped["cut"]["next"]["arguments"]
     assert [i["source_uri"] for i in nxt["items"]] == uris[20:]
     # The graph walked from the deferred items too, so their `next` walks no link.

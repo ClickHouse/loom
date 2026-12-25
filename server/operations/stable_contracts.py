@@ -426,8 +426,8 @@ def _aligned(old: Flat, new: Flat, *, sent: bool) -> Flat:
 
 def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[ContractChange]:
     """Every change between two snapshots, by op or route, side and path. A path added or
-    removed is named once, at the outermost path that came or went; the branches of a
-    union are compared by what they hold (`_aligned`)."""
+    removed is named once, at the outermost path that came or went, `$` for a whole side;
+    the branches of a union are compared by what they hold (`_aligned`)."""
     before, after = _entries(old), _entries(new)
     changes: list[ContractChange] = []
     for key in sorted(before.keys() | after.keys()):
@@ -442,11 +442,13 @@ def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[Contra
             a: Flat = before[key].get(side, {})
             b = _aligned(a, after[key].get(side, {}), sent=sent)
             gone, came = a.keys() - b.keys(), b.keys() - a.keys()
+            # A whole side that came or went is named at its root, `$`, the one path
+            # that is its own parent.
             for path in sorted(gone):
-                if _parent(path) not in gone:
+                if path == "$" or _parent(path) not in gone:
                     changes.append(ContractChange(key, side, path, "removed", True))
             for path in sorted(came):
-                if _parent(path) in came:
+                if path != "$" and _parent(path) in came:
                     continue
                 attrs = b[path]
                 # A union's new branch is one more value a client may send, never one it

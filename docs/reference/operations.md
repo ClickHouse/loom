@@ -140,6 +140,11 @@ or made nullable. It needs two things:
 - a changelog entry under Backward Incompatible Change that names the op and says
   `contract N`.
 
+One rise is the exception: `knowledge.get` contract 2 can ship in the same release as its
+`coverage` row. A client reads the extraction report from `extraction`. During a rolling
+upgrade from an older release, an answer's `coverage` holds either the extraction report or
+the coverage block.
+
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
 with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
 registry differs from it, and its update mode refuses to write a change that breaks a

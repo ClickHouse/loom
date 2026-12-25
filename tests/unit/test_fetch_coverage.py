@@ -1,6 +1,7 @@
 """A `knowledge.get` answer carries the shared coverage block: one `knowledge` leg that
-counts the documents found, read partly when the reply budget cut the answer, the live
-source of a fresh entity read, or the past-time block of a read at another time."""
+counts the documents found, read partly when the item cap or the reply budget cut the
+answer, the live source of a fresh entity read, named once however many items read it,
+or the past-time block of a read at another time."""
 
 from __future__ import annotations
 
@@ -36,6 +37,13 @@ def test_deferred_items_cut_the_read() -> None:
     assert cov.summary.startswith("Partly searched: documents (size cap reached).")
 
 
+def test_items_past_the_cap_cut_the_read_by_count() -> None:
+    cov = fetch_coverage(found=20, deferred=10, capped=True)
+    assert not cov.complete
+    assert [(leg.state, leg.reason, leg.hits) for leg in cov.legs] == [("partial", "hits", 20)]
+    assert cov.summary.startswith("Partly searched: documents (result cap reached).")
+
+
 def test_a_paged_body_cuts_the_read() -> None:
     assert not fetch_coverage(found=1, paged=True).complete
     paged = KnowledgeGetOutput(found=True, source_uri="handbook/refunds.md", truncated=True)
@@ -50,6 +58,28 @@ def test_a_live_source_not_read_leaves_the_block_incomplete() -> None:
     output = KnowledgeGetOutput(found=True, source_uri="issue:acme/42")
     output._fresh_leg = fresh
     assert answer_coverage(output).model_dump() == cov.model_dump()
+
+
+def test_items_that_read_one_live_source_name_it_once_as_read_least() -> None:
+    """Fails when an item whose live source was read hides another item's failed read of
+    the same source, or the source's entry counts the hits of one item alone."""
+    read = LegCoverage(leg="live:acme/issues", state="searched", hits=2)
+    pages = LegCoverage(leg="live:acme/pages", state="searched", hits=1)
+    cut = LegCoverage(leg="live:acme/issues", state="partial", reason="hits", hits=3)
+    down = LegCoverage(leg="live:acme/issues", state="unavailable", reason="upstream_error")
+    cov = fetch_coverage(found=4, fresh_legs=[read, pages, cut, down, read])
+    assert not cov.complete
+    assert [(leg.leg, leg.state, leg.reason, leg.hits) for leg in cov.legs] == [
+        ("knowledge", "searched", None, 4),
+        ("live:acme/issues", "unavailable", "upstream_error", 7),
+        ("live:acme/pages", "searched", None, 1),
+    ]
+    assert "Not searched: live source acme/issues (unavailable:" in cov.summary
+    # Partly read beside read whole: the partial read stands for the source.
+    held = fetch_coverage(found=2, fresh_legs=[read, cut]).legs[1]
+    assert (held.state, held.reason, held.hits) == ("partial", "hits", 5)
+    both = fetch_coverage(found=2, fresh_legs=[read, read])
+    assert both.complete and [leg.hits for leg in both.legs] == [2, 4]
 
 
 def test_a_past_time_block_is_returned_as_it_is() -> None:

@@ -40,7 +40,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, LegCoverage, ReplyBudget, bind_budget
 from server.identity.app import (
     history_policy,
     namespace_classification,
@@ -223,6 +223,32 @@ async def test_an_unreadable_item_answers_as_a_missing_one(world: dict[str, Any]
     missing = await _get(_items(*((OTHER, f"docs/40{i}.md") for i in range(4, 8))))
     assert out.coverage is not None and missing.coverage is not None
     assert out.coverage.model_dump() == missing.coverage.model_dump()
+
+
+async def test_fresh_items_that_read_one_live_source_name_it_once_as_read_least(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the answer's coverage is complete while one of two fresh reads of the
+    same live source failed, or counts the hits of one read alone."""
+    legs = {
+        "docs/1.md": LegCoverage(leg="live:team/issues", state="unavailable", reason="timeout"),
+        "docs/2.md": LegCoverage(leg="live:team/issues", state="searched", hits=2),
+    }
+
+    async def read_one(inp: KnowledgeGetInput) -> KnowledgeGetOutput:
+        out = KnowledgeGetOutput(found=True, source_uri=inp.source_uri, content="text")
+        out._fresh_leg = legs[inp.source_uri]
+        return out
+
+    out = await fetch_items.handle_items(_items(*legs, fresh=True), read_one, None)
+    assert out.coverage is not None and not out.coverage.complete
+    assert [leg.model_dump(exclude_none=True) for leg in out.coverage.legs] == [
+        {"leg": "knowledge", "state": "searched", "hits": 2},
+        {"leg": "live:team/issues", "state": "unavailable", "reason": "timeout", "hits": 2},
+    ]
+    assert "Not searched: live source team/issues (unavailable: timed out)." in (
+        out.coverage.summary
+    )
 
 
 async def test_an_unverifiable_item_check_fails_closed(world: dict[str, Any]) -> None:
