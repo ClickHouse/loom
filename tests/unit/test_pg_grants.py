@@ -388,11 +388,14 @@ async def test_postgres_lowers_a_spelling_as_clickhouse_does(
     monkeypatch.setattr(pg, "fetch", fetch)
     await grants.granted_spelling("acme", "ÅSA@X.IO")
     await grants.stored_spellings("acme", "ns", ["ÅKE@x.io"])
-    (spelled_sql, spelled), (stored_sql, stored) = fetch.sent
+    await grants.grant_spellings_in_org("acme", ["ÅKE@x.io", "Kim"])
+    (spelled_sql, spelled), (stored_sql, stored), (org_sql, in_org) = fetch.sent
     assert 'lower(subject) = lower($2::text COLLATE "C")' in spelled_sql
     assert spelled == ("acme", "ÅSA@X.IO")
     assert 'ANY(SELECT lower(s COLLATE "C") FROM unnest($3::text[]) AS s)' in stored_sql
     assert stored == ("acme", "ns", ["ÅKE@x.io"])
+    assert "lower(subject) = ANY($2::text[])" in org_sql
+    assert in_org == ("acme", ["kim", "Åke@x.io"])
 
 
 async def test_an_unstorable_spelling_leaves_out_nothing_more(

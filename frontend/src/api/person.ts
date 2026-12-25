@@ -21,7 +21,9 @@ export interface PersonRemoved {
   grants_revoked: number;
   released: string[];
   erased_namespaces: string[];
-  /** One per erasure, each read with erasure.status. */
+  /** The shared namespaces the person owns, which stay the org's under their name. */
+  shared_owned: string[];
+  /** One per erasure, each completed, each read with erasure.status. */
   erasure_ids: string[];
   /** Null when the server could not read them. */
   memories_written_left: MemoriesWrittenLeft[] | null;
@@ -32,4 +34,9 @@ export interface PersonRemoved {
  *  their user id are erased too. */
 export function removePerson(org: string, subject: string, eraseRows: boolean): Promise<PersonRemoved> {
   return post<PersonRemoved>("/v1/person.remove", { org, subject, erase_rows: eraseRows });
+}
+
+/** The same call as a dry run: what the removal would revoke and erase, changing nothing. */
+export function previewRemoval(org: string, subject: string): Promise<PersonRemoved> {
+  return post<PersonRemoved>("/v1/person.remove", { org, subject, dry_run: true });
 }

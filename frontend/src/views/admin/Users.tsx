@@ -37,7 +37,7 @@ import { Bots } from "./Bots";
 import { OperatorAccess } from "./OperatorAccess";
 import { OwnerAddress } from "./OwnerAddress";
 import { DeleteOrg } from "./DeleteOrg";
-import { RemovePersonAction } from "./RemovePerson";
+import { isPerson, RemovePersonAction } from "./RemovePerson";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -718,7 +718,7 @@ function UserListTable({
                         orgAdminCount={orgAdminCount}
                         onChanged={onUsersChanged}
                       />
-                      {u.is_service_account !== true && (
+                      {u.is_service_account !== true && isPerson(u.subject) && (
                         <RemovePersonAction org={adminsOf} subject={u.subject} onRemoved={onUsersChanged} />
                       )}
                     </div>

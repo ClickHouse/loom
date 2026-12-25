@@ -398,10 +398,12 @@ CASES = [
             grants_revoked=3,
             released=[ACCOUNT],
             erased_namespaces=[ACCOUNT],
+            shared_owned=["team-docs"],
             erasure_ids=["e-own", "e-rows"],
         ),
-        {"org": "acme", "subject": ACCOUNT, "erase_rows": True, "org_admin_revoked": True}
-        | {"sessions": 2, "tokens": 1, "grants_revoked": 3, "released": [ACCOUNT]}
+        {"org": "acme", "subject": ACCOUNT, "erase_rows": True, "dry_run": False}
+        | {"org_admin_revoked": True, "sessions": 2, "tokens": 1, "grants_revoked": 3}
+        | {"released": [ACCOUNT]}
         | {"erasure_ids": ["e-own", "e-rows"]},
         id="a person removed, named as the org stores them",
     ),

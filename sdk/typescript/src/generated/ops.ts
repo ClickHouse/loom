@@ -23369,10 +23369,12 @@ export interface PersonAliasRemoveOutput {
 export interface PersonRemoveInput {
   /** The org the person leaves: the caller's own. */
   org: string;
-  /** The person: their subject as admin.users lists it, or an email address their account names. */
+  /** The person: their subject as admin.users lists it, or an email verified for their account (single sign-on, or a linked address). */
   subject: string;
   /** Also erase the rows filed under the person's user id across the org, as erasure.request with scope_type user_id does, with a receipt of its own. */
   erase_rows?: boolean;
+  /** Answer what the removal would revoke and erase, changing nothing: the counts are 0 and no erasure starts. */
+  dry_run?: boolean;
 }
 
 export interface PersonRemoveOutput {
@@ -23380,9 +23382,9 @@ export interface PersonRemoveOutput {
   org: string;
   /** The person, as the org stores their subject. */
   subject: string;
-  /** Whether this call revoked the person's org admin row; false when they held none. */
+  /** Whether this call revoked an org admin row of the person, or with dry_run would; false when they held none. */
   org_admin_revoked: boolean;
-  /** The spellings of the person whose tokens and sign-in sessions in the org are revoked: the subject and each one the directory pairs with it. */
+  /** The spellings of the person whose tokens, sign-in sessions and grants in the org are revoked: the subject and each one a verified email or alias ties to it. */
   subjects: string[];
   /** The sign-in sessions the revocation ends. */
   sessions: number;
@@ -23394,7 +23396,9 @@ export interface PersonRemoveOutput {
   released: string[];
   /** The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the one */
   erased_namespaces: string[];
-  /** One erasure per saga, each with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows filed under th */
+  /** The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). */
+  shared_owned: string[];
+  /** One erasure per saga, each completed, with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows fil */
   erasure_ids: string[];
   /** The namespaces, outside the erased ones and those the caller may not read, that hold memories the person wrote under their own account and filed under another u */
   memories_written_left?: MemoriesWrittenLeft[] | null;

@@ -2075,7 +2075,10 @@ class BackendUnavailableError(LoomServerError):
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
-    refusal is `retryable`.
+    refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
+    and a 30 s wait when an erasure it started failed, or handed what was left to recovery
+    near its deadline: the message names the erasure, whose receipt erasure.status reads,
+    and no namespace was released. Send the removal again; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.

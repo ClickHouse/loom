@@ -499,7 +499,7 @@ module ClickHouse
         "person.alias_add" => OpSpec.new("person.alias_add", "person", "alias_add", true, false, "org_admin", "experimental", %w[org person address].freeze, %w[org person address].freeze),
         "person.alias_confirm" => OpSpec.new("person.alias_confirm", "person", "alias_confirm", true, false, "viewer", "experimental", %w[org alias_id].freeze, %w[org alias_id].freeze, false),
         "person.alias_remove" => OpSpec.new("person.alias_remove", "person", "alias_remove", true, false, "org_admin", "experimental", %w[org person address].freeze, %w[org person address].freeze),
-        "person.remove" => OpSpec.new("person.remove", "person", "remove", true, false, "org_admin", "experimental", %w[org subject erase_rows].freeze, %w[org subject].freeze, false),
+        "person.remove" => OpSpec.new("person.remove", "person", "remove", true, false, "org_admin", "experimental", %w[org subject erase_rows dry_run].freeze, %w[org subject].freeze, false),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace decision limit].freeze, %w[org namespace].freeze),
         "policy.delete" => OpSpec.new("policy.delete", "policy", "delete", true, false, "admin", "experimental", %w[org namespace policy_id removed_by].freeze, %w[org namespace policy_id].freeze),

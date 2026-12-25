@@ -22111,6 +22111,7 @@ type PersonRemoveInput struct {
 	Org       string `json:"org"`
 	Subject   string `json:"subject"`
 	EraseRows *bool  `json:"erase_rows,omitempty"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
 }
 
 // PersonRemoveOutput is the response from person.remove.
@@ -22128,6 +22129,7 @@ type PersonRemoveOutput struct {
 	GrantsRevoked                int64                           `json:"grants_revoked"`
 	Released                     []string                        `json:"released"`
 	ErasedNamespaces             []string                        `json:"erased_namespaces"`
+	SharedOwned                  []string                        `json:"shared_owned"`
 	ErasureIds                   []string                        `json:"erasure_ids"`
 	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
 	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`

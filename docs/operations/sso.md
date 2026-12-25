@@ -1119,10 +1119,10 @@ What Loom does with each request:
   it.
 - **Deleting** deactivates and the user answers 404 from then on
   (`auth.scim_deleted` is audited). It revokes every grant of each subject the
-  deactivation revokes, under each spelling the org's directory pairs with it,
-  in each org where the email reaches that subject. It erases none of the
-  person's namespaces or memories, releases no account and leaves their org
-  admin row: an org admin removes the person for that
+  deactivation revokes, under each spelling a verified email or alias ties to
+  it, in any letter case, in each org where the email reaches that subject. It
+  erases none of the person's namespaces or memories, releases no account and
+  leaves their org admin row: an org admin removes the person for that
   ([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
   It stops and revokes their connected
   accounts and service accounts, then erases their connected accounts, their
@@ -1225,12 +1225,15 @@ no token either. The service accounts and MCP tokens it ends show as revoked in 
 list, by `admin:<you>`, and their names are free again, as after a SCIM deactivation. The
 accounts, their grants and their data stay; this is not erasure.
 
-An org admin of the org sends the same request on its own token, never a delegated or
-scoped one, to end a member's tokens and sessions there, for example after a leaked token,
-without removing the person. It answers 403 for another org and for an `sa:` subject,
-which is revoked in every org and so by a platform admin alone; a member's service
-accounts end with the member's revocation. To take a person out of the org, their grants,
-own namespaces and account included, the org admin sends `person.remove`
+An org admin of the org sends the same request on its own token, never a delegated or scoped
+one, to end a member's tokens and sessions there, for example after a leaked token, without
+removing the person. It revokes the person the subject names under each spelling a verified
+email or alias ties to them, never an address only a self-signup typed, and is recorded as
+the org admin's (`human:<you>` on a sign-in). It answers 403 for another org, for an `sa:`
+subject and for a trusted caller, whose revocations hold in every org and so are a platform
+admin's alone, and 404 for a name nobody in the org holds; a member's service accounts end
+with the member's revocation. To take a person out of the org, their grants, own namespaces
+and account included, the org admin sends `person.remove`
 ([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was

@@ -445,9 +445,10 @@ async def delete(uid: str, *, org: str = "") -> bool:
 
 async def _revoke_grants(row: dict[str, Any]) -> None:
     """Revoke every grant of each subject the user's email reaches, in each org it reaches
-    it in (an org's own user: in that org alone), under each spelling the directory pairs
-    with it. A deactivation keeps them, so a reactivation finds the person as they were; a
-    delete ends the access for good, and a re-created user is granted again."""
+    it in (an org's own user: in that org alone), under each spelling a verified email or
+    alias ties to it, in any case. A deactivation keeps them, so a reactivation finds the
+    person as they were; a delete ends the access for good, and a re-created user is granted
+    again."""
     from server.auth.account_lifecycle import revoke_grants
 
     for subject, orgs in sorted((await _subjects(row["email"], _org(row))).items()):

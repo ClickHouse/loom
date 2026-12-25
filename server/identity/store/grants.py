@@ -906,6 +906,41 @@ async def granted_spelling(org: str, subject: str, *, ch: _CHClient | None = Non
     return None if row is None else str(row["subject"])
 
 
+async def grant_spellings_in_org(
+    org: str, subjects: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Each subject, as stored, of an unrevoked grant on any namespace of `org` that matches
+    one of `subjects` in any case, ASCII letters folded as the grant reads fold them, in
+    order: what a revocation of a person's grants rewrites (`live_rows_of` matches one
+    exactly). Read past a grant another replica just wrote."""
+    from server.core.ascii_case import ascii_lower
+    from server.core.ch import own_write_reads
+
+    wanted = sorted({ascii_lower(s) for s in subjects})
+    if not wanted:
+        return []
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT DISTINCT subject FROM loom.namespace_grants"
+            " WHERE lower(subject) = ANY($2::text[]) AND org = $1 AND revoked_at IS NULL"
+            " ORDER BY subject",
+            org,
+            wanted,
+        )
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                """
+                SELECT DISTINCT subject FROM loom.namespace_grants FINAL
+                WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)}
+                  AND revoked_at IS NULL
+                ORDER BY subject
+                """,
+                params={"org": org, "subs": wanted},
+            )
+    return [str(r["subject"]) for r in rows]
+
+
 async def live_rows_of(
     org: str, subject: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

@@ -229,9 +229,20 @@ async def revoke_in_org(
     handle its email. Raises, revoking nothing, when the directory cannot be read."""
     from server.auth.aliases import spellings
 
+    return await revoke_spellings(
+        org, await spellings(org, subject.strip()), by=by, reason=reason, at=at
+    )
+
+
+async def revoke_spellings(
+    org: str, subjects: list[str], *, by: str, reason: str = "", at: datetime | None = None
+) -> list[tuple[str, Revoked]]:
+    """`revoke_subject` in `org` for each of `subjects`, every revocation recorded before
+    any is finished, so a failure part way leaves none of them unwritten that a retry would
+    not write."""
     recorded = []
     errors = []
-    for s in await spellings(org, subject.strip()):
+    for s in subjects:
         try:
             recorded.append((s, await record(s, org=org, by=by, reason=reason, at=at)))
         except Exception as e:  # noqa: BLE001 — finish every revocation that was recorded

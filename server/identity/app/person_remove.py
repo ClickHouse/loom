@@ -1,28 +1,34 @@
-"""Removing a person from an org in one call (`person.remove`), and ending their access
-(`end_access`), whose grant step SCIM's delete shares (`revoke_grants`).
+"""Removing a person from an org in one call (`person.remove`), and revoking a person's
+grants, which SCIM's delete shares (`revoke_grants`).
 
-An org admin of the org removes the person on its own token. The steps run in this order,
-and a retry repeats each one harmlessly:
+An org admin of the org removes the person on its own token. The person is named by the
+subject the org stores or by an email verified for their account, and reached under each
+spelling a verified email or a verified alias ties to them (`spellings`). An address that
+only an unverified email ties is no spelling of theirs: anyone may type one at sign-up, so
+no step reaches another person's tokens, grants or namespaces through it. The steps run in
+this order, and a retry repeats each one harmlessly:
 
-1. the person's org admin row is revoked; the org's last org admin is refused before
-   anything is done;
-2. their tokens and sign-in sessions in the org end, under every spelling the directory
-   pairs with them, which also stops their connected accounts and revokes the tokens they
-   made there (`subject_revocation.revoke_in_org`);
-3. every grant they hold is revoked, under each spelling;
+1. the person's org admin rows are revoked, under each spelling; the org's last org admin
+   is refused before anything is done;
+2. their tokens and sign-in sessions in the org end under each spelling, which also stops
+   their connected accounts and revokes the tokens they made there
+   (`subject_revocation.revoke_spellings`);
+3. every grant they hold is revoked, under each spelling in any case;
 4. their own namespaces are erased in one `namespace_list` saga, and with `erase_rows` the
-   rows filed under their user id in a `user_id` saga, each with its own receipt;
+   rows filed under their user id in a `user_id` saga, each with its own receipt; a saga
+   that did not complete answers 503 and nothing is released;
 5. their own namespaces are released (`claim_release.release_claim`).
 
 The erasures run before the release: the release blanks the owner that finds the person's
-own namespaces and the email that ties their spellings, so a retry after a failure in
-between still finds both. What the person wrote into shared namespaces stays the org's
-content; the answer names where (`memories_written_left`).
+own namespaces and the email that ties their spellings, which a retry and a resumed saga
+read. What the person wrote into shared namespaces stays the org's content, and so do the
+shared namespaces they own, under their name until an org admin gives each another owner;
+the answer names both (`memories_written_left`, `shared_owned`). With `dry_run` the call
+answers what it would revoke and erase and changes nothing.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 from server.auth import aliases, authz, subject_revocation
@@ -37,13 +43,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
-from server.core.principals import has_aliases, subject_refusal
+from server.core.principals import SERVICE_ACCOUNT, USER, has_aliases, subject_refusal
 from server.erasure.app import handlers as erasure
 from server.erasure.app import namespace_purge
 from server.identity.api.models_person import PersonRemoveInput, PersonRemoveOutput
 from server.identity.app import grants, org_admin_changes
 from server.identity.app.claim_release import release_claim
 from server.identity.app.org_admin import one_org
+from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
@@ -52,62 +59,95 @@ from server.settings import settings
 _REASON = "person removed"
 
 
-@dataclass(frozen=True, slots=True)
-class Ended:
-    """What `end_access` ended: the spellings revoked, the sign-in sessions and the tokens
-    the person made that the revocation ends, and the grants revoked."""
-
-    subjects: list[str]
-    sessions: int
-    tokens: int
-    grants: int
+async def person_of(org: str, subject: str) -> str | None:
+    """The person `subject` names in `org`, as the org stores their subject, as
+    namespace.register names an owner: the login handle of the account an email is verified
+    for, else the owner of an active row or the subject of a live grant that is `subject` in
+    any case (`grants.listed_subject`); None when nobody is."""
+    held = await aliases.verified_owner(org, subject) if "@" in subject else None
+    return held or await grants.listed_subject(org, subject)
 
 
-async def end_access(org: str, subject: str, *, by: str) -> Ended:
-    """End `subject`'s access to `org`: revoke their tokens and sign-in sessions there under
-    every spelling the directory pairs with them, which stops their connected accounts and
-    revokes the tokens they made, then revoke every grant they hold. It never refuses, the
-    org's last org admin included. Raises when a store fails; a retry finishes it."""
-    done = await subject_revocation.revoke_in_org(org, subject, by=by, reason=_REASON)
-    return Ended(
-        subjects=[s for s, _ in done],
-        sessions=sum(d.sessions for _, d in done),
-        tokens=sum(d.tokens for _, d in done),
-        grants=await revoke_grants(org, subject, by=by),
-    )
+async def spellings(org: str, person: str) -> list[str]:
+    """`person` and each spelling a verified email or a verified alias ties to them
+    (`aliases.verified_tie`), with an address's lower case, as a revocation keys it. Never
+    one only an unverified email ties: anyone may type an address at sign-up. Raises when
+    the directory cannot be read."""
+    tied, _ = await aliases.verified_tie(org, person)
+    return list(dict.fromkeys([*tied, *(s.lower() for s in tied if "@" in s)]))
+
+
+def refuse_deployment_names(names: list[str]) -> None:
+    """Refuse an org admin's revocation of a trusted caller (`LOOM_TRUSTED_CALLERS`): a
+    revocation in one org also refuses the name's tokens of no one org, in every org
+    (`revocation.token_scope`), and a trusted caller's token is one, acting for people of
+    every org."""
+    trusted = {s.lower() for s in settings.trusted_callers_set}
+    for name in names:
+        if name.lower() in trusted:
+            raise AuthInsufficientError(
+                f"{quoted_name(name)} is a trusted caller of the deployment, whose token acts "
+                "in every org: only a platform admin revokes it"
+            )
 
 
 async def revoke_grants(org: str, subject: str, *, by: str) -> int:
-    """Revoke every grant `subject` holds in `org`, under each spelling the directory pairs
-    with it (`aliases.spellings`), and return how many. A grant is keyed by the spelling it
-    was written under, so each is revoked as stored."""
+    """Revoke every grant `subject` holds in `org` under each of its `spellings`, and
+    return how many. SCIM's delete runs it (`account_lifecycle.bind_grants`)."""
+    return await _revoke_grants(org, await spellings(org, subject), by)
+
+
+async def _revoke_grants(org: str, names: list[str], by: str) -> int:
+    """Revoke the grants stored under any of `names` in any case: a grant read folds a
+    subject's case, while a revocation rewrites each row under the spelling it holds."""
     revoked = 0
-    for spelling in await aliases.spellings(org, subject):
-        revoked += await grants.revoke_subject(org, spelling, actor=by)
+    for stored in await grants_repo.grant_spellings_in_org(org, names):
+        revoked += await grants.revoke_subject(org, stored, actor=by)
     return revoked
 
 
 async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     """Remove a person from the org in one call: the org's last org admin is refused (409
-    `PRECONDITION_FAILED`, `reason: "last_org_admin"`) and a name nobody in the org holds
-    answers 404."""
+    `PRECONDITION_FAILED`, `reason: "last_org_admin"`), a name nobody in the org holds
+    answers 404, and an erasure that did not complete 503 with nothing released."""
     org = input.org
     actor = _remover(org)
     person = await _person(org, input.subject)
+    names = await spellings(org, person)
+    refuse_deployment_names(names)
     # Read before anything changes: the release blanks the owner that finds them.
-    spellings = await aliases.spellings(org, person)
-    own = await own_namespaces(org, spellings)
+    own, shared = await owned(org, names)
     await _refuse_unread(org, own)
-    org_admin_revoked = await _revoke_org_admin(org, person, actor)
-    ended = await end_access(org, person, by=actor)
+    admin_rows = await _org_admin_rows(org, person, names)
+    if input.dry_run:
+        left, truncated = await _written_left(org, person, own)
+        return PersonRemoveOutput(
+            org=org,
+            subject=person,
+            org_admin_revoked=bool(admin_rows),
+            subjects=names,
+            sessions=0,
+            tokens=0,
+            grants_revoked=0,
+            released=[],
+            erased_namespaces=own,
+            shared_owned=shared,
+            erasure_ids=[],
+            memories_written_left=left,
+            memories_written_left_truncated=truncated,
+        )
+    org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
+    done = await subject_revocation.revoke_spellings(org, names, by=actor, reason=_REASON)
+    grants_revoked = await _revoke_grants(org, names, actor)
     erasure_ids = []
     if own:
-        erasure_ids.append(await _erase_namespaces(org, own, actor))
+        erased = await namespace_purge.erase_namespaces(org, own, requester=actor, external=True)
+        erasure_ids.append(_completed(erased))
     if input.erase_rows:
-        erasure_ids.append(await _erase_user(org, person, actor))
-    left, truncated = await erasure.written_left("person.remove", org, person)
-    if left is not None:
-        left = [w for w in left if w.namespace not in own]
+        erasure_ids.append(
+            _completed(await namespace_purge.erase_user(org, person, requester=actor))
+        )
+    left, truncated = await _written_left(org, person, own)
     released = [
         ns
         for ns in own
@@ -117,12 +157,13 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         org=org,
         subject=person,
         org_admin_revoked=org_admin_revoked,
-        subjects=ended.subjects,
-        sessions=ended.sessions,
-        tokens=ended.tokens,
-        grants_revoked=ended.grants,
+        subjects=[s for s, _ in done],
+        sessions=sum(d.sessions for _, d in done),
+        tokens=sum(d.tokens for _, d in done),
+        grants_revoked=grants_revoked,
         released=released,
         erased_namespaces=own,
+        shared_owned=shared,
         erasure_ids=erasure_ids,
         memories_written_left=left,
         memories_written_left_truncated=truncated,
@@ -147,30 +188,42 @@ def _remover(org: str) -> str:
 
 
 async def _person(org: str, subject: str) -> str:
-    """The person `subject` names in `org`, as the org stores their subject: the owner of an
-    active row or the subject of a live grant (`grants.listed_subject`). A subject no person
-    spells is refused, and one nobody in the org holds answers 404."""
-    if subject_refusal(subject) or not has_aliases(subject):
-        raise ValidationError(
-            f"{quoted_name(subject)} is no person's subject: a service account's tokens are "
-            "revoked by their name, an end user's rows erased by erasure.request with "
-            "scope_type user_id",
-            field="subject",
+    """The person `subject` names in `org` (`person_of`): a subject no person spells is
+    refused (422), and one nobody in the org holds answers 404."""
+    if subject.startswith(SERVICE_ACCOUNT):
+        refused = (
+            "a service account is no person: its tokens end with the removal of the person "
+            "who made it, or a platform admin revokes it by its name"
         )
-    person = await grants.listed_subject(org, subject)
-    if person is None:
-        raise NotFoundError(f"{quoted_name(subject)} holds nothing in org {quoted_name(org)}")
-    return person
+    elif subject.lower().startswith(USER):
+        refused = (
+            "an end user is no member of the org: erase their rows with erasure.request, "
+            "scope_type user_id"
+        )
+    elif subject_refusal(subject) or not has_aliases(subject):
+        refused = (
+            f"{quoted_name(subject)} names no person: send their subject, or an email "
+            "verified for their account"
+        )
+    else:
+        person = await person_of(org, subject)
+        if person is None:
+            raise NotFoundError(f"{quoted_name(subject)} holds nothing in org {quoted_name(org)}")
+        return person
+    raise ValidationError(refused, field="subject")
 
 
-async def own_namespaces(org: str, spellings: list[str]) -> list[str]:
-    """The namespaces of `org`, in any state, that are the person's own place and owned
-    under one of `spellings`: the account namespace named after them, the namespace Loom
-    provisioned for them (`personal-…`) and the one single sign-on gave them (`u-…`). A
-    shared namespace they own stays the org's."""
-    rows = await namespaces_repo.owned_by(org, spellings)
-    # An account claimed at sign-up is the row that names itself as its owner.
-    return sorted(ns for ns, owner in rows if is_own_namespace(ns) or owner == ns)
+async def owned(org: str, names: list[str]) -> tuple[list[str], list[str]]:
+    """The namespaces of `org`, in any state, owned under one of `names`, in two lists: the
+    person's own places, which the removal erases (the account namespace named after them,
+    the namespace Loom provisioned for them, `personal-…`, and the one single sign-on gave
+    them, `u-…`), and the shared namespaces they own, which stay the org's."""
+    own: list[str] = []
+    shared: list[str] = []
+    for ns, owner in await namespaces_repo.owned_by(org, names):
+        # An account claimed at sign-up is the row that names itself as its owner.
+        (own if is_own_namespace(ns) or owner == ns else shared).append(ns)
+    return own, shared
 
 
 async def _refuse_unread(org: str, namespaces: list[str]) -> None:
@@ -200,35 +253,64 @@ async def _refuse_unread(org: str, namespaces: list[str]) -> None:
             )
 
 
-async def _revoke_org_admin(org: str, person: str, actor: str) -> bool:
-    """Revoke the person's org admin row, refusing the org's last one, and record it as
-    `org.admin.remove` does; False when they held none or the deployment keeps none."""
+async def _org_admin_rows(org: str, person: str, names: list[str]) -> list[str]:
+    """The live org admin rows of `org` held under any of `names` in any case, each as
+    stored; the org's last org admin is refused (`org_admins.last_admin`) when every live
+    row is the person's. None where the deployment or the org keeps no org admin rows."""
     if not org_admins.kept():
-        return False
+        return []
     try:
         await org_admin_changes.org_here(org, asked="the removal")
-        return await org_admin_changes.remove(org, person, actor, keep_one=True)
-    except NotFoundError:  # no directory row or no org admin row: nothing to revoke
-        return False
+    except NotFoundError:  # no directory row: the org holds no org admin rows
+        return []
+    held = await org_admins.admins(org)
+    folded = {n.lower() for n in names}
+    theirs = sorted(s for s in held if s.lower() in folded)
+    if theirs and len(theirs) == len(held):
+        raise org_admins.last_admin(org, person)
+    return theirs
 
 
-async def _erase_namespaces(org: str, namespaces: list[str], actor: str) -> str:
-    """One `namespace_list` erasure of the person's own namespaces, as the org admin's
-    `erasure.request` runs it, the external backends included."""
-    out = await namespace_purge.erase_namespaces(org, namespaces, requester=actor, external=True)
-    return out.erasure_id
+async def _revoke_org_admin(org: str, rows: list[str], actor: str) -> bool:
+    """Revoke each of the person's org admin `rows`, refusing the org's last one, and
+    record it as `org.admin.remove` does: whether this call revoked any."""
+    revoked = False
+    for subject in rows:
+        try:
+            if await org_admin_changes.remove(org, subject, actor, keep_one=True):
+                revoked = True
+        except NotFoundError:  # revoked since it was read
+            continue
+    return revoked
 
 
-async def _erase_user(org: str, person: str, actor: str) -> str:
-    """Today's user erasure of the person, `erasure.request` with scope_type user_id."""
-    out = await namespace_purge.erase_user(org, person, requester=actor)
-    return out.erasure_id
+def _completed(out: Any) -> str:
+    """The erasure id of a saga that completed. One that failed, or handed what was left
+    to recovery near its deadline, answers 503 before anything is released: the release
+    blanks the owner and the address its resumed steps read."""
+    if out.status != "completed":
+        raise BackendUnavailableError(
+            f"erasure {out.erasure_id} is {out.status}, so nothing was released: read it with "
+            "erasure.status, then send the removal again",
+            reason="erasure_unfinished",
+            retry_after_s=30,
+        )
+    return str(out.erasure_id)
+
+
+async def _written_left(org: str, person: str, own: list[str]) -> tuple[list[Any] | None, bool]:
+    """The shared namespaces that hold memories the person wrote (`erasure.written_left`),
+    without their own namespaces."""
+    left, truncated = await erasure.written_left("person.remove", org, person)
+    if left is not None:
+        left = [w for w in left if w.namespace not in own]
+    return left, truncated
 
 
 def audit_subject(input: PersonRemoveInput, response: Any) -> dict[str, Any]:
     """What the `person.remove` audit row records: the call, with the person as the org
     stores their subject, the counts of each step and the erasure ids, whose receipts
-    erasure.status reads."""
+    erasure.status reads. A dry run's row holds `dry_run` true and what the call would do."""
     keys = (
         "subject",
         "org_admin_revoked",

@@ -1,10 +1,13 @@
 """`person.remove`: an org admin removes a person from its own org in one call.
 
-Each step is faked at the helper it calls, so the tests read the order the steps run in,
-what is refused before any of them, and what the answer and the audit row carry. The
-stores behind each helper are their own tests' (`test_admin_revoke_subject.py`,
-`test_scim.py`, the erasure suites); the integration test runs the whole call in both
-storage modes (`tests/integration/test_person_remove.py`)."""
+The directory and the rows are faked at the store reads the real resolution makes
+(`aliases._rows`, `namespaces.account_handle`, `grants.granted_spelling`, `owned_by`,
+`grant_spellings_in_org`), so the tests read which spellings and rows a removal reaches, the
+order the steps run in, what is refused before any of them, and what the answer and the
+audit row carry. Each step's own writes are faked at the helper it calls; their stores are
+their own tests' (`test_admin_revoke_subject.py`, `test_scim.py`, the erasure suites), and
+the integration test runs the whole call in both storage modes
+(`tests/integration/test_person_remove.py`)."""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from server.auth.jwt import mint_token, verify_token
 from server.core import org_admins
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
@@ -29,28 +33,42 @@ from server.erasure.app import handlers as erasure
 from server.erasure.app import namespace_purge
 from server.identity.api.models_person import PersonRemoveInput
 from server.identity.app import grants, org_admin_changes, person_remove
+from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.settings import settings
 
-# The rows owned under the person's spellings: their account (named after them), the
-# namespace Loom provisioned for them, the one single sign-on gave them, and a shared one
-# they registered, which stays the org's.
+# The accounts that tie spellings: kim's, whose email a link verified, and bob's, whose
+# self-signup typed alice's address, which nothing verified.
+_ACCOUNTS = [
+    {"owner_email": "kim", "contact_email": "kim@acme.example", "verified": True},
+    {"owner_email": "bob", "contact_email": "alice@acme.example", "verified": False},
+]
+# Each row's (namespace, owner): kim's account, named after her; the namespaces Loom
+# provisioned for kim's and alice's emails when a caller acted as each; a shared one kim
+# registered, which stays the org's; and bob's account.
 _OWNED = [
+    ("bob", "bob"),
     ("kim", "kim"),
-    ("personal-kim", "kim"),
-    ("u-kim-3f2a9c1d", "kim@acme.example"),
+    ("personal-alice", "alice@acme.example"),
+    ("personal-kim", "kim@acme.example"),
     ("team-docs", "kim"),
 ]
-_OWN = ["kim", "personal-kim", "u-kim-3f2a9c1d"]
+_KIM = ["kim", "kim@acme.example"]
+_OWN = ["kim", "personal-kim"]
 
 
 class _Steps:
-    """Every helper `person.remove` calls, each recording its call in `calls`."""
+    """The directory, the rows and every step `person.remove` takes, each step recording
+    its call in `calls`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[Any, ...]] = []
-        self.last_admin = False  # the person is the org's last org admin
-        self.org_admin = True  # the person holds an org admin row
+        self.accounts = list(_ACCOUNTS)
+        self.owned = list(_OWNED)
+        self.admins = {"kim", "boss"}  # the org's live org admin rows
+        # Live grant subjects.
+        self.grants = ["kim", "Kim", "KIM@acme.example", "bob", "alice@acme.example", "lee"]
+        self.status = {"e-own": "completed", "e-rows": "completed"}
         self.hidden: set[str] = set()  # own namespaces the caller's org-wide read hides
         self.left = [
             MemoriesWrittenLeft(namespace="team-docs", memories=3),
@@ -58,14 +76,30 @@ class _Steps:
         ]
         steps = self
 
-        async def listed_subject(org: str, person: str) -> str | None:
-            return "kim" if person.lower() in ("kim", "kim@acme.example") else None
+        async def rows(org: str, subject: str, ch: Any = None, **kw: Any) -> list[Any]:
+            wanted = subject.lower()
+            return [
+                {"owner_email": a["owner_email"], "contact_email": a["contact_email"]}
+                for a in steps.accounts
+                if (a["verified"] or not kw.get("verified", True))
+                and wanted in (a["owner_email"], a["contact_email"])
+            ]
 
-        async def spellings(org: str, subject: str, **_: Any) -> list[str]:
-            return [subject, "kim@acme.example"]
+        async def account_handle(org: str, subject: str, **_: Any) -> str | None:
+            owners = sorted({o for _, o in steps.owned if o.lower() == subject.lower()})
+            return owners[0] if owners else None
+
+        async def granted_spelling(org: str, subject: str, **_: Any) -> str | None:
+            held = sorted(g for g in steps.grants if g.lower() == subject.lower())
+            return held[0] if held else None
 
         async def owned_by(org: str, owners: list[str], **_: Any) -> list[tuple[str, str]]:
-            return [(ns, o) for ns, o in _OWNED if o in owners]
+            steps.calls.append(("owned_by", tuple(owners)))
+            return sorted((ns, o) for ns, o in steps.owned if o in owners)
+
+        async def grant_spellings_in_org(org: str, subjects: list[str], **_: Any) -> list[str]:
+            wanted = {s.lower() for s in subjects}
+            return sorted(g for g in steps.grants if g.lower() in wanted)
 
         async def shows(gate: Any, ns: str) -> bool:
             return ns not in steps.hidden
@@ -73,35 +107,39 @@ class _Steps:
         async def org_here(org: str, **_: Any) -> dict[str, Any]:
             return {"cell": ""}
 
+        async def admins(org: str) -> set[str]:
+            return set(steps.admins)
+
         async def remove(org: str, subject: str, actor: str, *, keep_one: bool) -> bool:
             assert keep_one
-            if steps.last_admin:
-                raise org_admins.last_admin(org, subject)
-            if not steps.org_admin:
-                raise NotFoundError(f"{subject!r} is not an org admin of org {org!r}")
             steps.calls.append(("org_admin.remove", subject, actor))
+            steps.admins.discard(subject)
             return True
 
-        async def revoke_in_org(org: str, subject: str, *, by: str, reason: str) -> list[Any]:
-            steps.calls.append(("revoke_in_org", subject, by))
-            ended = [subject_revocation.Revoked({}, False, True, None, 2, 1)]
-            return [(subject, ended[0]), ("kim@acme.example", ended[0])]
+        async def revoke_spellings(org: str, names: list[str], *, by: str, reason: str) -> Any:
+            steps.calls.append(("revoke", tuple(names), by))
+            ended = subject_revocation.Revoked({}, False, True, None, 2, 1)
+            return [(s, ended) for s in names]
 
         async def revoke_subject(org: str, subject: str, *, actor: str, **_: Any) -> int:
             steps.calls.append(("grants.revoke", subject))
-            return 2 if subject == "kim" else 1
+            return 1
 
         async def erase_namespaces(org: str, names: list[str], **kw: Any) -> Any:
             assert kw["external"] is True
             steps.calls.append(("erase_namespaces", tuple(names)))
-            return erasure.ErasureRequestOutput(
-                erasure_id="e-own", status="completed", steps=[], requested_at="2026-01-01T00:00Z"
-            )
+            return _erasure("e-own")
 
         async def erase_user(org: str, user_id: str, *, requester: str) -> Any:
-            steps.calls.append(("erase_user", "user_id", user_id))
+            steps.calls.append(("erase_user", user_id))
+            return _erasure("e-rows")
+
+        def _erasure(erasure_id: str) -> Any:
             return erasure.ErasureRequestOutput(
-                erasure_id="e-rows", status="completed", steps=[], requested_at="2026-01-01T00:00Z"
+                erasure_id=erasure_id,
+                status=steps.status[erasure_id],
+                steps=[],
+                requested_at="2026-01-01T00:00Z",
             )
 
         async def written_left(op: str, org: str, user_id: str) -> Any:
@@ -113,14 +151,17 @@ class _Steps:
             return object()
 
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-        monkeypatch.setattr(grants, "listed_subject", listed_subject)
-        monkeypatch.setattr(aliases, "spellings", spellings)
+        monkeypatch.setattr(aliases, "_rows", rows)
+        monkeypatch.setattr(namespaces_repo, "account_handle", account_handle)
+        monkeypatch.setattr(grants_repo, "granted_spelling", granted_spelling)
         monkeypatch.setattr(namespaces_repo, "owned_by", owned_by)
+        monkeypatch.setattr(grants_repo, "grant_spellings_in_org", grant_spellings_in_org)
         monkeypatch.setattr(person_remove, "org_wide_read_shows", shows)
         monkeypatch.setattr(org_admins, "kept", lambda: True)
+        monkeypatch.setattr(org_admins, "admins", admins)
         monkeypatch.setattr(org_admin_changes, "org_here", org_here)
         monkeypatch.setattr(org_admin_changes, "remove", remove)
-        monkeypatch.setattr(subject_revocation, "revoke_in_org", revoke_in_org)
+        monkeypatch.setattr(subject_revocation, "revoke_spellings", revoke_spellings)
         monkeypatch.setattr(grants, "revoke_subject", revoke_subject)
         monkeypatch.setattr(namespace_purge, "erase_namespaces", erase_namespaces)
         monkeypatch.setattr(namespace_purge, "erase_user", erase_user)
@@ -129,6 +170,10 @@ class _Steps:
 
     def names(self) -> list[str]:
         return [c[0] for c in self.calls]
+
+    def changes(self) -> list[tuple[Any, ...]]:
+        """The calls that change something: every one but the reads."""
+        return [c for c in self.calls if c[0] not in ("owned_by", "written_left")]
 
 
 @pytest.fixture
@@ -147,70 +192,120 @@ def _org_admin(org: str = "acme", **kw: Any) -> str:
     return mint_token("boss", org, ["*"], ["org_admin"], is_service_account=False, **kw)
 
 
-def _remove(**kw: Any) -> Any:
+def _remove(subject: str = "kim", **kw: Any) -> Any:
+    _as(_org_admin())
     return asyncio.run(
-        person_remove.handle_remove(PersonRemoveInput(org="acme", subject="kim", **kw))
+        person_remove.handle_remove(PersonRemoveInput(org="acme", subject=subject, **kw))
     )
 
 
 def test_each_step_runs_in_order(steps: _Steps) -> None:
-    """The org admin row, the revocation, the grants under each spelling, the erasure of
-    the person's own namespaces, what they left in shared ones, then the release. Fails
-    when a step is missing, runs out of order, or the release comes before the erasure,
-    whose namespaces it would no longer find on a retry."""
-    _as(_org_admin())
+    """The org admin row, the revocation, the grants under each spelling in any case, the
+    erasure of the person's own namespaces, what they left in shared ones, then the
+    release. Fails when a step is missing, runs out of order, or the release comes before
+    the erasure, whose namespaces it would no longer find on a retry."""
     _remove()
     assert steps.calls == [
+        ("owned_by", tuple(_KIM)),
         ("org_admin.remove", "kim", "human:boss"),
-        ("revoke_in_org", "kim", "human:boss"),
+        ("revoke", tuple(_KIM), "human:boss"),
+        ("grants.revoke", "KIM@acme.example"),
+        ("grants.revoke", "Kim"),
         ("grants.revoke", "kim"),
-        ("grants.revoke", "kim@acme.example"),
         ("erase_namespaces", tuple(_OWN)),
         ("written_left", "person.remove", "kim"),
         *[("release", ns) for ns in _OWN],
     ]
 
 
+def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:
+    """Bob's self-signup typed alice's address. Removing bob reaches bob alone: alice's
+    provisioned namespace, her grant and her tokens stay hers. Fails when any step reads
+    the tie an unverified email makes, which anyone may type."""
+    out = _remove("bob")
+    assert out.subject == "bob" and out.subjects == ["bob"]
+    assert out.erased_namespaces == out.released == ["bob"]
+    assert ("owned_by", ("bob",)) in steps.calls
+    assert ("revoke", ("bob",), "human:boss") in steps.calls
+    assert [c for c in steps.calls if c[0] == "grants.revoke"] == [("grants.revoke", "bob")]
+
+
+def test_an_email_nothing_verifies_names_what_is_stored_under_it(steps: _Steps) -> None:
+    """Alice's address names her provisioned namespace and her grant, never bob, whose
+    self-signup typed it."""
+    out = _remove("alice@acme.example")
+    assert out.subject == "alice@acme.example" and out.subjects == ["alice@acme.example"]
+    assert out.erased_namespaces == ["personal-alice"]
+    assert [c for c in steps.calls if c[0] == "grants.revoke"] == [
+        ("grants.revoke", "alice@acme.example")
+    ]
+
+
 def test_the_last_org_admin_is_refused_before_any_step(steps: _Steps) -> None:
-    steps.last_admin = True
-    _as(_org_admin())
+    steps.admins = {"kim"}
     with pytest.raises(PreconditionFailedError) as e:
         _remove()
     assert e.value.extra.get("reason") == "last_org_admin"
-    assert steps.calls == []
+    assert steps.changes() == []
+
+
+def test_an_email_names_the_account_and_reaches_its_org_admin_row(steps: _Steps) -> None:
+    """A grant written under the person's email before they signed in, and the org admin
+    row under their handle: the email names the account, so its row is refused as the last
+    one, and once another org admin exists, revoked. Fails when the email is taken as a
+    person of its own, whose removal would skip the row and the last-admin check."""
+    steps.admins = {"kim"}
+    with pytest.raises(PreconditionFailedError):
+        _remove("Kim@Acme.example")
+    assert steps.changes() == []
+    steps.admins = {"kim", "boss"}
+    out = _remove("Kim@Acme.example")
+    assert out.subject == "kim" and out.org_admin_revoked
+    assert ("org_admin.remove", "kim", "human:boss") in steps.calls
+
+
+def test_every_org_admin_row_of_the_person_is_revoked(steps: _Steps) -> None:
+    """Rows under each spelling, and the last-admin check over all of them."""
+    steps.admins = {"kim", "kim@acme.example"}
+    with pytest.raises(PreconditionFailedError):
+        _remove()
+    assert steps.changes() == []
+    steps.admins = {"kim", "kim@acme.example", "boss"}
+    _remove()
+    revoked = [c[1] for c in steps.calls if c[0] == "org_admin.remove"]
+    assert revoked == ["kim", "kim@acme.example"] and steps.admins == {"boss"}
 
 
 def test_a_person_with_no_org_admin_row_is_removed_all_the_same(steps: _Steps) -> None:
-    steps.org_admin = False
-    _as(_org_admin())
+    steps.admins = {"boss"}
     out = _remove()
     assert not out.org_admin_revoked and "org_admin.remove" not in steps.names()
-    assert "revoke_in_org" in steps.names()
+    assert "revoke" in steps.names()
 
 
 def test_a_deployment_that_keeps_no_org_admins_skips_the_row(steps, monkeypatch) -> None:
     """Postgres with no router keeps no org admin rows: nothing to refuse or revoke."""
     monkeypatch.setattr(org_admins, "kept", lambda: False)
-    _as(_org_admin())
+    steps.admins = {"kim"}
     assert not _remove().org_admin_revoked
-    assert steps.names()[0] == "revoke_in_org"
+    assert steps.changes()[0][0] == "revoke"
 
 
 @pytest.mark.parametrize("erase_rows", [False, True])
 def test_the_answer_and_the_audit_row_carry_each_steps_counts(steps, erase_rows) -> None:
     """One erasure id without `erase_rows`, two with it, each its own receipt; the counts
     of the revocation, the grants and the release in the answer and in the audit row."""
-    _as(_org_admin())
     out = _remove(erase_rows=erase_rows)
     ids = ["e-own", "e-rows"] if erase_rows else ["e-own"]
     assert out.erasure_ids == ids
     assert (out.subject, out.org_admin_revoked) == ("kim", True)
-    assert out.subjects == ["kim", "kim@acme.example"]
+    assert out.subjects == _KIM
     assert (out.sessions, out.tokens, out.grants_revoked) == (4, 2, 3)
     assert out.released == out.erased_namespaces == _OWN
+    assert out.shared_owned == ["team-docs"]
     assert ("erase_user" in steps.names()) is erase_rows
     if erase_rows:
-        assert ("erase_user", "user_id", "kim") in steps.calls
+        assert ("erase_user", "kim") in steps.calls
     row = person_remove.audit_subject(
         PersonRemoveInput(org="acme", subject="kim", erase_rows=erase_rows),
         out.model_dump(mode="json"),
@@ -219,6 +314,7 @@ def test_the_answer_and_the_audit_row_carry_each_steps_counts(steps, erase_rows)
         "org": "acme",
         "subject": "kim",
         "erase_rows": erase_rows,
+        "dry_run": False,
         "org_admin_revoked": True,
         "sessions": 4,
         "tokens": 2,
@@ -228,11 +324,40 @@ def test_the_answer_and_the_audit_row_carry_each_steps_counts(steps, erase_rows)
     }
 
 
+@pytest.mark.parametrize("status", ["failed", "in_progress"])
+@pytest.mark.parametrize("erasure_id", ["e-own", "e-rows"])
+def test_an_erasure_that_did_not_complete_releases_nothing(steps, status, erasure_id) -> None:
+    """A saga that failed, or handed what was left to recovery near its deadline, answers
+    503 before the release, which would blank the owner and the address the resumed saga
+    and the retry read. Fails when the release runs, or the call answers 200."""
+    steps.status[erasure_id] = status
+    with pytest.raises(BackendUnavailableError) as e:
+        _remove(erase_rows=True)
+    assert e.value.extra.get("reason") == "erasure_unfinished"
+    assert erasure_id in str(e.value) and status in str(e.value)
+    assert "release" not in steps.names()
+    if erasure_id == "e-own":
+        assert "erase_user" not in steps.names()
+
+
+def test_a_dry_run_answers_what_it_would_do_and_changes_nothing(steps: _Steps) -> None:
+    """The dashboard's confirmation lists the namespaces before anything is erased."""
+    out = _remove(dry_run=True)
+    assert steps.changes() == []
+    assert out.erased_namespaces == _OWN and out.shared_owned == ["team-docs"]
+    assert out.subjects == _KIM and out.org_admin_revoked
+    assert (out.sessions, out.tokens, out.grants_revoked) == (0, 0, 0)
+    assert out.released == [] and out.erasure_ids == []
+    assert out.memories_written_left == [MemoriesWrittenLeft(namespace="team-docs", memories=3)]
+    steps.admins = {"kim"}
+    with pytest.raises(PreconditionFailedError):
+        _remove(dry_run=True)
+
+
 @pytest.mark.parametrize("erase_rows", [False, True])
 def test_memories_written_left_names_the_shared_namespaces(steps, erase_rows) -> None:
     """Read whatever `erase_rows` says, after the erasures: the shared namespaces where rows
     the person filed under another user id remain, never one of their own just erased."""
-    _as(_org_admin())
     out = _remove(erase_rows=erase_rows)
     assert out.memories_written_left == [MemoriesWrittenLeft(namespace="team-docs", memories=3)]
     assert not out.memories_written_left_truncated
@@ -246,17 +371,36 @@ def test_a_person_with_no_own_namespace_starts_no_namespace_erasure(steps, monke
         return [("team-docs", "kim")]
 
     monkeypatch.setattr(namespaces_repo, "owned_by", nothing)
-    _as(_org_admin())
     out = _remove()
     assert out.erasure_ids == [] and out.released == [] and out.erased_namespaces == []
+    assert out.shared_owned == ["team-docs"]
+
+
+def test_a_single_sign_on_account_erases_the_namespace_it_owns_as_itself(steps) -> None:
+    """Single sign-on writes the account's `u-…` name as its owner, with the email as its
+    contact (`jit.provision_account`)."""
+    sso = "u-kim-3f2a9c1d"
+    steps.accounts = [{"owner_email": sso, "contact_email": "kim@acme.example", "verified": True}]
+    steps.owned = [(sso, sso), ("personal-kim", "kim@acme.example"), ("team-docs", sso)]
+    out = _remove(sso)
+    assert out.subjects == [sso, "kim@acme.example"]
+    assert out.erased_namespaces == ["personal-kim", sso]
+    assert out.shared_owned == ["team-docs"]
 
 
 def test_a_restricted_own_namespace_the_caller_cannot_read_refuses_first(steps) -> None:
     steps.hidden = {"personal-kim"}
-    _as(_org_admin())
     with pytest.raises(AuthInsufficientError, match="personal-kim"):
         _remove()
-    assert steps.calls == []
+    assert steps.changes() == []
+
+
+def test_a_trusted_caller_is_refused_before_any_step(steps, monkeypatch) -> None:
+    """Its token acts in every org, which a revocation in one org would refuse in all."""
+    monkeypatch.setattr(type(settings), "trusted_callers_set", property(lambda self: {"Kim"}))
+    with pytest.raises(AuthInsufficientError, match="trusted caller"):
+        _remove()
+    assert steps.changes() == []
 
 
 @pytest.mark.parametrize(
@@ -276,42 +420,39 @@ def test_a_restricted_own_namespace_the_caller_cannot_read_refuses_first(steps) 
 def test_only_an_org_admin_of_the_org_on_its_own_token_removes(steps, token) -> None:
     _as(token())
     with pytest.raises(AuthInsufficientError):
-        _remove()
+        asyncio.run(person_remove.handle_remove(PersonRemoveInput(org="acme", subject="kim")))
     assert steps.calls == []
 
 
-@pytest.mark.parametrize("subject", ["sa:acme-ci", "user:kim", "platform:ops", "everyone"])
-def test_a_subject_no_person_spells_is_refused(steps, subject) -> None:
-    _as(_org_admin())
-    with pytest.raises(ValidationError):
-        asyncio.run(person_remove.handle_remove(PersonRemoveInput(org="acme", subject=subject)))
+@pytest.mark.parametrize(
+    ("subject", "said"),
+    [
+        ("sa:acme-ci", "service account"),
+        ("user:kim", "end user"),
+        ("platform:ops", "names no person"),
+        ("everyone", "names no person"),
+        ("group:eng", "names no person"),
+    ],
+)
+def test_a_subject_no_person_spells_is_refused(steps, subject, said) -> None:
+    with pytest.raises(ValidationError, match=said):
+        _remove(subject)
     assert steps.calls == []
 
 
 def test_a_name_nobody_in_the_org_holds_answers_404(steps) -> None:
-    _as(_org_admin())
     with pytest.raises(NotFoundError):
-        asyncio.run(person_remove.handle_remove(PersonRemoveInput(org="acme", subject="zed")))
+        _remove("zed")
     assert steps.calls == []
 
 
-def test_an_email_names_the_person_by_their_stored_subject(steps) -> None:
-    _as(_org_admin())
-    out = asyncio.run(
-        person_remove.handle_remove(PersonRemoveInput(org="acme", subject="Kim@acme.example"))
-    )
-    assert out.subject == "kim" and ("revoke_in_org", "kim", "human:boss") in steps.calls
-
-
-def test_end_access_never_refuses_the_last_org_admin(steps) -> None:
-    """What SCIM's delete shares: tokens, sessions, connections, the tokens they made and
-    their grants end, and no org admin row is read or revoked."""
-    steps.last_admin = True
-    ended = asyncio.run(person_remove.end_access("acme", "kim", by="scim"))
-    assert steps.names() == ["revoke_in_org", "grants.revoke", "grants.revoke"]
-    assert (ended.sessions, ended.tokens, ended.grants) == (4, 2, 3)
-
-
-def test_own_namespaces_are_the_persons_own_places_alone(steps) -> None:
-    own = asyncio.run(person_remove.own_namespaces("acme", ["kim", "kim@acme.example"]))
-    assert own == _OWN
+def test_scim_revokes_the_grants_of_each_verified_spelling_in_any_case(steps) -> None:
+    """What SCIM's delete binds (`account_lifecycle.bind_grants`): grants alone, under each
+    spelling a verified email ties, in any case, and no org admin row."""
+    revoked = asyncio.run(person_remove.revoke_grants("acme", "kim", by="scim"))
+    assert revoked == 3
+    assert steps.calls == [
+        ("grants.revoke", "KIM@acme.example"),
+        ("grants.revoke", "Kim"),
+        ("grants.revoke", "kim"),
+    ]

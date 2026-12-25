@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonRemoved } from "../../api/person";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
-import { RemovePersonAction } from "./RemovePerson";
+import { isPerson, RemovePersonAction } from "./RemovePerson";
 
-const api = vi.hoisted(() => ({ removePerson: vi.fn() }));
+const api = vi.hoisted(() => ({ removePerson: vi.fn(), previewRemoval: vi.fn() }));
 vi.mock("../../api/person", async (orig) => ({ ...(await orig<typeof import("../../api/person")>()), ...api }));
 
 const answer = (over: Partial<PersonRemoved> = {}): PersonRemoved => ({
@@ -19,6 +19,7 @@ const answer = (over: Partial<PersonRemoved> = {}): PersonRemoved => ({
   grants_revoked: 3,
   released: ["kim"],
   erased_namespaces: ["kim"],
+  shared_owned: [],
   erasure_ids: ["e-own"],
   memories_written_left: [{ namespace: "team-docs", memories: 4 }],
   memories_written_left_truncated: false,
@@ -30,37 +31,68 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// What the dry run answers: the namespaces the removal would erase, nothing done.
+const plan = (over: Partial<PersonRemoved> = {}): PersonRemoved =>
+  answer({ sessions: 0, tokens: 0, grants_revoked: 0, released: [], erasure_ids: [], ...over });
+
 const ask = async () => {
   await userEvent.click(screen.getByRole("button", { name: "Remove person: kim" }));
   return screen.findByRole("dialog", { name: "Remove kim" });
 };
 
+const confirm = async (dialog: HTMLElement) => {
+  await within(dialog).findByText("kim", { selector: "li" });
+  fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
+};
+
 describe("RemovePersonAction", () => {
-  it("removes the person once their name is typed, then names the erasures and what stays", async () => {
-    api.removePerson.mockResolvedValue(answer());
+  it("lists what it erases, removes the person once their name is typed, then names the erasures and what stays", async () => {
+    api.previewRemoval.mockResolvedValue(plan({ erased_namespaces: ["kim", "personal-kim"], shared_owned: ["docs"] }));
+    api.removePerson.mockResolvedValue(
+      answer({ erased_namespaces: ["kim", "personal-kim"], released: ["kim", "personal-kim"], shared_owned: ["docs"] }),
+    );
     const onRemoved = vi.fn();
     const { container } = render(<RemovePersonAction org="acme" subject="kim" onRemoved={onRemoved} />);
     expect(await axeViolations(container)).toEqual([]);
     const dialog = await ask();
     const remove = within(dialog).getByRole("button", { name: "Remove person" });
+    expect(api.previewRemoval).toHaveBeenCalledWith("acme", "kim");
+    expect(await within(dialog).findByText("personal-kim")).toBeInTheDocument();
+    expect(within(dialog).getByText("docs")).toBeInTheDocument();
     expect(remove).toBeDisabled();
-    fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
+    await confirm(dialog);
     fireEvent.click(remove);
     await waitFor(() => expect(api.removePerson).toHaveBeenCalledWith("acme", "kim", false));
     const shown = await screen.findByRole("dialog", { name: "kim removed" });
     expect(within(shown).getByText("e-own")).toBeInTheDocument();
+    expect(within(shown).getByText("personal-kim")).toBeInTheDocument();
+    expect(within(shown).getByText(/completed/)).toBeInTheDocument();
+    expect(within(shown).getByText("docs")).toBeInTheDocument();
     expect(within(shown).getByText("team-docs")).toBeInTheDocument();
     expect(onRemoved).not.toHaveBeenCalled();
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
     expect(onRemoved).toHaveBeenCalledTimes(1);
   });
 
+  it("removes nothing while what it erases is unread, and shows why it would be refused", async () => {
+    api.previewRemoval.mockRejectedValue(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "the last org admin of acme stays" }),
+    );
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
+    expect(within(dialog).getByRole("button", { name: "Remove person" })).toBeDisabled();
+    expect(api.removePerson).not.toHaveBeenCalled();
+  });
+
   it("asks for the user id erasure too when it is ticked", async () => {
+    api.previewRemoval.mockResolvedValue(plan());
     api.removePerson.mockResolvedValue(answer({ erasure_ids: ["e-own", "e-rows"] }));
     render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
     const dialog = await ask();
     fireEvent.click(within(dialog).getByRole("checkbox"));
-    fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
+    await confirm(dialog);
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
     await waitFor(() => expect(api.removePerson).toHaveBeenCalledWith("acme", "kim", true));
     const shown = await screen.findByRole("dialog", { name: "kim removed" });
@@ -68,27 +100,42 @@ describe("RemovePersonAction", () => {
   });
 
   it("says when nothing was erased and when what stays could not be read", async () => {
-    api.removePerson.mockResolvedValue(answer({ erasure_ids: [], memories_written_left: null }));
+    api.previewRemoval.mockResolvedValue(plan({ erased_namespaces: [] }));
+    api.removePerson.mockResolvedValue(
+      answer({ erasure_ids: [], erased_namespaces: [], released: [], memories_written_left: null }),
+    );
     render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
     const dialog = await ask();
+    expect(await within(dialog).findByText(/nothing of theirs is erased/)).toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
     const shown = await screen.findByRole("dialog", { name: "kim removed" });
-    expect(within(shown).getByText(/nothing was erased/)).toBeInTheDocument();
+    expect(within(shown).getByText(/none was erased/)).toBeInTheDocument();
     expect(within(shown).getByText(/could not be read/)).toBeInTheDocument();
   });
 
   it("keeps the dialog open with the server's refusal", async () => {
+    api.previewRemoval.mockResolvedValue(plan());
     api.removePerson.mockRejectedValue(
-      new ApiError({ status: 412, code: "PRECONDITION_FAILED", message: "the last org admin of acme stays" }),
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "erasure e-own is failed" }),
     );
     const onRemoved = vi.fn();
     render(<RemovePersonAction org="acme" subject="kim" onRemoved={onRemoved} />);
     const dialog = await ask();
-    fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
+    await confirm(dialog);
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Remove kim" })).toBeInTheDocument();
     expect(onRemoved).not.toHaveBeenCalled();
+  });
+});
+
+describe("isPerson", () => {
+  it("takes a person's subject and none the server refuses", () => {
+    expect(isPerson("kim")).toBe(true);
+    expect(isPerson("kim@acme.example")).toBe(true);
+    for (const s of ["sa:ci", "user:kim", "group:eng", "agent:a", "platform:ops", "Public", "everyone", ""]) {
+      expect(isPerson(s)).toBe(false);
+    }
   });
 });

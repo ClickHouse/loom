@@ -46,8 +46,8 @@ def bind_grants(revoker: GrantRevoker) -> None:
 
 
 async def revoke_grants(org: str, subject: str, *, by: str) -> int:
-    """Revoke every grant `subject` holds in `org`, under each spelling the directory pairs
-    with it, and return how many."""
+    """Revoke every grant `subject` holds in `org`, under each spelling a verified email or
+    alias ties to it, in any case, and return how many."""
     if _grant_revoker is None:
         raise BackendUnavailableError("grant revocation is not initialized", operation="grants")
     return await _grant_revoker(org, subject, by=by)

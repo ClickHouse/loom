@@ -14410,7 +14410,7 @@ fn person_remove() {
         serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::PersonRemoveOutput = serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"org_admin_revoked\":false,\"subjects\":[],\"sessions\":1,\"tokens\":1,\"grants_revoked\":1,\"released\":[],\"erased_namespaces\":[],\"erasure_ids\":[]}").unwrap();
+    let value: clickhouse_loom::PersonRemoveOutput = serde_json::from_str("{\"org\":\"sample\",\"subject\":\"sample\",\"org_admin_revoked\":false,\"subjects\":[],\"sessions\":1,\"tokens\":1,\"grants_revoked\":1,\"released\":[],\"erased_namespaces\":[],\"shared_owned\":[],\"erasure_ids\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

@@ -4,7 +4,9 @@ person's sign-in token and the service account they made are refused, so they re
 namespace again; no grant list of the org names them; their own namespace is erased, with
 a receipt `erasure.status` reads for each erasure id, and released; what they wrote into a
 shared namespace stays and is counted in `memories_written_left`. With `erase_rows` the
-rows an agent filed under them as an end user go too, under a second erasure id."""
+rows an agent filed under them as an end user go too, under a second erasure id. A dry run
+lists what it would erase and changes nothing, a grant to their handle in other letters goes
+too, and a shared namespace they own stays, named in the answer."""
 
 from __future__ import annotations
 
@@ -166,6 +168,45 @@ def test_erase_rows_also_erases_what_was_filed_under_the_person(base: str) -> No
     status = _receipt(base, rows)
     assert (status["scope_type"], status["scope_value"]) == ("user_id", person)
     assert not _ok(base, "memory.get", _boss(), **filed)["found"]
+
+
+def test_a_dry_run_lists_what_it_would_erase_and_changes_nothing(base: str) -> None:
+    team = _team(base)
+    person, token = _person(base, team)
+    _ok(base, "memory.set", token, **_key(person, "own/fact/1"), value="mine")
+    shared = f"docs-{uuid.uuid4().hex[:8]}"
+    _ok(base, "namespace.register", _boss(), namespace=shared, owner_email=person)
+
+    plan = _ok(base, "person.remove", _boss(), subject=person, dry_run=True)
+
+    assert plan["erased_namespaces"] == [person] and plan["shared_owned"] == [shared]
+    assert plan["erasure_ids"] == [] and plan["released"] == []
+    assert (plan["sessions"], plan["tokens"], plan["grants_revoked"]) == (0, 0, 0)
+    assert _ok(base, "memory.get", token, **_key(person, "own/fact/1"))["found"]
+    rows = _ok(base, "grants.list", _boss(), namespace=team)["rows"]
+    assert any(r["subject"] == person for r in rows), rows
+
+
+def test_grants_in_any_letter_case_go_and_a_shared_namespace_stays(base: str) -> None:
+    """A grant to the person's handle in other letters admits them, so it is revoked too;
+    a shared namespace they own stays, named in the answer, and keeps them findable."""
+    team = _team(base)
+    person, _ = _person(base, team)
+    other = _team(base)
+    _ok(base, "grants.create", _boss(), namespace=other, subject=person.upper(), role="viewer")
+    shared = f"docs-{uuid.uuid4().hex[:8]}"
+    _ok(base, "namespace.register", _boss(), namespace=shared, owner_email=person)
+
+    out = _ok(base, "person.remove", _boss(), subject=person)
+
+    assert out["shared_owned"] == [shared] and out["erased_namespaces"] == [person]
+    for namespace in (team, other):
+        rows = _ok(base, "grants.list", _boss(), namespace=namespace)["rows"]
+        assert all(r["subject"].lower() != person for r in rows), (namespace, rows)
+    # The shared namespace still names them as its owner, so a repeat finds them and
+    # changes nothing more.
+    again = _ok(base, "person.remove", _boss(), subject=person)
+    assert again["erased_namespaces"] == [] and again["grants_revoked"] == 0
 
 
 def test_a_member_cannot_remove_a_person(base: str) -> None:

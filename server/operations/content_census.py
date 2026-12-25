@@ -577,6 +577,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_org_sso:OrgSsoConnection.email_domains": "config",
     "server.identity.api.models_org_sso:OrgSsoConnection.issuer": "config",
     "server.identity.api.models_person:PersonRemoveOutput.released": "id",
+    "server.identity.api.models_person:PersonRemoveOutput.shared_owned": "id",
     "server.identity.api.models_person:PersonRemoveOutput.subjects": "id",
     "server.identity.api.models_platform_grants:PlatformGrantEntry.granted_by": "id",
     "server.identity.api.models_policy:PolicyCheckOutput.determining_rules": "id",

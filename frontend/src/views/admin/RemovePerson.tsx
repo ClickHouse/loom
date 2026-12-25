@@ -1,19 +1,44 @@
 /**
  * Users › Remove person: an org admin removes a person from the org in one call
- * (`person.remove`). Their sessions, tokens, connected accounts and grants end, their own
- * namespaces are erased, and the answer names an erasure for each receipt and the shared
- * namespaces that still hold what they wrote there.
+ * (`person.remove`). The dialog lists the namespaces the removal erases, read from a dry
+ * run, before anything is erased. Their sessions, tokens, connected accounts and grants
+ * end, their own namespaces are erased, and the answer names each erasure, completed, with
+ * its receipt, and the shared namespaces that still hold what they wrote or that they own.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { removePerson, type PersonRemoved } from "../../api/person";
+import { previewRemoval, removePerson, type PersonRemoved } from "../../api/person";
 import { humanizeError } from "../../lib/errorWords";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Alert } from "../../components/ui";
 
-/** Asks for `subject`'s removal from `org` once their name is typed. */
+// What person.remove refuses as no person (`principals.subject_refusal`, `has_aliases`).
+const NO_PERSON_PREFIXES = ["sa:", "user:", "group:", "agent:", "platform:", "unmapped:"];
+const NO_PERSON_NAMES = ["", "*", "everyone", "public"];
+
+/** Whether `subject` may name a person person.remove takes: no service account, end user,
+ *  group, agent, operator, `everyone` or `public`. */
+export function isPerson(subject: string): boolean {
+  const s = subject.trim().toLowerCase();
+  return !NO_PERSON_NAMES.includes(s) && !NO_PERSON_PREFIXES.some((p) => s.startsWith(p));
+}
+
+function Names({ names }: { names: string[] }) {
+  return (
+    <ul className="list-disc pl-5">
+      {names.map((n) => (
+        <li key={n} className="font-mono text-xs">
+          {n}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Asks for `subject`'s removal from `org` once their name is typed, with the namespaces it
+ *  erases listed first. */
 export function RemovePersonDialog({
   org,
   subject,
@@ -25,11 +50,22 @@ export function RemovePersonDialog({
   onClose: () => void;
   onRemoved: (removed: PersonRemoved) => void;
 }) {
+  const [plan, setPlan] = useState<PersonRemoved | null>(null);
   const [typed, setTyped] = useState("");
   const [eraseRows, setEraseRows] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ready = typed === subject && !busy;
+  useEffect(() => {
+    let live = true;
+    previewRemoval(org, subject).then(
+      (p) => live && setPlan(p),
+      (e) => live && setError(humanizeError(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [org, subject]);
+  const ready = plan !== null && typed === subject && !busy;
   const submit = async () => {
     if (!ready) return;
     setBusy(true);
@@ -54,13 +90,32 @@ export function RemovePersonDialog({
           void submit();
         }}
       >
-        <div className="space-y-4">
-          <p className="text-sm text-text-muted leading-relaxed">
+        <div className="space-y-4 text-sm">
+          <p className="text-text-muted leading-relaxed">
             Their sessions and tokens in {org} stop working, with the tokens they made and their connected accounts.
-            Every grant they hold is revoked and their org admin role removed. Their own namespaces are erased and their
-            account released, so it cannot sign in again. What they wrote into shared namespaces stays. The last org
-            admin of {org} can't be removed. This cannot be undone.
+            Every grant they hold is revoked and their org admin role removed. What they wrote into shared namespaces
+            stays. The last org admin of {org} can't be removed. This cannot be undone.
           </p>
+          {plan === null ? (
+            !error && <p className="text-text-muted">Reading what the removal erases…</p>
+          ) : (
+            <>
+              {plan.erased_namespaces.length > 0 ? (
+                <div>
+                  <p>These namespaces of theirs are erased, and their account released:</p>
+                  <Names names={plan.erased_namespaces} />
+                </div>
+              ) : (
+                <p>They hold no namespace of their own, so nothing of theirs is erased.</p>
+              )}
+              {plan.shared_owned.length > 0 && (
+                <div>
+                  <p>These shared namespaces they own stay, with their name as owner:</p>
+                  <Names names={plan.shared_owned} />
+                </div>
+              )}
+            </>
+          )}
           <TextField
             id="person-remove-confirm"
             label={`Type ${subject} to confirm`}
@@ -87,8 +142,9 @@ export function RemovePersonDialog({
   );
 }
 
-/** What a removal did: its erasures, to read on the Erasures page, and the shared namespaces
- *  that hold what the person wrote there. */
+/** What a removal did: the namespaces it erased and released, its erasures, each completed,
+ *  to read on the Erasures page, and the shared namespaces that hold what the person wrote
+ *  there or that they own. */
 export function RemovedDialog({ removed, onClose }: { removed: PersonRemoved; onClose: () => void }) {
   const left = removed.memories_written_left;
   return (
@@ -102,17 +158,31 @@ export function RemovedDialog({ removed, onClose }: { removed: PersonRemoved; on
         <p>
           {removed.sessions} sessions, {removed.tokens} tokens they made and {removed.grants_revoked} grants ended.
         </p>
-        {removed.erasure_ids.length > 0 ? (
+        {removed.erased_namespaces.length > 0 ? (
+          <div>
+            <p>Erased and released:</p>
+            <Names names={removed.erased_namespaces} />
+          </div>
+        ) : (
+          <p>They held no namespace of their own, so none was erased.</p>
+        )}
+        {removed.erasure_ids.length > 0 && (
           <div>
             <p>Erasures, each with its receipt on the Erasures page:</p>
-            <ul className="list-disc pl-5 font-mono text-xs">
+            <ul className="list-disc pl-5">
               {removed.erasure_ids.map((id) => (
-                <li key={id}>{id}</li>
+                <li key={id}>
+                  <span className="font-mono text-xs">{id}</span>: completed
+                </li>
               ))}
             </ul>
           </div>
-        ) : (
-          <p>They held no namespace of their own, so nothing was erased.</p>
+        )}
+        {removed.shared_owned.length > 0 && (
+          <div>
+            <p>Shared namespaces they still own, which stay the org's; give each another owner on its page:</p>
+            <Names names={removed.shared_owned} />
+          </div>
         )}
         {left === null ? (
           <Alert state="warning" text="The shared namespaces that hold what they wrote could not be read." />
