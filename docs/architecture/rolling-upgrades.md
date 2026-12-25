@@ -19596,7 +19596,7 @@ in ClickHouse as before.
      `tests/unit/test_person_export.py` checks N's audit rule, and the mixed-version gate
      does not check this rule.
 
-815. **A chunk or summary hit names the class of the text it repeats** (no migration).
+817. **A chunk or summary hit names the class of the text it repeats** (no migration).
      N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
      `memory.ask` injects name the copied class of the memory each chunk was cut from, the
      strictest of that key's live rows, and of the chunk's own trace (an OKF import's
