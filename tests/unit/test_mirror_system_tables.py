@@ -46,6 +46,14 @@ SITES = {
     "server/code/app/index/retire.py::refresh_code_views": (
         "SYSTEM REFRESH VIEW, which the guard passes as touching no rows"
     ),
+    # Code chunk tables (`server.core.vectors.code_tables`); `weight_sql` reads the twin's
+    # engine from system.tables.
+    "server/code/store/index/prefix_twin.py::fill_sql": "a configured code twin, no mirror",
+    "server/code/store/index/prefix_twin.py::fill_twin": "a configured code twin, no mirror",
+    "server/code/store/index/prefix_twin.py::purge_sql": (
+        "a configured code twin and its base label's chunk table, no mirror"
+    ),
+    "server/code/store/index/prefix_twin.py::weight_sql": "a configured code twin, no mirror",
     "server/core/backup_groups.py::_table_list": "a backup or restore statement",
     "server/core/backup_groups.py::restore_statement": "a backup or restore statement",
     "server/core/backup_groups.py::structure_statement": "a backup or restore statement",

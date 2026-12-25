@@ -5723,7 +5723,9 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
         )
     if not run.apply:
         return WOULD
-    input_obj = GrantsRevokeInput(**who)
+    input_obj = GrantsRevokeInput(
+        org=who["org"], namespace=who["namespace"], subject=who["subject"]
+    )
     try:
         revoked = (await revoke_grant(input_obj)).revoked
     except PreconditionFailedError:  # its only refusal: the namespace's last lasting admin

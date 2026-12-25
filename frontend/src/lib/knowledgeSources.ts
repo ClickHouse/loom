@@ -12,6 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
+import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
@@ -737,6 +738,11 @@ export interface KnowledgeSourceTableContract {
 }
 
 export interface KnowledgeSource {
+  /** The source's own environment tier, absent when it takes the deployment's, and its
+   *  check against the deployment's; both absent while neither states one. A held source's
+   *  `sync` reads `blocked` with `tier_mismatch`. */
+  tier?: string | null;
+  tier_check?: TierCheck | null;
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
    *  on a hold: answered to a namespace admin alone. */
@@ -1772,6 +1778,8 @@ export interface KnowledgeSourceAddResult {
   notice?: string;
   /** A recording source's recording links as added; absent from an older server. */
   recording_links?: boolean;
+  /** The added source's tier check (a dry run's, as the add would store it). */
+  tier_check?: TierCheck | null;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2286,17 +2294,20 @@ export const BLOCKED_LINE: Record<string, string> = {
     "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
   optout_unreadable:
     "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
+  tier_mismatch:
+    "Sync stopped: this source's environment tier does not match this deployment's. Set the tier, or have a namespace admin record an override reason.",
 };
 
-/** What an admin does about a source blocked by what Loom could not read: save its
- *  retention or its exclusion rules again, or ask for a sync once the store reads. A map,
- *  so a reason that names an object member has no action. */
-export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync"> = new Map([
+/** What an admin does about a blocked source: save its retention or its exclusion rules
+ *  again, ask for a sync once the store reads, or set its tier in its details. A map, so a
+ *  reason that names an object member has no action. */
+export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync" | "tier"> = new Map([
   ["retention_unreadable", "retention"],
   ["exclusion_rules_unreadable", "rules"],
   ["holds_unreadable", "sync"],
   ["suppression_unreadable", "sync"],
   ["optout_unreadable", "sync"],
+  ["tier_mismatch", "tier"],
 ]);
 
 /** The pending-deletion dialog's title and buttons, which no second "Cancel" sits beside. */
@@ -3055,13 +3066,15 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  says why it failed, by its `reason`, and when it is retried. `withheld` is an
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
- *  its own remedy keeps its badge. */
+ *  its own remedy keeps its badge. A source blocked for its environment tier has its
+ *  `tierCheck`'s line as the tip, which names both tiers. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
   now: number = Date.now(),
+  tierCheck: TierCheck | null = null,
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3086,7 +3099,9 @@ export function syncBadge(
       return {
         text: "Blocked",
         tone: "warn",
-        tip: BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`,
+        tip:
+          (sync.reason === "tier_mismatch" && tierLine(tierCheck)) ||
+          (BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`),
       };
     case "revoked":
       return { text: "Access withdrawn", tone: "danger", tip: "Access was withdrawn at the provider." };
@@ -3776,6 +3791,10 @@ export interface SourceForm {
   /** Shared recording source: delete the transcripts Zoom deletes, from the first sync
    *  pass. Off for a new source. */
   followStore: boolean;
+  /** Shared or connected: the tier field's value (`INHERIT` for the deployment's), and a
+   *  namespace admin's override reason, sent with a tier only. */
+  tier: string;
+  tierReason: string;
 }
 
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
@@ -3950,6 +3969,8 @@ export function emptySourceForm(): SourceForm {
     retentionDays: "30",
     retentionScope: "discussions",
     followStore: false,
+    tier: INHERIT,
+    tierReason: "",
   };
 }
 
@@ -5064,6 +5085,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
+      ...tierFields(f),
       dry_run: dryRun,
     };
   return {
@@ -5094,6 +5116,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(retention ? { retention } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
+    ...tierFields(f),
     dry_run: dryRun,
   };
 }
@@ -5105,6 +5128,13 @@ function sentConfig(f: SourceForm): Record<string, unknown> {
   return f.kind === "recording" && f.participantsNotified && f.recordingScope !== "ids"
     ? { ...config, participants_notified: true }
     : config;
+}
+
+/** The tier an add sends: none for the deployment's, and the reason only with a tier. */
+function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
+  if (!sentTier(f.tier)) return {};
+  const reason = f.tierReason.trim();
+  return { tier: f.tier, ...(reason ? { tier_override_reason: reason } : {}) };
 }
 
 /** A fingerprint of everything the check read: Add stays off until the form it would
@@ -5607,6 +5637,8 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   secret_allow_patterns: "the allow patterns",
   exclude_authors: "the authors to leave out",
   recheck_after_s: "the recheck age",
+  tier: "the environment tier",
+  tier_override_reason: "the tier override reason",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

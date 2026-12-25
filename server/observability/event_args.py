@@ -780,7 +780,7 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
 # the field a fixed set of words (`memory.outcome`'s `outcome`). Under another op the same
 # name holds the caller's text (`decision.record`'s `outcome`), kept as a text is, or an
 # object (`task.complete`'s), which is not rendered.
-_VOCABULARY_KEYS: Final = frozenset({"outcome"})
+_VOCABULARY_KEYS: Final = frozenset({"outcome", "connectivity"})
 
 
 @functools.cache  # by the model class: its fields are fixed once it is defined
@@ -1006,7 +1006,16 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 break
             value = stripped[key]
             rendered: str | None
-            if key == "links":
+            if key == "connectivity":
+                # A refused request can still have an arbitrary string under this name.
+                rendered = (
+                    value
+                    if key in _vocabulary_fields(model)
+                    and isinstance(value, str)
+                    and value in ("off", "support", "pagerank", "weighted")
+                    else None
+                )
+            elif key == "links":
                 rendered = _links_arg(value)
             elif key == "expand":  # a search's links request, under `links`
                 rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
@@ -1115,6 +1124,50 @@ def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
             return text + _MORE_ERRORS
         text += "; " + part
     return text
+
+
+_CODE_RANK_COUNTS = (
+    "connectivity_support",
+    "connectivity_pagerank",
+    "connectivity_weighted",
+    "connectivity_seeds",
+    "connectivity_reads",
+    "connectivity_nodes",
+    "connectivity_edges",
+    "connectivity_compiler",
+    "connectivity_candidates",
+    "connectivity_ms",
+    "connectivity_sampled",
+    "connectivity_partial",
+)
+_SESSION_RANK_COUNTS = (
+    "focus_paths",
+    "focus_swaps",
+    "delivered_ranges",
+    "overlap_units",
+    "overlap_swaps",
+    "overlap_unavailable",
+)
+
+
+def _code_rank_columns(work: Any) -> dict[str, str]:
+    """Preserve a skipped ranking separately from an answer with no instrumentation."""
+    if not isinstance(work, dict):
+        return {}
+    graph = {key: work[key] for key in _CODE_RANK_COUNTS if key in work}
+    session = {key: work[key] for key in _SESSION_RANK_COUNTS if key in work}
+    if any(
+        type(n) is not int or not 0 <= n <= 2**32 - 1 for n in (*graph.values(), *session.values())
+    ):
+        return {}
+    out = {}
+    for label, counters in (("code_rank", {"observed": 1, **graph}), ("session_rank", session)):
+        if counters:
+            packed = _numeric_map(counters)
+            if not packed or packed.endswith("…"):
+                return {}
+            out[RESULT_PREFIX + label] = packed
+    return out
 
 
 def _retrieval_work_columns(work: Any) -> dict[str, str]:
@@ -1883,6 +1936,8 @@ def project_result(
             return {}
         out: dict[str, str] = {}
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
+        if op_name == "code.search":
+            out.update(_code_rank_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))

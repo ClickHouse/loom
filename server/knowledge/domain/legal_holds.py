@@ -71,7 +71,9 @@ def lease_name(org: str, namespace: str) -> str:
 
 _NOT_MOVED = "Loom couldn't check legal holds, so nothing was moved. Try again in a minute."
 # HoldsUnreadableError's message by what the call would have done: `move_over` is a move
-# whose copy replaces a deleted document.
+# whose copy replaces a deleted document; `retire` is a source worker's commit, whose
+# copies past retention may be removed already and whose refusal a hold placed while it
+# ran also answers.
 UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
     {
         "delete": "Loom couldn't check legal holds, so nothing was deleted. Try again in a minute.",
@@ -79,6 +81,10 @@ UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
         "move_over": _NOT_MOVED,
         "retag": "Loom couldn't check legal holds, so nothing was written. Try again in a minute.",
         "remove": "Loom couldn't check legal holds, so nothing was removed. Try again in a minute.",
+        "retire": (
+            "A legal hold, or holds Loom couldn't read, kept copies this commit reports gone, "
+            "so its checkpoint was not stored. Try again in a minute."
+        ),
         "erase": (
             "Loom couldn't check legal holds, so the erasure was not started. "
             "Try again in a minute."

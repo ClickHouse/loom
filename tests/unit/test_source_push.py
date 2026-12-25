@@ -605,6 +605,41 @@ async def test_removal_during_drive_watch_cannot_reactivate(
 
 
 @pytest.mark.asyncio
+async def test_a_drive_source_its_tier_holds_renews_no_channel(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a renewal of the change channels of a source its environment tier holds
+    calls the provider; the first renewal once its tier matches watches again."""
+    await setup_notion(env)
+    env.src = dataclasses.replace(env.src, kind="gdrive", tier="staging")
+    env.reg = dataclasses.replace(env.reg, provider="gdrive")
+    monkeypatch.setattr(app.settings, "environment_tier", "production")
+    token = AsyncMock(return_value="token")
+    drives = AsyncMock(return_value=set())
+    watch = AsyncMock(
+        return_value={
+            "id": "created",
+            "token": "channel-token",
+            "resource_id": "resource",
+            "expiration": 4102444800.0,
+            "drive_id": "",
+        }
+    )
+    monkeypatch.setattr(app.gdrive, "parse_service_account", lambda key: object())
+    monkeypatch.setattr(app.gdrive, "access_token", token)
+    monkeypatch.setattr(app.gdrive_push, "member_drives", drives)
+    monkeypatch.setattr(app.gdrive_push, "watch", watch)
+    monkeypatch.setattr(app.gdrive_push, "stop", AsyncMock())
+    kept, writes = env.reg, len(env.writes)
+    await app._renew_drive(env.reg, initial=False)
+    assert (token.await_count, drives.await_count, watch.await_count) == (0, 0, 0)
+    assert env.reg is kept and len(env.writes) == writes
+    env.src = dataclasses.replace(env.src, tier="production")
+    await app._renew_drive(env.reg, initial=False)
+    assert watch.await_count == 1 and env.reg.status == "active"
+
+
+@pytest.mark.asyncio
 async def test_a_renewal_refused_past_its_provider_timeout_is_the_drive_s_rate_limit(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
 ) -> None:

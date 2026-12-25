@@ -54274,7 +54274,9 @@
                 "kind_option",
                 "declared_rps",
                 "burst",
-                "class_rps"
+                "class_rps",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -54887,6 +54889,40 @@
                "required": false,
                "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
                "metavar": "CLASS=RPS"
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier; default the deployment's. A tier other than the deployment's needs --tier-override-reason",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -54961,7 +54997,9 @@
                 "dry_run",
                 "apply",
                 "json",
-                "derivation"
+                "derivation",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -55763,6 +55801,41 @@
                "required": false,
                "help": "cancel stops the profile backfill; resume restarts it after a cancel (not --resume, which resumes a paused source). A namespace admin's, given alone.",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development",
+                "inherit"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier, inherit to take the deployment's; given alone. A tier other than the deployment's with no override stops the source's sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -73968,7 +74041,7 @@
        "choices_help": [
         {
          "dest": "export",
-         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted and redacted values, of the value the head of a redacted version's key, or the live head a move of that key leads to, serves when the version's row or the head has no hash, and of the evidence, rejection reason, set-aside note and terms that head holds when it may serve the version's value, which give away a short or guessable one to enumeration, and in clear the keys, the ids of the typed records the store holds of such a key, user ids, erasure scopes with the namespaces a namespace erasure's plan reaches, the references requests named, blacklist patterns, grant subjects, the actors and requesters of the removals and the reasons given for redactions and patterns. Stop every server and worker first. Reads only.",
+         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted and redacted values, of the value the head of a redacted version's key, or the live head a move of that key leads to, serves when the version's row or the head has no hash, and of the evidence, rejection reason, set-aside note and terms that head holds when it may serve the version's value, which give away a short or guessable one to enumeration, and in clear the keys, the label entries and removals the removed rows carry, the ids of the typed records the store holds of such a key, user ids, erasure scopes with the namespaces a namespace erasure's plan reaches, the references requests named, blacklist patterns, grant subjects, the actors and requesters of the removals and the reasons given for redactions and patterns. Stop every server and worker first. Reads only.",
          "metavar": "export"
         },
         {

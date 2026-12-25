@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BLANK_SYNC,
+  BLOCKED_ACTION,
+  BLOCKED_LINE,
   statusBadge,
   TIP_LINE_STATUSES,
   absentHeldLine,
@@ -120,6 +122,7 @@ import {
   windowWords,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
+import { tierLine } from "./environmentTiers";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   return {
@@ -394,6 +397,24 @@ describe("syncBadge", () => {
   ] as const)("shows an assigned source that is %s (%s) as %s", (status, reason, text, tone, tip) => {
     expect(syncBadge(sync({ status, reason }), "worker")).toEqual({ text, tone, tip });
     expect(tip).not.toMatch(/server/i);
+  });
+
+  // Fails when a source blocked for its tier reads as a bare reason code, or its tip names
+  // neither tier while the entry carries its tier check.
+  it("tips a source blocked for its tier with the line that names both tiers", () => {
+    const held = sync({ status: "blocked", reason: "tier_mismatch" });
+    const check = { state: "mismatch", tier: "staging", deployment_tier: "production" };
+    expect(syncBadge(held, "shared", 0, "", Date.now(), check)).toEqual({
+      text: "Blocked",
+      tone: "warn",
+      tip: tierLine(check),
+    });
+    expect(tierLine(check)).toMatch(/^Sync stopped: tier staging does not match this production deployment\./);
+    expect(syncBadge(held).tip).toBe(BLOCKED_LINE.tier_mismatch);
+    expect(
+      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", Date.now(), check).tip,
+    ).toBe(BLOCKED_LINE.holds_unreadable);
+    expect(BLOCKED_ACTION.get("tier_mismatch")).toBe("tier");
   });
 
   it("says an assigned source's failure is retried, and when", () => {
@@ -949,6 +970,23 @@ describe("the add form's other kinds", () => {
     expect(sourceAddBody("o", "code-x", { ...named, folders: FOLDER }, false)).not.toHaveProperty("recording_links");
     // The switch is not what the check read: changing it keeps the check.
     expect(sourceFormFingerprint(zoom)).toBe(sourceFormFingerprint({ ...zoom, recordingLinks: false }));
+  });
+
+  // Fails when an add sends the deployment's tier as a tier of its own, sends a reason with
+  // no tier, or a changed tier keeps the check that read the old one.
+  it("sends a tier of the source's own, with its override reason, and no tier otherwise", () => {
+    const drive = { ...named, folders: FOLDER, tierReason: "  kept for a drill " };
+    expect(sourceAddBody("o", "code-x", drive, true)).not.toHaveProperty("tier");
+    expect(sourceAddBody("o", "code-x", drive, true)).not.toHaveProperty("tier_override_reason");
+    expect(sourceAddBody("o", "code-x", { ...drive, tier: "staging" }, true)).toMatchObject({
+      tier: "staging",
+      tier_override_reason: "kept for a drill",
+    });
+    const slack = { ...named, kind: "slack" as const, channels: "C0123ABCD", tier: "development", tierReason: " " };
+    const sent = sourceAddBody("o", "code-x", slack, true);
+    expect(sent).toMatchObject({ tier: "development" });
+    expect(sent).not.toHaveProperty("tier_override_reason");
+    expect(sourceFormFingerprint(drive)).not.toBe(sourceFormFingerprint({ ...drive, tier: "staging" }));
   });
 
   it("words a Zoom credential without the participants scope", () => {

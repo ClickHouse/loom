@@ -24,6 +24,7 @@ from server.core.errors import (
     LabelTooWideError,
     ValidationError,
 )
+from server.core.label_scope import TargetGrants
 from server.core.principals import CREDENTIAL_KINDS
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import labels, run_reads
@@ -160,8 +161,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def label_person_writes(org: str, namespace: str) -> bool:
         return namespace in w.person_writes
 
-    async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
-        return frozenset(), frozenset()
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        return TargetGrants(target=target)
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
         return True
@@ -178,7 +179,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "default_label", default_label)
     monkeypatch.setattr(namespace_labels, "label_person_writes", label_person_writes)
-    monkeypatch.setattr(namespace_labels, "everyone_granted", everyone_granted)
+    monkeypatch.setattr(namespace_labels, "target_grants", target_grants)
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     monkeypatch.setattr(authz, "row_reach", row_reach)
