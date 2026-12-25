@@ -924,3 +924,86 @@ async def test_definition_check_cannot_certify_a_truncated_file(graph, monkeypat
 
     monkeypatch.setattr(graph, "functions_for_paths", cut)
     assert await run() == {"status": "limit", "stop": "node_limit"}
+
+
+@pytest.mark.parametrize("members", [2, 3, 4])
+async def test_numbered_bundle_keeps_the_first_current_override_and_unrelated_bodies(
+    graph, members
+):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in reversed(range(members)):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    graph.node("unrelated")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert out[0].body.startswith(f"10\tdef variant{members - 1}") and out[-1].body
+    for unit in out[1:-1]:
+        assert bool(unit.body) == (members < 3)
+        if members >= 3:
+            assert unit.signature and unit.elided and unit.granularity == "card"
+            assert unit.next
+    assert all(unit.body.startswith("def") for unit in units)
+
+
+@pytest.mark.parametrize(
+    "gap", ["stale", "stale_base", "weak", "name", "missing", "parser", "revision", "second_base"]
+)
+async def test_uncertain_override_family_keeps_every_numbered_body(graph, gap):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in range(3):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    if gap == "stale":
+        graph.stale.add("src/variant2.py")
+    if gap == "stale_base":
+        graph.stale.add("src/sink.py")
+    if gap == "weak":
+        graph.edges[-1]["confidence"] = 0.5
+    if gap == "name":
+        graph.edges[-1]["from_qualified_name"] = "elsewhere"
+    if gap == "missing":
+        graph.rows.pop(0)
+    if gap == "parser":
+        graph.edges[-1]["tier"] = "treesitter"
+    if gap == "revision":
+        graph.edges[-1]["indexed_commit"] = OTHER
+    if gap == "second_base":
+        graph.node("other")
+        graph.link("variant2", "other", 10, kind="overrides", tier="scip")
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert all(u.body.startswith("10\tdef") and not u.elided for u in out)
+
+
+async def test_batch_retains_requested_override_order_and_card_locations(graph, monkeypatch):
+    from server.code.app.symbol import symbol
+
+    for i in range(3):
+        graph.node(f"variant{i}", "    return " + repr("x" * 512))
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+
+    async def body(repo, org, ns, row):
+        return graph.sources[row["symbol_id"]]
+
+    monkeypatch.setattr(symbol, "symbol_body", body)
+    monkeypatch.setattr(symbol, "CodeRepo", lambda: graph)
+    monkeypatch.setattr(symbol, "schedule_code_trace", lambda **kw: graph.traces.append(kw))
+    names = ["variant2", "variant0", "variant1"]
+    req = CodeEditContextInput(
+        names=names, token_budget=4000, include_lessons=False, include_related_source=False
+    )
+    raw = await handle_code_edit_context(req)
+    out = await handle_code_edit_context(req.model_copy(update={"source_mode": "numbered"}))
+    assert all(u.body for u in raw.definitions)
+    assert [u.symbol for u in out.definitions] == names
+    assert [t.definition_indices for t in out.edit_targets] == [[0], [1], [2]]
+    assert out.definitions[0].body.startswith("10\tdef variant2")
+    for unit in out.definitions[1:]:
+        assert not unit.body and unit.elided and unit.signature
+        assert unit.next == f"code.symbol symbol_id={unit.unit_id}"
+    assert out.tokens_returned < raw.tokens_returned

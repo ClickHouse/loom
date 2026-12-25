@@ -262,6 +262,27 @@ expression can recover source from its qualified argument. It reports
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 
+To cite lines in a definition, pass `"source_mode":"numbered"` to
+`code.symbol` or `code.edit_context`. For example, request
+`{"name":"src/cart.py:80","source_mode":"numbered","token_budget":600}`.
+Each line of `definitions[].body` and `read_sources[].body` starts with
+its one-based file line number and a tab. The text after the tab keeps
+its indentation. Empty lines keep their numbers. A window starts at its
+own `start_line`. The estimate includes the prefixes. A class skeleton
+has no physical line mapping and stays unnumbered. The default `inline`
+keeps raw bodies. A flow always numbers its source previews.
+MCP clients can find `source_mode` in the `loom_op` help for each operation.
+
+In a numbered bundle with at least three implementations of the same
+method, Loom keeps the first body in request or result order. Other
+implementations get signature cards with a `next` lookup for the full
+definition. This requires current compiler overrides of one base.
+A failed or incomplete check leaves the bodies in place. The check
+covers at most 64 definitions and stops at 64 override edges. Normal
+budget limits still apply. A batch selects names by the cost of their
+numbered bodies before shortening siblings. If the cards would cost
+more, a capped batch keeps the bodies.
+
 To trace a call between two known definitions in one indexed namespace, send
 `{"name":"src/orders.py:start","flow_to":"src/store.py:write","token_budget":1200}`.
 Both endpoints accept a name, `path:symbol` or `path:line`. Use one `name`
@@ -325,7 +346,7 @@ centered on the edit with up to three lines of context on either side.
 Check the local file against `edit_budget.indexed_commit` before relying
 on these line numbers. An unverified target has no recommended range.
 A flow keeps the hop lines and file revisions. Use `source_mode: inline`
-(the default) to request the bodies. A batch or diff takes only the default.
+(the default) to request the bodies. A batch or diff accepts `inline` or `numbered`.
 Enable the option on clients once each serving build supports it.
 
 For one `name` or `clues` lookup, a positive `token_budget` counts the entire
