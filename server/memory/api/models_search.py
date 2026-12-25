@@ -776,6 +776,11 @@ class _MemorySearchHit(
     _row_version: int = 0
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
+    # Private: for a chunk hit, a fact hit that shows a copied chunk's passage and a session
+    # digest hit, whether the memories its text repeats attest their content
+    # (`SearchHit.text_attested`), which probation reads in place of `verified`. None for
+    # every other hit.
+    _text_attested: bool | None = None
     # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
     _row_content_sha256: str = ""
     _guidance_content_sha256: str = ""

@@ -299,6 +299,46 @@ def test_a_lifted_passage_keeps_the_class_of_its_copied_text(
     assert (kept.content_excerpt, kept.source_class) == ("lesson_a", fact)
 
 
+@pytest.mark.parametrize("attested", [True, False])
+def test_a_lifted_copied_passage_is_attested_as_its_chunk_is(attested: bool) -> None:
+    """The passage a copied chunk lifts onto a fact is another writer's text, so the fact
+    hit shows it attested only as the chunk is, whatever the fact's own attestation; a
+    passage of Loom's own text, or a lower chunk, leaves the fact's attestation alone."""
+    shared = replace(
+        _hit("lesson_a", 0.5),
+        identity=("_shared", "-", "-"),
+        source_class="external",
+        verified=True,
+    )
+    copied = replace(
+        _writer_chunk("u", "the passage"), source_class="external", text_attested=attested
+    )
+    (folded,) = fold_shared_set_chunks([shared, copied])
+    assert (folded.content_excerpt, folded.text_attested) == ("the passage", attested)
+    own = replace(copied, source_class="")
+    (folded,) = fold_shared_set_chunks([shared, own])
+    assert (folded.content_excerpt, folded.text_attested) == ("the passage", None)
+    (kept,) = fold_shared_set_chunks([replace(shared, rank_score=0.95), copied])
+    assert (kept.content_excerpt, kept.text_attested) == ("lesson_a", None)
+
+
+@pytest.mark.parametrize(("chunk", "attested"), [("imported", False), ("external", True)])
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_copied_set_chunk_with_no_pooled_fact_keeps_its_class_as_the_row_s_hit(
+    chunk: str, attested: bool, shared: bool
+) -> None:
+    """A copied set chunk that becomes its row's hit, no fact of its key being pooled,
+    still names the copied class of its text and its attestation."""
+    copied = replace(_writer_chunk("u", "the passage"), source_class=chunk, text_attested=attested)
+    if shared:
+        (hit,) = fold_shared_set_chunks([copied])
+    else:
+        rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ())}
+        (hit,) = fold_set_chunks([copied], rows)
+    assert (hit.memory_key, hit.source, hit.content_excerpt) == ("lesson_a", "fact", "the passage")
+    assert (hit.source_class, hit.text_attested) == (chunk, attested)
+
+
 def test_a_chunk_no_row_is_named_for_is_dropped() -> None:
     # the read found no served row whose value cuts it, or the read failed
     pooled = replace(_hit("lesson_a", 0.5), identity=("a", "u", "s1"))

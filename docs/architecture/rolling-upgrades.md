@@ -19408,32 +19408,51 @@ in ClickHouse as before.
      memory stands behind, a raw-turn chunk that names no memory included
      (`provenance.chunk_class`); N's `memory.get` of a `chunk:` key names the strictest
      class of the chunks it stitches. N's session digest hits name the strictest class of
-     the memories they repeat, and its entity summary hits name `imported`. A fact hit a
-     copied set chunk's passage lifts in the fold takes the stricter class of the two. N-1
-     names `""` on those chunk and summary hits and keeps the fact's class on a lifted
-     one. So over MCP, in the text block and in `structuredContent` for a client whose
-     model reads it, N fences a copied chunk's excerpt, a copied passage and those summary
-     hits' excerpts, which N-1 serves unfenced. On every transport N's `memory.search`
-     with `render="reader"` fences them in `reader_block` and its `reader_instructions`
-     carry the sentence that says what the markers mean, and N's `context.pack` fences
-     the section that prints them in `rendered`, sets that section's
-     `section_meta.<section>.copied` and counts the markers in its budget (`fence_room`),
-     so a pack near its budget can keep fewer lines on N; N-1 does none of these for
-     them. Over HTTP the other fields serve the text as stored on both builds. While both
-     builds serve, the same call reads that text fenced from N and unfenced from N-1. N's
-     reply budget counts the markers, so a reply near its budget can be cut sooner on N.
-     N reads the classes from columns both builds' schema holds: `source_url` of
-     `loom.memory_chunks` in the statements that already read each chunk, and
-     `source_class` of `loom.memory_embeddings`, in the date join the chunk leg already
-     runs on ClickHouse, or, for `memory.search` under the Postgres authority, of the
-     rows `pg_memory.parent_heads` reads; `memory.ask`'s chunk reads and `memory.get` of
-     a `chunk:` key read it from `loom.memory_embeddings` under both authorities, in one
-     keyed read after the chunk read. N stores nothing, so a rollback needs no step.
-     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
+     the memories they repeat, and its entity summary hits name `imported`, on the wire
+     hit too. A fact hit a copied set chunk's passage lifts in the fold takes the stricter
+     class of the two. N-1 names `""` on those chunk and summary hits and keeps the fact's
+     class on a lifted one. So over MCP, in the text block and in `structuredContent` for
+     a client whose model reads it, N fences a copied chunk's excerpt, a copied passage
+     and those summary hits' excerpts, which N-1 serves unfenced. On every transport N's
+     `memory.search` with `render="reader"` fences them in `reader_block` and its
+     `reader_instructions` carry the sentence that says what the markers mean, and N's
+     `context.pack` fences the section that prints them in `rendered`, sets that
+     section's `section_meta.<section>.copied` and counts the markers in its budget
+     (`fence_room`), so a pack near its budget can keep fewer lines on N; N-1 does none of
+     these for them. Over HTTP the other fields serve the text as stored on both builds.
+     While both builds serve, the same call reads that text fenced from N and unfenced
+     from N-1. N's reply budget counts the markers, so a reply near its budget can be cut
+     sooner on N.
+     A chunk or session digest that names `external` meets `memory.ask`'s probation
+     (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`) on N: N holds it out of the synthesis
+     pool unless every live row of the memory the chunk was cut from attests its content
+     (every memory a digest repeats), as it holds an unattested `external` row, and a
+     fact hit that shows a lifted copied passage takes the chunk's attestation. N-1 names
+     no class on them and answers from them. So while both builds serve, an answer built
+     on an unattested `external` memory's chunks or digest can differ between replicas.
+     A memory's rows are read under any identity of the namespace at its key: a chunk row
+     carries its own session (a `memory.set` chunk sits under `memory.set:<key>`), not its
+     memory's identity, so the read cannot be keyed by the writer. Another writer's
+     copied row at the key makes the caller's own chunk copied on N, and its unattested
+     `external` row holds that chunk out of `memory.ask` too.
+     A memory write that declares no class and whose `source_trace` is exactly
+     `okf-import` stores `imported` on N and the op's default on N-1, a downgrade its
+     writer could declare on either build; both builds read the stored class as stored.
+     N reads the classes and attestation from columns both builds' schema holds:
+     `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
+     and `source_class` and `verified` of `loom.memory_embeddings`, in the date join the
+     chunk leg already runs on ClickHouse, or, for `memory.search` under the Postgres
+     authority, of the heads `pg_memory.parent_heads` reads; `memory.ask`'s chunk reads
+     and `memory.get` of a `chunk:` key read them from `loom.memory_embeddings` under both
+     authorities, in one keyed read over every chunk an answer's reads took. A digest's
+     attestation comes from the source heads its text is already checked against. N
+     stores nothing, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_chunk_leg_pg_heads.py`,
      `tests/unit/test_chunk_hits_resolve_to_parent.py`,
      `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`,
-     `tests/unit/test_fold_set_chunks.py` and `tests/unit/test_provenance.py` check N's
-     side; the mixed-version gate does not check this rule.
+     `tests/unit/test_fold_set_chunks.py`, `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`
+     and `tests/unit/test_provenance.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

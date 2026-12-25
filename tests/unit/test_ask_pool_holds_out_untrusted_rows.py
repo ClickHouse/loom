@@ -41,9 +41,14 @@ HITS = [
 ]
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, *, include_superseded: bool = False) -> pool._AskRun:
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    include_superseded: bool = False,
+    hits: list[Any] | None = None,
+) -> pool._AskRun:
     async def _search(_inp: Any) -> NS:
-        return NS(results=list(HITS))
+        return NS(results=list(HITS if hits is None else hits))
 
     async def _no_masks(*_: Any, **__: Any) -> list[Any]:
         return []
@@ -91,3 +96,51 @@ async def test_a_caller_asking_for_retired_rows_keeps_them_in_the_pool(
     await pool._retrieve(run)
     assert "old_price" in _keys(run.ranked) and run.superseded_dropped == 0
     assert "vendor_doc" not in _keys(run.ranked), "probation is independent of supersession"
+
+
+def _chunk_hit(index: int, classes: list[str], attested: bool) -> Any:
+    """A memory.search chunk hit as its leg builds it from a stage 2 row and the wire
+    conversion keeps it."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.retrieval.chunks import _chunk_primary_hit
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from tests.unit.test_memory_search_service import _q
+    from tests.unit.test_untrusted_fence import _chunk_row
+
+    row = {**_chunk_row(classes, "", index=index), "parent_attested": int(attested)}
+    hit = _chunk_primary_hit(
+        row, _q(query_text="refunds"), set(), set(), boost=0.0, parity=False, alpha=0.5
+    )
+    return _stamp_row_fields(
+        hit,
+        _MemorySearchHit(
+            memory_key=hit.memory_key,
+            memory_type=hit.memory_type,
+            content_excerpt=hit.content_excerpt,
+            distance=hit.distance,
+            similarity=1.0 - hit.distance,
+            rank_score=hit.rank_score,
+            source=hit.source,
+            source_class=hit.source_class,
+        ),
+    )
+
+
+async def test_a_chunk_speaks_as_the_memory_it_was_cut_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chunk of an external memory takes the memory's attestation: it stays in the pool
+    when every live row of the memory attests its content and is held out when one does
+    not, as the memory's own hit is; a chunk of Loom's own text stays. The hits the caller
+    sees are untouched."""
+    hits = [
+        _chunk_hit(0, ["external"], attested=True),
+        _chunk_hit(1, ["external"], attested=False),
+        _chunk_hit(2, ["asserted"], attested=False),
+    ]
+    assert [h.source_class for h in hits] == ["external", "external", ""]
+    assert all(h.verified is False for h in hits)  # the wire field is the row's alone
+    run = _run(monkeypatch, hits=hits)
+    await pool._retrieve(run)
+    assert _keys(run.ranked) == ["chunk:s1:0", "chunk:s1:2"]
+    assert _keys(run.retrieval.results) == _keys(hits)

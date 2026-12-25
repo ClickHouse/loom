@@ -241,15 +241,17 @@ _PARENT_KEYS = "memory_key IN {pd_keys:Array(String)}"
 
 def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") -> str:
     """The parent-date side over the parents the read serves (`names_sql`), keyed by
-    `keys` ('' reads the namespace's): the newest dates of each parent key's live rows, and
-    the classes they store (`provenance.chunk_class`)."""
+    `keys` ('' reads the namespace's): the newest dates of each parent key's live rows, the
+    classes they store (`provenance.chunk_class`), and whether every one of them attests
+    its content (`verified`, which probation reads for the chunk)."""
     keyed = f"\n              AND {keys}" if keys else ""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
                    max(temporal_anchor) AS temporal_anchor,
                    max(valid_at) AS valid_at,
-                   groupUniqArray(source_class) AS parent_classes
+                   groupUniqArray(source_class) AS parent_classes,
+                   min(verified) AS parent_attested
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND {names_sql(q, params, alias="")}
@@ -295,8 +297,11 @@ _CHUNK_SESSION_DATE_JOIN_KEYED = """
         ) AS ss ON ss.ss_session_id = c.session_id"""
 
 
-# What a chunk statement selects of its parent's classes (`_parent_date_join`).
-_PARENT_CLASSES = "pd.parent_classes AS parent_classes"
+# What a chunk statement selects of its parent's classes and attestation
+# (`_parent_date_join`); a chunk whose parent the read finds no row of joins `[]` and 0.
+_PARENT_CLASSES = (
+    "pd.parent_classes AS parent_classes,\n            pd.parent_attested AS parent_attested"
+)
 
 
 def _chunk_date_sql(
@@ -601,7 +606,7 @@ def _ch_text(value: Any) -> str:
     return to_naive_utc_second(value).strftime("%Y-%m-%d %H:%M:%S") if value else ""
 
 
-_UNREAD = pg_memory.KeyHeads(None, None, ())
+_UNREAD = pg_memory.KeyHeads(None, None, (), False)
 
 
 class _ParentHeads:
@@ -609,9 +614,9 @@ class _ParentHeads:
     They decide what `NOT IN loom.memory FINAL` decides on ClickHouse, by the parent's
     whole identity: a chunk whose parent has a head the read would not serve is dropped,
     and one whose parent has none (session-only evidence, a memory.set chunk) stays. A
-    chunk takes the classes of its parent key's live heads under any identity, and, when
-    its session has no digest, their newest dates, as ClickHouse's parent-date join gives
-    them."""
+    chunk takes the classes of its parent key's live heads under any identity, whether
+    they all attest their content, and, when its session has no digest, their newest
+    dates, as ClickHouse's parent-date join gives them."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -641,12 +646,13 @@ class _ParentHeads:
             self._keys[key] = read.key_heads.get(key, _UNREAD)
 
     def fill(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """`rows` (already kept) with their parent key's `parent_classes`, and their
-        `temporal_anchor` and `valid_at`: the session digest's date, else their parent
-        key's, as ClickHouse's parent and date joins give them."""
+        """`rows` (already kept) with their parent key's `parent_classes` and
+        `parent_attested`, and their `temporal_anchor` and `valid_at`: the session digest's
+        date, else their parent key's, as ClickHouse's parent and date joins give them."""
         for r in rows:
             parent = self._keys.get(str(r.get("parent_memory_key") or ""), _UNREAD)
             r["parent_classes"] = list(parent.classes)
+            r["parent_attested"] = parent.attested
             session = _iso_date(str(r.get("session_date") or ""))
             if session:
                 r["temporal_anchor"] = r["valid_at"] = session
@@ -809,6 +815,7 @@ def _chunk_primary_hit(
         identity=row_identity(r),
         chunk_sha256=_chunk_row_sha(r),
         source_class=chunk_class(r),
+        text_attested=bool(r.get("parent_attested")),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
             "chunk_parent_boost": float(boost),
@@ -889,6 +896,7 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
         identity=row_identity(r),
         chunk_sha256=_chunk_row_sha(r),
         source_class=chunk_class(r),
+        text_attested=bool(r.get("parent_attested")),
         score_components={
             "semantic": max(0.0, 1.0 - distance),
             "token_density": float(density_bonus),

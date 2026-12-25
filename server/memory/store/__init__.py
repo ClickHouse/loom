@@ -134,6 +134,7 @@ from server.memory.store.lookups import (
     find_chunks_by_identifier,
     find_chunks_by_session_date,
     normalize_key_prefix,
+    with_parent_classes,
 )
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
@@ -381,6 +382,7 @@ __all__ = [
     "pending_heads_by_keys",
     "rows_at_keys",
     "whole_rows",
+    "with_parent_classes",
     "high_keys",
     "high_memory_ids",
     "identity_tally",

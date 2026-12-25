@@ -143,7 +143,8 @@ def _is_set_chunk(h: Any) -> bool:
 def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
     """The fields a row takes when a chunk of its value folds onto it: one more folded
     chunk and, when the chunk out-scored it, the chunk's score, distance and passage, with
-    the stricter class of the two when the chunk's text was copied."""
+    the stricter class of the two and the chunk's attestation when the chunk's text was
+    copied."""
     components = dict(row.score_components or {})
     components["folded_chunks"] = float(components.get("folded_chunks", 0.0)) + 1.0
     if float(chunk.rank_score or 0.0) <= float(row.rank_score or 0.0):
@@ -159,9 +160,11 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
     }
     # A chunk names only a copied class, '' for Loom's own text, and the row its stored
     # one: the row keeps its own unless the passage was copied. Under shared scope the
-    # chunk may be another writer's, cut from a copied value at the same key.
+    # chunk may be another writer's, cut from a copied value at the same key, so the
+    # passage is attested only as the chunk is, whatever the row's own attestation.
     if chunk.source_class:
         lifted["source_class"] = copied_of(row.source_class, chunk.source_class)
+        lifted["text_attested"] = chunk.text_attested
     return lifted
 
 

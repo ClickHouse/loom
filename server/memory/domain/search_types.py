@@ -326,6 +326,11 @@ class SearchHit:
     # Whether an attestation is live on the row; ranks with
     # source_class when memory_search_trust_weight > 0.
     verified: bool = False
+    # For a chunk hit, a fact hit that shows a copied chunk's passage and a session digest
+    # hit: whether every live row of the memory the text was cut from (for a digest, every
+    # memory it repeats) attests its content, which probation reads in place of `verified`
+    # (`probation.is_probationary`). None for every other hit. Not on the wire.
+    text_attested: bool | None = None
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""

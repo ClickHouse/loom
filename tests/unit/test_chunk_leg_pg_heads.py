@@ -36,11 +36,13 @@ class _Stored(NamedTuple):
     anchor: datetime | None
     valid: datetime | None
     source_class: str = "asserted"
+    attested: bool = False
 
 
 class _Heads:
     """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read: each
-    exact key's head, and each key's newest dates and its classes over its live heads."""
+    exact key's head, and each key's newest dates, its classes and whether every one
+    attests its content, over its live heads."""
 
     def __init__(self, heads: dict[tuple[str, str, str, str], _Stored]) -> None:
         self.heads = heads
@@ -61,6 +63,7 @@ class _Heads:
                     max((h.anchor for h in live if h.anchor), default=None),
                     max((h.valid for h in live if h.valid), default=None),
                     tuple(sorted({h.source_class for h in live})),
+                    all(h.attested for h in live),
                 )
         return pg_memory.ParentRead(found, dates)
 
@@ -72,8 +75,9 @@ def _head(
     anchor: datetime | None = None,
     valid: datetime | None = None,
     source_class: str = "asserted",
+    attested: bool = False,
 ) -> _Stored:
-    return _Stored(status, deleted, anchor, valid, source_class)
+    return _Stored(status, deleted, anchor, valid, source_class, attested)
 
 
 def _cand(session: str, index: int, parent: str, distance: float, user: str = "u") -> Any:
@@ -329,13 +333,15 @@ async def test_a_chunk_names_the_copied_class_of_its_parent_key_s_live_heads(
 ) -> None:
     """A chunk is served under the strictest class of its parent key's live heads, under
     any identity and whatever dates it, `""` when every one was written in Loom; a deleted
-    head counts for none, and a chunk whose parent has no live head is `imported`."""
+    head counts for none, and a chunk whose parent has no live head is `imported`. Its
+    text is attested when every live head attests its content."""
     heads = _Heads(
         {
-            ("bot", "u", "s1", "p"): _head(),
-            ("bot", "u", "s3", "p"): _head("superseded", source_class="external"),
+            ("bot", "u", "s1", "p"): _head(attested=True),
+            ("bot", "u", "s3", "p"): _head("superseded", source_class="external", attested=True),
             ("bot", "u", "s4", "p"): _head(deleted=True, source_class="imported"),
-            ("bot", "u", "s1", "k"): _head(source_class="imported"),
+            ("bot", "u", "s1", "k"): _head(source_class="imported", attested=True),
+            ("bot", "u", "s2", "k"): _head(source_class="imported"),
             ("bot", "u", "s1", "own"): _head(source_class="extracted"),
             ("bot", "u", "s5", "gone"): _head(deleted=True),
         }
@@ -371,6 +377,14 @@ async def test_a_chunk_names_the_copied_class_of_its_parent_key_s_live_heads(
         "chunk:s6:0": "imported",
         "chunk:s7:0": "imported",
     }
+    assert {h.memory_key: h.text_attested for h in hits} == {
+        "chunk:s1:0": True,
+        "chunk:s2:0": True,
+        "chunk:memory.set:k:0": False,
+        "chunk:s1:1": False,
+        "chunk:s6:0": False,
+        "chunk:s7:0": False,
+    }
 
 
 @pytest.mark.asyncio
@@ -390,6 +404,8 @@ async def test_clickhouse_chunk_statements_read_the_parent_classes_beside_their_
     _sql1, (sql2, _p2) = ch.query_all_calls
     assert "groupUniqArray(source_class) AS parent_classes" in sql2
     assert "pd.parent_classes AS parent_classes" in sql2
+    assert "min(verified) AS parent_attested" in sql2
+    assert "pd.parent_attested AS parent_attested" in sql2
     # the candidate branch, the window branch and the statement over them
     assert sql2.count("c.source_url AS source_url") == 3
     query = _q(entity_filter=[], query_text="harbor binoculars")
@@ -400,6 +416,8 @@ async def test_clickhouse_chunk_statements_read_the_parent_classes_beside_their_
         sql, _params = _chunk_neighbor_sql([("s1", 3)], q=query, base_params={**_p2})
         assert "pd.parent_classes AS parent_classes" in sql
         assert "groupUniqArray(source_class) AS parent_classes" in sql
+        assert "min(verified) AS parent_attested" in sql
+        assert "pd.parent_attested AS parent_attested" in sql
         assert "c.source_url AS source_url" in sql
 
 
@@ -413,7 +431,7 @@ async def test_a_clickhouse_chunk_hit_and_its_neighbour_name_their_class() -> No
         [_cand(s, 0, p, d) for s, p, d in [("s1", "p", 0.1), ("s2", "q", 0.2), ("s3", "r", 0.3)]]
         + [_cand("s4", 0, "o", 0.35)],
         [
-            _row("s1", 0, "p", 0.1, parent_classes=["asserted", "imported"]),
+            _row("s1", 0, "p", 0.1, parent_classes=["asserted", "imported"], parent_attested=1),
             _row("s2", 0, "q", 0.2, parent_classes=["extracted", "asserted"], source_url="x"),
             _row("s3", 0, "r", 0.3, parent_classes=[]),
             _row("s4", 0, "o", 0.35, parent_classes=["asserted"], source_url=okf),
@@ -429,6 +447,7 @@ async def test_a_clickhouse_chunk_hit_and_its_neighbour_name_their_class() -> No
         "chunk:s4:0": "imported",
         "chunk:s1:1": "external",
     }
+    assert [h.memory_key for h in hits if h.text_attested] == ["chunk:s1:0"]
 
 
 @pytest.mark.asyncio
@@ -446,6 +465,7 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
                 "temporal_anchor": datetime(2025, 1, 2),
                 "valid_at": None,
                 "classes": ["asserted", "imported"],
+                "attested": True,
             }
         ]
 
@@ -453,10 +473,11 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
     read = await pg_memory.parent_heads("o", "n", [], ["p"])
 
     assert read.key_heads == {
-        "p": pg_memory.KeyHeads(datetime(2025, 1, 2), None, ("asserted", "imported"))
+        "p": pg_memory.KeyHeads(datetime(2025, 1, 2), None, ("asserted", "imported"), True)
     }
     (sql,) = calls
     assert "array_agg(DISTINCT coalesce(c.row->>'source_class', ''))" in sql
+    assert "c.row->>'verified_sha256' = c.content_sha256)" in sql
 
 
 @pytest.mark.asyncio
@@ -551,6 +572,10 @@ _CLASSES = {
 }
 # The class each chunk of `_SERVED` is served under, in both modes.
 _SERVED_CLASSES = ["", "imported", "imported", "external", "", ""]
+# The parent rows that attest their content, by (session, key): s1's chunk is attested,
+# and s10's is not, since the live s12 row of its key does not attest.
+_ATTESTED = {("s1", "live"), ("s10", "shared")}
+_SERVED_ATTESTED = [True, False, False, False, False, False]
 
 
 def _class(session: str, key: str) -> str:
@@ -584,9 +609,10 @@ def _setup() -> list[str]:
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding, "
             "embedding_model, embedding_dim, status, tombstoned_at, temporal_anchor, valid_at, "
-            f"source_class) VALUES ({identity}, 'semantic', 'private', 'v', {_vector(0.1)}, "
-            f"{_vector(0.1)}, '{_MODEL}', 3072, '{status}', {tomb}, {when(anchor)}, "
-            f"{when(valid)}, '{_class(session, key)}')"
+            f"source_class, verified) VALUES ({identity}, 'semantic', 'private', 'v', "
+            f"{_vector(0.1)}, {_vector(0.1)}, '{_MODEL}', 3072, '{status}', {tomb}, "
+            f"{when(anchor)}, {when(valid)}, '{_class(session, key)}', "
+            f"{int((session, key) in _ATTESTED)})"
         )
     for session, index, parent, cos, user in _CHUNKS:
         out.append(
@@ -616,6 +642,7 @@ def _fixture_heads() -> _Heads:
                 anchor=at(anchor),
                 valid=at(valid),
                 source_class=_class(session, key),
+                attested=(session, key) in _ATTESTED,
             )
             for session, key, status, deleted, anchor, valid in _PARENTS
         }
@@ -638,10 +665,17 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
         top_k=2,
     )
 
-    async def served() -> list[tuple[str, str, str, float, str]]:
+    async def served() -> list[tuple[str, str, str, float, str, bool | None]]:
         hits = await _search_memory_chunks(ch, q, {"q": _QUERY})
         return [
-            (h.memory_key, h.temporal_anchor, h.valid_at, round(h.rank_score, 5), h.source_class)
+            (
+                h.memory_key,
+                h.temporal_anchor,
+                h.valid_at,
+                round(h.rank_score, 5),
+                h.source_class,
+                h.text_attested,
+            )
             for h in hits
         ]
 
@@ -652,8 +686,9 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     on_postgres = await served()
 
     assert on_postgres == on_clickhouse
-    assert [(key, anchor, valid) for key, anchor, valid, _, _ in on_clickhouse] == _SERVED
-    assert [cls for *_, cls in on_clickhouse] == _SERVED_CLASSES
+    assert [(key, anchor, valid) for key, anchor, valid, *_ in on_clickhouse] == _SERVED
+    assert [cls for *_, cls, _ in on_clickhouse] == _SERVED_CLASSES
+    assert [attested for *_, attested in on_clickhouse] == _SERVED_ATTESTED
     # Stage 1's first twelve held four unserved parents, so it ran again at twenty-four,
     # which met no new parent; the window row s1:1, whose parent is retired, was judged
     # in one read after the windows.

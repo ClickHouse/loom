@@ -18,9 +18,14 @@ from server.memory.domain.trust import attests
 
 
 def is_probationary(hit: Any) -> bool:
-    return str(getattr(hit, "source_class", "") or "") == "external" and not bool(
-        getattr(hit, "verified", False)
-    )
+    """Whether `hit` names `external` and no attestation stands behind the text it shows:
+    its row's (`verified`), or, for a chunk, a fact hit that shows a copied chunk's passage
+    and a session digest, that of the memories its text repeats (the private
+    `_text_attested`)."""
+    if str(getattr(hit, "source_class", "") or "") != "external":
+        return False
+    shown = getattr(hit, "_text_attested", None)
+    return not (bool(getattr(hit, "verified", False)) if shown is None else shown)
 
 
 def row_is_probationary(row: Any) -> bool:
