@@ -34,6 +34,7 @@ from server.knowledge.app import (
     fresh_reads,
     item_labels,
 )
+from server.knowledge.domain.fetch_coverage import fetch_coverage
 from server.live.app import broker
 from server.memory.app import entity_read, read_receipts
 from server.memory.app.entity_read import RecordView, Served
@@ -278,7 +279,8 @@ async def test_an_unreadable_record_answers_as_an_unknown_address(
     got = await _get(source_uri=address)
 
     assert got == {**unknown, "source_uri": address}
-    assert got == json.loads(KnowledgeGetOutput(found=False, source_uri=address).model_dump_json())
+    missing = KnowledgeGetOutput(found=False, source_uri=address, coverage=fetch_coverage(found=0))
+    assert got == json.loads(missing.model_dump_json())
 
 
 async def test_a_key_no_entity_address_holds_reads_nothing(
@@ -288,7 +290,9 @@ async def test_a_key_no_entity_address_holds_reads_nothing(
 
     assert got == json.loads(
         KnowledgeGetOutput(
-            found=False, source_uri="entity:person/ada@example.com"
+            found=False,
+            source_uri="entity:person/ada@example.com",
+            coverage=fetch_coverage(found=0),
         ).model_dump_json()
     )
     assert records.asked == [] and ch.calls == []

@@ -5,16 +5,17 @@ take `fields: [...]` name the output fields to keep. The handler resolves the na
 the fields the op serves once, before any read (`resolve_names`; an unknown name is a 422
 with reason `unknown_field`, never a silent drop), stores the set on the response model's
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
-every reader relies on (`found` / `unchanged`, the memory's `source_class`, and
-`resolved_from`, `next`, `searched`, `audience` and what marks a private note when set, on
-a get row, and with a time field also `verdict`, `coverage`, `withheld` and `since`;
+every reader relies on (`found` / `unchanged`, the memory's `source_class`, the
+`coverage`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private
+note when set, on a get row, and with a time field also `verdict`, `withheld` and `since`;
 `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`,
 `protected`, `expired`, the scope fields, what marks a private note, the code state and a
 copied row's `source_class` on a list entry, and on a list at another time also `verdict`,
 `withheld`, `since` and `source_class`; the address, what says which answer it is, the
-span, the class and `audience` on a document read). The class is what the prompt fence
-reads to tell copied text (`prompt_fence.fence_untrusted`). Unset, `_projection` is None
-and the payload is byte-identical to what every existing client sees.
+span, the class, the `coverage` and `audience` on a document read). The class is what the
+prompt fence reads to tell copied text (`prompt_fence.fence_untrusted`). Unset,
+`_projection` is None and the payload is byte-identical to what every existing client
+sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
 the whole hits are committed (`server.transport.reply_shaping`).
 """
@@ -38,9 +39,12 @@ from server.core.errors import ValidationError
 # `private`, `private_to` and `namespace` too: only a private note has them.
 # `source_class` too, by which the prompt fence tells the text of a memory copied from
 # outside Loom (`prompt_fence.fence_untrusted`), as `FETCH_ALWAYS` keeps a document's.
+# `coverage` too: what the read covered, which says how far an answer that found nothing
+# proves anything.
 GET_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
+        "coverage",
         "unchanged",
         "resolved_from",
         "next",
@@ -53,9 +57,9 @@ GET_ALWAYS: frozenset[str] = frozenset(
     }
 )
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
-# what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
-# has no text) and `since` (`deleted` on a served text whose key was deleted after it).
-GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
+# what says how to read it: the verdict, `withheld` (why a `value` answer has no text) and
+# `since` (`deleted` on a served text whose key was deleted after it).
+GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "withheld", "since"}
 # `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`,
 # `instruction_refs`, the `fact_scope*` fields and the code state come with every list entry
 # rather than by name: a reader that asked for one by name would get a 422 from a replica
@@ -92,11 +96,11 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # which answer it is (`replaced_by` for a renamed address, `your_draft` and `draft` for a
 # document held as a draft, and `as_recorded`, `since` and `history_coverage` on a read at
 # another time, whose answer alone carries them); what says which span of the text it
-# holds and how the read continues (`cut` holds the one continuation); its
-# `source_class`, by which the prompt fence tells the text of a document copied from
-# outside Loom (`prompt_fence.fence_untrusted`), and the rest of the document's
-# information-flow label (`audience_label`, `machine_authored`, `_meta`); with `fresh`,
-# what the source read now; with `links`, the graph and what says how it was read
+# holds and how the read continues (`cut` holds the one continuation); what the read
+# covered (`coverage`); its `source_class`, by which the prompt fence tells the text of a
+# document copied from outside Loom (`prompt_fence.fence_untrusted`), and the rest of the
+# document's information-flow label (`audience_label`, `machine_authored`, `_meta`); with
+# `fresh`, what the source read now; with `links`, the graph and what says how it was read
 # (`applied`, `ignored_args`, `namespaces_unread_count`); and the audience the answer was
 # served for (`AudienceEcho`), which an item does not carry, as it carries no links.
 FETCH_ALWAYS: frozenset[str] = frozenset(
@@ -115,6 +119,7 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "as_recorded",
         "since",
         "history_coverage",
+        "coverage",
         "range",
         "complete",
         "evidence",

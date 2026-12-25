@@ -71,9 +71,6 @@ _RAISED = {
 # the filters, `links` the fetch's option.
 _WRONG_LINK_SPELLING = re.compile(r"\b(links?_to|linked_with|related_to|relation)\b")
 _LINK_NAMES = frozenset({"linked_to", "not_linked", "links", "relations"})
-# What `loom_fetch`'s rule grows by when it points at a coverage summary as the search's
-# does: its compact form keeps room for it.
-_FETCH_RULE_ROOM = len(f"{EMPTY_RESULT_RULE} {FOUND_FALSE}") - len(FETCH_ABSENCE_RULE)
 # Every listing with `loom_search`.
 _SEARCH_LISTINGS = (
     *_CONTEXT_LISTINGS,
@@ -152,8 +149,8 @@ def test_the_compact_form_keeps_purpose_and_the_empty_result_sentence(
 ) -> None:
     """The compact and plugin profiles keep the WHAT and WHEN lines whole, within 280
     characters, with the tool's empty-result sentence. Measured on the served text: a
-    longer WHAT line would lose the sentence silently. `loom_fetch`'s leave room for its
-    rule to point at a coverage summary."""
+    longer WHAT line would lose the sentence silently. `loom_fetch` keeps the search's
+    rule, which points at a coverage summary, and what `found: false` means."""
     full = listed_tools(toolset)
     compact = listed_tools(toolset, profile)
     for tool in _TYPED:
@@ -162,8 +159,8 @@ def test_the_compact_form_keeps_purpose_and_the_empty_result_sentence(
         assert kept == f"WHAT: {_line(text, 'WHAT')} WHEN: {_line(text, 'WHEN')}", (toolset, tool)
         assert len(kept) <= COMPACT_DESCRIPTION_MAX_CHARS, (toolset, tool)
         assert _RULES[tool] in kept[:COMPACT_DESCRIPTION_MAX_CHARS], (toolset, tool)
-    fetch = compact["loom_fetch"]["description"]
-    assert len(fetch) + _FETCH_RULE_ROOM <= COMPACT_DESCRIPTION_MAX_CHARS, toolset
+    fetch = compact["loom_fetch"]["description"][:COMPACT_DESCRIPTION_MAX_CHARS]
+    assert EMPTY_RESULT_RULE in fetch and FOUND_FALSE in fetch, toolset
 
 
 @pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin"])
@@ -257,13 +254,13 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.parametrize("toolset", _CONTEXT_LISTINGS)
 def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
     """`loom_search` and `loom_fetch` carry their rule in their first 280 characters and
-    `loom_op` carries the search rule. `loom_fetch` does not point to a coverage summary:
-    a document read's `coverage` is its extraction report. No text tells an agent an
-    empty answer means nothing is there."""
+    `loom_op` carries the search rule. `loom_fetch` points to a coverage summary too: a
+    document read answers the shared coverage block. No text tells an agent an empty
+    answer means nothing is there."""
     tools = listed_tools(toolset)
     for tool, rule in _RULES.items():
         assert rule in tools[tool]["description"][:COMPACT_DESCRIPTION_MAX_CHARS], tool
-    assert "coverage.summary" not in tools["loom_fetch"]["description"]
+    assert EMPTY_RESULT_RULE in tools["loom_fetch"]["description"][:COMPACT_DESCRIPTION_MAX_CHARS]
     assert EMPTY_RESULT_RULE in tools["loom_op"]["description"]
     served = json.dumps(list(tools.values()))
     assert "holds nothing" not in served and "say so" not in served

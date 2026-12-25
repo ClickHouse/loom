@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, Envelope
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -96,7 +96,7 @@ class DocSetReport(BaseModel):
     resolve_ms: int = 0
 
 
-class InsightsQueryOutput(AudienceEcho):
+class InsightsQueryOutput(Envelope, AudienceEcho):
     # The statement's result columns, each with its ClickHouse type.
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail
@@ -138,7 +138,7 @@ class CatalogTable(BaseModel):
     columns: list[CatalogColumn]
 
 
-class InsightsCatalogOutput(BaseModel):
+class InsightsCatalogOutput(Envelope):
     # The tables insights.query reads, with their columns and how to read them;
     # `documents` lists a document's `tags`, `source_link` and `dated_at` to count by,
     # and no column of its text.

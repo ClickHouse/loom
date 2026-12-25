@@ -4998,7 +4998,9 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
         output = await fit(*args)
         budget = current_budget()
         measured.append(document_reads._sent_chars(output, budget))
-        keys.append(set(budget.as_sent(output.model_dump(mode="json"))))
+        # With the coverage the answer carries once served, as the measure counts it.
+        served = output.model_copy(update={"coverage": document_reads.answer_coverage(output)})
+        keys.append(set(budget.as_sent(served.model_dump(mode="json"))))
         return output
 
     monkeypatch.setattr(document_reads, "_discussion", noted)
@@ -5269,8 +5271,9 @@ def test_a_copied_document_s_frontmatter_keys_reach_claude_code_fenced(
         )
     finally:
         mcp_tools._INSTRUCTED.clear()
-    note, _, body = page["content"][0]["text"].partition("\n")
+    note, summary, body = page["content"][0]["text"].split("\n", 2)
     assert note == UNTRUSTED_NOTE
+    assert summary == page["structuredContent"]["coverage"]["summary"]
     for half in (json.loads(body), page["structuredContent"]):
         properties = half["properties"]
         assert len(properties) == 20

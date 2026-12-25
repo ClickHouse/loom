@@ -245,7 +245,13 @@ describe("the review of a document", () => {
     seed("writer");
     vi.mocked(getKnowledge).mockResolvedValue(
       served({
-        coverage: { unit: "lines", total: 120, extracted: 96, failed: [{ unit: "97", reason: "x" }], lost: ["tables"] },
+        extraction: {
+          unit: "lines",
+          total: 120,
+          extracted: 96,
+          failed: [{ unit: "97", reason: "x" }],
+          lost: ["tables"],
+        },
       }),
     );
     const box = await review();

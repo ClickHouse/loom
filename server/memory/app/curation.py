@@ -77,6 +77,7 @@ from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
@@ -692,7 +693,9 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
     await _audit_high_history(input, listed, guard)
     return MemoryHistoryOutput(
-        rows=[history_row(r, guard) for r in listed], next_cursor=next_cursor
+        rows=[history_row(r, guard) for r in listed],
+        next_cursor=next_cursor,
+        coverage=present_read_coverage(len(listed)),
     )
 
 

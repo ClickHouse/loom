@@ -41,6 +41,7 @@ from server.core.read_envelope import (
     Coverage,
     CoverageView,
     Cut,
+    Envelope,
     NextCall,
 )
 from server.core.tag_sql import BlankFreeTags
@@ -705,7 +706,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(AudienceEcho, HoldsPrivateNotes):
+class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -751,11 +752,15 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
             "set_changed",
             "namespaces_unread_count",
             "facet_counts",
+            "cut",
+            "ignored_args",
         ):
             if data.get(key) is None:
                 data.pop(key, None)
-        if not data.get("applied"):
-            data.pop("applied", None)
+        # The transport writes `truncated` and `cut` on a reply it cuts to its budget.
+        for key in ("applied", "truncated"):
+            if not data.get(key):
+                data.pop(key, None)
         if data.get("abstain_code") is None:
             data.pop("abstain_code", None)
         return data

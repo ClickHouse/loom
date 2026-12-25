@@ -42,19 +42,44 @@ def test_every_row_is_a_call_with_literal_arguments() -> None:
     assert _rows_read_with_ast() == list(DEPRECATIONS)
 
 
-def test_every_row_names_a_served_op_and_one_of_its_fields() -> None:
+def test_every_row_holds_against_its_op() -> None:
+    """A `deprecated` field is still served and goes at the op's next contract; a
+    `changed` field is served, changed at a contract the op has reached or rises to next; a
+    `removed` field is gone by the op's contract, a removed input still accepted and named
+    in `ignored_args`, and a removed op is no longer served."""
+    from server.transport.arg_check import ignored_block
+
     for row in DEPRECATIONS:
-        op = OPERATIONS_BY_NAME.get(row.op)
-        assert op is not None, row
-        model = op.input_model if row.side == "input" else op.output_model
-        assert row.field == "" or row.field in model.model_fields, row
         assert row.side in get_args(Side) and row.status in get_args(Status), row
-        assert row.contract > op.contract and row.instead.endswith("."), row
+        assert row.contract >= 1 and row.instead.endswith("."), row
+        op = OPERATIONS_BY_NAME.get(row.op)
+        if row.status == "removed" and row.field == "":
+            assert op is None, row
+            continue
+        assert op is not None, row
+        fields = (op.input_model if row.side == "input" else op.output_model).model_fields
+        if row.status == "deprecated":
+            assert row.field in fields and row.contract == op.contract + 1, row
+        elif row.status == "changed":
+            assert row.field in fields and row.contract <= op.contract + 1, row
+        else:
+            assert row.field not in fields and row.contract <= op.contract, row
+            if row.side == "input":
+                assert row.field in ignored_block(op, {row.field: 1}).get("ignored_args", ()), row
 
 
-def test_the_extraction_report_moves_off_knowledge_gets_coverage() -> None:
-    (row,) = [r for r in DEPRECATIONS if (r.op, r.field) == ("knowledge.get", "coverage")]
-    assert (row.side, row.status) == ("output", "changed")
+def test_knowledge_get_answers_the_shared_coverage_and_the_report_under_extraction() -> None:
+    """Contract 2 made `coverage` the shared block, and its past-time twin goes next."""
+    rows = {r.field: r for r in DEPRECATIONS if r.op == "knowledge.get"}
+    assert (rows["coverage"].side, rows["coverage"].status, rows["coverage"].contract) == (
+        "output",
+        "changed",
+        OPERATIONS_BY_NAME["knowledge.get"].contract,
+    )
+    assert (rows["history_coverage"].status, rows["history_coverage"].contract) == (
+        "deprecated",
+        3,
+    )
     assert "extraction" in OPERATIONS_BY_NAME["knowledge.get"].output_model.model_fields
 
 

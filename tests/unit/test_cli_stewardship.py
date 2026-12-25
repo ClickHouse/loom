@@ -571,7 +571,9 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pages = {"unit": "pages", "total": 14, "extracted": 12, "failed": [], "lost": ["images"]}
-    server.document = _document(coverage=pages)
+    # The answer's `coverage` is the shared block of what the read covered, not the report.
+    shared = {"complete": True, "legs": [], "summary": "Searched documents."}
+    server.document = _document(extraction=pages, coverage=shared)
     code, out, err = _run(capsys, "show", *DOCUMENT)
     assert (code, err) == (0, "")
     # A document is one row whatever agent the call carries: the session's own is left.
@@ -605,7 +607,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     ]
     assert "--agent" not in out
     # A file the extraction did not count, and a text without a title.
-    server.document = _document(title="", coverage={"failed": ["page 3"]})
+    server.document = _document(title="", extraction={"failed": ["page 3"]})
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and out.split("\n")[10:14] == [
         "  partial      the extraction did not read the whole file",
@@ -613,7 +615,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
         "Refunds take five days.",
         "Ask support.",
     ]
-    server.document = _document(coverage={"unit": "", "total": 3, "extracted": 3})
+    server.document = _document(extraction={"unit": "", "total": 3, "extracted": 3})
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and "  partial" not in out
 

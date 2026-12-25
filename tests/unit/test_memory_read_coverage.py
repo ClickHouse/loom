@@ -1,0 +1,201 @@
+"""A memory or record read of the present answers the shared coverage block: one `memory`
+leg counting the rows served, read partly when the request's audience cut a namespace,
+the namespaces withheld for their default label, and the absence sentence on an empty
+answer. A read at another time keeps its past-time block, and a row the caller cannot read
+is counted nowhere."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
+
+import server.memory.app.records as records
+import server.memory.store as memory_repo
+from server.auth import reach
+from server.core import pg
+from server.core.read_envelope import Coverage
+from server.memory.api.models_crud import (
+    MemoryGetByIdInput,
+    MemoryGetByIdOutput,
+    MemoryGetInput,
+    MemoryGetOutput,
+    MemoryListInput,
+    MemoryListOutput,
+)
+from server.memory.api.models_records import (
+    MemoryRecordHistoryInput,
+    MemoryRecordQueryInput,
+    MemoryRecordRow,
+)
+from server.memory.api.models_temporal import MemoryHistoryInput
+from server.memory.app import curation, handlers, query
+from server.memory.app.past_time import HistoryGuard
+from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.search import pg_validation
+
+ABSENCE = "An empty result is not evidence of absence."
+RID = "11111111-1111-4111-8111-111111111111"
+MID = "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10"
+PAST = Coverage(complete=True, summary="Read as recorded.", known_as_of="2026-01-01T00:00:00Z")
+
+
+def test_a_read_with_nothing_withheld_is_complete() -> None:
+    cov = present_read_coverage(2)
+    assert cov.complete
+    assert cov.summary == "Searched memory."
+    assert [(leg.leg, leg.state, leg.hits) for leg in cov.legs] == [("memory", "searched", 2)]
+    assert cov.withheld == {}
+
+
+def test_an_empty_read_says_absence_proves_nothing() -> None:
+    cov = present_read_coverage(0)
+    assert cov.complete
+    assert cov.summary == f"Searched memory. {ABSENCE}"
+    # An answer that holds something other than rows is not empty.
+    assert ABSENCE not in present_read_coverage(0, empty=False).summary
+
+
+def _audience_bound() -> Any:
+    return reach.bound(
+        reach.Reach(org="acme", audience=reach.Audience("group", "support", "group:support"))
+    )
+
+
+def test_a_namespace_withheld_for_its_label_is_counted() -> None:
+    with _audience_bound():
+        reach.note_withheld("acme-finance", "labelled_namespace")
+        cov = present_read_coverage(1)
+    assert not cov.complete
+    assert cov.withheld == {"labelled_namespace": 1}
+    assert cov.legs[0].state == "partial"
+
+
+def test_a_namespace_the_audience_cut_reads_the_leg_partly_and_counts_nothing() -> None:
+    with _audience_bound():
+        reach.note_withheld("acme-finance")
+        cov = present_read_coverage(1)
+    assert not cov.complete
+    assert cov.withheld == {}
+    assert cov.legs[0].state == "partial"
+
+
+def test_a_row_out_of_reach_is_counted_nowhere() -> None:
+    # A read answers a row it may not serve as a missing one: the block is that of a miss.
+    missing = MemoryGetByIdOutput(found=False)
+    assert (
+        present_read_coverage(int(missing.found)).model_dump()
+        == present_read_coverage(0).model_dump()
+    )
+
+
+def _served(
+    monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, answer: Any
+) -> Callable[..., Awaitable[Any]]:
+    async def _answer(*_: Any, **__: Any) -> Any:
+        return answer.model_copy(deep=True)
+
+    monkeypatch.setattr(owner, name, _answer)
+    return _answer
+
+
+def _complete(out: Any, hits: int) -> None:
+    assert out.coverage is not None
+    assert out.coverage.model_dump() == present_read_coverage(hits).model_dump()
+
+
+def test_memory_get_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = MemoryGetInput(org="acme", namespace="support", agent="bot", memory_key="refunds")
+    _served(monkeypatch, handlers, "_memory_get_op", MemoryGetOutput(found=True))
+    _complete(asyncio.run(handlers.handle_memory_get_op(ask)), 1)
+    _served(monkeypatch, handlers, "_memory_get_op", MemoryGetOutput(found=False))
+    out = asyncio.run(handlers.handle_memory_get_op(ask))
+    assert out.coverage is not None and out.coverage.summary.endswith(ABSENCE)
+    _served(monkeypatch, handlers, "_memory_get_op", MemoryGetOutput(found=True, coverage=PAST))
+    assert asyncio.run(handlers.handle_memory_get_op(ask)).coverage == PAST
+
+
+def test_memory_get_by_id_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = MemoryGetByIdInput(org="acme", memory_id=MID)
+    _served(monkeypatch, handlers, "handle_memory_get_by_id", MemoryGetByIdOutput(found=True))
+    _complete(asyncio.run(handlers.handle_memory_get_by_id_op(ask)), 1)
+    _served(monkeypatch, handlers, "handle_memory_get_by_id", MemoryGetByIdOutput(found=False))
+    _complete(asyncio.run(handlers.handle_memory_get_by_id_op(ask)), 0)
+    _served(
+        monkeypatch,
+        handlers,
+        "handle_memory_get_by_id",
+        MemoryGetByIdOutput(found=True, coverage=PAST),
+    )
+    assert asyncio.run(handlers.handle_memory_get_by_id_op(ask)).coverage == PAST
+
+
+def test_memory_list_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = MemoryListInput(org="acme", namespace="support", agent="bot")
+    _served(monkeypatch, query, "_list_op", MemoryListOutput(entries=[], total=0, truncated=False))
+    out = asyncio.run(query.handle_memory_list_op(ask))
+    assert out.coverage is not None and out.coverage.summary == f"Searched memory. {ABSENCE}"
+    # A count with no entries on the page holds something.
+    _served(monkeypatch, query, "_list_op", MemoryListOutput(entries=[], total=4, truncated=True))
+    out = asyncio.run(query.handle_memory_list_op(ask))
+    assert out.coverage is not None and ABSENCE not in out.coverage.summary
+    _served(
+        monkeypatch, query, "_list_op", MemoryListOutput(entries=[], truncated=False, coverage=PAST)
+    )
+    assert asyncio.run(query.handle_memory_list_op(ask)).coverage == PAST
+
+
+def test_memory_history_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _nothing(*_: Any, **__: Any) -> Any:
+        return []
+
+    async def _no(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def _guard(*_: Any) -> HistoryGuard:
+        return HistoryGuard("refunds", frozenset(), {}, frozenset())
+
+    async def _no_audit(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg_validation, "admit", _no)
+    monkeypatch.setattr(memory_repo, "list_history", _nothing)
+    monkeypatch.setattr(curation, "history_guard", _guard)
+    monkeypatch.setattr(curation, "_audit_high_history", _no_audit)
+    ask = MemoryHistoryInput(org="acme", namespace="support", agent="bot", memory_key="refunds")
+    out = asyncio.run(curation.handle_memory_history(ask))
+    assert out.rows == []
+    _complete(out, 0)
+
+
+class _Rows:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return self.rows
+
+
+def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    served = [MemoryRecordRow(record_id=RID, memory_key="refunds")]
+
+    async def _by_ids(*_: Any, **__: Any) -> list[MemoryRecordRow]:
+        return served
+
+    async def _scope(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(records, "_records_by_ids", _by_ids)
+    monkeypatch.setattr(records.label_scope, "scope", _scope)
+    monkeypatch.setattr(records, "_build_record_query", lambda *_: ("SELECT 1", {}))
+    monkeypatch.setattr(records, "get_client", lambda: _Rows([{"record_id": RID}]))
+    ask = MemoryRecordQueryInput(org="acme", namespace="support", schema_name="ticket")
+    _complete(asyncio.run(records.handle_memory_record_query(ask)), 1)
+    history = MemoryRecordHistoryInput(org="acme", namespace="support", record_id=RID)
+    _complete(asyncio.run(records.handle_memory_record_history(history)), 1)
+    served.clear()
+    out = asyncio.run(records.handle_memory_record_history(history))
+    assert out.coverage is not None and out.coverage.summary.endswith(ABSENCE)

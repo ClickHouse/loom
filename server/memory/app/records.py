@@ -48,6 +48,7 @@ from server.memory.api.models_records import (
 from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
+from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import record_constraints
 from server.memory.domain.labels import Pair
 from server.memory.domain.record_kinds import (
@@ -1499,23 +1500,17 @@ async def handle_memory_record_query(
     with caller_shaped():
         rows = await get_client().query_all(sql, params=params)
     ids = [str(r["record_id"]) for r in rows[: input.limit]]
+    served = await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name)
     return MemoryRecordQueryOutput(
-        rows=await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name),
-        truncated=len(rows) > input.limit,
+        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
     )
 
 
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
-    return MemoryRecordHistoryOutput(
-        rows=await _records_by_ids(
-            input.org,
-            input.namespace,
-            [input.record_id],
-            history=True,
-        )
-    )
+    rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
+    return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
 
 
 async def handle_memory_record_conflicts(

@@ -46,6 +46,7 @@ from server.core.read_envelope import (
     CoverageNotes,
     CoverageView,
     Cut,
+    Envelope,
     LegCoverage,
     RerankLeg,
     SourceCoverage,
@@ -2037,9 +2038,6 @@ class DocumentAnswer(FetchEvidence):
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.
     parser: str | None = None
-    # Deprecated: read `extraction`, which holds the same report; a later contract makes
-    # `coverage` the shared coverage block.
-    coverage: dict[str, Any] | None = None
     # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
     extraction: dict[str, Any] | None = None
     # The hash the document's row stores for its title and text, unchanged by an edit
@@ -2133,7 +2131,7 @@ class DocumentAnswer(FetchEvidence):
     # passages, with today's title, description, tags and metadata; else ''.
     as_recorded: Literal["", "exact", "identified"] = ""
     # On an `identified` answer: the passages in document order. `content`, `format`,
-    # `parser`, `coverage` and `content_sha256` are then null: the full text of an
+    # `parser`, `extraction` and `content_sha256` are then null: the full text of an
     # earlier ingestion is not stored.
     passages: list[DocumentPassage] | None = None
     # With `known_as_of` or `revision`: the stamp of the newest ingestion answered.
@@ -2151,7 +2149,7 @@ class DocumentAnswer(FetchEvidence):
     # the time asked, so the document may have been deleted then.
     restored_since: bool | None = None
     # With `known_as_of` or `revision`: what the answer covers and what it may leave
-    # out. The extraction's report is `coverage`.
+    # out. Deprecated: the answer's `coverage` holds the same block.
     history_coverage: Coverage | None = None
     # Hidden text
     # Hidden passages left out of `content` (or of `passages`); a whole-text write built
@@ -2256,6 +2254,7 @@ _ITEMS_ANSWER_FIELDS = frozenset(
         "found",
         "source_uri",
         "items",
+        "coverage",
         "truncated",
         "cut",
         "audience",
@@ -2281,12 +2280,17 @@ class FetchItemOut(DocumentAnswer):
         return project(data, _DEFERRED_ITEM_FIELDS) if self.deferred else data
 
 
-class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
+class KnowledgeGetOutput(DocumentAnswer, Envelope, AudienceEcho):
+    # What the read covered, in the summary view: the documents it read, as many as it
+    # found (a missing document and one you cannot read alike), partly when the reply
+    # budget cut its text or deferred items, and with `fresh` on an entity address the
+    # live source it read now. A read at a past time answers the past-time block.
+    coverage: Coverage | None = None
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links` also
-    # `graph`, `applied`, `ignored_args` and `namespaces_unread_count`, and no other
-    # field. Absent on a read of one document.
+    # `source_uri` '', `coverage`, `truncated`, `cut` and the `audience` sent, and with
+    # `links` also `graph`, `applied`, `ignored_args` and `namespaces_unread_count`, and
+    # no other field. Absent on a read of one document.
     items: list[FetchItemOut] | None = None
 
     # Links, answered to a request that sent `links`

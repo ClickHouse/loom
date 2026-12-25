@@ -25,8 +25,17 @@ ENVELOPE_OPS = (
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
+    "knowledge.query",
     "insights.query",
+    "insights.catalog",
+    "stewardship.get",
     "memory.search",
+    "memory.get",
+    "memory.get_by_id",
+    "memory.list",
+    "memory.history",
+    "memory.record.query",
+    "memory.record.history",
     "memory.for_file",
     "context.pack",
     "conversation.search",
@@ -84,12 +93,9 @@ LEGACY: dict[tuple[str, str], str] = {
     ("knowledge.list", "next_cursor"): (
         "stable; the list cursor, which a cut's `cut.next.arguments.cursor` repeats"
     ),
-    ("knowledge.get", "coverage"): (
-        "stable; deprecated duplicate of `extraction` until the op's next contract makes it "
-        "the shared coverage block"
-    ),
     ("knowledge.get", "history_coverage"): (
-        "stable; the past-time block, named apart while `coverage` holds the extraction report"
+        "stable; deprecated, removed at contract 3: `coverage` holds the same past-time block "
+        "when the request names a time"
     ),
     ("memory.search", "namespaces_skipped"): (
         "stable; names what a `fanout_limit` or `scope_ceiling` leg's `namespaces` names"
@@ -113,6 +119,15 @@ LEGACY: dict[tuple[str, str], str] = {
     ),
     ("context.pack", "partial_reason"): "stable; why `partial` is set",
     ("skill.list", "next_cursor"): "experimental; cursor paging until the list adopts `cut.next`",
+    ("memory.get", "next"): "stable; on a miss, where the key is live and how to read it, in words",
+    ("memory.get", "withheld"): (
+        "stable; why a version read at another time has no text, a word and not a count"
+    ),
+    ("memory.get_by_id", "withheld"): (
+        "stable; why a version read at another time has no text, a word and not a count"
+    ),
+    ("memory.list", "next_cursor"): "stable; the cursor of a list at another time",
+    ("memory.history", "next_cursor"): "experimental; cursor paging over older revisions",
 }
 
 

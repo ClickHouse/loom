@@ -953,7 +953,6 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_knowledge:DatasetRejectedOut.column": "own_name",
     "server.knowledge.api.models_knowledge:DecisionChangeOut.successor": "id",
     "server.knowledge.api.models_knowledge:DocumentAnswer.audience_label": "enum",
-    "server.knowledge.api.models_knowledge:DocumentAnswer.coverage": "count",
     "server.knowledge.api.models_knowledge:DocumentAnswer.evidence_class": "enum",
     "server.knowledge.api.models_knowledge:DocumentAnswer.extraction": "count",
     "server.knowledge.api.models_knowledge:DocumentAnswer.format": "enum",

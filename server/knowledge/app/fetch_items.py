@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import replace
 from functools import partial
 from typing import Any, Final, NamedTuple
@@ -72,6 +73,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_links import Graph
 from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
+from server.knowledge.domain.fetch_coverage import fetch_coverage
 from server.memory.app import person_identity
 from server.memory.app.entity_read import Served
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -149,6 +151,26 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]
     return readable
 
 
+# Set while one item of a read of several is read: the item carries no coverage of its
+# own, so its page is measured without one (`document_reads._sent_chars`); the answer's
+# coverage has its room held once (`_held`).
+_READING_ITEM: ContextVar[bool] = ContextVar("knowledge_get_reading_item", default=False)
+
+
+def reading_item() -> bool:
+    """Whether the read running is that of one item of a read of several."""
+    return _READING_ITEM.get()
+
+
+async def _read_item(read_one: ReadOne, read: KnowledgeGetInput) -> KnowledgeGetOutput:
+    """`read_one`'s answer to `read`, the read of one item of several (`reading_item`)."""
+    reading = _READING_ITEM.set(True)
+    try:
+        return await read_one(read)
+    finally:
+        _READING_ITEM.reset(reading)
+
+
 class NamespaceGate:
     """The namespaces a `knowledge.get` may serve from: the one the transport admitted,
     and each other one, whether an item names it or it holds an entity record the call
@@ -224,7 +246,7 @@ async def handle_items(
             read = item_input(input, item, fresh=fresh)
             read._person_holders = holders
             read._entity_records = records
-            answer = await read_one(read)
+            answer = await _read_item(read_one, read)
             persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
             return Read(_as_item(answer, namespace), publication.commit)
 
@@ -436,8 +458,10 @@ def _sent_size(answer: DocumentAnswer, budget: ReplyBudget) -> int:
     """What `answer` takes in the reply sent under `budget`, as dumped, with the lines MCP's
     text block writes before the JSON (`units.text_block_chars`): a document copied from
     outside Loom measured fenced, with the line that says what the markers mean, as its
-    page was fitted (`document_reads._without_text`)."""
-    return units.text_block_chars(answer.model_dump(mode="json"), budget)
+    page was fitted (`document_reads._without_text`), and the coverage sentence's line of
+    an answer that carries one."""
+    coverage = answer.coverage if isinstance(answer, KnowledgeGetOutput) else None
+    return units.text_block_chars(answer.model_dump(mode="json"), budget, coverage)
 
 
 def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
@@ -477,7 +501,16 @@ def _answer(
 ) -> KnowledgeGetOutput:
     """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`:
     reason `cap` when `rest` is past the `max_items` documents one call reads (`capped`),
-    else the budget's."""
+    else the budget's, and the coverage of both: the documents found, read partly when an
+    item was deferred or its text cut, and the live source each fresh read of an entity
+    read now. The room of the documents and the cut is held once (`_held`), and each
+    item's read measured what its live source adds beside its page."""
+    coverage = fetch_coverage(
+        found=sum(bool(item.found) for item in served),
+        deferred=len(rest),
+        paged=any(item.truncated for item in served),
+        fresh_legs=[item._fresh_leg for item in served if item._fresh_leg is not None],
+    )
     deferred = [
         FetchItemOut(source_uri=item.source_uri, namespace=_namespace(input, item), deferred=True)
         for item in rest
@@ -490,6 +523,7 @@ def _answer(
         found=any(item.found for item in served),
         source_uri="",
         items=[*served, *deferred],
+        coverage=coverage,
         truncated=bool(rest),
         cut=cut,
     )
@@ -546,9 +580,11 @@ def _held(
     (`_sent_size`). Every continuation names `reply_chars` at the widest a call may send
     (`item_links_read.widest_continuations`), so the least budget a refusal names serves
     the call when it is sent back as `reply_chars`, whatever its digits, and the least
-    graph fits beside the items."""
+    graph fits beside the items. Its coverage is the widest the answer's own can be: every
+    item counted found, and the read cut."""
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget, max_items)
+    skeleton.coverage = fetch_coverage(found=len(items), deferred=len(items))
     if walk is None:
         return _sent_size(skeleton, budget) + PAGE_MARGIN_CHARS
     item_links_read.note_walk(skeleton, walk, input)

@@ -59,6 +59,17 @@ where
 {
     T::deserialize(deserializer).map(Some)
 }
+// A field whose type changed at the op's contract: a value in the older shape, which a
+// server one release behind still sends, reads as absent instead of failing the answer.
+#[allow(dead_code)]
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SecretChild {
