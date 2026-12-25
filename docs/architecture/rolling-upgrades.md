@@ -20189,7 +20189,28 @@ in ClickHouse as before.
      `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
      check this rule.
 
-835. **A read by request id stays inside its caller's scope** (no migration; no wire field
+835. **Code search's text index split on spaces** (`413_code_chunks_lexeme_tokens.sql`): the
+     migration drops the `splitByNonAlpha` text index on `loom.code_chunks.lexemes` and adds
+     `idx_code_chunks_lexeme_tokens`, which splits on spaces, since a column takes one text
+     index; nothing is gated. N-1's lexical leg and its candidate count keep only rows whose
+     whole-token count is above zero, and when every token holds a character other than `_`
+     they first gate on `hasAnyTokens(lexemes, <tokens joined by spaces>)`; under the new
+     index, on a part with no index, or between the drop and the add, when the column has no
+     text index and the gate splits its string and the column on non-alphanumerics, that
+     gate admits every row that holds a token whole, so N-1 returns the rows it returned
+     before. N reports ready only once the migration applied. It looks each token up whole
+     with the index's tokenizer, from the index where a part carries it and from the column
+     where it does not, so its rows are the same on either part. A part written before the
+     migration has no index, and both builds read its `lexemes` until
+     `scripts/ops/materialize_partitions.py` builds it
+     ([upgrades](../operations/upgrades.md#code-searchs-text-index)). Nothing is written by
+     either read. A rollback leaves the new index, which N-1's gate reads as above.
+     `tests/unit/test_code_text_index.py` runs N's leg and N-1's gate on parts with and
+     without the index, N-1's gate on the column with none, and
+     `tests/unit/test_code_lexical_lookup_sql.py` runs N's leg over underscore identifiers;
+     the mixed-version gate does not check this rule.
+
+836. **A read by request id stays inside its caller's scope** (no migration; no wire field
      added or removed). N's `run.reliance` with `request_id` lists the caller's own
      receipts of the request, and every reader's only to a caller who administers the
      namespace, by the rule the session reads hold; a request whose receipts are all

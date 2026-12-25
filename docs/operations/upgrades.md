@@ -267,6 +267,31 @@ python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
 Each build reads the partition's three excerpt columns once and writes only the index
 files.
 
+## Code search's text index
+
+Migration 413 replaces the text index on `loom.code_chunks.lexemes`: the `splitByNonAlpha`
+index `idx_code_chunks_lexemes` is dropped and `idx_code_chunks_lexeme_tokens`, which splits
+on spaces, takes its place, since a column takes one text index. `code.search`'s lexical leg
+looks each query token up whole in it
+([architecture](../architecture/code-index-architecture.md#query-patterns)). The drop
+removes the old index's files from each part, and the add changes metadata only: inserts and
+merges build the index into every new part. Parts written before it stay without it until it
+is built, out of band; until then the leg reads those parts' `lexemes` and answers the same,
+more slowly than before the upgrade (about three times on ClickHouse 26.8), so run the build
+once the migration has applied, and the `code_text_indexes` check of `ops.health` warns with
+the count of those parts and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table code_chunks \
+  --index idx_code_chunks_lexeme_tokens --yes
+```
+
+`code_chunks` has no partition key, so the build is one mutation over the table, and an
+erasure delete on `code_chunks` issued meanwhile waits for it to end. It reads the `lexemes`
+column once and writes only the index files. A build issued while the previous release
+serves changes nothing it reads: its lexical statement gives the same rows with or without
+the index.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
