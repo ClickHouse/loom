@@ -418,6 +418,43 @@ describe("ReviewQueue", () => {
     useStore.getState().inspect(null);
   });
 
+  it.each(["d", "a", "b"])(
+    "keeps the last memory opened (%s) when an earlier related link answers late",
+    async (last) => {
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [
+          { ...conflict("a"), conflict_with: ["id-b", "id-c", "id-d"] },
+          ...["b", "c", "d"].map((key) => ({ ...conflict(key), conflict_with: ["id-a"] })),
+        ],
+        next_before_version: null,
+      });
+      const memory = (key: string) => ({
+        ...conflict(key),
+        found: true,
+        namespace: "ns-a",
+        agent: "bot",
+        user_id: "user",
+        session_id: "session",
+      });
+      let finish: () => void = () => {};
+      vi.mocked(getMemoryById)
+        .mockImplementationOnce(() => new Promise((done) => (finish = () => done(memory("c")))))
+        .mockResolvedValueOnce(memory(last));
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByText("Other memories named by A (2)", {}, WAIT));
+      await user.click(await screen.findByRole("button", { name: "Open memory c" }, WAIT));
+      const earlier = vi.mocked(getMemoryById).mock.calls.at(-1)?.[2]?.signal;
+      await user.click(screen.getByRole("button", { name: "Open memory " + last }));
+      expect(useStore.getState().inspectedMemoryKey).toBe(last);
+      await act(async () => finish());
+      expect(useStore.getState().inspectedMemoryKey).toBe(last);
+      expect(earlier?.aborted).toBe(true);
+      useStore.getState().inspect(null);
+    },
+  );
+
   it("explains how to find an ambiguous memory without opening a different one", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("hint:one", "hint:two", 2), next_before_version: null });
     seed("ns-a", "admin");
@@ -843,6 +880,24 @@ describe("ReviewQueue", () => {
     expect(within(change).getByText("Retire")).toBeVisible();
     expect(within(change).getByRole("button", { name: "Open memory a" })).toBeVisible();
     expect(within(change).getByRole("button", { name: "Open memory b" })).toBeVisible();
+    // An inspection from the comparison supersedes a slow lookup from the bulk list.
+    let finish: () => void = () => {};
+    const memory = (key: string) => ({
+      ...conflict(key),
+      found: true,
+      memory_id: key,
+      namespace: "ns-a",
+      agent: "bot",
+    });
+    vi.mocked(getMemoryById)
+      .mockImplementationOnce(() => new Promise((done) => (finish = () => done(memory("a")))))
+      .mockResolvedValueOnce(memory("b"));
+    await user.click(within(change).getByRole("button", { name: "Open memory a" }));
+    const compare = screen.getByRole("region", { name: "Compare memories" });
+    await user.click(within(compare).getByRole("button", { name: "Open memory b" }));
+    await act(async () => finish());
+    expect(useStore.getState().inspectedMemoryKey).toBe("b");
+    useStore.getState().inspect(null);
     expect(screen.queryByRole("button", { name: "Next suggestions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Previous suggestions" })).toBeNull();
     const table = screen.getByRole("table", { name: "Conflicts" });
@@ -871,10 +926,9 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("newer", { exact: true })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: "c and d" })).toHaveAttribute("aria-current", "true");
     expect(within(table).queryByRole("button", { name: "a and b" })).not.toBeInTheDocument();
-    // C is decided against D, the row of its pair, which the queue holds; B, which C names
-    // first and which does not name C back, is no side of it.
+    // C is paired with D. Only the two explicit link clicks above needed a lookup.
     expect(screen.getByText("older", { exact: true })).toBeInTheDocument();
-    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(vi.mocked(getMemoryById).mock.calls.map(([, id]) => id)).toEqual(["a", "b"]);
     expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("");
     expect(listConflicts).toHaveBeenCalledTimes(1);
     screen.getByRole("button", { name: "Refresh conflicts" }).focus();

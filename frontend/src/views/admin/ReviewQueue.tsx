@@ -1210,7 +1210,27 @@ function comparisonLabel(row: Comparison, other?: Comparison): string {
   return text && text !== preview(other) ? `${row.memory_key} “${text}”` : `${row.memory_key} (ID ${row.memory_id})`;
 }
 
-function RelatedMemories({ ids, byId }: { ids: string[]; byId: ReadonlyMap<string, ConflictRow> }) {
+// Only the last memory chosen on this visit can open the inspector.
+function useMemoryLookup(active = true) {
+  const { org, namespace } = useIdentity();
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), [org, namespace, active]);
+  return () => {
+    lookup.current?.abort();
+    lookup.current = new AbortController();
+    return lookup.current.signal;
+  };
+}
+
+function RelatedMemories({
+  ids,
+  byId,
+  beginLookup,
+}: {
+  ids: string[];
+  byId: ReadonlyMap<string, ConflictRow>;
+  beginLookup: () => AbortSignal;
+}) {
   const [open, setOpen] = useState(false);
   const { list, shown, moreLabel, showMore } = useShowMore(ids, MORE_SHOWN, {
     key: (id) => id,
@@ -1224,7 +1244,7 @@ function RelatedMemories({ ids, byId }: { ids: string[]; byId: ReadonlyMap<strin
           <ul ref={list} className="m-0 mt-2 space-y-1 pl-5">
             {shown.map((id) => (
               <li key={id} data-peer={id}>
-                <MemoryKey memoryId={id} memKey={byId.get(id)?.memory_key} />
+                <MemoryKey beginLookup={beginLookup} memoryId={id} memKey={byId.get(id)?.memory_key} />
               </li>
             ))}
           </ul>
@@ -1271,6 +1291,7 @@ function whyReviewPair(
 
 function ConflictsPanel() {
   const identity = useIdentity();
+  const beginLookup = useMemoryLookup();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
   const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
   const [rows, setRows] = useState<ConflictRow[] | null>(null);
@@ -2148,7 +2169,7 @@ function ConflictsPanel() {
                     <div key={action} className="min-w-0">
                       <div className="flex flex-wrap items-baseline gap-x-2">
                         <strong className="text-sm">{action}</strong>
-                        <MemoryKey memoryId={memory.memory_id} memKey={memory.memory_key} />
+                        <MemoryKey beginLookup={beginLookup} memoryId={memory.memory_id} memKey={memory.memory_key} />
                         {memory.capture_origin && (
                           <span className="break-all text-xs text-text-muted">{memory.capture_origin}</span>
                         )}
@@ -2237,6 +2258,7 @@ function ConflictsPanel() {
                 key={JSON.stringify([identity.org, identity.namespace, selectedPair, current.memory_id])}
                 ids={alsoWith}
                 byId={byId}
+                beginLookup={beginLookup}
               />
             )}
           </div>
@@ -2262,6 +2284,7 @@ function ConflictsPanel() {
           className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4 outline-none"
         >
           <Side
+            beginLookup={beginLookup}
             label="A · this memory"
             memoryId={current.memory_id}
             memKey={current.memory_key}
@@ -2271,6 +2294,7 @@ function ConflictsPanel() {
             sensitive={current.sensitivity === "high"}
           />
           <PeerSide
+            beginLookup={beginLookup}
             rows={rows}
             peerId={peerId}
             onRead={setPeerRead}
@@ -2988,14 +3012,7 @@ function mergeUndone(a: Map<string, string>, b: Map<string, string>): Map<string
 }
 
 function AutoResolvedPanel({ active }: { active: boolean }) {
-  // Pages survive a tab switch. A request to open a drawer belongs only to the latest selection on this visit.
-  const lookup = useRef<AbortController | null>(null);
-  useEffect(() => () => lookup.current?.abort(), [active]);
-  const beginLookup = () => {
-    lookup.current?.abort();
-    lookup.current = new AbortController();
-    return lookup.current.signal;
-  };
+  const beginLookup = useMemoryLookup(active);
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -3572,11 +3589,13 @@ function CountResting({ keys }: { keys: string[] }) {
  *  the id reads nothing) the card names the peer by its id only. */
 function PeerSide({
   rows,
+  beginLookup,
   peerId,
   onRead,
   label = "B · conflicting peer",
 }: {
   rows: ConflictRow[];
+  beginLookup: () => AbortSignal;
   peerId?: string;
   onRead: (peer: { id: string; key: string }) => void;
   label?: string;
@@ -3590,10 +3609,11 @@ function PeerSide({
   }, [peerId, read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
-    return <Side label={label} memKey="—" value={null} peerId={peerId} />;
+    return <Side beginLookup={beginLookup} label={label} memKey="—" value={null} peerId={peerId} />;
   }
   return (
     <Side
+      beginLookup={beginLookup}
       label={label}
       memoryId={peer.memory_id}
       memKey={peer.memory_key}
@@ -3620,7 +3640,7 @@ function MemoryKey({
   kind?: "retired" | "replacement";
   memoryId: string;
   memKey?: string;
-  beginLookup?: () => AbortSignal;
+  beginLookup: () => AbortSignal;
 }) {
   const { org, namespace } = useIdentity();
   const inspect = useStore((s) => s.inspect);
@@ -3628,14 +3648,14 @@ function MemoryKey({
   const [opening, setOpening] = useState(false);
   const label = memKey ?? `Related memory ${memoryId.slice(0, 12)}…`;
   const open = async () => {
-    const signal = beginLookup?.();
+    const signal = beginLookup();
     setOpening(true);
     try {
       const row = await getMemoryById(org, memoryId, {
         omit_high_value: true,
-        signal: signal && queueReadSignal(signal),
+        signal: queueReadSignal(signal),
       });
-      if (!mounted.current || signal?.aborted) return;
+      if (!mounted.current || signal.aborted) return;
       if (
         !row.found ||
         row.namespace !== namespace ||
@@ -3661,7 +3681,7 @@ function MemoryKey({
         exact: true,
       });
     } catch (e) {
-      if (mounted.current && !signal?.aborted) toastError("Couldn't open the memory", e, { read: true });
+      if (mounted.current && !signal.aborted) toastError("Couldn't open the memory", e, { read: true });
     } finally {
       if (mounted.current) setOpening(false);
     }
@@ -3687,6 +3707,7 @@ function MemoryKey({
 }
 
 function Side({
+  beginLookup,
   memoryId,
   label,
   memKey,
@@ -3696,6 +3717,7 @@ function Side({
   peerId,
   sensitive,
 }: {
+  beginLookup: () => AbortSignal;
   memoryId?: string;
   label: string;
   memKey: string;
@@ -3714,7 +3736,12 @@ function Side({
       <div className="text-xs text-text-muted mb-1.5">{label}</div>
       <div className="font-mono text-xs text-text mb-2">
         {memoryId ? (
-          <MemoryKey key={`${identity.org}/${identity.namespace}/${memoryId}`} memoryId={memoryId} memKey={memKey} />
+          <MemoryKey
+            key={`${identity.org}/${identity.namespace}/${memoryId}`}
+            beginLookup={beginLookup}
+            memoryId={memoryId}
+            memKey={memKey}
+          />
         ) : (
           memKey
         )}
