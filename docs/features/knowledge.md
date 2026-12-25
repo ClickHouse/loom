@@ -5873,9 +5873,13 @@ its share of that count.
 Boards and board rules need the App's `organization_projects: read`. An add or update
 that sets either without it is refused with 422 `BAD_CONFIG`, reason
 `permission_missing`, naming `organization_projects:read`, and stores nothing; a
-projects write permission is refused as any permission beyond read is. A sync turn of a
-source whose installation lost it reads no board and shows each board `no_permission`; it
-removes nothing but the links of a board no item selects any more.
+projects write permission is refused as any permission beyond read is. A rotate, and an
+update that probes the installation, are refused the same way while the source has
+either. For a stored source whose installation lost it, `knowledge.source.check` answers
+`reachable: false` with the refused `permissions` line, a scheduled probe records
+`failed` with reason `credential_refused`, and a sync turn reads no board and shows each
+board `no_permission`; it removes nothing but the links of a board no item selects any
+more.
 
 A sync turn lists each selected board whole every 15 minutes at most, whether or not its
 last listing ended, the board whose last listing started longest ago first, and the

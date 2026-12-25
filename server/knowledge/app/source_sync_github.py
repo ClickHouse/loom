@@ -327,8 +327,8 @@ async def _boards(
     held = {
         k for k in github.repositories_of(src) if (states.get(k) or {}).get("status") != WITHDRAWN
     }
-    reads = frozenset(installed.by_name) | held
-    await github_boards.step(src, inst, reads, detail, run, result, complete=installed.complete)
+    inside = frozenset(installed.by_name) | held
+    await github_boards.step(src, inst, inside, detail, run, result, complete=installed.complete)
 
 
 async def _installation(

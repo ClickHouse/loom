@@ -5246,7 +5246,14 @@ deployment's operator creates and installs:
   update that probes, which it does with the stored credential when it adds a
   repository or changes a held one, or gives `private_repositories_attested`. A check
   answers `reachable: false` with the refusal as its summary, and a turn fails
-  `credential_invalid`.
+  `credential_invalid`. A source whose items name `boards` or whose kind option sets
+  `board_rules` needs `organization_projects: read` as well. Without it, an add, a
+  rotate, an update that probes and one that sets `board_rules` are refused 422
+  `BAD_CONFIG` with reason `permission_missing`, naming `organization_projects:read` in
+  `permissions`, with the refused `permissions` line, and store nothing. A check of a
+  stored source that lost it answers `reachable: false` with that line, a scheduled
+  probe records `failed` with reason `credential_refused`, and a turn reads no board and
+  marks each selected one `no_permission` ([boards](../features/knowledge.md#boards)).
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
   case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
@@ -5254,9 +5261,11 @@ deployment's operator creates and installs:
   characters each) are stored lower-cased, since GitHub compares labels and logins
   without case. An issue or pull request with an ignored label or author is not written,
   and an ignored commenter's comments are left out of its copy. `pulls` (false by
-  default, held only when true) writes the repository's pull requests too. An added item
-  replaces the held item of its repository, so a change of `pulls` sends the whole held
-  item with the field changed. A change of a list changes every
+  default, held only when true) writes the repository's pull requests too. `boards`
+  lists the numbers of the owner's boards the source reads, stored sorted and each once
+  ([boards](../features/knowledge.md#boards)). An added item replaces the held item of
+  its repository, so a change of `pulls` or `boards` sends the whole held item with the
+  field changed. A change of a list changes every
   issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
   of the lists' SHA-256), and the turn, which records the digest of the lists by
   repository (`ignore_digest`), then lists that repository whole, so each issue is
@@ -5280,11 +5289,12 @@ deployment's operator creates and installs:
   proven words and its terms allow, `index` for a read-only installation. Each line is
   `passed`, `refused` or `attention` with a short detail that names no key, token,
   title or issue text. A refusal carries the lines it reached in its `detail.checks`,
-  ending at the refused one: `permissions` for `permission_refused`, `repositories` for
-  `repository_unreadable`, `private_repositories` for `private_not_attested` (an add or
-  update without the attestation, where a dry run answers `attention`), and
-  `credential` for a credential in another form or one GitHub refuses. A check answers
-  the reached lines with `reachable: false`.
+  ending at the refused one: `permissions` for `permission_refused` and
+  `permission_missing`, `repositories` for `repository_unreadable`,
+  `private_repositories` for `private_not_attested` (an add or update without the
+  attestation, where a dry run answers `attention`), and `credential` for a credential
+  in another form or one GitHub refuses. A check answers the reached lines with
+  `reachable: false`.
 - **Documents.** Each issue is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
@@ -5627,6 +5637,14 @@ deployment's operator creates and installs:
   retired, the others are read, and the turn fails naming it
   (`no_access: <owner>/<name>`), which `ops.incidents` lists. A later turn that reads it
   shows it `ok` again, even while one of its issues waits.
+- **Boards.** After its repositories, a turn that no rate limit or refused credential
+  ended lists the boards its items select and, under `board_rules`, the owners' boards
+  for proposals, and links each stored item on a selected board to the board with
+  `member_of` (`github_boards.step`, [boards](../features/knowledge.md#boards)). Inside
+  the installation are the repositories its list named and each of the source's own not
+  `withdrawn_pending`, so a repository whose read failed keeps its items' links. An
+  installation without `organization_projects: read` reads no board, and each selected
+  board shows `no_permission`.
 - **Rate limits.** Each request draws from the upstream budget by class (`rest`,
   `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
   (no requests left, `retry-after`, or a message naming the limit, which

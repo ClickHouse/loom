@@ -481,12 +481,13 @@ type tree resolves a spelling, so `entity:sales_order` names a type `Sales Order
 of the listed type itself passes only as listed, whether or not that type has a subtype.
 
 `check_attributes` reads a link's attributes as canonical text by their declared types
-(`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a
-fractional part as an integer, a datetime as UTC to the millisecond
-(`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`. `settle_authority` gives a
-link's authority: a lead under a `lead` ceiling or a `lead` relation; strong when the
-source's trust policy matched, or for a declared link of a `strong` relation; a lead
-otherwise.
+(`attribute_unknown`, `attribute_type`, `attribute_missing`, and `attributes_max` for a
+relation that declares a family, past `knowledge_relation_attributes_max` attributes,
+its members counted): a number without a fractional part as an integer, a datetime as
+UTC to the millisecond (`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`.
+`settle_authority` gives a link's authority: a lead under a `lead` ceiling or a `lead`
+relation; strong when the source's trust policy matched, or for a declared link of a
+`strong` relation; a lead otherwise.
 
 The tracker reads its `edges` rows through the same index. A reader asks for relation
 names and matches each one's name and aliases, a retired relation's included, so its

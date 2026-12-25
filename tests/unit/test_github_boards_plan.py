@@ -102,7 +102,7 @@ def test_a_listing_counts_what_it_does_not_link() -> None:
     p = plan(
         items,
         fields=FIELDS,
-        reads={REPO, OTHER, "acme/unheld"},
+        inside={REPO, OTHER, "acme/unheld"},
         indexed={REPO: False},
         stored=stored,
         attribute_cap=16,
@@ -120,13 +120,13 @@ def test_a_listing_counts_what_it_does_not_link() -> None:
 
 
 def test_after_a_partial_installation_list_only_a_repository_known_outside_is_withheld() -> None:
-    """`reads` then holds only the part of the installation's list a turn read: a
+    """`inside` then holds only the part of the installation's list a turn read: a
     repository past it is outside only when the board's last listing counted it so."""
     items = [_item(name="elsewhere/tools", n=2), _item(name="acme/unlisted", n=3)]
     p = plan(
         items,
         fields={},
-        reads={REPO},
+        inside={REPO},
         indexed={REPO: False},
         stored=set(),
         attribute_cap=16,
@@ -141,7 +141,7 @@ def test_a_change_of_a_repository_that_reads_pulls_is_a_member() -> None:
     p = plan(
         [_item("change", REPO, 4)],
         fields={},
-        reads={REPO},
+        inside={REPO},
         indexed={REPO: True},
         stored={uri},
         attribute_cap=16,

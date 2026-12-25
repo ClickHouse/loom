@@ -190,12 +190,12 @@ async def _step(
     cut_after: int | None = None,
     detail: dict[str, Any] | None = None,
     due: bool = True,
-    reads: frozenset[str] = frozenset({REPO}),
+    inside: frozenset[str] = frozenset({REPO}),
     complete: bool = True,
 ) -> source_sync.TurnResult:
     """One step, every board due: the state's listing times are cleared first, unless
     `due` is False. The pass is cut once it was asked `cut_after` times whether it is.
-    `reads` is the installation's whole list unless `complete` is False."""
+    `inside` is the installation's whole list unless `complete` is False."""
     if src.name in world.states and due:
         state = json.loads(world.states[src.name])
         for entry in state["boards"].values():
@@ -211,7 +211,7 @@ async def _step(
 
     run: Any = SimpleNamespace(cut_by=cut_by)
     held = {step_module.HELD: True} if detail is None else detail
-    await step_module.step(src, inst or _inst(), reads, held, run, result, complete=complete)
+    await step_module.step(src, inst or _inst(), inside, held, run, result, complete=complete)
     return result
 
 
@@ -398,7 +398,7 @@ async def test_a_partial_installation_list_counts_as_the_last_listing_did(
     hub.board_item("acme", 7, repo=TOOLS, n=2)
     hub.board_item("acme", 7, repo=OUTSIDE, n=3)
     world.stored = {_issue(1)}
-    await _step(world, _src(), reads=frozenset({REPO, TOOLS}))
+    await _step(world, _src(), inside=frozenset({REPO, TOOLS}))
     whole = _state(world)["boards"]["acme/7"]
     assert (whole["counts"]["not_indexed"], whole["counts"]["withheld"]) == (1, 1)
     assert whole["withheld_by_repository"] == {OUTSIDE: 1}
@@ -438,7 +438,7 @@ async def test_two_sources_listing_one_board_leave_each_others_rows(
     hub.board_item("acme", 7, repo=TOOLS, n=2)
     tools_issue = github.address(TOOLS, 2)
     world.stored = {_issue(1), tools_issue}
-    await _step(world, _src(_repo("tools", boards=[7]), name="tools"), reads=frozenset({TOOLS}))
+    await _step(world, _src(_repo("tools", boards=[7]), name="tools"), inside=frozenset({TOOLS}))
     theirs = _live(links, tools_issue)
     assert list(theirs) == [_link(source="tools")]
     await _step(world, _src())

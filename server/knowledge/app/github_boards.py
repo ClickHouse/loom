@@ -80,18 +80,18 @@ def due(at: Any, interval_s: int, now: datetime) -> bool:
 async def step(
     src: KnowledgeSource,
     inst: Installation,
-    reads: frozenset[str],
+    inside: frozenset[str],
     detail: Mapping[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
     *,
     complete: bool,
 ) -> None:
-    """The turn's board step, after its repositories: `reads` are the repositories the
-    source reads and those the installation's list named, `owner/name` lower-cased,
-    `complete` whether that list named every repository of the installation, and `detail`
-    the sync state. Its statements are tagged as the turn's, with the step after the
-    turn's id."""
+    """The turn's board step, after its repositories: `inside` are the repositories known
+    inside the installation, the source's own not withdrawn and those the installation's
+    list named, `owner/name` lower-cased, `complete` whether that list named every
+    repository of the installation, and `detail` the sync state. Its statements are
+    tagged as the turn's, with the step after the turn's id."""
     chosen = github_boards.selected(src.items)
     rules: tuple[str, ...] = tuple(kinds.option(src, github.BOARD_RULES.key) or ())
     if not chosen and not rules and not detail.get(HELD):
@@ -115,7 +115,7 @@ async def step(
                 boards[b.text()]["status"] = "no_permission"
             result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
         else:
-            await _read(src, inst, reads, chosen, rules, state, run, result, complete=complete)
+            await _read(src, inst, inside, chosen, rules, state, run, result, complete=complete)
         await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
         if source_boards.encoded(state) != before:
             await _save(src, state)
@@ -141,7 +141,7 @@ async def _save(src: KnowledgeSource, state: BoardsState) -> None:
 async def _read(
     src: KnowledgeSource,
     inst: Installation,
-    reads: frozenset[str],
+    inside: frozenset[str],
     chosen: Sequence[BoardId],
     rules: Sequence[str],
     state: BoardsState,
@@ -168,7 +168,7 @@ async def _read(
             return
         if due(boards[b.text()].get("tried_at"), github_boards.BOARD_REFRESH_S, now):
             entry = boards[b.text()]
-            if not await _refresh(src, inst, b, reads, entry, run, result, complete=complete):
+            if not await _refresh(src, inst, b, inside, entry, run, result, complete=complete):
                 return
 
 
@@ -307,7 +307,7 @@ async def _refresh(
     src: KnowledgeSource,
     inst: Installation,
     b: BoardId,
-    reads: frozenset[str],
+    inside: frozenset[str],
     entry: dict[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
@@ -317,7 +317,7 @@ async def _refresh(
     """List the board whole and write its members' links (`_written`); False when a rate
     limit ended the step. The listing's start is the entry's `tried_at` however it ends,
     so a board whose listing never completes is asked for no more often than one that
-    does. A repository past `reads` is outside the installation when its list was
+    does. A repository not `inside` is outside the installation when its list was
     `complete`; after a list that stopped early, only one the board's last listing
     counted so is, and the others are `not_indexed`, so the counts do not move between
     turns that read the list whole and turns that do not."""
@@ -335,13 +335,13 @@ async def _refresh(
         key: readable and github.takes_pulls(item)
         for key, item in github.repositories_of(src).items()
     }
-    wanted = github_boards.candidates(page.items, reads, indexed)
+    wanted = github_boards.candidates(page.items, inside, indexed)
     heads = await link_targets.document_heads(src.org, [(src.namespace, u) for u in wanted])
     revisions = {uri: h.revision for (_, uri), h in heads.items()}
     planned = github_boards.plan(
         page.items,
         fields=page.fields,
-        reads=reads,
+        inside=inside,
         indexed=indexed,
         stored=frozenset(revisions),
         attribute_cap=settings.knowledge_relation_attributes_max,

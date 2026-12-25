@@ -1,11 +1,11 @@
 """A `github` source's sync turn (server/knowledge/app/source_sync_github.py) runs its board
-step after its repositories, with the repositories the source reads and whether the
-installation's list it read was whole, and keeps the step's flag of whether the board state
-holds anything in its sync state; a repository whose read failed on the turn is still
-read, one withdrawn from the installation is not, a turn that read the list only as far as
-the source's own repositories says so, and a turn a rate limit ended runs no board step.
-Over the world and GitHub API of test_knowledge_source_sync_github; every repository is
-made up here."""
+step after its repositories, with the repositories known inside the installation and
+whether the installation's list it read was whole, and keeps the step's flag of whether the
+board state holds anything in its sync state; a repository whose read failed on the turn
+is still inside, one withdrawn from the installation is not, a turn that read the list
+only as far as the source's own repositories says so, and a turn a rate limit ended runs
+no board step. Over the world and GitHub API of test_knowledge_source_sync_github; every
+repository is made up here."""
 
 from __future__ import annotations
 
@@ -35,14 +35,14 @@ from tests.unit.test_knowledge_source_sync_github import (  # the fixture
 
 @pytest.fixture
 def steps(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str]]:
-    """The repositories the source reads that each board step was called with; each step
-    sets the flag of a held board state."""
+    """The repositories inside the installation that each board step was called with;
+    each step sets the flag of a held board state."""
     called: list[frozenset[str]] = []
 
     async def step(
-        src: Any, inst: Any, reads: frozenset[str], detail: Any, run: Any, result: Any, **_: Any
+        src: Any, inst: Any, inside: frozenset[str], detail: Any, run: Any, result: Any, **_: Any
     ) -> None:
-        called.append(reads)
+        called.append(inside)
         result.kind_state[github_boards.HELD] = True
 
     monkeypatch.setattr(github_boards, "step", step)
@@ -61,7 +61,7 @@ def complete(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     return called
 
 
-def test_the_turn_steps_with_the_repositories_the_source_reads(
+def test_the_turn_steps_with_the_repositories_inside_the_installation(
     world: _World, hub: FakeGitHub, steps: list[frozenset[str]]
 ) -> None:
     hub.issue(API, 1, updated=10)
@@ -70,7 +70,7 @@ def test_the_turn_steps_with_the_repositories_the_source_reads(
     assert _detail(world)[github_boards.HELD] is True
 
 
-def test_a_repository_whose_read_failed_is_read_and_a_withdrawn_one_is_not(
+def test_a_repository_whose_read_failed_stays_inside_and_a_withdrawn_one_does_not(
     world: _World, hub: FakeGitHub, steps: list[frozenset[str]]
 ) -> None:
     hub.repo("acme/open", installed=False)

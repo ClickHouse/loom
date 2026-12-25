@@ -153,21 +153,21 @@ def item_address(item: ListedItem) -> str:
     return ""
 
 
-def readable(item: ListedItem, reads: Collection[str], indexed: Mapping[str, bool]) -> bool:
+def readable(item: ListedItem, inside: Collection[str], indexed: Mapping[str, bool]) -> bool:
     """Whether the source writes `item` as a document: an issue of a repository it
     indexes, or a change request of one whose item sets `pulls` (`indexed` True), of a
-    repository it reads (`reads`), not archived."""
-    if item.kind not in ("issue", "change") or item.archived or item.full_name not in reads:
+    repository `inside` the installation, not archived."""
+    if item.kind not in ("issue", "change") or item.archived or item.full_name not in inside:
         return False
     return item.full_name in indexed and (item.kind == "issue" or indexed[item.full_name])
 
 
 def candidates(
-    items: Sequence[ListedItem], reads: Collection[str], indexed: Mapping[str, bool]
+    items: Sequence[ListedItem], inside: Collection[str], indexed: Mapping[str, bool]
 ) -> list[str]:
     """The addresses of the listed items the source writes (`readable`), each once: what
     a stored head is read for before `plan`."""
-    return sorted({item_address(i) for i in items if readable(i, reads, indexed)})
+    return sorted({item_address(i) for i in items if readable(i, inside, indexed)})
 
 
 def attributes(
@@ -197,7 +197,7 @@ def plan(
     items: Sequence[ListedItem],
     *,
     fields: Mapping[str, tuple[str, str]],
-    reads: Collection[str],
+    inside: Collection[str],
     indexed: Mapping[str, bool],
     stored: Collection[str],
     attribute_cap: int,
@@ -205,12 +205,12 @@ def plan(
 ) -> Plan:
     """Classify a complete listing's items. An archived item is neither member nor
     counted; a hidden one is `withheld`; a draft is counted in `drafts`. One of a
-    repository past `reads` is `withheld`, and counted by repository, when the repository
-    is `outside` the installation, else `not_indexed`; with `outside` None every one past
-    `reads` is, as when `reads` holds the installation's whole list. One of a repository
-    the source does not index (or a change request of one whose item does not set
-    `pulls`) is `not_indexed`, one whose address is not `stored` yet is `pending`, and
-    every other is a member with its attributes (`attributes`)."""
+    repository not `inside` the installation is `withheld`, and counted by repository,
+    when the repository is known `outside` it, else `not_indexed`; with `outside` None
+    every one not `inside` is, as when `inside` holds the installation's whole list. One
+    of a repository the source does not index (or a change request of one whose item does
+    not set `pulls`) is `not_indexed`, one whose address is not `stored` yet is `pending`,
+    and every other is a member with its attributes (`attributes`)."""
     members: dict[str, dict[str, str]] = {}
     counts: Counter[str] = Counter({c: 0 for c in COUNTS})
     withheld: Counter[str] = Counter()
@@ -222,10 +222,10 @@ def plan(
             counts["withheld"] += 1
         elif item.kind == "draft":
             counts["drafts"] += 1
-        elif item.full_name not in reads and (outside is None or item.full_name in outside):
+        elif item.full_name not in inside and (outside is None or item.full_name in outside):
             counts["withheld"] += 1
             withheld[item.full_name] += 1
-        elif not readable(item, reads, indexed):
+        elif not readable(item, inside, indexed):
             counts["not_indexed"] += 1
         elif (uri := item_address(item)) not in stored:
             counts["pending"] += 1
