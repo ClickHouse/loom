@@ -1347,11 +1347,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   is one a publication does not send (below), or, where its text is past the
   [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
   says; under a head committed before the purge that is kept, the deliveries and
-  published copies of older versions are deleted. At the address of a record that holds
-  no version, a document written between the removal and the purge whose row ClickHouse
-  holds is kept, and one whose delivery ClickHouse has not taken carries another id, was
-  committed before the record entered `purged` and has no row in ClickHouse, so its
-  head, that delivery and its key are deleted.
+  published copies of older versions are deleted and the source's content key is made
+  again. At the address of a record that holds no version, a document written between
+  the removal and the purge whose row ClickHouse holds is kept, and one whose delivery
+  ClickHouse has not taken carries another id, was committed before the record entered
+  `purged` and has no row in ClickHouse, so its head, that delivery and its key are
+  deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
   restore's reconcile) judges a delivery as this step judges a head: it sends no
   delivery at such an address whose row carries the document id the record names, or a

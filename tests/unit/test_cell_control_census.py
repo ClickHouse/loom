@@ -334,6 +334,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # The boot's seal of the rows stored plain, over the tables whose writers seal.
     "server/core/content_keys.py": {("_update", "UPDATE", "loom.{table}"): 1},
+    # A key rotation's seal again of a source's deliveries and published copies.
+    "server/knowledge/store/pg_documents.py": {("_resealed", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {

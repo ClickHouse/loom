@@ -57,6 +57,10 @@ PG_SITES: dict[tuple[str, str], str] = {
     ("knowledge/store/pg_documents.py", "_purge_by_uris"): (
         "liveness-neutral: a removed document's purge deletes only deleted heads"
     ),
+    ("knowledge/store/pg_documents.py", "_resealed"): (
+        "liveness-neutral: a key rotation seals a source's deliveries and published copies"
+        " again, no head"
+    ),
     ("knowledge/store/pg_documents.py", "copy_texts"): (
         "liveness-neutral: the upgrade's copy stores each head without its text"
     ),

@@ -779,14 +779,34 @@ its scope that Postgres holds no row of. A user's scope locks only the namespace
 Postgres rows in, so it reads which of those sources have such a key first and locks each
 namespace that holds one before it deletes the key.
 
+A purge of a source's older versions that keeps rows of the source makes its key again: a
+purge below a floor (`pg_documents.delete_pg_knowledge_by_uris`), a purge of named
+revisions (`document_purge.purge_revisions`) and, after a Postgres restore, the reconcile's
+delete below a head it keeps (`pg_documents.drop_purged`). In its transaction, under the
+namespace's document lock held alone, it locks the source's deliveries and published copies
+and reads them under the old key, deletes the key, makes a new one under the same `key_id`
+as a commit makes one, seals the rows again under it, a page of up to 32 MiB stored at a
+time (`pg_documents.rotate_keys`), and marks the org owed a retirement last. The rows the
+purge deleted, which freed pages, the WAL and base backups keep, are sealed under a deleted
+key: they open under none once that retirement passes and the base backups and WAL archived
+before it have expired, as for any deleted key, while the head and the rows the purge kept
+read as before. Readers and the schema do not change: a reader selects the key by its id in
+the statement that reads the row, so it reads the old key with the old row or the new key
+with the new one. A commit waits for the lock and seals under the new key, and a settle,
+which copies a delivery's row into a published copy, waits for the delivery's row lock and
+copies the row sealed again. A delivery claim whose statement began before the purge
+committed can return the row sealed again with the old key: its publish fails alone, and
+the delivery is claimed again. A purge that keeps no row of a source deletes its key, as
+above.
+
 The key is the source's, whoever wrote each version, so a user's erasure leaves it while
 another user's head or owed delivery of the source holds it, as a memory's leaves the rows
 of the memory's other identities and their key: the versions the erased user wrote stay
 readable in freed pages, the WAL and base backups until the source's last row and its key
-go. An ingestion job (`loom.knowledge_jobs`) keeps the title and description its writer gave
-plain until it expires, 30 days after its last update; an erasure deletes the job, and those
-bytes stay in freed pages, the WAL and base backups as a plain row's do, outside the bound
-above.
+go, where a purge of older versions makes the key again (above). An ingestion job
+(`loom.knowledge_jobs`) keeps the title and description its writer gave plain until it
+expires, 30 days after its last update; an erasure deletes the job, and those bytes stay in
+freed pages, the WAL and base backups as a plain row's do, outside the bound above.
 
 A replay answer (`loom.idempotency`) is stored sealed in `response_body` under an answer key
 of its org, one random 32-byte row of `loom.answer_keys` per org and UTC day of the answers'
@@ -3397,7 +3417,8 @@ an erasure's `pg_knowledge.delete` step deletes the scope's copies with its head
 counts them in its residue census; a privacy purge, and the reconcile of a Postgres restore
 for a purged document, delete the copies below their floor; a purge of named revisions
 (`document_purge.purge_revisions`) deletes those revisions' copies and counts them in its
-residue; an org's deletion deletes the org's.
+residue; an org's deletion deletes the org's. A purge that keeps copies of a source seals
+them again under the source's new key ([content keys](#content-keys)).
 
 After a ClickHouse restore (`loom reconcile`,
 [backups](../operations/backup-and-recovery.md)), every head committed after the restore
