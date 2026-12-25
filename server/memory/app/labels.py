@@ -803,11 +803,13 @@ LINE_KEPT_FOR_ANOTHER_TEXT: Final = (
 class Line:
     """The per-item outcome a task or run board line is stored with: its item set (0 for
     none) and the one identity that reads its text ('' for every reader its items admit),
-    with the label the answer reports (None when the write drew on no item)."""
+    with the label the answer reports (None when the write drew on no item). A question's
+    line also names its `readers`: when set, the only identities served the row at all."""
 
     item_set_id: int = 0
     kept_person: str = ""
     label: LabelSet | None = None
+    readers: tuple[str, ...] = ()
 
 
 NO_LINE: Final = Line()
@@ -846,7 +848,7 @@ async def line_label(ctx: WriteContext, *, stored: Line = NO_LINE) -> Line:
         label = dataclasses.replace(label, items=items, item_set_id=set_id)
     if not ctx.dry_run:
         await record_items(ctx.org, label)
-    return Line(label.item_set_id, stored.kept_person or own.kept_person, label)
+    return Line(label.item_set_id, stored.kept_person or own.kept_person, label, stored.readers)
 
 
 async def _own_line(ctx: WriteContext) -> Line:
@@ -879,21 +881,30 @@ async def _own_line(ctx: WriteContext) -> Line:
     return Line(label.item_set_id, holder, label)
 
 
-def holds_line(kept_person: str) -> bool:
-    """Whether the bound request reads the text of a line kept for `kept_person`: a line
-    kept for no one, the request's person (lower-cased, as a kept line stores it) or its
-    writer identity, and every request with auth off."""
-    if not kept_person or not settings.auth_actually_required():
-        return True
+def line_holders() -> tuple[str, ...] | None:
+    """The identities the bound request holds a kept line by: its person (lower-cased, as
+    a kept line stores it) and its writer identity; None with auth off, when every request
+    holds every line, and none for a request with no auth."""
+    if not settings.auth_actually_required():
+        return None
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None:
-        return False
-    if run_reads.person_read_as(auth).lower() == kept_person:
+        return ()
+    person = run_reads.person_read_as(auth).lower()
+    writer = run_reads.writer_key(run_reads.principal(auth), auth).removeprefix(WRITER_KEY_PREFIX)
+    return tuple(i for i in (person, writer) if i)
+
+
+def holds_line(kept_person: str) -> bool:
+    """Whether the bound request reads the text of a line kept for `kept_person`: a line
+    kept for no one, one kept for an identity it holds the line by (`line_holders`), and
+    every line with auth off."""
+    if not kept_person:
         return True
-    writer = run_reads.writer_key(run_reads.principal(auth), auth)
-    return writer.removeprefix(WRITER_KEY_PREFIX) == kept_person
+    held = line_holders()
+    return held is None or kept_person in held
 
 
 async def revised_row(org: str, row: Any) -> RevisedRow:

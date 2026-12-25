@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core.datetimes import to_naive_utc
@@ -57,6 +58,23 @@ ANSWER_OUTCOME_KEYS: Final = (
     "answered_at",
     "noted",
 )
+# What an answer that carries items holds instead (`question.answer` records no decision
+# for it, since a decision carries no per-item line): the choice, its text and note, kept
+# on the question's row under the row's line, and `KEPT_FOR` when the answer is kept for
+# another identity than the question's.
+HELD_OUTCOME_KEYS: Final = (
+    "choice",
+    "text",
+    "note",
+    "answered_via",
+    "answered_at",
+    "noted",
+)
+# The identity an answer kept for another identity than its question's is read by.
+KEPT_FOR: Final = "kept_for"
+# An answer kept for another identity, as every other reader of its question reads it:
+# no choice, text, note or time.
+PRIVATE_ANSWER: Final[Mapping[str, Any]] = MappingProxyType({"answered_privately": True})
 SETTLED_OUTCOME_KEYS: Final = (
     "settled_by_precedent",
     "decision_key",

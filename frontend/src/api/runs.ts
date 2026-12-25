@@ -197,6 +197,8 @@ export interface QuestionAnswerWire {
   decision_key: string;
   decision_namespace: string;
   decision_record_id: string;
+  /** True when the answer is kept for its answerer: no other field of it is served. */
+  answered_privately?: boolean;
 }
 
 /** QuestionSummary: one question the run asked a person. */

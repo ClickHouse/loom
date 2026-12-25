@@ -630,7 +630,8 @@ async def run_waits(
     ch: Any, org: str, rows: Sequence[Mapping[str, Any]], *, concurrency: int = 1
 ) -> dict[tuple[str, str], RunWaits]:
     """What each run of `rows` (live-state rows) waits on, by `(namespace, run_id)`: its
-    open questions wherever they wait, and the task its row names when that task is
+    open questions wherever they wait, those the request is served (`per_item.reading`,
+    `per_item.counted_groups`), and the task its row names when that task is
     blocked on a person. A task is read by the inbox the row holds (`task_inbox_of`), so a
     row with none has no task wait. The two reads run side by side, `concurrency` slices
     of each at once."""
@@ -644,11 +645,18 @@ async def run_waits(
         )
         for r in rows
     }
-    asked, blocked = await asyncio.gather(
+    counts, blocked = await asyncio.gather(
         question_store.open_counts_by_run(
-            org, [run_id for _, run_id in tasks], concurrency=concurrency, ch=ch
+            org,
+            [run_id for _, run_id in tasks],
+            left=per_item.reading(),
+            concurrency=concurrency,
+            ch=ch,
         ),
         task_repo.task_waits(org, list(tasks.values()), concurrency=concurrency, ch=ch),
+    )
+    asked = await per_item.counted_groups(
+        org, counts, lambda q: (q["run_ns"], q["rid"], q["namespace"])
     )
     by_run: dict[tuple[str, str], list[OpenCountRow]] = {}
     for q in asked:

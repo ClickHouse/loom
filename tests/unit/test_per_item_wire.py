@@ -53,6 +53,8 @@ def test_the_carrier_set_is_every_op_that_stores_content_or_a_line() -> None:
         "memory.import",
         "memory.pin",
         "memory.set",
+        "question.answer",
+        "question.ask",
         "run.progress",
         "task.complete",
         "task.fail",

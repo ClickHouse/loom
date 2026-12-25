@@ -151,7 +151,7 @@ async def test_a_runs_questions_read_by_its_run_id(sent: _Sent) -> None:
     task_id = uuid.uuid4()
     sent.answer = [
         dict.fromkeys(pg_tasks.COLUMNS)
-        | {"task_id": task_id, "created_at": AWARE, "updated_at": AWARE}
+        | {"task_id": task_id, "created_at": AWARE, "updated_at": AWARE, "item_set_id": 0}
         | {"q_addressed_to": "human:maya@x.test"}
     ]
     (row,) = await store.for_run(ORG, "team", "run-1", ch=ch)  # type: ignore[arg-type]
@@ -170,6 +170,7 @@ async def test_the_open_counts_of_runs_take_one_statement(sent: _Sent) -> None:
             "oldest": AWARE,
             "oldest_id": "0b6c3a52-7f0a-4b5c-8a6e-2f1d9c3e4a5b",
             "oldest_inbox": "questions-ops",
+            "line_set": 0,
         }
     ]
     rows = await store.open_counts_by_run(ORG, ["run-1", "run-1", "x\x00"], ch=_NoClickHouse())  # type: ignore[arg-type]
@@ -184,6 +185,7 @@ async def test_the_open_counts_of_runs_take_one_statement(sent: _Sent) -> None:
             "n": 2,
             "oldest": NAIVE,
             "oldest_q": ("0b6c3a52-7f0a-4b5c-8a6e-2f1d9c3e4a5b", "questions-ops"),
+            "line_set": 0,
         }
     ]
     sent.clear()
@@ -201,6 +203,8 @@ async def test_a_namespaces_open_questions_and_their_counts_are_for_me_or_anyone
             "from_agent": "bot",
             "q_addressed_to": "",
             "created_at": AWARE,
+            "item_set_id": 0,
+            "kept_person": "",
         }
     ]
     (row,) = await store.open_for_namespace(ORG, "team", me, limit=11, ch=_NoClickHouse())  # type: ignore[arg-type]
@@ -211,11 +215,25 @@ async def test_a_namespaces_open_questions_and_their_counts_are_for_me_or_anyone
     assert args == (ORG, "team", ["human:maya@x.test"], 11)
     sent.clear()
     sent.answer = [
-        {"namespace": "team", "inbox": "questions-team", "for_me": False, "n": 3, "oldest": AWARE}
+        {
+            "namespace": "team",
+            "inbox": "questions-team",
+            "for_me": False,
+            "n": 3,
+            "oldest": AWARE,
+            "line_set": 0,
+        }
     ]
     counts = await store.question_counts(ORG, ["team"], me, ch=_NoClickHouse())  # type: ignore[arg-type]
     assert counts == [
-        {"namespace": "team", "inbox": "questions-team", "for_me": 0, "n": 3, "oldest": NAIVE}
+        {
+            "namespace": "team",
+            "inbox": "questions-team",
+            "for_me": 0,
+            "n": 3,
+            "oldest": NAIVE,
+            "line_set": 0,
+        }
     ]
     assert "GROUP BY namespace, inbox, for_me" in sent[0][0]
     assert sent[0][1] == (ORG, ["team"], ["human:maya@x.test"], store.COUNT_ROWS)
@@ -242,7 +260,11 @@ async def test_a_read_in_an_inbox_finds_no_task_of_another(
     """A poll's hinted read: a question of another inbox is not found there, so the poll
     counts its miss and reads by the id alone."""
     task_id = uuid.uuid4()
-    record = dict.fromkeys(pg_tasks.COLUMNS) | {"task_id": task_id, "inbox": "questions-team"}
+    record = dict.fromkeys(pg_tasks.COLUMNS) | {
+        "task_id": task_id,
+        "inbox": "questions-team",
+        "item_set_id": 0,
+    }
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         return record
@@ -267,7 +289,12 @@ async def test_a_list_for_me_leaves_out_the_questions_for_another_person(sent: _
 
 
 async def test_a_list_answers_a_question_column_only_when_named(sent: _Sent) -> None:
-    record = {**dict.fromkeys(pg_tasks.COLUMNS), "title": "t", "q_addressed_to": "human:maya"}
+    record = {
+        **dict.fromkeys(pg_tasks.COLUMNS),
+        "title": "t",
+        "q_addressed_to": "human:maya",
+        "item_set_id": 0,
+    }
     sent.answer = [{**record, "q_run_id": "run-1", "q_run_namespace": "team"}]
     (row,) = await repo.list_tasks(ORG, inbox="questions-team", fields=["q_addressed_to", "title"])
     assert row["q_addressed_to"] == "human:maya" and row["title"] == "t"

@@ -400,6 +400,7 @@ def test_the_journal_files() -> None:
         "401_person_erasure_per_item_rows.sql",
         "402_per_item_write_gate.sql",
         "409_task_per_item.sql",
+        "410_question_readers.sql",
     ]
 
 

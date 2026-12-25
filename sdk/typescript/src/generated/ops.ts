@@ -21226,6 +21226,8 @@ export interface ProfileSchemaSetInput {
 }
 
 export interface QuestionAnswerInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -21235,6 +21237,7 @@ export interface QuestionAnswerInput {
   choice: string;
   text?: string;
   note?: string;
+  dry_run?: boolean;
 }
 
 export interface QuestionAnswer {
@@ -21248,13 +21251,21 @@ export interface QuestionAnswer {
   decision_key?: string;
   decision_namespace?: string;
   decision_record_id?: string;
+  answered_privately?: boolean;
 }
 
 export interface QuestionAnswerOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   audience?: string | null;
   question_id: string;
   status: "answered";
   answer: QuestionAnswer;
+  dry_run?: boolean;
   next?: string;
   ignored_args?: string[];
 }
@@ -21272,6 +21283,8 @@ export interface QuestionLinks {
 }
 
 export interface QuestionAskInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -21308,6 +21321,12 @@ export interface QuestionPrecedent {
 }
 
 export interface QuestionAskOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   audience?: string | null;
   question_id: string;
   inbox?: string;
@@ -25871,8 +25890,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
+  { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false, appliedFields: {"per_item_outcome": "", "dry_run": "dry_run", "audience": "audience"} },
+  { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false, appliedFields: {"per_item_outcome": "", "audience": "audience"} },
   { name: "requirement.record", group: "requirement", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": "", "audience": "audience"} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"parent_run": "parent_run"} },

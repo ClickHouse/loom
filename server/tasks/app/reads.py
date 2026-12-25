@@ -39,6 +39,7 @@ from server.tasks.domain import cursors as task_cursors
 from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import questions as questions_store
 from server.tasks.store import repo as repo
+from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS
 
 
 async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
@@ -106,8 +107,9 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
                 d["reason"] = reason
             if "outcome" in d:
                 d["outcome"] = outcome
-            for k in ("item_set_id", "kept_person"):
-                d.pop(k, None)
+            for k in CHECKED_COLUMNS:
+                if k not in input.fields or k in LINE_COLUMNS:
+                    d.pop(k, None)
             d["task_id"] = str(d.get("task_id", ""))
             out.append(d)
         else:
@@ -135,6 +137,11 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
         # it asked about; an unreadable name is left out, never refused.
         subset = await readable_subset(input.org, input.namespace, input.question_namespaces)
         read = subset if input.namespace in input.question_namespaces else subset[1:]
+        counted = await per_item.counted_groups(
+            input.org,
+            await questions_store.question_counts(input.org, read, me, left=per_item.reading()),
+            lambda r: (r["namespace"], r["inbox"], int(r["for_me"])),
+        )
         questions = [
             QuestionCount(
                 namespace=str(r["namespace"]),
@@ -143,7 +150,7 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
                 n=int(r["n"]),
                 oldest=r.get("oldest"),
             )
-            for r in await questions_store.question_counts(input.org, read, me)
+            for r in counted
         ]
     return TaskCountsOutput(
         counts=[

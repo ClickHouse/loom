@@ -8,6 +8,7 @@
 // rides in one chunk, and the bell loads at boot.
 import { post } from "../api";
 import type { QuestionAnswerWire } from "./runs";
+import type { Withheld } from "./labels";
 import { body } from "./taskCounts";
 
 export { sharedTaskCounts, taskCounts, taskCountsKey, type TaskCounts } from "./taskCounts";
@@ -463,15 +464,30 @@ export interface QuestionAnswerOutput {
   status: "answered";
   answer: QuestionAnswerWire;
   next: string;
+  /** Set on an answer drawn from per-item reads that is not stored for every reader of the
+   *  question; absent from a server a release behind. */
+  withheld?: Withheld | null;
+  /** True for a dry run: nothing was recorded. */
+  dry_run?: boolean;
 }
 
 /** Answers a question of the page's namespace: `choice` is an option's id, `recommended`, or
- *  `other` with `text`. The answer is recorded there as a decision. */
+ *  `other` with `text`. The answer is recorded there as a decision, or kept with the question
+ *  when it carries items. */
 export async function answerQuestion(
   id: Caller,
   input: { question_id: string; choice: string; text?: string; note?: string },
 ): Promise<QuestionAnswerOutput> {
   return post("/v1/question.answer", body(id, input));
+}
+
+/** How an answer would be stored, recording nothing (`question.answer` with `dry_run`). A
+ *  server a release behind refuses `dry_run`, which the caller reads as nothing to say. */
+export async function previewQuestionAnswer(
+  id: Caller,
+  input: { question_id: string; choice: string; text?: string },
+): Promise<QuestionAnswerOutput> {
+  return post("/v1/question.answer", body(id, { ...input, dry_run: true }));
 }
 
 export async function reopenTask(id: Caller, taskId: string, reason: string): Promise<{ task: TaskRow; seq: number }> {

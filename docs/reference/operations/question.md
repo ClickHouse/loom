@@ -16,6 +16,7 @@ Answer a question as a writer of the namespace its inbox belongs to; send that n
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -24,13 +25,18 @@ Answer a question as a writer of the namespace its inbox belongs to; send that n
 | `choice` | `str` | required | An option id, `recommended`, or `other` with `text`. |
 | `text` | `str` | `''` | The answer in your own words; required with `other`, unused with an option. |
 | `note` | `str` | `''` | Why you chose it; recorded as the decision's reasoning. |
+| `dry_run` | `bool` | `False` | True answers how the answer would be stored (`withheld`) and records nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `question_id` | `str` | The question answered. |
 | `status` | `Literal['answered']` | Always `answered`: an answer to a closed question is refused. |
 | `answer` | `QuestionAnswer` | The answer as recorded. |
+| `dry_run` | `bool` | Echoes the input's dry_run: nothing was recorded. |
 | `next` | `str` | What happens next. |
 | `ignored_args` | `list[str]` | `text` sent with an option other than `other`: not recorded. |
 
@@ -42,6 +48,7 @@ Ask, or with `question_id` read a question asked before and wait for its answer.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -62,6 +69,9 @@ Ask, or with `question_id` read a question asked before and wait for its answer.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `question_id` | `str` | The question's id: poll with it. |
 | `inbox` | `str` | The inbox the question waits in; send it as `to` when you poll. |

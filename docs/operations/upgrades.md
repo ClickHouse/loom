@@ -2364,6 +2364,14 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   items admit, to every reader of the inbox or run. Under the Postgres memory authority it
   also reads the tasks Postgres holds. Erase those tasks and runs first, or roll forward
   instead.
+- `rollback_question_lines`, below the release that stores a question's line and readers
+  (migration 410), fails while a question or a question's event carries a line with items
+  or readers, or a question holds an answer kept for another identity than the question's:
+  the older build reads a question with no check of either, so it serves a question kept
+  for its person, or labelled for the readers its items admit, and an answer kept for its
+  answerer, to every reader of the inbox. Under the Postgres memory authority it also
+  reads the questions Postgres holds. Erase those questions first, or roll forward
+  instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

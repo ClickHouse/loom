@@ -149,6 +149,12 @@ TEXT: Mapping[str, str] = {
     "run_ended": "Asking run ended",
     "pick": "Pick 1 to {n}, an option id, recommended or other.",
     "answered": "Answered {id}: {label}. Recorded as decision {key} in {namespace}.",
+    "answered_kept": "Answered {id}: {label}. Kept in your own scope; no decision was recorded.",
+    "answered_held": (
+        "Answered {id}: {label}. Kept with the question, for the readers its items admit; "
+        "no decision was recorded."
+    ),
+    "answered_privately": "Answered privately: the answer is kept for the person who gave it.",
     "dismissed_now": "Dismissed {id}.",
     "was_dismissed": "This question was dismissed.",
     "closed": "This question is already {status}.",
@@ -618,11 +624,17 @@ def _answer_line(question: Mapping[str, Any]) -> list[str]:
     answer = question["answer"]
     if not answer:
         return []
+    if answer.get("answered_privately"):
+        return [TEXT["answered_privately"]]
     decision = f"decision {answer['decision_key']} in {answer['decision_namespace']}"
     if question["status"] == "settled_by_precedent":
         return [_escaped(f"Settled by {decision}.")]
     via = answered_via_words(answer["answered_via"])
     said = ", ".join(part for part in (answer["label"] or answer["choice"], via) if part)
+    if not answer["decision_key"]:
+        # An answer drawn from per-item reads, kept with the question.
+        kept = "Kept in your own scope." if answer.get("kept") else "Kept with the question."
+        return [_escaped(f"Answer: {said}. {kept}")]
     return [_escaped(f"Answer: {said}. Recorded as {decision}.")]
 
 
@@ -706,9 +718,15 @@ async def _answer(args: argparse.Namespace, agent: Agent, fleet: Fleet) -> int:
         _json(answer)
     else:
         given = answer.get("answer") or {}
+        withheld = answer.get("withheld") or {}
+        said = "answered"
+        if withheld.get("kept_in"):
+            said = "answered_kept"
+        elif not given.get("decision_key"):
+            said = "answered_held"
         print(
             line(
-                TEXT["answered"].format(
+                TEXT[said].format(
                     id=question_id[:8],
                     label=given.get("label") or choice,
                     key=given.get("decision_key") or "",

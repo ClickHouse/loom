@@ -35,6 +35,7 @@ from tests.unit import test_task_claims_model, test_task_stamp_model
 MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/075_tasks.sql"
 QUESTIONS = MIGRATION.with_name("089_task_questions.sql")
 LINE = MIGRATION.with_name("162_task_per_item.sql")
+READERS = MIGRATION.with_name("163_question_readers.sql")
 ORG = "acme"
 NOW = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -74,6 +75,7 @@ def _record(**over: Any) -> dict[str, Any]:
         "version": 1_893_553_445_000_000,
         "item_set_id": 0,
         "kept_person": "",
+        "readers": [],
         "stamp_lag_us": 0,
     }
     row.update(over)
@@ -155,10 +157,14 @@ def test_the_table_holds_clickhouse_onlys_columns_and_statuses() -> None:
     sql = MIGRATION.read_text()
     table = sql.split("CREATE TABLE IF NOT EXISTS loom.tasks (", 1)[1].split("PRIMARY KEY", 1)[0]
     columns = re.findall(r"^    ([a-z_]+) ", table, re.M)
-    # A row's line came later, added at the table's end.
-    added = re.findall(r"ADD COLUMN IF NOT EXISTS ([a-z_]+) ", LINE.read_text())
-    assert columns == [*pg_tasks.COLUMNS[:-2], "escalated_at", "ended_at"]
-    assert pg_tasks.COLUMNS[-2:] == tuple(added)
+    # A row's line and readers came later, added at the table's end.
+    added = [
+        c
+        for f in (LINE, READERS)
+        for c in re.findall(r"ADD COLUMN IF NOT EXISTS ([a-z_]+) ", f.read_text())
+    ]
+    assert columns == [*pg_tasks.COLUMNS[: -len(added)], "escalated_at", "ended_at"]
+    assert pg_tasks.COLUMNS[-len(added) :] == tuple(added)
     assert "is_deleted" not in columns
     statuses = re.search(r"CHECK \(status IN \(([^)]*)\)\)", table)
     assert statuses is not None

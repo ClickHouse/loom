@@ -315,6 +315,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
+    # A server a release behind stores the question, and records its answer as a
+    # decision, for every reader, and names `per_item_outcome` in `ignored_args`. It
+    # refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and records nothing; a current one
+    # echoes it.
+    "question.ask": {**_PER_ITEM_FIELDS},
+    "question.answer": {**_PER_ITEM_FIELDS, "dry_run": "dry_run"},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.

@@ -22,6 +22,7 @@ from server.core.label_scope import (
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
+    QUESTION_READERS_MIGRATION,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -46,6 +47,7 @@ class FakeCH:
         item_sets: bool = False,
         item_reads: bool = False,
         task_lines: int = 0,
+        question_lines: int = 0,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -54,6 +56,7 @@ class FakeCH:
         # carries none, and 8 carries items no row names any more.
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         self.item_reads, self.task_lines = item_reads, task_lines
+        self.question_lines = question_lines
         self.tables: list[str] = []
         self.by_set: list[str] = []
 
@@ -64,6 +67,8 @@ class FakeCH:
             return [{"1": 1}] if self.item_reads else []
         if "FROM loom.run_state" in sql:
             return [{"n": self.task_lines}]
+        if "kind = 'question'" in sql:
+            return [{"n": self.question_lines}]
         if "FROM loom.label_sets" in sql:
             return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
         if "GROUP BY label_set_id" in sql:
@@ -103,11 +108,50 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_that_serves_lines_checks_nothing_more() -> None:
-    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, task_lines=1)
-    lines = _lines(LINE_PER_ITEM_MIGRATION, ch)
+def test_a_target_that_serves_question_lines_checks_nothing_more() -> None:
+    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, task_lines=1, question_lines=1)
+    lines = _lines(QUESTION_READERS_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+
+
+def test_below_the_question_release_a_question_line_fails() -> None:
+    """A build that reads task lines but not a question's serves a kept or labelled
+    question to every reader of its inbox; it checks nothing else."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, task_lines=1, question_lines=1)
+    lines = _lines(LINE_PER_ITEM_MIGRATION, ch)
+    assert list(lines) == ["rollback_target", "rollback_question_lines"]
+    grade, detail = lines["rollback_question_lines"]
+    assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
+    assert _lines(LINE_PER_ITEM_MIGRATION, FakeCH())["rollback_question_lines"][0] == PASS
+    broken = FakeCH(broken="FROM loom.task_events")
+    unread = _lines(LINE_PER_ITEM_MIGRATION, broken)["rollback_question_lines"]
+    assert unread[0] == FAIL and unread[1].startswith("could not read")
+
+
+def test_under_postgres_a_question_line_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"?column?": 1}] if sql == doctor_rollback._PG_QUESTION_LINE else []
+
+    out = doctor_rollback.rollback_checks(
+        LINE_PER_ITEM_MIGRATION, query=FakeCH(), pg_query=twin, now_ms=NOW_MS
+    )
+    assert {n: g for n, g, _ in out}["rollback_question_lines"] == FAIL
+
+
+def test_the_question_read_finds_an_answer_kept_for_another_identity() -> None:
+    """Such an answer leaves the question's own line, possibly none, on the row: the
+    statements match the outcome's key, which a quote in the answer's note cannot spell."""
+    kept = json.dumps({"choice": "a", "kept_for": "kim@example.com", "note": ""}, sort_keys=True)
+    quoted = json.dumps({"choice": "a", "note": 'it said "kept_for": me'}, sort_keys=True)
+    pattern = doctor_rollback._KEPT_ANSWER
+    assert pattern in kept and pattern not in quoted
+    assert f"'{pattern}'" in doctor_rollback._QUESTION_LINES
+    assert f"'{pattern}'" in doctor_rollback._PG_QUESTION_LINE
 
 
 @pytest.mark.parametrize("target", [PER_ITEM_WRITE_MIGRATION, LINE_PER_ITEM_MIGRATION - 1])

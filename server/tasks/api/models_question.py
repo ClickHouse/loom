@@ -5,6 +5,12 @@ and the option it recommends. The question waits as a task of kind `question` in
 `questions-` inbox; a person's answer is recorded as a decision in the inbox's owner
 namespace, and an earlier decision a person made on the same question settles a new one
 without asking. Dismissing a question is `task.cancel`.
+
+A question asked, or an answer given, after a per-item read is stored by the per-item
+rule (`per_item_outcome`): a question kept for its person reaches that person and its
+asker alone, a labelled one the readers its items admit, and an answer that carries items
+stays on the question instead of a decision, read as `answered_privately` by every reader
+but its answerer when it was kept.
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.operations.base import MCP_HIDDEN
 from server.tasks.api.models_task import MAX_WAIT_SECONDS, _Caller
@@ -45,7 +52,7 @@ class QuestionLinks(BaseModel):
     )
 
 
-class QuestionAskInput(_Caller, AudienceInput):
+class QuestionAskInput(_Caller, AudienceInput, PerItemOutcomeField):
     """Ask, or with `question_id` read a question asked before and wait for its answer."""
 
     # The asking run; '' takes the run the X-Loom-Run-Id header claims in this namespace.
@@ -105,7 +112,8 @@ class QuestionPrecedent(DecisionTrustOptional):
 
 class QuestionAnswer(BaseModel):
     """An answer as it is served: the choice from the question's task, the rest read from
-    the decision record version the answer wrote."""
+    the decision record version the answer wrote, or from the task for an answer drawn
+    from per-item reads, which records no decision."""
 
     # The option id chosen, or `other`.
     choice: str = ""
@@ -127,9 +135,11 @@ class QuestionAnswer(BaseModel):
     decision_namespace: str = ""
     # The decision record version this answer reads (memory.record_history takes it).
     decision_record_id: str = ""
+    # True when the answer is kept for its answerer: no other field of it is served.
+    answered_privately: bool = False
 
 
-class QuestionAskOutput(AudienceEcho):
+class QuestionAskOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The question's id: poll with it.
     question_id: str
     # The inbox the question waits in; send it as `to` when you poll.
@@ -155,7 +165,7 @@ class QuestionAskOutput(AudienceEcho):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class QuestionAnswerInput(_Caller, AudienceInput):
+class QuestionAnswerInput(_Caller, AudienceInput, PerItemOutcomeField):
     """Answer a question as a writer of the namespace its inbox belongs to; send that
     namespace as `namespace`."""
 
@@ -167,15 +177,20 @@ class QuestionAnswerInput(_Caller, AudienceInput):
     text: str = Field(default="", max_length=1000)
     # Why you chose it; recorded as the decision's reasoning.
     note: str = Field(default="", max_length=2000)
+    # True answers how the answer would be stored (`withheld`) and records nothing.
+    dry_run: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class QuestionAnswerOutput(AudienceEcho):
+class QuestionAnswerOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The question answered.
     question_id: str
-    # Always `answered`: an answer to a closed question is refused.
+    # Always `answered`: an answer to a closed question is refused. A dry run answers it
+    # too, for the answer it would record.
     status: Literal["answered"]
     # The answer as recorded.
     answer: QuestionAnswer
+    # Echoes the input's dry_run: nothing was recorded.
+    dry_run: bool = False
     # What happens next.
     next: str = ""
     # `text` sent with an option other than `other`: not recorded.

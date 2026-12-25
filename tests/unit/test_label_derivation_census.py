@@ -326,7 +326,7 @@ NOT_STORING: dict[str, str] = {
     "policy.set": "stores a history policy in loom.namespace_policies",
     "procedure.record_run": "records a procedure's run in loom.procedure_runs, unlabelled",
     "profile_schema.set": "stores a profile schema, no labelled table",
-    "question.ask": "stores a question as a task in loom.tasks, an unlabelled table",
+    "question.ask": "stores a question as a task in loom.tasks, under the line of its reads",
     "run.begin": "opens a run in the run tables, which hold no labelled row",
     "run.complete": "closes a run in the run tables",
     "run.grade": (
@@ -405,7 +405,10 @@ UNLABELLED: dict[str, str] = {
     "profile.append": "stores a profile section as a memory in the namespace",
     "profile.replace": "stores a profile section as a memory in the namespace",
     "profile.set": "stores a profile section as a memory in the namespace",
-    "question.answer": "stores the answer's decision record in the namespace",
+    "question.answer": (
+        "stores the answer's decision record in the namespace; an answer that carries items "
+        "stays on its question's line instead"
+    ),
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
     "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",

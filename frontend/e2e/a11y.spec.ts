@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
+import { installCoordination, questionTask } from "./coordination";
 import {
   boxOf,
   codeReposFixture,
@@ -187,6 +188,46 @@ test.describe("a health warning on a 375 px touch screen", () => {
     expect(await violations(page)).toEqual([]);
   });
 });
+
+// The answer dialog with the notice that the answer would be kept in the person's own
+// scope, which its dry run at open answers.
+const KEPT_ANSWER = {
+  reason: "derived_from_mirror",
+  message: "Some readers of factory may not read what this answer draws on, so it is kept in your own scope.",
+  kept_in: { namespace: "factory", user_id: "maya@example.com" },
+  ways_forward: [],
+  items: null,
+};
+for (const [width, height] of [
+  [1400, 900],
+  [375, 812],
+]) {
+  test(`the answer dialog with its kept notice at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const member = (namespace: string) => ({
+      namespace,
+      role: "admin",
+      status: "active",
+      visibility: "private",
+      kind: "memory",
+      description: "",
+      joined_at: "2026-01-01T00:00:00Z",
+      is_new: false,
+    });
+    await installApi(page, { mine: [member(NAMESPACE), member("factory")] });
+    const question = questionTask("q-kept", "questions-factory", "2026-09-20T00:00:00");
+    const calls = await installCoordination(page, {
+      questions: [{ namespace: "factory", task: question }],
+      answerWithheld: KEPT_ANSWER,
+    });
+    await page.goto("/tasks?namespace=factory&inbox=questions-factory&task=q-kept");
+    await page.locator(".tq-panel").getByRole("button", { name: "Answer" }).click();
+    const dialog = page.getByRole("dialog", { name: "Answer a question" });
+    await expect(dialog.getByText("Kept in your own scope.")).toBeVisible();
+    expect(calls["question.answer:dry_run"]).toHaveLength(1);
+    expect(await violations(page)).toEqual([]);
+  });
+}
 
 test("the New menu has no WCAG A/AA violations", async ({ page }) => {
   await open(page, "/memories");

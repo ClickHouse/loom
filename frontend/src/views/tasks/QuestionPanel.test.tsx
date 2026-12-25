@@ -359,6 +359,31 @@ describe("QuestionPanel", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("an answer kept for another person reads as answered privately, with nothing of it", async () => {
+    mount(question({ status: "done", outcome: { answered_privately: true } }));
+    const answer = sectionOf("Answer");
+    expect(
+      within(answer).getByText("Answered privately: the answer is kept for the person who gave it."),
+    ).toBeInTheDocument();
+    expect(within(answer).queryByText("Five tries")).toBeNull();
+    expect(readDecision).not.toHaveBeenCalled();
+    expect(await axeViolations(answer)).toEqual([]);
+  });
+
+  it("an answer kept with the question shows its own words and note, and says once where it is kept", async () => {
+    const held = { choice: "other", text: "Retry until the replica answers", note: "Mondays are slow" };
+    mount(question({ status: "done", outcome: { ...held, answered_via: "dashboard", noted: true } }));
+    let answer = sectionOf("Answer");
+    expect(within(answer).getByText("Retry until the replica answers")).toBeInTheDocument();
+    expect(within(answer).getByText("Mondays are slow")).toBeInTheDocument();
+    expect(within(answer).getAllByText(/^Kept with the question/)).toHaveLength(1);
+    expect(readDecision).not.toHaveBeenCalled();
+    cleanup();
+    mount(question({ status: "done", outcome: { ...held, kept_for: "maya@example.com" } }));
+    answer = sectionOf("Answer");
+    expect(within(answer).getAllByText(/^Kept in your own scope/)).toHaveLength(1);
+  });
+
   it("a brief it cannot read says so and offers no actions", () => {
     mount(question({ brief: { v: 2 } }));
     expect(screen.getByText("This question's details can't be read.")).toBeInTheDocument();

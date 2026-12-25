@@ -110,7 +110,9 @@ def view_of(task: Mapping[str, Any], *, now: datetime | None = None) -> dict[str
     brief's fields, whom it is for, and the answer as the task stores it (the choice and
     its option's label, how and when it was answered, the decision's key and namespace).
     The answer's text, note and answerer live in the decision: `QuestionsClient.get`
-    serves them."""
+    serves them. An answer drawn from per-item reads records no decision: its key is '',
+    `other`'s label is its text, `kept` says it is kept in the reader's own scope, and
+    `answered_privately` that it is kept for another person, its other fields empty."""
     brief = task.get("brief") or {}
     outcome = task.get("outcome") or {}
     if not isinstance(brief, Mapping):
@@ -123,6 +125,8 @@ def view_of(task: Mapping[str, Any], *, now: datetime | None = None) -> dict[str
     if str(task.get("status") or "") == "done":
         choice = str(outcome.get("choice") or "")
         label = next((str(o.get("label") or "") for o in options if o.get("id") == choice), "")
+        if choice == "other":
+            label = str(outcome.get("text") or "")
         answer = {
             "choice": choice,
             "label": label,
@@ -130,6 +134,8 @@ def view_of(task: Mapping[str, Any], *, now: datetime | None = None) -> dict[str
             "answered_at": outcome.get("answered_at"),
             "decision_key": str(outcome.get("decision_key") or ""),
             "decision_namespace": str(outcome.get("decision_namespace") or ""),
+            "kept": bool(outcome.get("kept_for")),
+            "answered_privately": bool(outcome.get("answered_privately")),
         }
     addressed_to = str(task.get("q_addressed_to") or brief.get("addressed_to") or "")
     return {

@@ -50,7 +50,7 @@ from server.tasks.api.models_task import (
 )
 from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import QUESTION_KIND, is_question
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT, is_reminder
 from server.tasks.store import pg_task_outbox, pg_tasks
 from server.tasks.store import repo as repo
@@ -438,6 +438,7 @@ def _new_version(task: TaskRow, version: int, **changes: Any) -> TaskRow:
     # A new task, and a row read before its line existed, carry no line.
     row["item_set_id"] = int(row.get("item_set_id") or 0)
     row["kept_person"] = str(row.get("kept_person") or "")
+    row["readers"] = list(row.get("readers") or ())
     return cast(TaskRow, row)
 
 
@@ -589,7 +590,9 @@ def _event_row(
     line: Line = NO_LINE,
 ) -> TaskEventRow:
     """The event of a move from `from_status` to the written ``row``, with `line`'s
-    columns when it carries items (an event without leaves them to their defaults)."""
+    columns when it carries items (an event without leaves them to their defaults). A
+    question's event with no line of its own takes the row's, and every one its readers:
+    it is served to whom the question is."""
     event_row: TaskEventRow = {
         "org": row["org"],
         "inbox": row["inbox"],
@@ -611,9 +614,16 @@ def _event_row(
     }
     if source_class:
         event_row["source_class"] = source_class
+    readers = list(line.readers)
+    if is_question(row):
+        if not line.item_set_id:
+            line = per_item.row_line(row)
+        readers = list(row.get("readers") or ())
     if line.item_set_id:
         event_row["item_set_id"] = line.item_set_id
         event_row["kept_person"] = line.kept_person
+    if readers:
+        event_row["readers"] = readers
     return event_row
 
 

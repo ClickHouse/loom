@@ -26,7 +26,10 @@ reads from Postgres under that memory authority; none needs a running server
 its items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text to every
 reader of its inbox or run board, so the check refuses while a task, a task event or a run
 board row carries a line with items, read from Postgres too for the tasks it holds under
-its memory authority.
+its memory authority. Below the release that reads a question's line and readers
+(`label_scope.QUESTION_READERS_MIGRATION`) a build would serve a question asked or answered
+after a per-item read to every reader of its inbox, so the check refuses while a question
+or its event carries a line with items or readers.
 """
 
 from __future__ import annotations
@@ -45,8 +48,10 @@ from server.core.label_scope import (
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
+    QUESTION_READERS_MIGRATION,
 )
 from server.settings import settings
+from server.tasks.domain.questions import KEPT_FOR
 
 Line = tuple[str, str, str]
 Query = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
@@ -131,6 +136,25 @@ SELECT (SELECT count() FROM loom.tasks WHERE item_set_id != 0)
      + (SELECT count() FROM loom.run_state WHERE item_set_id != 0) AS n"""
 # The same for the tasks the Postgres twin holds.
 _PG_TASK_LINE = "SELECT 1 FROM loom.tasks WHERE item_set_id <> 0 LIMIT 1"
+
+# An answer kept for another identity than its question's leaves the question's own line
+# on the row and names that identity in the outcome; a quote in an answer's text is
+# escaped in the JSON, so only the key matches.
+_KEPT_ANSWER = f'"{KEPT_FOR}":'
+# Whether a question or a question's event carries a line with items or readers, or a
+# question holds an answer kept for another identity: any version.
+_QUESTION_LINES = f"""
+SELECT (SELECT count() FROM loom.tasks
+        WHERE kind = 'question'
+          AND (item_set_id != 0 OR notEmpty(readers)
+               OR position(outcome, '{_KEPT_ANSWER}') > 0))
+     + (SELECT count() FROM loom.task_events
+        WHERE inbox LIKE 'questions-%' AND (item_set_id != 0 OR notEmpty(readers))) AS n"""
+# The same for the questions the Postgres twin holds: a row with readers carries items.
+_PG_QUESTION_LINE = (
+    "SELECT 1 FROM loom.tasks WHERE kind = 'question' "
+    f"AND (item_set_id <> 0 OR strpos(outcome, '{_KEPT_ANSWER}') > 0) LIMIT 1"
+)
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -358,6 +382,27 @@ def _task_lines_line(query: Query, pg_query: Query | None) -> Line:
     )
 
 
+def _question_lines_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a question or its event carries a line with items or readers: a build
+    below `QUESTION_READERS_MIGRATION` reads a question with no check of its line or
+    readers, so it serves it to every reader of its inbox. Under the Postgres memory
+    authority (`pg_query`) the questions are read there as well."""
+    try:
+        rows = int(query(_QUESTION_LINES, {})[0]["n"])
+        held = rows > 0 or (pg_query is not None and bool(pg_query(_PG_QUESTION_LINE, {})))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_question_lines", FAIL, f"could not read the question lines: {e}")
+    if not held:
+        return ("rollback_question_lines", PASS, "no question carries items or readers")
+    return (
+        "rollback_question_lines",
+        FAIL,
+        "questions carry per-item entries or readers, and a build below migration "
+        f"{QUESTION_READERS_MIGRATION} serves them to every reader of their inbox. Erase "
+        "those questions first, or roll forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -440,9 +485,13 @@ def rollback_checks(
     pg_read = (pg_query or _pg_rows) if pg.enabled() else None
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= LINE_PER_ITEM_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= QUESTION_READERS_MIGRATION:
         return lines
     with sequential_reads():
+        if target_schema >= LINE_PER_ITEM_MIGRATION:
+            # Below it, `_task_lines_line` refuses every line with items, a question's too.
+            lines.append(_question_lines_line(run, pg_read))
+            return lines
         if target_schema < LABEL_MIGRATION:
             lines += _writer_lines(run, quiet_s=quiet_s, window_s=window_s, now_ms=now)
             lines.append(_registered_line(run))

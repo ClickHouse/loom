@@ -1210,7 +1210,8 @@ A run's line covers `doing` and `last_action`: a report that leaves one of them 
 joins that text's line, and a report that writes neither keeps the row's. A joined line
 carries both item sets and stays kept for its holder; one whose two sides are kept for
 different holders is refused 409, and a write that drew on no item keeps the stored line.
-A question's rows carry no line: a write that would store one on a question is refused 422.
+A question's line is written by `question.ask` and `question.answer` alone (below): a task
+write that would store one on a question is refused 422.
 
 - kept or withheld: the line's text is served to its holder alone; every other reader
   sees the row's state, times and owner, and `kept private by its author` in place of
@@ -1234,6 +1235,39 @@ events whose labelled line the reader's check refuses, and a webhook notice, who
 receiver is checked against no list, drops every labelled event. Each statement that reads
 `loom.tasks` or `loom.task_events` takes the filter or has an exemption with its reason
 (`tests/unit/test_task_per_item_reads.py`).
+
+### Questions
+
+`question.ask` and `question.answer` store lines too (`stores_lines`), settled for the
+readers of the namespace that owns the question's inbox.
+
+- **Asking.** A question asked after a per-item read takes the ask's line. A kept or
+  withheld question also names its `readers` (a third column, `Array(String)` in
+  ClickHouse and `text[]` in Postgres): its holder and the token subject that asked it,
+  spelled `sub:<subject>` (`per_item.poster_reader`). A row or event whose `readers` is set
+  is served, listed and counted only to a request whose identities it names: the
+  identities it holds a kept line by (`labels.line_holders`) and its token subject
+  (`per_item.identities`). A labelled question names no reader and is left out by its
+  items, as a labelled line is. Every event of a question carries the question's readers,
+  and an event with no line of its own takes the question's.
+- **Answering.** An answer that carries items, the question's or the answerer's own,
+  records no decision, since a decision carries no line. It closes the question with its
+  choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). When the answer's
+  line is kept for the question's holder, or labelled, the row takes the joined line. When
+  it is kept for another identity, the row keeps the question's line, the outcome names
+  that identity (`kept_for`), and the `done` event is kept for it. Every other reader of
+  the question reads the outcome as `{"answered_privately": true}`
+  (`per_item.question_outcome`), and the poll's answer as `answered_privately` with no
+  choice, text, note or time. An answer that carries no item records its decision as
+  before. `question.answer` takes `dry_run` (hidden on MCP), which answers `withheld` and
+  stores nothing; the dashboard's answer dialog sends it once when it opens.
+- **Reads.** Every question statement (`server/tasks/store/questions.py` and its Postgres
+  twins) leaves out the rows whose readers leave the caller out, in the statement
+  (`LeftOut.readers`). `task.counts`' question counts, the run board's open questions and
+  the worklist group the labelled questions by item set (`line_set`), and
+  `per_item.counted_groups` drops the refused sets. The inbox counts subtract the hidden
+  rows with the refused labelled lines, and a webhook notice drops every event that names
+  readers.
 
 ## One current version per key
 

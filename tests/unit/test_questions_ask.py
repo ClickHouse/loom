@@ -564,7 +564,9 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
     }
     away = await ask(to="questions-ops", question="Which runner image does the release use?")
 
-    async def for_run(org: str, namespace: str, run_id: str, *, limit: int) -> list[Any]:
+    async def for_run(
+        org: str, namespace: str, run_id: str, *, limit: int, left: Any = None
+    ) -> list[Any]:
         return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
 
     reach: dict[str, bool | None] = {}

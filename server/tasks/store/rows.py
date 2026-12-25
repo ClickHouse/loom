@@ -22,10 +22,15 @@ TASK_COLS = (
     "blocked_on, not_before, resume_at, deadline, defer_count, title, brief, "
     "from_agent, from_subject, origin, parent_task_id, idempotency_key, owner, "
     "attempt, fence, lease_until, outcome, last_actor, created_at, updated_at, "
-    "version, is_deleted, item_set_id, kept_person"
+    "version, is_deleted, item_set_id, kept_person, readers"
 )
 
 TASK_FIELDS: tuple[str, ...] = tuple(c.strip() for c in TASK_COLS.split(","))
+# A row's line.
+LINE_COLUMNS: Final = ("item_set_id", "kept_person", "readers")
+# The columns a reader's check reads of a row (`per_item`): its line, and its kind, since a
+# question's answer is read by its own rule. A read projects them whatever it asked for.
+CHECKED_COLUMNS: Final = ("kind", *LINE_COLUMNS)
 
 
 # The (group, item set) pairs a count correction reads before it subtracts every labelled
@@ -35,50 +40,68 @@ TASK_COUNT_SETS_MAX: Final = 1_000
 
 @dataclass(frozen=True, slots=True)
 class LeftOut:
-    """The labelled lines a read leaves out for its caller: those whose item set is one of
-    `sets`, or every labelled line with `every`. A kept line is never left out: its row
-    shows with a placeholder for its text."""
+    """The rows a read leaves out for its caller: the labelled lines whose item set is one
+    of `sets`, or every labelled line with `every`, and, with `readers` (the caller's
+    identities, `per_item.identities`), every row whose `readers` names none of them. A
+    kept line is never left out for its items: its row shows with a placeholder for its
+    text. `readers` None reads every row's readers, as a read with auth off does."""
 
     sets: tuple[int, ...] = ()
     every: bool = False
+    readers: tuple[str, ...] | None = None
 
     def __bool__(self) -> bool:
-        return self.every or bool(self.sets)
+        return self.every or bool(self.sets) or self.readers is not None
 
 
-# A read that leaves out no line.
+# A read that leaves out no row.
 NONE_LEFT_OUT: Final = LeftOut()
 
 
-def per_item_candidates(left: LeftOut, params: dict[str, Any], *, alias: str = "") -> str:
+def per_item_candidates(
+    left: LeftOut, params: dict[str, Any], *, alias: str = "", prefix: str = ""
+) -> str:
     """The ClickHouse condition of a `loom.tasks` or `loom.task_events` read that leaves out
-    `left`'s lines ('' when it leaves out none), binding `left_out_sets` in `params`."""
-    if not left:
-        return ""
+    `left`'s rows after `prefix` ('' when it leaves out none), binding `left_out_sets` and
+    `line_readers` in `params`."""
     col = f"{alias}." if alias else ""
+    conds = []
+    if left.readers is not None:
+        params["line_readers"] = list(left.readers)
+        conds.append(
+            f"(empty({col}readers) OR hasAny({col}readers, {{line_readers:Array(String)}}))"
+        )
     if left.every:
-        return f"({col}item_set_id = 0 OR {col}kept_person != '')"
-    params["left_out_sets"] = list(left.sets)
-    return (
-        f"({col}item_set_id = 0 OR {col}kept_person != '' "
-        f"OR NOT has({{left_out_sets:Array(UInt64)}}, {col}item_set_id))"
-    )
+        conds.append(f"({col}item_set_id = 0 OR {col}kept_person != '')")
+    elif left.sets:
+        params["left_out_sets"] = list(left.sets)
+        conds.append(
+            f"({col}item_set_id = 0 OR {col}kept_person != '' "
+            f"OR NOT has({{left_out_sets:Array(UInt64)}}, {col}item_set_id))"
+        )
+    return prefix + " AND ".join(conds) if conds else ""
 
 
-def per_item_candidates_pg(left: LeftOut, args: list[Any], *, alias: str = "") -> str:
-    """`per_item_candidates` under the Postgres authority: its argument is appended to
+def per_item_candidates_pg(
+    left: LeftOut, args: list[Any], *, alias: str = "", prefix: str = ""
+) -> str:
+    """`per_item_candidates` under the Postgres authority: its arguments are appended to
     `args` and numbered after those already there, each item set id bound as the bigint
     Postgres stores it as (`set_ids.pg_int64`)."""
-    if not left:
-        return ""
     col = f"{alias}." if alias else ""
+    conds = []
+    if left.readers is not None:
+        args.append(list(left.readers))
+        conds.append(f"(cardinality({col}readers) = 0 OR {col}readers && ${len(args)}::text[])")
     if left.every:
-        return f"({col}item_set_id = 0 OR {col}kept_person <> '')"
-    args.append([set_ids.pg_int64(i) for i in left.sets])
-    return (
-        f"({col}item_set_id = 0 OR {col}kept_person <> '' "
-        f"OR NOT ({col}item_set_id = ANY(${len(args)}::bigint[])))"
-    )
+        conds.append(f"({col}item_set_id = 0 OR {col}kept_person <> '')")
+    elif left.sets:
+        args.append([set_ids.pg_int64(i) for i in left.sets])
+        conds.append(
+            f"({col}item_set_id = 0 OR {col}kept_person <> '' "
+            f"OR NOT ({col}item_set_id = ANY(${len(args)}::bigint[])))"
+        )
+    return prefix + " AND ".join(conds) if conds else ""
 
 
 def is_uuid(value: Any) -> bool:
@@ -178,6 +201,9 @@ class TaskRow(TypedDict, total=False):
     # and the one identity that reads their text, '' for every reader its items admit.
     item_set_id: int
     kept_person: str
+    # A question's readers (migration 410): when set, the only identities served the row
+    # at all, the question's person and its poster (`per_item.identities`).
+    readers: list[str]
     # A question's asking run and person, computed by ClickHouse from the brief: read
     # through TASK_READ_FIELDS and the question statements, never written.
     q_run_namespace: str
@@ -209,9 +235,11 @@ class TaskEventRow(TypedDict):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[str]
-    # The line of the event's note, reason and patch, as on the task row.
+    # The line of the event's note, reason and patch, as on the task row, and for a
+    # question's event its readers.
     item_set_id: NotRequired[int]
     kept_person: NotRequired[str]
+    readers: NotRequired[list[str]]
 
 
 class StaleTriageRow(TypedDict):
@@ -267,13 +295,15 @@ class InboxCountRow(TypedDict):
 
 
 class LabelledCountRow(TypedDict):
-    """Labelled lines per `InboxCountRow` group and item set (0: every set of the group)."""
+    """Labelled lines per `InboxCountRow` group and item set (0: every set of the group),
+    and with `hidden` the rows whose readers leave the caller out (item set 0)."""
 
     inbox: str
     status: str
     blocked_on: str
     for_me: int
     item_set_id: int
+    hidden: int
     n: int
 
 
@@ -285,6 +315,9 @@ class QuestionCountRow(TypedDict):
     for_me: int
     n: int
     oldest: datetime
+    # The item set of the group's labelled questions, 0 for the others
+    # (`per_item.counted_groups` folds the groups its caller is served).
+    line_set: NotRequired[int]
 
 
 class OpenQuestionRow(TypedDict):
@@ -295,6 +328,9 @@ class OpenQuestionRow(TypedDict):
     from_agent: str
     addressed: str
     created_at: datetime
+    # The question's line, which the caller's check reads (`per_item.served`).
+    item_set_id: NotRequired[int]
+    kept_person: NotRequired[str]
 
 
 class OpenCountRow(TypedDict):
@@ -307,6 +343,8 @@ class OpenCountRow(TypedDict):
     n: int
     oldest: datetime
     oldest_q: tuple[str, str]
+    # As `QuestionCountRow.line_set`.
+    line_set: NotRequired[int]
 
 
 class TaskWaitRow(TypedDict):

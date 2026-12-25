@@ -1,0 +1,339 @@
+"""Questions asked and answered after a per-item read, over the in-memory task store of
+test_questions_ask.py: a kept question names its readers (its person and its asker) and
+reaches them alone, with every event it logs; a labelled one names none; no question
+carries an item before every build reads question lines. An answer that carries items
+records no decision: it stays on the question, under the joined line, or kept for its
+answerer and read as answered privately by every other reader. A dry run records nothing.
+The line each write stores is set by the test (`lines`), as is the request's identities;
+the reads' candidate filter, the event's line and the count folds are checked alone."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import machines
+from server.core.errors import NotFoundError, OverloadedError
+from server.core.label_scope import QUESTION_READERS_MIGRATION
+from server.memory.app import labels
+from server.memory.app.labels import NO_LINE, Line
+from server.tasks.api.models_question import QuestionAnswer
+from server.tasks.app import common, per_item, questions
+from server.tasks.domain.questions import HELD_OUTCOME_KEYS, KEPT_FOR
+from server.tasks.store import repo, rows
+from server.tasks.store.rows import LeftOut
+from tests.unit.test_questions_answer import answer
+from tests.unit.test_questions_ask import (  # noqa: F401 — fixtures
+    ORG,
+    World,
+    ask,
+    fake,
+    world,
+)
+
+PERSON = "pat@example.com"
+OTHER = "kim@example.com"
+ASKER = "agent-1"
+
+
+@pytest.fixture
+def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The line each write stores: `ask`, and `answer` for the answerer's own (None: it
+    drew on no item), joined with the question's as `labels.line_label` joins them; the
+    identities the request holds a line by (`held`) and its token subject (`subject`);
+    whether every build reads question lines (`fleet`); the item sets the request's check
+    refuses (`refused`)."""
+    state = SimpleNamespace(
+        ask=NO_LINE,
+        answer=None,
+        held=(PERSON,),
+        subject=ASKER,
+        fleet=True,
+        refused=frozenset(),
+        contexts=[],
+    )
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE) -> Line:
+        state.contexts.append(ctx)
+        if ctx.op.name == "question.ask":
+            return state.ask
+        own = state.answer
+        if own is None:
+            return stored
+        kept = stored.kept_person or own.kept_person
+        return Line(own.item_set_id, kept, own.label, stored.readers)
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return state.fleet or migration != QUESTION_READERS_MIGRATION
+
+    def identities() -> tuple[str, ...]:
+        return (*state.held, per_item.poster_reader(state.subject))
+
+    async def refused_sets(org: str, found: Any) -> frozenset[int]:
+        sets = {int(r["item_set_id"]) for r in found if per_item.labelled(r)}
+        return frozenset(sets & state.refused)
+
+    monkeypatch.setattr(labels, "line_label", line_label)
+    monkeypatch.setattr(per_item, "refused_sets", refused_sets)
+    monkeypatch.setattr(labels, "line_holders", lambda: state.held)
+    monkeypatch.setattr(per_item, "identities", identities)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(questions, "_caller_subject", lambda: ASKER)
+    return state
+
+
+def _row(world: World, question_id: str) -> dict[str, Any]:  # noqa: F811
+    return world.fake.tasks[question_id]
+
+
+def _events(world: World, question_id: str) -> list[dict[str, Any]]:  # noqa: F811
+    return [e for e in world.fake.events if e["task_id"] == question_id]
+
+
+# --- asking ---------------------------------------------------------------------------------
+
+
+async def test_a_kept_question_reaches_its_person_and_asker_alone(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    lines.ask = Line(5, PERSON)
+    asked = await ask()
+    row = _row(world, asked.question_id)
+    asker = per_item.poster_reader(ASKER)
+    assert (row["item_set_id"], row["kept_person"], row["readers"]) == (5, PERSON, [PERSON, asker])
+    (created,) = _events(world, asked.question_id)
+    assert (created["item_set_id"], created["readers"]) == (5, [PERSON, asker])
+    lines.held, lines.subject = (OTHER,), "agent-2"
+    assert await per_item.served(ORG, [row, created]) == []
+    assert await per_item.left_out(ORG, row)
+    with pytest.raises(NotFoundError):
+        await ask(question_id=asked.question_id)
+    with pytest.raises(NotFoundError):
+        await answer(asked.question_id, "a")
+    lines.held, lines.subject = (), ASKER
+    assert await per_item.served(ORG, [row]) == [row]
+    assert not per_item.private(row)
+    polled = await ask(question_id=asked.question_id)
+    assert polled.status == "open"
+
+
+async def test_a_labelled_question_names_no_reader(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    lines.ask = Line(5, "")
+    asked = await ask()
+    row = _row(world, asked.question_id)
+    assert (row["item_set_id"], row["kept_person"], row["readers"]) == (5, "", [])
+    assert lines.contexts[0].target == row["namespace"]
+    lines.refused = frozenset({5})
+    assert await per_item.served(ORG, [row]) == []
+    with pytest.raises(NotFoundError):
+        await answer(asked.question_id, "a")
+
+
+async def test_no_question_carries_an_item_before_every_build_reads_question_lines(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    lines.ask, lines.fleet = Line(5, PERSON), False
+    with pytest.raises(OverloadedError) as refused:
+        await ask()
+    assert refused.value.extra.get("reason") == "rollout_incomplete"
+    assert [t for t in world.fake.tasks.values() if t["kind"] == "question"] == []
+    lines.ask = NO_LINE
+    assert (await ask()).status == "open"
+
+
+# --- answering ------------------------------------------------------------------------------
+
+
+async def test_an_answer_that_carries_items_stays_on_the_question(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    lines.ask = Line(5, "")
+    asked = await ask()
+    out = await answer(asked.question_id, "other", text="Pin the image", note="it drifted")
+    assert world.recorded == []
+    assert (out.answer.label, out.answer.decision_key) == ("Pin the image", "")
+    row = _row(world, asked.question_id)
+    stored = json.loads(row["outcome"])
+    assert set(stored) == set(HELD_OUTCOME_KEYS) and KEPT_FOR not in stored
+    assert (stored["text"], stored["note"]) == ("Pin the image", "it drifted")
+    assert (row["status"], row["item_set_id"], row["kept_person"]) == ("done", 5, "")
+    done = _events(world, asked.question_id)[-1]
+    assert json.loads(done["patch"]) == {"outcome_keys": list(HELD_OUTCOME_KEYS)}
+    assert done["item_set_id"] == 5
+    polled = await ask(question_id=asked.question_id)
+    assert polled.answer is not None and not polled.answer.answered_privately
+    assert (polled.answer.choice, polled.answer.text) == ("other", "Pin the image")
+    assert polled.answer.note == "it drifted" and polled.answer.answered_at is not None
+    assert "not as a decision" in polled.next
+
+
+async def test_the_answerers_own_items_join_the_questions_line(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    lines.ask, lines.answer = Line(5, PERSON), Line(9, PERSON)
+    asked = await ask()
+    await answer(asked.question_id, "a")
+    row = _row(world, asked.question_id)
+    assert (row["item_set_id"], row["kept_person"]) == (9, PERSON)
+    assert row["readers"] == [PERSON, per_item.poster_reader(ASKER)]
+    assert world.recorded == []
+
+
+async def test_an_answer_kept_for_its_answerer_reads_as_answered_privately(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    asked = await ask()
+    lines.answer = Line(9, PERSON)
+    out = await answer(asked.question_id, "b", note="see the page")
+    assert world.recorded == [] and "kept in your own scope" in out.next
+    row = _row(world, asked.question_id)
+    assert json.loads(row["outcome"])[KEPT_FOR] == PERSON
+    assert (row["item_set_id"], row["kept_person"], row["readers"]) == (0, "", [])
+    done = _events(world, asked.question_id)[-1]
+    assert (done["item_set_id"], done["kept_person"]) == (9, PERSON)
+    lines.held = (OTHER,)
+    polled = await ask(question_id=asked.question_id)
+    assert polled.status == "answered"
+    assert polled.answer == QuestionAnswer(answered_privately=True)
+    assert "Decide without it" in polled.next
+    assert common._payload(row).outcome == {"answered_privately": True}  # type: ignore[arg-type]
+    assert common._event_payload(done).patch == {}  # type: ignore[arg-type]
+    lines.held = (PERSON,)
+    mine = await ask(question_id=asked.question_id)
+    assert mine.answer is not None and mine.answer.label == "Float on latest"
+    assert mine.answer.note == "see the page" and not mine.answer.answered_privately
+
+
+async def test_an_answer_with_no_item_records_its_decision(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    asked = await ask()
+    out = await answer(asked.question_id, "a")
+    assert len(world.recorded) == 1 and out.answer.decision_key
+    assert out.withheld is None and out.applied is None
+
+
+async def test_a_dry_run_answers_the_outcome_and_records_nothing(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    asked = await ask()
+    lines.answer = Line(9, PERSON)
+    before = dict(_row(world, asked.question_id))
+    events = len(world.fake.events)
+    out = await answer(asked.question_id, "a", dry_run=True)
+    assert out.dry_run and out.answer.choice == "a" and out.answer.decision_key == ""
+    assert lines.contexts[-1].dry_run
+    assert world.recorded == [] and len(world.fake.events) == events
+    assert _row(world, asked.question_id) == before
+
+
+# --- reads ----------------------------------------------------------------------------------
+
+
+def test_the_candidate_filter_leaves_out_the_rows_whose_readers_name_none_of_the_callers() -> None:
+    params: dict[str, Any] = {}
+    assert rows.per_item_candidates(LeftOut(readers=("a",)), params, prefix=" AND ") == (
+        " AND (empty(readers) OR hasAny(readers, {line_readers:Array(String)}))"
+    )
+    assert params == {"line_readers": ["a"]}
+    args: list[Any] = ["acme"]
+    assert rows.per_item_candidates_pg(LeftOut((3,), readers=("a",)), args) == (
+        "(cardinality(readers) = 0 OR readers && $2::text[]) AND "
+        "(item_set_id = 0 OR kept_person <> '' OR NOT (item_set_id = ANY($3::bigint[])))"
+    )
+    assert args == ["acme", ["a"], [3]]
+    assert rows.per_item_candidates(LeftOut(), {}, prefix=" AND ") == ""
+
+
+def test_a_questions_event_takes_its_rows_line_and_readers() -> None:
+    row = {
+        "org": ORG,
+        "inbox": "questions-team",
+        "namespace": "team",
+        "task_id": "t",
+        "status": "done",
+        "kind": "question",
+        "item_set_id": 5,
+        "kept_person": PERSON,
+        "readers": [PERSON, "sub:a"],
+    }
+    kw: dict[str, Any] = {"from_status": "blocked", "event": "done", "actor": "a", "agent": "b"}
+    plain = common._event_row(row, 1, **kw)  # type: ignore[arg-type]
+    assert (plain["item_set_id"], plain["kept_person"]) == (5, PERSON)
+    assert plain["readers"] == [PERSON, "sub:a"]
+    own = common._event_row(row, 1, line=Line(9, OTHER), **kw)  # type: ignore[arg-type]
+    assert (own["item_set_id"], own["kept_person"], own["readers"]) == (9, OTHER, [PERSON, "sub:a"])
+    task = {**row, "kind": "chore", "readers": []}
+    assert "readers" not in common._event_row(task, 1, **kw)  # type: ignore[arg-type]
+
+
+async def test_a_question_count_folds_its_line_sets_without_the_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def refused_sets(org: str, found: Any) -> frozenset[int]:
+        return frozenset({2}) & {int(r["item_set_id"]) for r in found}
+
+    monkeypatch.setattr(per_item, "refused_sets", refused_sets)
+    t0, t1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
+    counts = [
+        {"run_ns": "team", "rid": "r", "namespace": "team", "line_set": 0, "n": 2, "oldest": t1,
+         "oldest_q": ("q2", "questions-team")},
+        {"run_ns": "team", "rid": "r", "namespace": "team", "line_set": 1, "n": 1, "oldest": t0,
+         "oldest_q": ("q1", "questions-team")},
+        {"run_ns": "team", "rid": "r", "namespace": "team", "line_set": 2, "n": 4, "oldest": t0,
+         "oldest_q": ("q0", "questions-team")},
+    ]  # fmt: skip
+    (got,) = await per_item.counted_groups(
+        ORG, counts, lambda r: (r["run_ns"], r["rid"], r["namespace"])
+    )
+    assert (got["n"], got["oldest"], got["oldest_q"][0]) == (3, t0, "q1")
+    assert "line_set" not in got
+
+
+async def test_a_task_count_subtracts_the_rows_whose_readers_leave_the_caller_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+
+    async def labelled_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
+        asked.append(kw["readers"])
+        group = {"inbox": "questions-team", "status": "blocked", "blocked_on": "human"}
+        return [{**group, "for_me": 1, "item_set_id": 0, "hidden": 1, "n": 2}]
+
+    monkeypatch.setattr(repo, "labelled_counts", labelled_counts)
+    monkeypatch.setattr(per_item, "identities", lambda: (OTHER,))
+    count = {"inbox": "questions-team", "status": "blocked", "blocked_on": "human", "for_me": 1}
+    got = await per_item.counted(ORG, [{**count, "n": 3}])  # type: ignore[list-item]
+    assert [c["n"] for c in got] == [1] and asked == [(OTHER,)]
+
+
+# --- loom questions -------------------------------------------------------------------------
+
+
+def test_loom_questions_says_once_where_an_answer_with_items_is_kept() -> None:
+    from loom import cli_questions
+    from loom.questions import view_of
+
+    brief = {"options": [{"id": "a", "label": "Pin by digest"}]}
+    task = {"task_id": "q", "status": "done", "brief": brief}
+    private = view_of({**task, "outcome": {"answered_privately": True}})
+    assert cli_questions._answer_line(private) == [cli_questions.TEXT["answered_privately"]]
+    kept = view_of({**task, "outcome": {"choice": "a", "text": "", "kept_for": PERSON}})
+    (said,) = cli_questions._answer_line(kept)
+    assert said == "Answer: Pin by digest. Kept in your own scope."
+    held = view_of({**task, "outcome": {"choice": "other", "text": "Float", "note": ""}})
+    assert cli_questions._answer_line(held) == ["Answer: Float. Kept with the question."]

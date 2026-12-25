@@ -201,7 +201,8 @@ async def test_a_list_is_read_again_without_its_refused_lines(checked: Any) -> N
         return pages[left.sets]
 
     assert await per_item.listed(ORG, read) == [_row(1), _row(0)]
-    assert reads == [LeftOut(), LeftOut((2,))]
+    # A request with no identity reads no row that names readers.
+    assert reads == [LeftOut(readers=()), LeftOut((2,), readers=())]
 
 
 async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked: Any) -> None:
@@ -212,7 +213,8 @@ async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked
         return [] if left.every else [_row(2)]
 
     assert await per_item.listed(ORG, read) == []
-    assert reads[-1] == LeftOut(every=True) and len(reads) == per_item.LIST_ROUNDS + 1
+    last = LeftOut(every=True, readers=())
+    assert reads[-1] == last and len(reads) == per_item.LIST_ROUNDS + 1
 
 
 def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str, Any]:
@@ -223,6 +225,7 @@ def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str
         "for_me": for_me,
         "n": n,
         "item_set_id": set_id,
+        "hidden": 0,
         "oldest": datetime(2026, 1, 1),
     }
 

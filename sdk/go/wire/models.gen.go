@@ -20910,35 +20910,43 @@ type QuestionAnswer struct {
 	DecisionKey       *string          `json:"decision_key,omitempty"`
 	DecisionNamespace *string          `json:"decision_namespace,omitempty"`
 	DecisionRecordID  *string          `json:"decision_record_id,omitempty"`
+	AnsweredPrivately *bool            `json:"answered_privately,omitempty"`
 }
 
 // QuestionAnswerInput is the request to question.answer.
 type QuestionAnswerInput struct {
-	Audience   Optional[string] `json:"audience,omitempty"`
-	Org        string           `json:"org"`
-	Namespace  string           `json:"namespace"`
-	Agent      *string          `json:"agent,omitempty"`
-	QuestionID string           `json:"question_id"`
-	Choice     string           `json:"choice"`
-	Text       *string          `json:"text,omitempty"`
-	Note       *string          `json:"note,omitempty"`
+	PerItemOutcome *string          `json:"per_item_outcome,omitempty"`
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          *string          `json:"agent,omitempty"`
+	QuestionID     string           `json:"question_id"`
+	Choice         string           `json:"choice"`
+	Text           *string          `json:"text,omitempty"`
+	Note           *string          `json:"note,omitempty"`
+	DryRun         *bool            `json:"dry_run,omitempty"`
 }
 
 // QuestionAnswerOutput is the response from question.answer.
 type QuestionAnswerOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Audience    Optional[string]   `json:"audience,omitempty"`
-	QuestionID  string             `json:"question_id"`
-	Status      string             `json:"status"`
-	Answer      QuestionAnswer     `json:"answer"`
-	Next        *string            `json:"next,omitempty"`
+	IgnoredArgs         *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored            *bool               `json:"mirrored,omitempty"`
+	Degraded            *[]string           `json:"degraded,omitempty"`
+	Applied             Optional[[]Applied] `json:"applied,omitempty"`
+	Withheld            Optional[Withheld]  `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]     `json:"withheld_from_readers,omitempty"`
+	Audience            Optional[string]    `json:"audience,omitempty"`
+	QuestionID          string              `json:"question_id"`
+	Status              string              `json:"status"`
+	Answer              QuestionAnswer      `json:"answer"`
+	DryRun              *bool               `json:"dry_run,omitempty"`
+	Next                *string             `json:"next,omitempty"`
 }
 
 // QuestionAskInput is the request to question.ask.
 type QuestionAskInput struct {
+	PerItemOutcome    *string           `json:"per_item_outcome,omitempty"`
 	Audience          Optional[string]  `json:"audience,omitempty"`
 	Org               string            `json:"org"`
 	Namespace         string            `json:"namespace"`
@@ -20960,21 +20968,24 @@ type QuestionAskInput struct {
 
 // QuestionAskOutput is the response from question.ask.
 type QuestionAskOutput struct {
-	IgnoredArgs *[]string                `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string       `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                    `json:"mirrored,omitempty"`
-	Degraded    *[]string                `json:"degraded,omitempty"`
-	Audience    Optional[string]         `json:"audience,omitempty"`
-	QuestionID  string                   `json:"question_id"`
-	Inbox       *string                  `json:"inbox,omitempty"`
-	RunID       string                   `json:"run_id"`
-	AddressedTo *string                  `json:"addressed_to,omitempty"`
-	Status      string                   `json:"status"`
-	Precedents  *[]QuestionPrecedent     `json:"precedents,omitempty"`
-	Answer      Optional[QuestionAnswer] `json:"answer,omitempty"`
-	RunEnded    *bool                    `json:"run_ended,omitempty"`
-	Next        *string                  `json:"next,omitempty"`
-	WaitedMs    *int64                   `json:"waited_ms,omitempty"`
+	IgnoredArgs         *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                    `json:"mirrored,omitempty"`
+	Degraded            *[]string                `json:"degraded,omitempty"`
+	Applied             Optional[[]Applied]      `json:"applied,omitempty"`
+	Withheld            Optional[Withheld]       `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]          `json:"withheld_from_readers,omitempty"`
+	Audience            Optional[string]         `json:"audience,omitempty"`
+	QuestionID          string                   `json:"question_id"`
+	Inbox               *string                  `json:"inbox,omitempty"`
+	RunID               string                   `json:"run_id"`
+	AddressedTo         *string                  `json:"addressed_to,omitempty"`
+	Status              string                   `json:"status"`
+	Precedents          *[]QuestionPrecedent     `json:"precedents,omitempty"`
+	Answer              Optional[QuestionAnswer] `json:"answer,omitempty"`
+	RunEnded            *bool                    `json:"run_ended,omitempty"`
+	Next                *string                  `json:"next,omitempty"`
+	WaitedMs            *int64                   `json:"waited_ms,omitempty"`
 }
 
 // QuestionCount is a model used by Loom operations.

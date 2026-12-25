@@ -13229,6 +13229,23 @@ in ClickHouse as before.
      rides the Postgres outbox's JSON row, so no outbox column is needed.
      `tests/unit/test_task_lines.py` and `tests/unit/test_doctor_rollback.py` check N's
      side; the mixed-version gate does not check this rule.
+605. **A question or its answer carries an item only once every live build reads a
+     question's line and readers** (migration 410;
+     `label_scope.QUESTION_READERS_MIGRATION`). Migration 410 adds `readers` to
+     `loom.tasks` and `loom.task_events`, and Postgres migration 163 to its `loom.tasks`.
+     N-1 reads a question with no check of its line, ignores `readers`, and writes the
+     next version of a question without them. N stores a question or an answer whose line
+     carries an item only once `machines.fleet_at` says every live process runs migration
+     410; before that the write is refused 503 `OVERLOADED`, reason `rollout_incomplete`,
+     and nothing is stored. A rollback below migration 410 is refused by
+     `loom doctor --rollback-to` while a question or its event carries a line with items or
+     readers, or a question holds an answer kept for another identity
+     (`rollback_question_lines`). N-1 ignores `per_item_outcome` on `question.ask`
+     and `question.answer` and names it in `ignored_args`, and refuses `question.answer`'s
+     `dry_run` (`arg_check.DRY_RUN_KEYS`), recording nothing. An event's readers ride the
+     Postgres outbox's JSON row. `tests/unit/test_question_lines.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

@@ -680,8 +680,8 @@ async def _heartbeat_pg(
 async def _line(input: Any, task: TaskRow, op: str, *, keeps_outcome: bool = False) -> Line:
     """The line `op`'s text is stored with (`labels.line_label`), written into the task's
     namespace. `keeps_outcome`: the write leaves the row's outcome in place, so a stored
-    outcome's line joins its own. A question's rows carry no line, since the question
-    reads serve them unchecked: a write that would store one answers 422."""
+    outcome's line joins its own. A question's line is written by question.ask and
+    question.answer alone: a task write that would store one on it answers 422."""
     ctx = labels.WriteContext.current(
         input.org, str(task["namespace"]), op, requested=input.per_item_outcome
     )

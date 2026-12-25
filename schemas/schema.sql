@@ -7531,6 +7531,7 @@ CREATE TABLE IF NOT EXISTS loom.task_events
     `source_class` LowCardinality(String) DEFAULT '',
     `item_set_id` UInt64 DEFAULT 0,
     `kept_person` String DEFAULT '',
+    `readers` Array(String) DEFAULT [],
     INDEX idx_from_subject from_subject TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = MergeTree
@@ -7655,6 +7656,7 @@ CREATE TABLE IF NOT EXISTS loom.tasks
     `q_addressed_to` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'addressed_to'), ''),
     `item_set_id` UInt64 DEFAULT 0,
     `kept_person` String DEFAULT '',
+    `readers` Array(String) DEFAULT [],
     INDEX q_run_id_bloom_idx q_run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)

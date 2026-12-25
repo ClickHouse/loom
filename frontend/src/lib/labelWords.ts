@@ -35,3 +35,20 @@ export const unreadableLabels = (n: number): string => `${n} label namespace${n 
 
 /** "{n} cited items you cannot read". */
 export const unreadableCited = (n: number): string => `${n} cited item${n === 1 ? "" : "s"} you cannot read`;
+
+/** The title of a notice before a write that would be kept in its writer's own scope. */
+export const KEPT_TITLE = "Kept in your own scope";
+
+/** "Drawn from: A, B", the items a kept write draws on, named only to a writer every item's
+ *  list admits (`withheld.items`); null when the server names none. */
+export const keptItems = (items: readonly string[] | null | undefined): string | null =>
+  items && items.length > 0 ? `Drawn from: ${items.join(", ")}` : null;
+
+/** A question panel's line for an answer kept for its answerer, to every other reader. */
+export const ANSWERED_PRIVATELY = "Answered privately: the answer is kept for the person who gave it.";
+
+/** A question panel's line for an answer kept with the question rather than as a decision. */
+export const answerKeptLine = (inOwnScope: boolean): string =>
+  inOwnScope
+    ? "Kept in your own scope: the question's other readers see that it was answered privately."
+    : "Kept with the question, for the readers its items admit; no decision was recorded.";

@@ -78,6 +78,10 @@ PER_ITEM_WRITE_MIGRATION: Final = 402
 # (schemas/migrations/409_task_per_item.sql): a task outcome or run board line carries an
 # item once every live build serves a kept line's placeholder and leaves out a refused one.
 LINE_PER_ITEM_MIGRATION: Final = 409
+# The migration that gives task rows and events their readers
+# (schemas/migrations/410_question_readers.sql): a question, or its answer, carries an item
+# once every live build reads a question's line and readers.
+QUESTION_READERS_MIGRATION: Final = 410
 # What every reader but its holder reads in place of a kept task or run board line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 

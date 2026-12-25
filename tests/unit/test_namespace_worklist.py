@@ -937,7 +937,7 @@ def open_questions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         return ["human:ann"]
 
     async def listed(
-        org: str, namespace: str, me: list[str], *, limit: int
+        org: str, namespace: str, me: list[str], *, limit: int, left: Any
     ) -> list[dict[str, Any]]:
         assert (org, namespace) == ("o", "n")
         return rows[:limit]

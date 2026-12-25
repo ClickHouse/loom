@@ -46,6 +46,7 @@ _DEFAULTS = {
     "source_class": "",
     "item_set_id": 0,
     "kept_person": "",
+    "readers": [],
 }
 _MAX_SEQ = 2**63 - 1  # not a setting: the largest Postgres bigint
 
