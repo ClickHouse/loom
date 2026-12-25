@@ -696,3 +696,34 @@ async def test_the_step_keeps_the_author_of_a_cited_pr_and_no_other(
     with governance_journal.journalled_by("erasure.request"):
         await saga_steps._step_delete_decision_sources_by_ns(cfg.org, cfg.namespace)
     assert await _decisions(cfg) == {"org4": []}
+
+
+async def test_after_a_rollback_deleting_the_record_takes_the_step_again(
+    entry: Callable[..., RepoConfig], asked: list[tuple[str, str]], fleet: dict[str, int]
+) -> None:
+    """The statement rule 808 gives an operator: an older build read org/app on top of the
+    remote's history. The entry ends with its remote's alone again, no memory or decision
+    goes, and each decision is still found by its own author's erasure."""
+    from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
+    from server.memory.app.handlers import handle_memory_get, handle_memory_set
+
+    cfg = entry()
+    assert (await w.run_pass()).errors == []
+    await _older_build_read(cfg)
+    assert await _titles(cfg) != FORKS_OWN
+    await _mined(cfg, "fork4", "pr:github.com/fork/app#4")  # this build's, before the rollback
+    await _mined(cfg, "org4", "pr:github.com/org/app#4")  # the older build's
+    who = {"org": cfg.org, "namespace": cfg.namespace, "agent": "a", "memory_key": "why"}
+    await handle_memory_set(MemorySetInput(**who, value="the part size"))
+    await get_client().execute(
+        "DELETE FROM loom.code_index_state WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND state_key = 'pr_history_source' SETTINGS lightweight_deletes_sync = 2",
+        params={"org": cfg.org, "ns": cfg.namespace},
+    )
+    assert (await w.run_pass()).errors == []
+    assert await _titles(cfg) == FORKS_OWN
+    assert (await _state(cfg))["pr_history_source"] == "fork/app"
+    assert (await handle_memory_get(MemoryGetInput(**who))).value == "the part size"
+    assert await _decisions(cfg) == {"fork4": [], "org4": ["uid:github:org"]}
+    await _erase(cfg, "fork")
+    assert list(await _decisions(cfg)) == ["org4"]

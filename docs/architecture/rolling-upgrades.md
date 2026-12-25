@@ -19387,10 +19387,25 @@ in ClickHouse as before.
      again. Nor does N read a decision from such an entry's pull requests before the step
      has run: the read-back worker leaves its queue alone and
      `loom decisions extract-pr --apply` waits as the backfills do. Every other entry is
-     read as before and gets no row, which N-1 ignores. Rolled
-     back to N-1, such an entry reads by its name again, from the cursors N left; before N
-     serves again, remove the entry and add it again, since the row says its history is
-     the remote's. `tests/unit/test_pr_history_source.py` and
+     read as before and gets no row, which N-1 ignores.
+
+     Rolled back to N-1, such an entry reads by its name again, from the cursors N left,
+     into the rows N read. Do not remove the entry for it: that erases the memories of its
+     namespace. Before N serves again, run for each such entry, whose
+     `pr_history_source` row still says its history is the remote's:
+
+     ```sql
+     DELETE FROM loom.code_index_state
+     WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'pr_history_source'
+     SETTINGS lightweight_deletes_sync = 2
+     ```
+
+     Without the row N takes the step again once no older server is live: it deletes the
+     rows both builds read and the cursors, and collects the remote's history over the
+     configured window. The code, the memories and the decisions stay. A decision N read
+     back from a pull request merged before that window then has no row that names its
+     author, so that author's erasure does not find it.
+     `tests/unit/test_pr_history_source.py` and
      `tests/integration/test_pr_history_source.py` check N's side; the mixed-version gate
      does not check this rule.
 
