@@ -479,9 +479,10 @@ LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k ma
 
 ## Who wrote it: actor and source class
 
-The server sets `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
-on every row from the token and the operation. The `source_class` values are in
-[memory concepts](../../concepts/memory.md). A request may only downgrade its class to
+The server sets `actor` (`human:<subject>`, `process:<subject>`, or `worker:<name>` on a
+row a worker wrote under its own name) and `source_class` on every row from the token
+and the operation. The `source_class` values are in [memory
+concepts](../../concepts/memory.md). A request may only downgrade its class to
 `external`, `imported` or `derived`. `memory.history` and `memory.changes` name
 `imported` for a version that stores no class, written before rows stored one, or a
 class Loom does not know, so over MCP such a version is fenced as copied text
@@ -541,6 +542,17 @@ The first rule that matches the trace names the kind. The `source` of a listed
 | `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |
 | any other `<scheme>://...`                                | `app`          |
 | anything else                                             | `other`        |
+
+In the dashboard, the memory drawer's **Provenance** section shows **Written by** with
+the writer and the source class, such as "Reporter bot · observed". It names a person by
+their subject, a service account by its bot name, any other `process:` writer by the
+name its `actor` holds, such as "consolidation", and a worker that writes under its own
+name (`worker:<name>`) as "Loom (code-pr-decisions)", and reads **Someone** for a writer
+a user erasure removed. A `manual` row shows no **Source**: the kind says only that the
+write carried no trace, whoever made it. A row records no writer when a call that
+carried no token wrote it directly on a server that runs without sign-in. Such a row
+shows no **Written by**, whatever its class, and with nothing else to show the section
+reads "Nothing recorded about where this memory came from."
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
