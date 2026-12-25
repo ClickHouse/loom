@@ -48,10 +48,10 @@ function passageRanges(text: string, passages: readonly HiddenPassage[]): Passag
   return out;
 }
 
-/** One run of the text, from UTF-16 unit `offset`: each part of a passage dimmed, its label
- *  on hover and as its description, and struck through with "agents don't read this" when
- *  agents do not read it. */
-function RunText({ text, offset, ranges }: { text: string; offset: number; ranges: readonly PassageRange[] }) {
+/** `text`, from UTF-16 unit `offset` of the text `ranges` index: each part of a passage
+ *  dimmed, its label on hover and as its description, and struck through with "agents
+ *  don't read this" when agents do not read it. */
+function PassageParts({ text, offset, ranges }: { text: string; offset: number; ranges: readonly PassageRange[] }) {
   const id = useId();
   const end = offset + text.length;
   const parts: ReactNode[] = [];
@@ -80,7 +80,22 @@ function RunText({ text, offset, ranges }: { text: string; offset: number; range
     at = stop;
   }
   if (at < text.length) parts.push(text.slice(at));
-  return <pre className="m-0 whitespace-pre-wrap font-sans text-xs leading-normal text-text-muted">{parts}</pre>;
+  return <>{parts}</>;
+}
+
+/** One run of the document's text, from UTF-16 unit `offset`, its hidden passages marked. */
+function RunText(props: { text: string; offset: number; ranges: readonly PassageRange[] }) {
+  return (
+    <pre className="m-0 whitespace-pre-wrap font-sans text-xs leading-normal text-text-muted">
+      <PassageParts {...props} />
+    </pre>
+  );
+}
+
+/** `text` with each passage its original hid marked as the document's text marks it;
+ *  `passages` count code points of `text`. */
+export function HiddenMarked({ text, passages }: { text: string; passages: readonly HiddenPassage[] }) {
+  return <PassageParts text={text} offset={0} ranges={passageRanges(text, passages)} />;
 }
 
 /**

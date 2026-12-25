@@ -548,6 +548,16 @@ describe("Suites", () => {
     expect(vi.mocked(decisionSample)).not.toHaveBeenCalled();
   });
 
+  // Fails if a `suites_tab` that names no tab stays in the address or opens anything but
+  // Suites.
+  it("a suites_tab that names no tab leaves the address, and the page opens on Suites", async () => {
+    at(`${HOME}?suites_tab=reports`);
+    page();
+    await rowOf("finance");
+    expect(screen.getByRole("tab", { name: "Suites" })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("suites_tab")).toBeNull());
+  });
+
   // Fails if a server of the build before this one, which serves no suite operation, draws
   // the error state, a Retry, or the empty state with its link.
   it("says suites are not available when the server lacks the op", async () => {

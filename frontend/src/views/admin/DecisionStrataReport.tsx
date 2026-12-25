@@ -36,14 +36,17 @@ const STATES: Record<FigureState, { text: string; state: BadgeState }> = {
   not_measured: { text: "Not measured", state: "neutral" },
 };
 
-const percent = (v: number) => `${Math.round(v * 100)}%`;
+/** `v` in whole percents, rounded by `round`; the float noise of `v * 100` (0.29 makes
+ *  28.999…) is cut first, so a bound on a whole percent stays on it. */
+const percent = (v: number, round: (x: number) => number = Math.round) => `${round(Number((v * 100).toFixed(9)))}%`;
 
 /** "82%", or a dash over no items. */
 export const figureValue = (f: Figure): string => (f.value === null ? "—" : percent(f.value));
 
-/** "74%–88%", or a dash over no items. */
+/** "74%–88%", or a dash over no items. The low end rounds down and the high end up, so a
+ *  printed bound never crosses the gate the figure's state compares it with. */
 export const figureInterval = (f: Figure): string =>
-  f.ci_low === null || f.ci_high === null ? "—" : `${percent(f.ci_low)}–${percent(f.ci_high)}`;
+  f.ci_low === null || f.ci_high === null ? "—" : `${percent(f.ci_low, Math.floor)}–${percent(f.ci_high, Math.ceil)}`;
 
 export function FigureBadge({ figure }: { figure: Figure }) {
   const s = STATES[figure.state] ?? STATES.too_few;

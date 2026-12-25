@@ -3098,7 +3098,8 @@ The To decide tabs, in order:
   "Decision sample of" and the collection's title states. An admin draws a sample there,
   follows each origin's progress and closes it. A writer takes 5 sampled decisions at a
   time, reviews each with the tab's own decision row, or in the memory drawer for a
-  decision the queue does not list, gives one back, and goes on to **Label documents**. Switching to **Queue** reads the header's namespace again.
+  decision the queue does not list, gives one back, and goes on to **Label documents**.
+  Switching to **Queue** reads the header's namespace again.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, evidence that changed, stale document sections and verifications,

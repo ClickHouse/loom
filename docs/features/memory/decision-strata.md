@@ -207,7 +207,9 @@ it needs.
   goes back with **Give back**.
 - **Label documents.** In Decision labelling a writer takes whole sets with **Take sets**
   and opens a document of a set with **Label**. The form shows the document's turns, or
-  its paragraphs when it has none, and never a mined decision. Each decision is a row.
+  its paragraphs when it has none, and never a mined decision. Text the original hid shows
+  dimmed under a line that says so, and struck through where agents do not read it, as on
+  the Documents page. Each decision is a row.
   **Supports**, **Decided by this speaker** and **Owner is this speaker** act with a
   whole turn. **Mark text** opens a turn's text, where a selection made with the keyboard
   or a pointer is taken by **Add as support**, **Set as decision maker** and **Set as
