@@ -22,7 +22,7 @@ from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import LoomClient
-from loom_chat_app.readiness import CHECKS, Readiness
+from loom_chat_app.readiness import CHECKS, Readiness, State
 from loom_chat_app.store.base import Store, StoreUnavailable
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -578,6 +578,13 @@ MAP = {"map": {"channel-2": "group:eng"}}
 MAP_ALERT = ("owner_audience_map_public", {"conversation": "channel-2"})
 
 
+async def passed(check: Readiness) -> State:
+    """A readiness pass, then the owner's alerts the loop sends after it."""
+    state = await check.check_once()
+    await check.alert_owner()
+    return state
+
+
 def owner_posts(platform: MemoryPlatform) -> list[tuple[str, dict[str, str]]]:
     return [
         (p.payload.entry, dict(p.payload.vars))
@@ -595,7 +602,10 @@ async def test_a_public_conversation_the_map_lists_warns_and_alerts_the_owner_on
     state = await check.check_once()
     assert state.ready
     assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
-    await check.check_once()
+    # The pass posts nothing itself: the loop sends the alerts after it.
+    assert owner_posts(world.platform) == []
+    await check.alert_owner()
+    await passed(check)
     assert owner_posts(world.platform) == [MAP_ALERT]
     warned = [line for line in logged(capsys) if line["event"] == "audience_map_public"]
     assert warned == [{"level": "warning", "event": "audience_map_public", "detail": "channel-2"}]
@@ -603,11 +613,11 @@ async def test_a_public_conversation_the_map_lists_warns_and_alerts_the_owner_on
     world.platform.conversations["channel-2"] = ConversationInfo("private", external=False)
     world.backend.clock.advance(3600)
     await check.audience_pass()
-    assert (await check.check_once()).warnings == ()
+    assert (await passed(check)).warnings == ()
     world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
     world.backend.clock.advance(3600)
     await check.audience_pass()
-    await check.check_once()
+    await passed(check)
     assert owner_posts(world.platform) == [MAP_ALERT, MAP_ALERT]
 
 
@@ -617,24 +627,24 @@ async def test_every_replica_warns_and_alerts_from_the_map_one_replica_read(
     world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
     first = make_readiness(OWNER, MAP)
     await first.audience_pass()
-    await first.check_once()
+    await passed(first)
     # A second replica starting: it has read nothing, the period's lease is the first's,
     # and it keeps the first's alert, so neither sends another.
     second = make_readiness(OWNER, MAP)
-    state = await second.check_once()
+    state = await passed(second)
     assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
     await second.audience_pass()
     assert world.platform.lookups["conversation"] == 1
     for _ in range(2):
-        await second.check_once()
-        await first.check_once()
+        await passed(second)
+        await passed(first)
     assert owner_posts(world.platform) == [MAP_ALERT]
     # A conversation that cannot be read keeps what it was last found.
     world.platform.conversation_error = PlatformError("ratelimited", retryable=True)
     world.backend.clock.advance(3600)
     await second.audience_pass()
-    await first.check_once()
-    assert [w.name for w in (await second.check_once()).warnings] == ["audience_map_public"]
+    await passed(first)
+    assert [w.name for w in (await passed(second)).warnings] == ["audience_map_public"]
     assert owner_posts(world.platform) == [MAP_ALERT]
 
 
@@ -645,15 +655,15 @@ async def test_a_group_missing_full_members_warns_and_alerts_the_owner_once_coun
     fake_loom.members["group:staff"] = {"ana@example.com"}
     check = make_readiness(OWNER, {"workspace": "group:staff"})
     # Never counted, the group counts as incomplete for the answers, and tells no one.
-    state = await check.check_once()
+    state = await passed(check)
     assert (state.warnings, state.groups) == ((), {"group:staff": GroupState(1, checked=False)})
     await check.audience_pass()
-    state = await check.check_once()
+    state = await passed(check)
     assert state.groups == {"group:staff": GroupState(1)}
     assert [(w.name, w.detail) for w in state.warnings] == [
         ("audience_group_incomplete", "group:staff=1")
     ]
-    await check.check_once()
+    await passed(check)
     alert = ("owner_audience_group_incomplete", {"count": "1", "group": "group:staff"})
     assert owner_posts(world.platform) == [alert]
 
@@ -668,11 +678,11 @@ async def test_a_group_whose_count_failed_warns_and_alerts_the_owner_once(
     )
     check = make_readiness(OWNER, {"private": "group:staff"})
     await check.audience_pass()
-    state = await check.check_once()
+    state = await passed(check)
     assert [(w.name, w.detail) for w in state.warnings] == [
         ("audience_group_incomplete", "group:staff=unchecked")
     ]
-    await check.check_once()
+    await passed(check)
     unchecked = (
         "owner_audience_group_unchecked",
         {"group": "group:staff", "reason": "group_not_registered"},
@@ -681,12 +691,47 @@ async def test_a_group_whose_count_failed_warns_and_alerts_the_owner_once(
     # Counted once the bot is registered: the alert names the count from then on.
     fake_loom.members_error = None
     await check.audience_pass()
-    state = await check.check_once()
+    state = await passed(check)
     assert [(w.name, w.detail) for w in state.warnings] == [
         ("audience_group_incomplete", "group:staff=1")
     ]
     counted = ("owner_audience_group_incomplete", {"count": "1", "group": "group:staff"})
     assert owner_posts(world.platform) == [unchecked, counted]
+
+
+async def test_a_count_that_fails_after_one_stood_warns_and_the_group_falls_back_later(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+) -> None:
+    world.platform.people = {"ana": member("ana")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    check = make_readiness(OWNER, {"private": "group:staff"})
+    await check.audience_pass()
+    assert (await passed(check)).warnings == ()
+    fake_loom.members_error = (
+        403,
+        {"code": "AUTH_INSUFFICIENT", "message": "refused", "reason": "group_not_registered"},
+    )
+    world.backend.clock.advance(3601)  # the period's lease ends
+    world.clock.now += 3600
+    await check.audience_pass()
+    state = await passed(check)
+    # The count stands for the answers, and the owner hears that counting fails.
+    assert state.groups == {"group:staff": GroupState(0, failed="group_not_registered")}
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=unchecked")
+    ]
+    unchecked = (
+        "owner_audience_group_unchecked",
+        {"group": "group:staff", "reason": "group_not_registered"},
+    )
+    assert owner_posts(world.platform) == [unchecked]
+    # Two periods after the count, with every count since failing, the group falls back.
+    world.clock.now += 3600
+    state = await passed(check)
+    assert state.groups == {
+        "group:staff": GroupState(1, checked=False, failed="group_not_registered")
+    }
+    assert owner_posts(world.platform) == [unchecked]
 
 
 async def test_a_readiness_pass_starts_the_directory_s_read(
@@ -701,8 +746,12 @@ async def test_a_readiness_pass_starts_the_directory_s_read(
     assert world.platform.lookups["people"] == 1
 
 
-async def test_a_stopped_loop_waits_for_its_audience_pass_to_end(
-    make_readiness: Callable[..., Readiness], world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("background", ["audience_pass", "alert_owner"])
+async def test_a_stopped_loop_waits_for_its_background_work_to_end(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    background: str,
 ) -> None:
     check = make_readiness(OWNER, {"private": "group:staff"})
     started, ended = asyncio.Event(), asyncio.Event()
@@ -714,7 +763,7 @@ async def test_a_stopped_loop_waits_for_its_audience_pass_to_end(
         finally:
             ended.set()
 
-    monkeypatch.setattr(check, "audience_pass", long_pass)
+    monkeypatch.setattr(check, background, long_pass)
     stop = asyncio.Event()
     running = asyncio.create_task(check.run(stop))
     await started.wait()

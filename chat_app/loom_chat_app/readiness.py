@@ -18,14 +18,16 @@ what each failure points at: a namespace, a field or a reason.
 
 A warning never fails readiness: a token file's token that ends soon, a public workspace
 audience, a conversation `audience.map` lists that is public, and a group an audience
-names that full members of the workspace are outside, or whose count failed before any
-count was stored. The last two also send the owner one alert each (`alerts`).
-`audience_pass`, which `run` starts in the background after each pass, has one replica
-per `audience.group_check_s` read the map's conversations (`audience.MapCheck`) and count
-each group (`audience.GroupCheck`), and store what it found. Each pass reads what is
-stored, so every replica warns and alerts from the same facts, and `Runner` resolves
-audiences with the counts. Each pass also starts the read of the workspace's directory
-once it is due (`audience.Directory.refresh`), so the first turns find it read.
+names that full members of the workspace are outside, or whose latest count failed. The
+last two also send the owner one alert each (`alerts`). `audience_pass`, which `run`
+starts in the background after each pass, has one replica per `audience.group_check_s`
+read the map's conversations (`audience.MapCheck`) and count each group
+(`audience.GroupCheck`), and store what it found. Each pass reads what is stored, so
+every replica warns and alerts from the same facts, and `Runner` resolves audiences with
+the counts. `alert_owner`, which `run` also starts in the background, sends the alerts of
+the causes the last pass read, so a slow post never delays a pass. Each pass also starts
+the read of the workspace's directory once it is due (`audience.Directory.refresh`), so
+the first turns find it read.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, get_args
@@ -117,7 +119,7 @@ class ReadinessWarning:
 
     name: WarningName
     # The days left, a conversation id, or a group and its count outside (`unchecked`
-    # when its count failed); never a person.
+    # when its latest count failed); never a person.
     detail: str = ""
 
 
@@ -127,7 +129,8 @@ class State:
     failures: tuple[Failure, ...]  # in `CHECKS` order
     warnings: tuple[ReadinessWarning, ...]
     answer_set: tuple[str, ...]  # the home namespace, then `loom.namespaces`
-    # The last count of each group an audience names; one missing counts as incomplete.
+    # The last count of each group an audience names; one missing or unchecked counts as
+    # incomplete.
     groups: Mapping[str, GroupState] = field(default_factory=dict)
 
     @property
@@ -192,11 +195,27 @@ def _trusted(p: _Pass) -> bool:
     return bool(subject) and p.canary.get().get("impersonated_by") == subject
 
 
+def _warned(group: GroupState) -> bool:
+    """Whether readiness warns of a group: full members are outside it, or its latest
+    count failed. One never counted is warned of only once a count failed, so a replica
+    that has read nothing yet agrees with the others."""
+    return bool(group.failed) or (group.checked and group.outside > 0)
+
+
 def _outside(group: GroupState) -> str:
     """A group's count outside, as a warning names it."""
-    if not group.checked:
+    if group.failed:
         return "unchecked"
     return f"{audience.OUTSIDE_CAP}+" if group.capped else str(group.outside)
+
+
+def _again(
+    task: asyncio.Task[None] | None, run: Callable[[], Coroutine[Any, Any, None]]
+) -> asyncio.Task[None]:
+    """`task` while it still runs, else `run` started anew in the background."""
+    if task is not None and not task.done():
+        return task
+    return asyncio.create_task(run())
 
 
 async def stop_within(stop: asyncio.Event, seconds: float) -> bool:
@@ -232,9 +251,13 @@ class Readiness:
         holder = secrets.token_hex(8)  # this replica, in the audience checks' leases
         self._map = audience.MapCheck(cfg.audience, store, adapter, holder=holder)
         self._groups = audience.GroupCheck(
-            cfg.audience, store, self._directory, loom, holder=holder
+            cfg.audience, store, self._directory, loom, holder=holder, clock=clock
         )
         self._audience_task: asyncio.Task[None] | None = None
+        # The map's public conversations and each group's count the last pass read, for
+        # the owner's alerts; None when it read none.
+        self._alerts: tuple[list[str], dict[str, GroupState]] | None = None
+        self._alert_task: asyncio.Task[None] | None = None
         self._checks: dict[CheckName, Check] = {
             "platform_disconnected": self._platform_disconnected,
             "loom_not_ready": self._loom_not_ready,
@@ -262,12 +285,13 @@ class Readiness:
         return state
 
     async def run(self, stop: asyncio.Event) -> None:
-        """A pass every interval until `stop` is set; an audience pass in the background
-        at the start and after each pass, unless the last one still runs."""
+        """A pass every interval until `stop` is set; an audience pass and the owner's
+        alerts in the background at the start and after each pass, each unless the last
+        one still runs."""
         try:
             while True:
-                if self._audience_task is None or self._audience_task.done():
-                    self._audience_task = asyncio.create_task(self._audience_logged())
+                self._audience_task = _again(self._audience_task, self._audience_logged)
+                self._alert_task = _again(self._alert_task, self._alerts_logged)
                 if await stop_within(stop, self._interval_s):
                     return
                 try:
@@ -275,9 +299,10 @@ class Readiness:
                 except Exception as e:  # noqa: BLE001 — the loop must outlive one failed pass; the state goes stale
                     logs.error("readiness_error", error=type(e).__name__)
         finally:
-            if self._audience_task is not None:
-                self._audience_task.cancel()
-                await asyncio.gather(self._audience_task, return_exceptions=True)
+            running = [t for t in (self._audience_task, self._alert_task) if t is not None]
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
 
     async def audience_pass(self) -> None:
         """Read the map's conversations, and count each group, where this replica takes
@@ -290,6 +315,12 @@ class Readiness:
             await self.audience_pass()
         except Exception as e:  # noqa: BLE001 — a failed audience pass is run again after the next readiness pass
             logs.warning("audience_pass_failed", error=type(e).__name__)
+
+    async def _alerts_logged(self) -> None:
+        try:
+            await self.alert_owner()
+        except Exception as e:  # noqa: BLE001 — the alerts left unsent are sent after the next readiness pass
+            logs.warning("owner_alerts_failed", error=type(e).__name__)
 
     async def check_once(self) -> State:
         now = self._clock()
@@ -322,13 +353,9 @@ class Readiness:
         failures = tuple(f for failed in found for f in failed)
         # A second replica waiting for the embedded file writes nothing to it.
         owned = not any(f.check == "embedded_store_taken" for f in failures)
-        read = await self._audience_read() if owned else None
-        public, groups = read or ([], {})
-        # A group never counted is warned of once a count failed, so replicas agree on it.
-        incomplete = {g: s for g, s in groups.items() if s.outside and (s.checked or s.failed)}
-        if read is not None:
-            await self._alert_owner(public, incomplete)
-        warnings = (*self._token_warnings(p), *self._audience_warnings(public, incomplete))
+        self._alerts = await self._audience_read() if owned else None
+        public, groups = self._alerts or ([], {})
+        warnings = (*self._token_warnings(p), *self._audience_warnings(public, groups))
         state = State(now, failures, warnings, self._answer_set, groups)
         self._report(state, p)
         return state
@@ -342,26 +369,28 @@ class Readiness:
             logs.warning("audience_state_unread", error=str(e))
             return None
 
-    async def _alert_owner(
-        self, public: Sequence[str], incomplete: Mapping[str, GroupState]
-    ) -> None:
-        """An owner alert for each public conversation the map lists, each group with full
-        members outside it and each group whose count failed, and the claims of the
-        causes that cleared dropped."""
+    async def alert_owner(self) -> None:
+        """An owner alert for each cause the last pass read: a public conversation the map
+        lists, a group with full members outside it and a group whose latest count
+        failed; and the claims of the causes that cleared dropped. Nothing when that pass
+        read no stored fact, as on a second replica waiting for the embedded file."""
+        if self._alerts is None:
+            return
+        public, groups = self._alerts
         for conversation in public:
             vars = {"conversation": conversation}
             await alerts.owner_alert(
                 self._store, self._adapter, self._cfg, "audience_map_public", conversation, vars
             )
         await alerts.settle(self._store, "audience_map_public", public)
-        counted = {g: s for g, s in incomplete.items() if s.checked}
+        counted = {g: s for g, s in groups.items() if s.checked and s.outside}
         for group, state in counted.items():
             vars = {"count": state.count, "group": group}
             await alerts.owner_alert(
                 self._store, self._adapter, self._cfg, "audience_group_incomplete", group, vars
             )
         await alerts.settle(self._store, "audience_group_incomplete", counted)
-        failed = {g: s for g, s in incomplete.items() if not s.checked}
+        failed = {g: s for g, s in groups.items() if s.failed}
         for group, state in failed.items():
             vars = {"group": group, "reason": state.failed}
             await alerts.owner_alert(
@@ -370,7 +399,7 @@ class Readiness:
         await alerts.settle(self._store, "audience_group_unchecked", failed)
 
     def _audience_warnings(
-        self, public: Sequence[str], incomplete: Mapping[str, GroupState]
+        self, public: Sequence[str], groups: Mapping[str, GroupState]
     ) -> list[ReadinessWarning]:
         found = []
         if self._cfg.audience.workspace == "public":
@@ -378,7 +407,8 @@ class Readiness:
         found += [ReadinessWarning("audience_map_public", c) for c in public]
         found += [
             ReadinessWarning("audience_group_incomplete", f"{group}={_outside(counted)}")
-            for group, counted in incomplete.items()
+            for group, counted in groups.items()
+            if _warned(counted)
         ]
         return found
 

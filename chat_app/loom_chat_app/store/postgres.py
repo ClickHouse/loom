@@ -276,6 +276,8 @@ _META_RENEW = """
 UPDATE chat_app_meta SET updated_at = now() WHERE key = $1 AND value = $2 RETURNING key
 """
 
+_META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = $1 AND value = $2"
+
 _META_PUT = """
 INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
@@ -644,6 +646,10 @@ class PostgresStore:
     async def meta_renew(self, key: str, holder: str) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_META_RENEW, key, holder) is not None
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_RELEASE_LEASE, key, holder)
 
     async def meta_get(self, key: str) -> str | None:
         async with self._conn() as conn:

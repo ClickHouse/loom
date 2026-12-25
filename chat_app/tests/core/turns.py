@@ -6,6 +6,7 @@ from typing import Any
 
 from conftest import ask
 from loom_chat_app import intake
+from loom_chat_app.adapters.base import ConversationInfo, ConversationKind, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store, Turn, turn_id
@@ -39,3 +40,22 @@ async def turn(store: Store, tid: str) -> Turn:
     found = await store.turn(tid)
     assert found is not None
     return found
+
+
+def in_channel(platform: MemoryPlatform, kind: ConversationKind, *members: str) -> None:
+    """Make `channel-1` a conversation of `kind` whose members are the asker and
+    `members`."""
+    platform.conversations["channel-1"] = ConversationInfo(kind, external=False)
+    platform.members_of["channel-1"] = ["member-1", *members]
+
+
+async def mention(store: Store, platform: MemoryPlatform, runner: Runner, key: str = "m1") -> Turn:
+    """Mention the app at the top of `channel-1`, run both passes, and read the turn."""
+    tid = await put(store, platform, key, conversation="channel-1", thread_key=key, kind="mention")
+    await both_passes(store, runner)
+    return await turn(store, tid)
+
+
+def placed(platform: MemoryPlatform) -> list[tuple[str, Target, str]]:
+    """Each post's entry, target and the person it is private to ('' for everyone)."""
+    return [(p.payload.entry, p.target, p.private_to) for p in platform.posts]

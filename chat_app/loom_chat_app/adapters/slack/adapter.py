@@ -10,6 +10,7 @@ from typing import Any, Final
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    TOO_MANY_PEOPLE,
     ConversationInfo,
     ConversationKind,
     ConversationRef,
@@ -34,7 +35,8 @@ REPLIES_PAGE: Final = 200
 # of them; a larger one fails its lookup (`too_many_members`).
 MEMBERS_PAGE: Final = 1000
 MEMBERS_PAGES: Final = 20
-# The directory is read in pages of `DIRECTORY_PAGE`, at most `DIRECTORY_PAGES` of them.
+# The directory is read in pages of `DIRECTORY_PAGE`, at most `DIRECTORY_PAGES` of them;
+# a larger one fails its read (`TOO_MANY_PEOPLE`).
 DIRECTORY_PAGE: Final = 200
 DIRECTORY_PAGES: Final = 1000
 # The newest messages at the top of a direct conversation that `find_post` reads: a
@@ -173,7 +175,7 @@ class SlackAdapter:
             ]
             if not (cursor := _next_cursor(resp)):
                 return found
-        raise PlatformError("too_many_people")
+        raise PlatformError(TOO_MANY_PEOPLE)
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.

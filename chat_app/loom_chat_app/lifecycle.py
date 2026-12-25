@@ -3,15 +3,16 @@
 A turn picked again after a lost lease, a drain or `chat-app replay` first looks for the
 answer an earlier attempt posted, and settles from it instead of asking again. Both
 passes then run the turn's checks (`Runner._checks`): the conversation, the person, the
-question, the conversation's audience and where its answer goes, the replica's readiness
-and, for a mapped person, Loom's confirmation that it acts for them. A refused turn gets
-the app's own sentence, and no answer is asked for. A replica that is not ready refuses
-every turn before its first Loom call, with the unavailable note. The checks read
-through caches, so the answering pass repeats them without new calls, and refuses with
-the same sentence when a fact changed between the passes. Only the admission pass counts
-the question against its person's limit, in every attempt: the count leaves the turn's
-own row out, so a turn whose earlier pass ended before or after the count is counted
-once.
+replica's readiness, the question, the conversation's audience and where its answer
+goes and, for a mapped person, Loom's confirmation that it acts for them. A refused turn
+gets the app's own sentence, and no answer is asked for. A replica that is not ready
+refuses every turn with the unavailable note before it reads the question, a read that
+needs the platform's history scopes in a channel, and so before its first Loom call. The
+checks read through caches, so the answering pass repeats them without new calls, and
+refuses with the same sentence when a fact changed between the passes. Only the
+admission pass counts the question against its person's limit, in every attempt: the
+count leaves the turn's own row out, so a turn whose earlier pass ended before or after
+the count is counted once.
 
 The admission pass records where the answer goes (`audience.resolve`): the question's
 thread, or the asker's direct conversation with the app when not everyone in the
@@ -190,7 +191,7 @@ class Runner:
         # An earlier attempt may have posted the answer: settle from it, in either pass,
         # before any other check or note.
         resumed = turn.attempts > 1 or turn.reason in _RESUMED_REASONS
-        if resumed and _may_hold_answer(turn, info) and await self._resume(turn):
+        if resumed and await self._resume(turn, look=_may_read_target(turn, info)):
             return
         ctx = await self._checks(turn, info)
         if ctx is None:
@@ -208,7 +209,7 @@ class Runner:
         pass's conversation lookup (`info`, None when it failed); None once a check
         refused or skipped the turn and settled it. A mapped private conversation's
         membership check and the confirmation `/v1/whoami` are the only Loom calls among
-        them, and run after every platform check on a replica that is ready."""
+        them, and run on a replica that is ready, after every platform check."""
         facts = admission.admit(info)
         if isinstance(facts, Refused):
             await self._refuse(turn, facts, info.kind if info is not None else None)
@@ -221,6 +222,11 @@ class Runner:
         if isinstance(decision, Refused):
             await self._refuse(turn, decision, facts.kind)
             return None
+        state = self.readiness()  # one reading for the readiness and the audience checks
+        # Before the question's read, which fails in a channel while the app lacks a
+        # history scope the readiness check names, so the asker still gets the note.
+        if not await self._ready(turn, facts.kind, state):
+            return None
         asked = await self.adapter.message(MessageRef(turn.conversation, turn.message_key))
         if asked is None:  # deleted: the store never holds the question, and nothing is posted
             await self.finish(turn, "failed", "skipped", "question_gone")
@@ -231,7 +237,6 @@ class Runner:
         # Counted in every admission pass: an earlier pass may have ended before its count.
         if turn.was == "stored" and not await self._within_limit(turn, facts.kind):
             return None
-        state = self.readiness()  # one reading for the audience and the readiness checks
         resolved = await self._resolve(turn, facts, state)
         if isinstance(resolved, Refused):
             await self._refuse(turn, resolved, facts.kind)
@@ -242,19 +247,15 @@ class Runner:
             await self.finish(turn, "failed", "skipped", "automation_restricted")
             return None
         if res.delivery != turn.delivery:
-            if turn.was == "stored":
-                await self._record_delivery(turn, res.delivery)
-                turn = dataclasses.replace(turn, delivery=res.delivery)
-            elif state.ready:
+            if turn.was != "stored":
                 # A fact changed since the admission pass recorded where the answer goes:
-                # the turn ends there, and no answer goes elsewhere. A replica that is not
-                # ready made no membership check, so it refuses below under its check.
+                # the turn ends there, and no answer goes elsewhere.
                 vars = {"request_id": turn.request_id}
                 await self._note(turn, "unavailable", vars, kind=kind)
                 await self.finish(turn, "failed", "error", "audience_changed")
                 return None
-        if not await self._ready(turn, kind, state):
-            return None
+            await self._record_delivery(turn, res.delivery)
+            turn = dataclasses.replace(turn, delivery=res.delivery)
         if isinstance(decision, identity.Mapped):
             confirmed = await identity.confirm_grant(
                 decision,
@@ -286,22 +287,22 @@ class Runner:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
         when its members cannot be read. Its members are read only when the rules need
-        them (`audience.reads_members`). A replica that is not ready makes no membership
-        check: the conversation falls back as after a failed one."""
+        them (`audience.reads_members`); a mapped private conversation's membership check
+        reads them first, afresh, and the read for its guests finds them kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
+            group = self.cfg.audience.map.get(turn.conversation)
+            if group and facts.kind == "private":
+                member = await self.membership.check(ref, group, request_id=turn.request_id)
+                if member.reason == "became_public":
+                    facts = dataclasses.replace(facts, kind="public")
             try:
                 members = await self.directory.members(ref)
             except PlatformError as e:
                 logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=e.code)
                 return admission.LOOKUP_FAILED
             facts = dataclasses.replace(facts, has_guests=any(p.is_guest for p in members))
-            group = self.cfg.audience.map.get(turn.conversation)
-            if group and facts.kind == "private" and not facts.has_guests and state.ready:
-                member = await self.membership.check(ref, group, request_id=turn.request_id)
-                if member.reason == "became_public":
-                    facts = dataclasses.replace(facts, kind="public")
         res = audience.resolve(
             facts, turn.conversation, cfg=self.cfg.audience, member=member, groups=state.groups
         )
@@ -408,13 +409,14 @@ class Runner:
             failed = "empty_answer"
         elif not audience.echo_ok(answer, res, self.cfg.loom):
             failed = "audience_echo"
-            metrics.AUDIENCE_MISMATCH.add(1)
         elif res.rule == "map" and not await self._members_hold(turn):
             failed = "audience_changed"
         if failed:
             vars = {"request_id": turn.request_id}
             await self._note(turn, "unavailable", vars, kind=ctx.kind, run_id=answer.run_id)
-            await self.finish(turn, "failed", "error", failed, run_id=answer.run_id)
+            settled = await self.finish(turn, "failed", "error", failed, run_id=answer.run_id)
+            if settled and failed == "audience_echo":
+                metrics.AUDIENCE_MISMATCH.add(1)
             return
         text, listed = sources.number(answer.text, answer.citations)
         vars = {"answer": text, "omitted": "", "sources": listed}
@@ -516,9 +518,9 @@ class Runner:
         if f.code == "NOT_APPLIED":
             # The answer did not echo the audience or the namespaces it was asked to read
             # for, as from a Loom too old to read them: it is not posted.
-            metrics.AUDIENCE_MISMATCH.add(1)
             await self._note(turn, "unavailable", {"request_id": turn.request_id}, kind=kind)
-            await self.finish(turn, "failed", "error", "audience_echo")
+            if await self.finish(turn, "failed", "error", "audience_echo"):
+                metrics.AUDIENCE_MISMATCH.add(1)
             return
         if f.code == "ANSWER_ALREADY_STARTED":
             metrics.LOOM_DUPLICATES.add(1, {"reason": bounded(f.reason)})
@@ -570,15 +572,19 @@ class Runner:
             return
         await self._busy(turn, kind)
 
-    async def _resume(self, turn: Turn, *, run_id: str = "") -> bool:
+    async def _resume(self, turn: Turn, *, look: bool = True, run_id: str = "") -> bool:
         """Settle from the answer an earlier attempt posted; True when the turn settled.
-        Only posts of the part "answer" at the answer target count, so a note is never
-        taken for the answer."""
-        found = await self.adapter.find_post(self.answer_target(turn), turn.turn_id)
-        if not found:
-            return False
-        for post in found:  # a kill may have come between the post and its record
-            await self.store.add_posted(turn.turn_id, _item(post.posted, "answer"))
+        Only posts of the part "answer" count, so a note is never taken for the answer.
+        The turn's record of its posts tells first; then, when `look`, a read of the
+        answer target finds an answer a kill kept from its record."""
+        if not _answer_recorded(turn):
+            if not look:
+                return False
+            found = await self.adapter.find_post(self.answer_target(turn), turn.turn_id)
+            if not found:
+                return False
+            for post in found:
+                await self.store.add_posted(turn.turn_id, _item(post.posted, "answer"))
         await self.finish(turn, "posted", "ok", "found_post", run_id=run_id)
         return True
 
@@ -703,18 +709,26 @@ def _thread(turn: Turn) -> Target:
     return Target(turn.conversation, turn.thread_key or turn.message_key)
 
 
-def _may_hold_answer(turn: Turn, info: ConversationInfo | None) -> bool:
-    """Whether an earlier attempt may have posted the answer where the turn looks for it,
-    so no thread of a conversation the app never answers in, such as a direct one of
-    several people, is read. The asker's direct conversation, under `asker` delivery,
-    always may. When the lookup failed, the turn's event kind tells, as in
-    `Runner.post`: a direct event comes only from a conversation of the asker and the
-    app."""
+def _may_read_target(turn: Turn, info: ConversationInfo | None) -> bool:
+    """Whether a resumed turn may read where its answer goes, so no thread of a
+    conversation the app never answers in, such as a direct one of several people, is
+    read. The asker's direct conversation, under `asker` delivery, always may. When the
+    lookup failed, only a direct event's may, as in `Runner.post`: it comes only from a
+    conversation of the asker and the app."""
     if turn.delivery == "asker":
         return True
     if info is None:
         return turn.event_kind == "direct"
     return info.kind != "group_direct" and not info.external
+
+
+def _answer_recorded(turn: Turn) -> bool:
+    """Whether the turn's record of its posts holds an answer."""
+    posted = turn.marks.get("posted")
+    return any(
+        isinstance(item, Mapping) and item.get("part") == "answer"
+        for item in (posted if isinstance(posted, list) else ())
+    )
 
 
 def _asker(decision: identity.Mapped | identity.Automation | identity.Unmapped) -> Asker:

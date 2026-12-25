@@ -132,6 +132,11 @@ class ThreadMessage:
     from_bot: bool
 
 
+# The code of a directory read past the most people the adapter reads: unlike another
+# failure, it fails the same way until the workspace shrinks.
+TOO_MANY_PEOPLE: Final = "too_many_people"
+
+
 class PlatformError(Exception):
     """A platform call failed; `retryable` says whether the same call can succeed later."""
 
@@ -180,7 +185,8 @@ class Adapter(Protocol):
 
     async def everyone(self) -> list[Person]:
         """Every person of the workspace, as the platform's directory lists them;
-        `PlatformError` when it cannot be read whole."""
+        `PlatformError` when it cannot be read whole, `TOO_MANY_PEOPLE` past the most
+        people the adapter reads."""
 
     def render(self, doc: ir.Document) -> ir.Payload:
         """The platform payload of a document. Only `inventory.render` calls it, and seals

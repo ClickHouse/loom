@@ -1,8 +1,8 @@
 """Each conversation is answered under its audience: a mapped private conversation whose
 members are all in its group in its thread, every other restricted one to the asker
 alone in a direct message with a pointer in the conversation. An answer Loom did not read
-for the audience asked for is never posted, and a note tells the asker what the audience
-left out."""
+for the audience asked for is never posted. What the audience left out is told in
+`test_withheld_note.py`."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from typing import Any
 import pytest
 from conftest import Backend, ask
 from fake_loom import ABSENT, FakeLoom
-from loom_chat_app import intake, metrics
+from loom_chat_app import intake
 from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.readiness import Failure, State
-from loom_chat_app.store.base import Store, Turn, turn_id
+from loom_chat_app.store.base import Store, turn_id
 
-from core.turns import TTL, both_passes, put, turn
+from core.turns import TTL, both_passes, in_channel, mention, placed, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -29,55 +29,36 @@ MAPPED = {"map": {"channel-1": "group:eng"}}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
 THREAD = Target("channel-1", "m1")
 DM = Target.dm("member-1")
-WITHHELD = {"complete": True, "legs": [], "withheld": {"audience": 2}}
 
 NOT_READY = State(0.0, (Failure("loom_not_ready"),), (), ("handbook",))
 
 
-@pytest.fixture
-def counted(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
-    """The audience counters, by name, added during the test."""
-    seen: Counter[str] = Counter()
-
-    class Recorder:
-        def __init__(self, name: str) -> None:
-            self.name = name
-
-        def add(self, amount: int, attributes: dict[str, str] | None = None) -> None:
-            seen[self.name] += amount
-
-    for name in ("AUDIENCE_MAP_FALLBACK", "AUDIENCE_MISMATCH", "WITHHELD_NOTES"):
-        monkeypatch.setattr(metrics, name, Recorder(name))
-    return seen
-
-
-def in_channel(platform: MemoryPlatform, kind: str, *members: str) -> None:
-    platform.conversations["channel-1"] = ConversationInfo(kind, external=False)  # type: ignore[arg-type]
-    platform.members_of["channel-1"] = ["member-1", *members]
-
-
-async def mention(store: Store, platform: MemoryPlatform, runner: Runner) -> Turn:
-    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
-    await both_passes(store, runner)
-    return await turn(store, tid)
-
-
-def placed(platform: MemoryPlatform) -> list[tuple[str, Target, str]]:
-    return [(p.payload.entry, p.target, p.private_to) for p in platform.posts]
-
-
 async def test_a_mapped_conversation_whose_members_are_in_its_group_is_answered_in_it(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     in_channel(platform, "private", "member-2")
     fake_loom.members["group:eng"] = {"member-1@example.com", "member-2@example.com"}
+    reads: list[ConversationRef] = []
+    members = platform.members
+
+    async def counted_members(ref: ConversationRef) -> list[str]:
+        reads.append(ref)
+        return await members(ref)
+
+    monkeypatch.setattr(platform, "members", counted_members)
     done = await mention(store, platform, make_runner(identity=OWNER, audience=MAPPED))
     assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "thread")
     assert placed(platform) == [("answer", THREAD, "")]
     assert fake_loom.options[-1]["audience"] == "group:eng"
-    # One check, kept for both passes and the check before the answer is posted.
+    # One check, kept for both passes and the check before the answer is posted, and one
+    # read of the members, which the read for guests finds kept.
     [asked] = fake_loom.members_asked
     assert asked["persons"] == ["member-1@example.com", "member-2@example.com"]
+    assert len(reads) == 1
 
 
 async def test_a_mapped_conversation_with_a_member_outside_its_group_answers_the_asker(
@@ -184,52 +165,6 @@ async def test_an_answer_not_read_for_the_audience_asked_for_is_never_posted(
     assert (done.state, done.outcome, done.reason) == ("failed", "error", "audience_echo")
     assert placed(platform) == [("unavailable", THREAD, "")]
     assert counted["AUDIENCE_MISMATCH"] == 1
-
-
-async def test_what_the_audience_left_out_is_told_to_the_asker_beside_the_answer(
-    store: Store,
-    platform: MemoryPlatform,
-    fake_loom: FakeLoom,
-    make_runner: Callable[..., Runner],
-    counted: Counter[str],
-) -> None:
-    in_channel(platform, "public")
-    fake_loom.coverage = WITHHELD
-    done = await mention(store, platform, make_runner())
-    assert done.state == "posted"
-    assert placed(platform) == [
-        ("answer", THREAD, ""),
-        ("withheld_for_audience", THREAD, "member-1"),
-    ]
-    assert counted["WITHHELD_NOTES"] == 1
-
-
-async def test_an_answer_sent_to_the_asker_carries_the_note_in_its_thread(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
-) -> None:
-    in_channel(platform, "private")
-    fake_loom.coverage = {"withheld": {"label": 1}}
-    await mention(store, platform, make_runner())
-    answer, note, pointer = platform.posts
-    assert answer.target == DM
-    beside = Target(answer.posted.conversation, answer.posted.key)
-    assert (note.payload.entry, note.target, note.private_to) == (
-        "withheld_for_audience",
-        beside,
-        "",
-    )
-    assert (pointer.payload.entry, pointer.target) == ("delivered_pointer", THREAD)
-
-
-async def test_a_direct_conversation_gets_no_note_of_what_was_left_out(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
-) -> None:
-    fake_loom.coverage = WITHHELD
-    tid = await put(store, platform)
-    await both_passes(store, make_runner())
-    assert (await turn(store, tid)).delivery == "thread"
-    assert [p.payload.entry for p in platform.posts] == ["answer"]
-    assert "audience" not in fake_loom.options[-1]
 
 
 async def test_a_conversation_changed_between_the_passes_ends_the_turn_unanswered(

@@ -491,6 +491,14 @@ async def test_a_meta_lease_its_holder_renews_starts_its_period_again(
     assert not await store.meta_renew("lease:missing", "replica-a")
 
 
+async def test_a_meta_lease_is_released_only_by_its_holder(store: Store) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    await store.meta_release_lease("lease:a", "replica-b")
+    assert await store.meta_get("lease:a") == "replica-a"
+    await store.meta_release_lease("lease:a", "replica-a")
+    assert await store.meta_lease("lease:a", "replica-b", 600)
+
+
 async def test_meta_put_writes_a_value_meta_get_reads(store: Store) -> None:
     assert await store.meta_get("group_check:group:staff") is None
     await store.meta_put("group_check:group:staff", '{"outside": 1}')

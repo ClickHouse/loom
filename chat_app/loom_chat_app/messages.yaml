@@ -118,10 +118,10 @@
     - text: "{count} full workspace members are outside the audience group {group}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
   example: { count: "3", group: "group:staff" }
 - id: owner_audience_group_unchecked
-  trigger: A group audience.workspace or audience.private names was never counted, because its count failed
+  trigger: The latest count of a group audience.workspace or audience.private names failed, or no count succeeded for two periods of audience.group_check_s
   visibility: owner
   template:
-    - text: "The audience group {group} could not be counted ({reason}). Check that the app's bot is registered for it with loom bot create --audience-groups. Until it is counted, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
+    - text: "The audience group {group} could not be counted ({reason}). Its last count is used until it is twice audience.group_check_s old; then, until it is counted again, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
   example: { group: "group:staff", reason: "group_not_registered" }
 - id: owner_loom_misconfigured
   trigger: Loom refused an answer as misconfigured, the first time for its reason since an answer was posted

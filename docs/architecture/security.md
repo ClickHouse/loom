@@ -3784,9 +3784,13 @@ an answer whose echo differs from what the app sent is never posted.
   workspace are outside sends the answer to the asker alone in a direct message, or
   reads it under `everyone`, which admits only what everyone may read: never under the
   group asked for. A lookup of the conversation's members that fails refuses the turn.
-  One operator setting widens: under `audience.public_while_incomplete: keep`, a public
-  conversation is read under its group even while full members are outside it or before
-  its first count, and readiness warns `audience_group_incomplete` once a count finds
+  A group's count is used for at most two periods of `audience.group_check_s`, as long
+  as the directory serves a person: while counts keep failing, the group falls back as
+  one with someone outside once its last count is that old, and from the first failed
+  count readiness warns `audience_group_incomplete` with `unchecked` and the owner is
+  alerted. One operator setting widens: under `audience.public_while_incomplete: keep`,
+  a public conversation is read under its group even while full members are outside it
+  or it is unchecked, and readiness warns `audience_group_incomplete` once a count finds
   someone outside or fails.
 
 ## Response headers

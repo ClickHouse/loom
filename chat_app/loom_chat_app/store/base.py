@@ -251,6 +251,10 @@ class Store(Protocol):
         """Start the period of the lease `holder` holds again; False once another holder
         took it."""
 
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        """End the lease `holder` holds, so any holder may take it; a lease another
+        holder took is left alone."""
+
     async def meta_get(self, key: str) -> str | None: ...
 
     async def meta_put(self, key: str, value: str) -> None: ...

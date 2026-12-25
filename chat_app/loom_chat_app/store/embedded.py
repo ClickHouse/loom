@@ -264,6 +264,8 @@ _META_RENEW = """
 UPDATE chat_app_meta SET updated_at = :now WHERE key = :key AND value = :holder RETURNING key
 """
 
+_META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = :key AND value = :holder"
+
 _META_PUT = """
 INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, :value, :now)
 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
@@ -823,6 +825,9 @@ class EmbeddedStore:
 
     async def meta_renew(self, key: str, holder: str) -> bool:
         return bool(await self._rows(_META_RENEW, {"key": key, "holder": holder}))
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        await self._rows(_META_RELEASE_LEASE, {"key": key, "holder": holder})
 
     async def meta_get(self, key: str) -> str | None:
         rows = await self._rows("SELECT value FROM chat_app_meta WHERE key = :key", {"key": key})

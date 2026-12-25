@@ -156,26 +156,28 @@ asked for. A check that refuses posts the entry named below and settles the turn
    bot the config does not list settles `skipped` with no post; a deactivated person
    refuses with `revoked`, a guest of the workspace with `guest_refused`, and a person
    the app cannot map, under `identity.unmapped: refuse`, with `unmapped`.
-3. **Question.** The question is read from the platform again; a deleted one settles
+3. **Readiness** (`Runner._ready`). While the replica is not ready (see
+   [Readiness and deployment](#readiness-and-deployment)) the turn refuses with
+   `unavailable` (outcome `error`), its reason the first failing check, and logs
+   `not_ready_refusal`. It comes before the question's read, which in a channel needs a
+   history scope, so an app not yet installed again from a manifest that adds one still
+   tells the asker. In the admission pass the note goes to the question's thread, since
+   where the answer goes is not yet known; in the answering pass, where the admission
+   pass said.
+4. **Question.** The question is read from the platform again; a deleted one settles
    `skipped` with the reason `question_gone` and no post. One over 20,000 characters
    refuses with `question_too_long` (outcome `too_long`).
-4. **Questions per person**, in every admission pass (see [Limits](#limits)).
-5. **Audience** (`Runner._resolve`, see
+5. **Questions per person**, in every admission pass (see [Limits](#limits)).
+6. **Audience** (`Runner._resolve`, see
    [Audiences and delivery](#audiences-and-delivery)).
    The members of a public conversation, or of a private one whose answer may go
    elsewhere than to the asker alone, are read (`audience.reads_members`); a failed read
    refuses with `check_failed` (reason `conversation_lookup`). An automation whose answer
    would go to the asker alone settles `skipped` with the reason `automation_restricted`
    and no post: a bot cannot be sent a direct message. The admission pass records where
-   the answer goes; an answering pass on a ready replica that finds it would go
-   elsewhere, because a fact changed between the passes, posts `unavailable` where the
-   admission pass said and settles `failed` with the reason `audience_changed`. A
-   replica that is not ready makes no membership check, so it refuses at the next check
-   instead.
-6. **Readiness** (`Runner._ready`). While the replica is not ready (see
-   [Readiness and deployment](#readiness-and-deployment)) the turn refuses with
-   `unavailable` (outcome `error`), its reason the first failing check, and logs
-   `not_ready_refusal`.
+   the answer goes; an answering pass that finds it would go elsewhere, because a fact
+   changed between the passes, posts `unavailable` where the admission pass said and
+   settles `failed` with the reason `audience_changed`.
 7. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
 
 The Loom calls among the checks are a mapped private conversation's membership check
@@ -211,11 +213,12 @@ conversation's members are afresh, leaves out bots and deactivated accounts as t
 directory serves them, and asks Loom with the bot's own token whether every one, by
 verified email, is in the group (`identity.members_in`, at most 500 a call). The result
 is kept `audience.membership_cache_s`, so a member who joins or leaves counts within that
-time; a member's flags may be as old as the directory (see below).
-The bot must be registered for the group (`loom bot create --audience-groups`). A member
-with no verified email, one outside the group, a conversation found public, or a check
-that failed sends the conversation to the next rule; a failed check is never kept, and a
-replica that is not ready makes none. Before it posts an answer read under the group,
+time; a member's flags may be as old as the directory (see below). The members it reads
+are kept as the turn's read of them for guests finds them, so a check reads them once.
+The bot must be registered for the group (`loom bot create --audience-groups`). A guest
+among the members, a member with no verified email, one outside the group, a
+conversation found public, or a check that failed sends the conversation to the next
+rule; a failed check is never kept. Before it posts an answer read under the group,
 the answering pass checks the members again (as kept), and settles `failed` with the
 reason `audience_changed` when they no longer hold. A map entry for a public
 conversation is never used: anyone may join it. The turn counts `audience_map_fallback`
@@ -231,18 +234,20 @@ makes one every 3 seconds, a third of Loom's default limit of 60 membership chec
 minute per caller, so the turns' membership checks keep the rest. It renews its lease
 once the directory is read and at each paced call; a count whose lease another replica
 took meanwhile stores nothing. A count that fails, the directory's read included, stores
-its reason while no count is stored, and drops its lease, so the next pass of any replica
-counts again; a directory the platform cannot give whole keeps the lease, so it is read
-again a period later. Every replica reads the stored count at each readiness pass. While
-a group has someone outside, or was never counted, a public conversation is read under
-`everyone` instead, unless `audience.public_while_incomplete` is `keep`, and a private
-one goes to the asker alone.
+its reason beside the last count and drops its lease, held by this replica alone, so the
+next pass of any replica counts again; a directory past the adapter's bound
+(`too_many_people`) keeps the lease, so it is read again a period later. Every replica
+reads the stored count at each readiness pass. A count is used until it is two periods
+old, as long as the directory serves a person: past that, with no count since, the group
+is unchecked (`count_overdue` when no count failed). While a group has someone outside,
+or is unchecked, a public conversation is read under `everyone` instead, unless
+`audience.public_while_incomplete` is `keep`, and a private one goes to the asker alone.
 
 **The directory** (`Directory`) holds the workspace's people for a replica's turns and
 its counts. Each readiness pass starts its read once it is `audience.group_check_s` old,
 the first before the replica serves, and a count that finds it that old waits for the
 read and fails when it fails. A read that fails is tried again a minute later, or a
-period later when the platform says it cannot succeed. A person is served as the last
+period later past the adapter's bound (`too_many_people`). A person is served as the last
 read found them while it is under two periods old, so a person's guest, deactivated and
 email flags may be that old. A person it does not hold is looked up alone, eight at a
 time, as the adapter keeps them (600 seconds). A turn with more than eight to look up
@@ -276,12 +281,14 @@ could not read.
 **Owner alerts** (`alerts.owner_alert`) go in a direct message to
 `identity.owner_contact`, required once an audience names a group: a map entry for a
 public conversation (`owner_audience_map_public`), a group with full members outside
-(`owner_audience_group_incomplete`), a group never counted because its count failed,
-with the reason, such as a bot not registered for it (`owner_audience_group_unchecked`),
-and Loom refusing an answer as misconfigured (`owner_loom_misconfigured`). Each cause
-alerts once, by a claim in `chat_app_meta`; the claim is dropped once the cause clears
-(for a misconfigured refusal, once an answer is posted), so it alerts again when it comes
-back. The map's public conversations are read by one replica per
+(`owner_audience_group_incomplete`), a group whose latest count failed, or with no count
+for two periods, with the reason, such as a bot not registered for it
+(`owner_audience_group_unchecked`), and Loom refusing an answer as misconfigured
+(`owner_loom_misconfigured`). Each cause alerts once, by a claim in `chat_app_meta`; the
+claim is dropped once the cause clears (for a misconfigured refusal, once an answer is
+posted), so it alerts again when it comes back. The readiness loop sends the audience
+alerts in the background after each pass, so a slow or rate-limited post never delays
+the readiness state. The map's public conversations are read by one replica per
 `audience.group_check_s` (`MapCheck`), paced as a count's calls with its lease renewed at
 each, since every turn's conversation lookup spends the same platform budget. It stores
 the set, a conversation it cannot read kept as last found. Every replica alerts and
@@ -334,18 +341,19 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 turn's `marks.posted`.
 
 A turn picked with more than one attempt, handed back by a drain, or sent back by
-`chat-app replay` (reason `replayed`, its attempts reset) first asks the platform for the
-answer posts of the turn at the answer target (`Runner.answer_target`,
-`Adapter.find_post`, posts whose `part` is `answer` only): the question's thread, or
-under `asker` delivery the direct conversation the answer went to, read at its top. When
-one exists, an earlier attempt posted the answer before it could settle: the turn settles
-`posted` with the reason `found_post`, records the posts, and asks Loom nothing. This
-runs before the other checks, in either pass. The conversation's kind comes through the
-admission cache, and no thread of another kind is read. When the lookup fails, as it can
-right after a deploy, while the cache is empty and the platform limits calls, the turn's
-event kind tells: a direct message comes only from a conversation of the asker and the
-app. The asker's direct conversation is always read. A note is never taken for the
-answer.
+`chat-app replay` (reason `replayed`, its attempts reset) first looks for an answer an
+earlier attempt posted before it could settle. An answer in the turn's `marks.posted`
+settles it; else it asks the platform for the answer posts of the turn at the answer
+target (`Runner.answer_target`, `Adapter.find_post`, posts whose `part` is `answer`
+only), which finds an answer posted just before a kill: the question's thread, or under
+`asker` delivery the direct conversation the answer went to, read at its top. When one
+exists, the turn settles `posted` with the reason `found_post`, records the posts, and
+asks Loom nothing. This runs before the other checks, in either pass. The conversation's
+kind comes through the admission cache, and no thread of another kind is read. When the
+lookup fails, as it can right after a deploy, while the cache is empty and the platform
+limits calls, only a direct message's thread is read, since it comes only from a
+conversation of the asker and the app; a channel's turn settles from its record alone.
+The asker's direct conversation is always read. A note is never taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -656,7 +664,7 @@ or nothing.
 | `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                    |
 | `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                       |
 | `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                       |
-| `owner_audience_group_unchecked`  | `owner`    | an audience's group was never counted, because its count failed                     |
+| `owner_audience_group_unchecked`  | `owner`    | the latest count of an audience's group failed, or none succeeded for two periods   |
 | `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted  |
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
@@ -772,15 +780,17 @@ ending within `readiness.token_warn_days` (`token_expires_in_days`),
 readers outside the org, so answers in public channels leave out every internal source),
 a public conversation `audience.map` lists (`audience_map_public`, with the
 conversation's id) and a group with full members of the workspace outside it
-(`audience_group_incomplete`, with the group and the count, or `unchecked` once a count
-failed before any was stored). Each pass sets
+(`audience_group_incomplete`, with the group and the count, or `unchecked` once its
+latest count failed or none succeeded for two periods). Each pass sets
 `loom.chat_app.readiness_warnings{warning}`, and the warnings are logged once a UTC day
 or when they change. Beside the passes, in the background, an audience pass has one
 replica per `audience.group_check_s` read the conversations the map lists and count each
 group (see [Audiences and delivery](#audiences-and-delivery)); each pass reads what they
-stored, so every replica warns and alerts from the same facts. Each pass also starts the
-read of the workspace's directory once it is due. On stop, the loop waits for the
-audience pass it cancels, and the process cancels a directory read in flight.
+stored, so every replica warns and alerts from the same facts. The owner's alerts for
+what a pass read are sent in the background too, each unless the last still runs. Each
+pass also starts the read of the workspace's directory once it is due. On stop, the loop
+waits for the audience pass and the alerts it cancels, and the process cancels a
+directory read in flight.
 
 `serve` first removes the status file, so a file a previous process left in the Pod,
 as after a container restart, does not pass the probes before this process's first pass.
@@ -855,9 +865,9 @@ request id and `latency_ms`, the time from the question's post to the settle.
   wider than its readers, or goes to the asker alone; a fallback only narrows, and an
   answer Loom did not read for the audience sent is never posted. The one setting that
   widens is `audience.public_while_incomplete: keep`: a public conversation is then read
-  under its group even while full members are outside it or before its first count, and
+  under its group even while full members are outside it or it is unchecked, and
   readiness warns `audience_group_incomplete` once a count finds someone outside or
-  fails.
+  fails. A group's count is used for at most two periods of `audience.group_check_s`.
 - One process at a time serves an embedded store: the one holding its owner lock.
 - The app imports nothing from `server/` and talks to no ClickHouse.
 
