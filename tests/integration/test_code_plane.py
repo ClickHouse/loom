@@ -2502,3 +2502,61 @@ def start():
     assert all(s["indexed_commit"] == head for s in flow["symbols"])
     assert "8\t    return middle() + 2" in flow["symbols"][0]["source"]
     assert "5\t    return target()" in flow["symbols"][1]["source"]
+
+
+@pytest.mark.parametrize("first_tier", ["scip", "treesitter"])
+async def test_edit_flow_joins_compiler_locations_to_parser_spans_through_a_static_helper(
+    code_env, monkeypatch, first_tier
+):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("edit-flow")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/orders.cpp"
+    source = b"""int recordOrder() {
+    return 1;
+}
+static int saveOrder() {
+    return recordOrder();
+}
+int submitOrder() {
+    return saveOrder();
+}
+"""
+    head = "a" * 40
+    await _ingest(repo, org, ns, source=source, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    names = ["recordOrder", path + "::saveOrder", "submitOrder"]
+    symbols = [
+        dict(qualified_name=name, signature="(scip:abc)", line_start=line, line_end=line)
+        for name, line in zip(names, [1, 4, 7], strict=True)
+    ]
+    edges = [
+        dict(
+            edge_kind="calls",
+            from_qualified_name=names[i],
+            from_signature="(scip:abc)",
+            to_qualified_name=names[i - 1],
+            to_signature="(scip:abc)",
+            line=line,
+        )
+        for i, line in [(1, 5), (2, 8)]
+        if i == 1 or first_tier == "scip"
+    ]
+    delta = ScipDelta.model_validate(
+        dict(commit=head, files=[dict(path=path, symbols=symbols, edges=edges)])
+    )
+    await apply_delta(repo, org, ns, delta, tier="clang")
+    await repo.set_state(org, ns, "scip_commit", head)
+    request = CodeEditContextInput(org=org, namespace=ns, name="submitOrder", flow_to="recordOrder")
+    result = (await handle_code_edit_context(request)).flow
+    assert result["status"] == "found", result
+    assert [(h["tier"], h["line"]) for h in result["hops"]] == [(first_tier, 8), ("scip", 5)]
+    assert "5\t    return recordOrder();" in result["symbols"][1]["source"]

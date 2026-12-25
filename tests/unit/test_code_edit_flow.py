@@ -66,7 +66,8 @@ class Graph(EditRepo):
 
     async def functions_for_paths(self, org, ns, paths, **kwargs):
         rows = await super().functions_for_paths(org, ns, paths, **kwargs)
-        return _prefer_scip([dict(r, extent_commit=r["indexed_commit"]) for r in rows])
+        rows = [dict(r, extent_commit=r["indexed_commit"]) for r in rows]
+        return _prefer_scip(rows) if kwargs.get("collapse", True) else rows
 
     async def symbols_by_ids(self, org, ns, ids, *, collapse=True):
         assert (org, ns) == ("o", "n")
@@ -505,3 +506,118 @@ async def test_blob_limit_charges_files_across_layers_instead_of_dividing_by_spa
 def test_call_ownership_for_constructors_and_generators(name, path, body):
     row = edit_row("id", name, path, end_line=10)
     assert inspect_body(row, body).calls == {(10, "right")}
+
+
+@pytest.mark.parametrize("stale", [True, False])
+async def test_file_local_compiler_name_keeps_the_joined_parser_endpoint(graph, stale):
+    graph.node("start", "    sink()")
+    compiler = dict(
+        graph.rows[-1],
+        tier="scip",
+        symbol_id="c_start",
+        qualified_name="src/start.py::start",
+        end_line=10,
+    )
+    graph.rows.append(compiler)
+    (joined,) = await graph.symbols_by_name("o", "n", "start")
+    assert joined["parser_name"] == "start" and joined["tier_ids"] == ["c_start", "start"]
+    if stale:
+        graph.stale.add(compiler["path"])
+        graph.link("start", "sink")
+    else:
+        graph.link("start", "sink", tier="scip")
+        graph.edges[-1].update(
+            from_symbol_id="c_start", from_qualified_name=compiler["qualified_name"]
+        )
+    result = await run()
+    assert result["status"] == "found", result
+    assert result["symbols"][0]["id"] == "start"
+    assert result["hops"][0]["tier"] == ("treesitter" if stale else "scip")
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_middle_symbol_pairs_the_compiler_point_with_its_parser_span(graph, local, reverse):
+    entry = "start"
+    if reverse:
+        graph.node("start", "    entry()\n    other()")
+        graph.node("other")
+        graph.link("start", "entry")
+        graph.link("start", "other", 12)
+        entry = "entry"
+    graph.node(entry, "    middle()")
+    graph.node("middle", "    sink()")
+    name = "src/middle.py::middle" if local else "middle"
+    graph.rows.append(
+        dict(graph.rows[-1], tier="scip", symbol_id="c_middle", qualified_name=name, end_line=10)
+    )
+    graph.sources["c_middle"] = "def middle():\n"
+    graph.link(entry, "middle")
+    graph.link("middle", "sink")
+    graph.link(entry, "middle", tier="scip")
+    graph.edges[-1].update(to_symbol_id="c_middle", to_qualified_name=name)
+    graph.link("middle", "sink", tier="scip")
+    graph.edges[-1].update(from_symbol_id="c_middle", from_qualified_name=name)
+    result = await run()
+    assert result["status"] == "found", result
+    middle = result["symbols"][-2]
+    assert middle["id"] == "middle" and "11\t    sink()" in middle["source"]
+    assert [(h["tier"], h["caller"], h["callee"]) for h in result["hops"][-2:]] == [
+        ("scip", entry, "middle"),
+        ("scip", "middle", "sink"),
+    ]
+    assert (
+        ("callers", ["sink"]) in graph.reads
+        if reverse
+        else ("callees", ["c_middle", "middle"]) in graph.reads
+    )
+
+
+@pytest.mark.parametrize("enter_compiler", [True, False])
+async def test_single_tier_incoming_call_can_continue_on_the_other_tier(graph, enter_compiler):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    name = "src/middle.py::middle"
+    graph.rows.append(
+        dict(graph.rows[-1], tier="scip", symbol_id="c_middle", qualified_name=name, end_line=10)
+    )
+    graph.sources["c_middle"] = "def middle():\n"
+    graph.link("start", "middle")
+    graph.link("middle", "sink")
+    if enter_compiler:
+        graph.edges[0].update(tier="scip", to_symbol_id="c_middle", to_qualified_name=name)
+    else:
+        graph.edges[1].update(tier="scip", from_symbol_id="c_middle", from_qualified_name=name)
+    result = await run()
+    assert result["status"] == "found", result
+    assert [h["tier"] for h in result["hops"]] == [e["tier"] for e in graph.edges]
+    assert graph.file_reads == ["src/middle.py"]
+
+
+async def test_compiler_overloads_cannot_borrow_the_same_parser_span(graph):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink")
+    for sid in ("first", "second"):
+        graph.rows.append(dict(graph.rows[-1], tier="scip", symbol_id=sid, end_line=10))
+        graph.link("start", "middle", tier="scip")
+        graph.edges[-1]["to_symbol_id"] = sid
+    result = await run()
+    assert result["status"] == "no_path"
+    assert result["boundaries"][0]["form"] == "conflicting_targets"
+
+
+async def test_external_read_keeps_index_drift_when_shipment_stays_put(graph, monkeypatch):
+    from server.code.domain.index.state import SHIPMENT_KEY
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.drift = True
+    monkeypatch.setattr(flow.shipments, "external", lambda *_: True)
+
+    async def states(org, namespaces):
+        return {"n": {"git_head": {"value": SHA}, SHIPMENT_KEY: {"value": "one"}}}, 1
+
+    monkeypatch.setattr(graph, "state_with_clock", states, raising=False)
+    assert await run() == {"status": "drift", "stop": "index_changed"}

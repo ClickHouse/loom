@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
@@ -26,6 +26,7 @@ from server.code.app.symbol.edit_reads_gate import gather_edit_reads
 from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
+    definition_key,
     symbol_body,
 )
 from server.code.domain.anchor import bare_name
@@ -57,6 +58,24 @@ _MAX_SOURCE_CHARS = 64 * 1024
 _MAX_SOURCE_LINES = 4000
 
 
+def _pairs(rows: list[Row]) -> dict[str, str]:
+    """A compiler declaration line must lie in one matching parser span and vice versa."""
+    spans: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    points = []
+    for row in rows:
+        key = row["path"], definition_key(row)
+        if row["tier"] == "treesitter":
+            spans[key].append(row)
+        elif row["tier"] == "scip":
+            points.append((str(row["symbol_id"]), key, row["start_line"]))
+    peers: dict[str, list[str]] = defaultdict(list)
+    for sid, key, line in points:
+        owners = [r for r in spans[key] if r["start_line"] <= line <= r["end_line"]]
+        if len(owners) == 1:
+            peers[str(owners[0]["symbol_id"])].append(sid)
+    return {ids[0]: owner for owner, ids in peers.items() if len(ids) == 1 and ids[0] != owner}
+
+
 class _Read:
     def __init__(self, repo: CodeRepo, org: str, ns: str) -> None:
         self.repo, self.org, self.ns = repo, org, ns
@@ -64,6 +83,8 @@ class _Read:
         self.prefixes = cfg.path_prefixes if cfg else ()
         self.nodes: dict[str, Row] = {}
         self.aliases: dict[str, str] = {}
+        self.peer_paths: set[str] = set()
+        self.peer_ids: dict[str, str] = {}
         self.blob_bytes_left = SOURCE_BYTES_PER_REQUEST
         self.seen: set[str] = set()
         self.files: dict[str, Row] = {}
@@ -108,14 +129,27 @@ class _Read:
             for sid in group
             if (node := self.nodes.get(sid))
             and node["path"] == candidate["path"]
-            and node["qualified_name"] == candidate["qualified_name"]
+            and (
+                node["qualified_name"] == candidate["qualified_name"]
+                or (
+                    node["tier"] == "treesitter"
+                    and sid != primary
+                    and (
+                        node["qualified_name"] == candidate.get("parser_name")
+                        or (
+                            candidate.get("parsed")
+                            and definition_key(node) == definition_key(candidate)
+                        )
+                    )
+                )
+            )
         ]
         parsed = [sid for sid in matches if self.nodes[sid]["tier"] == "treesitter"]
         if len(parsed) == 1 and primary in matches and primary != parsed[0]:
             self.aliases[primary] = parsed[0]
         return parsed or [sid for sid in matches if sid == primary]
 
-    async def load(self, ids: list[str]) -> None:
+    async def load(self, ids: list[str], *, intermediate: bool = False) -> None:
         wanted = list(dict.fromkeys(sid for sid in ids if sid and sid not in self.seen))
         if not wanted:
             return
@@ -157,6 +191,47 @@ class _Read:
                 self.nodes[sid] = next(
                     (r for r in matches if r["tier"] == "treesitter"), matches[0]
                 )
+
+        if intermediate and not self.stop:
+            counts = Counter(str(r["symbol_id"]) for r in rows)
+            await self.pair_spans([sid for sid in wanted if sid in self.nodes and counts[sid] == 1])
+
+    async def pair_spans(self, ids: list[str]) -> None:
+        # Both bindings often arrive on the same edge read. An incoming call
+        # recorded by just one tier needs its peer to find the next hop.
+        pairs = _pairs([self.nodes[sid] for sid in ids])
+        self.aliases.update(pairs)
+        single = set(ids) - pairs.keys() - set(pairs.values())
+        paths = {self.nodes[sid]["path"] for sid in single} - self.peer_paths - self.stale
+        if paths:
+            await self.lookup_peers(sorted(paths)[: _MAX_BODIES - len(self.peer_paths)])
+        extras = [self.peer_ids[sid] for sid in sorted(single) if sid in self.peer_ids]
+        if extras:
+            await self.load(extras)
+            self.aliases.update(
+                _pairs([self.nodes[sid] for sid in single.union(extras) if sid in self.nodes])
+            )
+
+    async def lookup_peers(self, paths: list[str]) -> None:
+        if not paths:
+            return
+        # One bounded metadata read per layer. A cut can hide an overload.
+        self.peer_paths.update(paths)
+        limit = max(MAX_NODES, 300 * len(paths))
+        rows = await self.repo.functions_for_paths(
+            self.org,
+            self.ns,
+            paths,
+            with_revision=True,
+            collapse=False,
+            limit=limit,
+            per_statement=_MAX_BODIES,
+        )
+        if len(rows) >= limit:
+            return
+        pairs = _pairs([r for r in rows if r["path"] in paths])
+        self.peer_ids.update(pairs)
+        self.peer_ids.update({v: k for k, v in pairs.items()})
 
     def current(self, row: Row) -> bool:
         # Ingest keeps a live parser row across file edits when the span or edge
@@ -233,7 +308,9 @@ class _Read:
         answers = await gather_edit_reads(missing, parse)
         self.facts.update(zip(missing, answers, strict=True))
 
-    async def edges(self, frontier: set[str], side: int, kind: str) -> list[Row]:
+    async def edges(
+        self, frontier: set[str], side: int, kind: str, *, expand: bool = True
+    ) -> list[Row]:
         ids = sorted(frontier | {sid for sid, owner in self.aliases.items() if owner in frontier})
         room = self.remaining_edges
         if kind == "overrides":
@@ -263,16 +340,27 @@ class _Read:
         # A truncated call list can hide a competing binding at the same site.
         if kind == "calls" and len(rows) == room:
             return []
+        if expand:
+            # The bindings in this very layer can introduce the two IDs of
+            # one definition. Resolve them before selecting the compiler edge.
+            await self.load(
+                [r["from_symbol_id" if side else "to_symbol_id"] for r in scoped],
+                intermediate=kind == "calls",
+            )
         if not self.aliases:
             return scoped
-        return [
-            dict(
-                row,
-                from_symbol_id=self.aliases.get(row["from_symbol_id"], row["from_symbol_id"]),
-                to_symbol_id=self.aliases.get(row["to_symbol_id"], row["to_symbol_id"]),
-            )
-            for row in scoped
-        ]
+        return [self.joined_edge(row) for row in scoped]
+
+    def joined_edge(self, edge: Row) -> Row:
+        # Validate the recorded spelling before translating it to the parser's.
+        result = edge.copy()
+        for side in ("from", "to"):
+            key, name = f"{side}_symbol_id", f"{side}_qualified_name"
+            sid = edge[key]
+            if (owner := self.aliases.get(sid)) and self.nodes[sid]["qualified_name"] == edge[name]:
+                result[key] = owner
+                result[name] = self.nodes[owner]["qualified_name"]
+        return result
 
     async def current_compiler_paths(self, rows: list[Row]) -> None:
         paths = {row["path"] for row in rows if row["tier"] == "scip"} - self.checked
@@ -292,12 +380,11 @@ class _Read:
 
     async def layer(self, walk: Walk, side: int) -> list[Row]:
         rows = await self.edges(walk.front[side], side, "calls")
-        await self.load([r["from_symbol_id" if side else "to_symbol_id"] for r in rows])
         if side:
             # Incoming rows alone hide another target at this same call site.
             # Inspect the caller's bindings before admitting a reverse hop.
             owners = {r["from_symbol_id"] for r in rows if self.owns(r)}
-            rows = await self.edges(owners, 0, "calls")
+            rows = await self.edges(owners, 0, "calls", expand=False)
         await self.current_compiler_paths(rows)
         current = [r for r in rows if self.owns(r)]
         await self.sources([r["from_symbol_id"] for r in current])
@@ -349,7 +436,6 @@ class _Read:
         """One family per exact base declaration. Never traverse overrides as calls."""
         bases = set(ids)
         rows = await self.edges(bases, 1, "overrides")
-        await self.load([r["from_symbol_id"] for r in rows])
         await self.current_compiler_paths(rows)
         families: dict[str, set[str]] = defaultdict(set)
         for row in rows:
@@ -518,7 +604,7 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
             flow = await _stable_read(read, input)
         await shipment.settle([ns])
         after = shipments.watch_of(shipment.latest(ns))
-        if after.unread or before.moved(after) or flow.get("head") != after.head:
+        if after.unread or before.moved(after) or ("head" in flow and flow["head"] != after.head):
             return dict(status="drift", stop="shipment_changed")
         return flow
 

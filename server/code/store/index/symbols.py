@@ -549,10 +549,11 @@ class SymbolsMixin(CodeRepoBase):
         per_statement: int = 20,
         with_revision: bool = False,
         source_only: bool = False,
+        collapse: bool = True,
     ) -> list[dict[str, Any]]:
-        """Live function/method symbols defined in the given paths, both tiers (scip
-        preferred), or the parser tier's rows alone, uncollapsed (`source_only`, named as a
-        parse of the file names them). Powers code.ask mechanism expansion: match question
+        """Live functions in the given paths. Prefer the compiler unless `collapse=False`.
+        With `source_only`, return only the parser rows, as the file names them.
+        Powers code.ask mechanism expansion: match question
         terms against the symbol table of the retrieved files to find the implementing
         function whose chunk retrieval ranked below the context cutoff. `per_statement`
         paths share one statement, which reads their keys first (`keyed_by_index`); the risk
@@ -597,7 +598,7 @@ class SymbolsMixin(CodeRepoBase):
                     },
                 )
             )
-        return rows if source_only else _prefer_scip(rows)
+        return rows if source_only or not collapse else _prefer_scip(rows)
 
     async def outline_for_path(
         self,
