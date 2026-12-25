@@ -400,6 +400,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     # Who reads the answer, which every content read takes: everyone, public, group:<id>
     # or user:<person>, any other text refused 422 (`reach.parse_audience`); never stored.
     "audience",
+    # A webhook id the namespace's registry must hold, stored on the card, and a bool.
+    "owner_webhook",
+    "derived",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

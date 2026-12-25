@@ -560,6 +560,14 @@ reading the bytes. A generated input needs its own map to the original source.
 The array is empty for a line without measured ranges, including inferred calls.
 An empty array gives no evidence that a line contains only one call.
 
+The C++ compiler converter checks the original UTF-8 source for an explicit
+invocation at the referenced name. It normalizes the producer's column units
+and preserves line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A reference to an implicit operator, an inferred
+factory construction or a call without source can still have only a line.
+An older compiler delta without ranges replaces the evidence with an empty
+array. A skipped document keeps the existing stale mark rules.
+
 The callee site count takes the largest observed multiplicity per target, file and
 line across tiers and callers. A line alone contributes one. The count can miss
 calls on a line shared by several callers. Replacing a row replaces all its ranges
@@ -1083,9 +1091,22 @@ sends it for `code.callees`:
 | `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
 | `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
 | `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
-| `on` at an event      | `emit` at the event with a shared token of `receiver`                                            | `same_event` |
+| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event` |
 | `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
 | `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+
+An event matches by its literal key and the receiver's full module path and name.
+An import alias keeps that identity. Two buses of the same type named `orders` and
+`returns` have separate handlers even if both emit `"paid"`. A type alone can suggest
+a candidate only when both rows have just that type. A literal event such as
+`paid()` keeps its parentheses. An `on` key that exactly matches an observer method
+such as `subscribe()` can also denote a callback passed to that method. The reader
+leaves these ambiguous keys out of event matches in both directions.
+
+When the receiver at the requested function's registration or dispatch site has no
+token, the candidate lookup skips that site. The answer's `note` gives the first such
+path and line and the number of other sites. A registration still appears in
+`registrations` even when no call can be linked to it.
 
 The rows of another language family are left out: `bus` of `app/bus.js` and `bus` of
 `app/bus.py` have the same token and are two objects. `MACRO()` leads to no call, nor does a

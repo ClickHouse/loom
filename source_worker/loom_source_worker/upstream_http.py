@@ -108,7 +108,9 @@ class Spacing:
         flights = None if concurrency is None else asyncio.Semaphore(concurrency)
         self._schedule = _Schedule(interval_s, flights)
         self.timeout_s = timeout_s
-        self._clock, self._sleep = clock, sleep
+        # The clock its deadlines are read on and the wait it waits with, which a reader
+        # pausing on the same deadlines uses too.
+        self.clock, self.sleep = clock, sleep
         # The requests this spacing let start.
         self._started = 0
 
@@ -145,7 +147,7 @@ class Spacing:
     async def _start(self, deadline: float) -> float:
         """Reserve the next start, wait for it, and answer when the request ends."""
         schedule = self._schedule
-        now = self._clock()
+        now = self.clock()
         start = max(now, schedule.next)
         if start > now and start >= deadline:
             raise StepSpent(start - now, self.timeout_s)
@@ -153,8 +155,8 @@ class Spacing:
         schedule.reserved += 1
         reserved = schedule.reserved
         if start > now:
-            await self._sleep(start - now)
-            now = self._clock()
+            await self.sleep(start - now)
+            now = self.clock()
             if schedule.reserved == reserved:
                 # No request reserved a later start meanwhile.
                 schedule.next = now + schedule.interval_s

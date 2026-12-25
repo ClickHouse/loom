@@ -1334,9 +1334,10 @@ export function digestPrefix(digest: string): string {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** The source's card: its description, tags, authority grade and archive, and to a
-   *  namespace admin its item descriptions and tags. Absent from an older server, and null
-   *  when the cards could not be read. */
+  /** The source's card: its description, tags, authority grade and archive, whether its
+   *  documents are derived, and to a namespace admin its item descriptions and tags and the
+   *  id of its owner webhook, "" for none. Absent from an older server, and null when the
+   *  cards could not be read. */
   card?: Partial<SourceCardSummary> | null;
   /** What the subject that assigned a source wrote for it, answered to that subject alone:
    *  the host's connection and its generation, the approved profile, how the items are
@@ -6151,7 +6152,13 @@ export const ASSIGNED_ROWS = {
   limit: "Document limit",
   manager: "Assigned by",
   prefix: "Address prefix",
+  derived: "Derived",
+  ownerWebhook: "Erasure notice",
 } as const;
+/** What the Derived row says of a source whose card says its documents are derived. */
+export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";
+/** What the Erasure notice row says, to a namespace admin, of a source with an owner webhook. */
+export const OWNER_WEBHOOK_LINE = "Notifies its owner on erasure.";
 /** The document limit of an assigned source that has none. */
 export const NO_DOCUMENT_LIMIT = "None";
 
@@ -6431,7 +6438,29 @@ export interface AssignmentDraft {
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
+  /** Of a table or push source: the webhook told of an erasure of its documents, "" for
+   *  none, and whether its documents are produced from Loom reads. */
+  ownerWebhook: string;
+  derived: boolean;
 }
+
+/** The reader of a source whose documents the owner's own service sends (`PushSession`
+ *  in the SDKs), and the profile digest every push source is assigned with: SHA-256 of
+ *  `loom push contract 1`, as the server and the SDKs hold it. */
+export const PUSH_READER = "push";
+export const PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6";
+
+/** What the push choice fills in: a push source is assigned with its reader, its digest
+ *  and the one listed item `*`, its whole set. */
+export const PUSH_ASSIGNMENT = {
+  reader: PUSH_READER,
+  profileDigest: PUSH_PROFILE_DIGEST,
+  selection: "listed",
+  container: "*",
+} as const satisfies Partial<AssignmentDraft>;
+
+/** The readers whose sources name an owner webhook and may say they are derived. */
+export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
@@ -6457,6 +6486,8 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     access: "namespace",
     trust: "",
     trustUnit: "hours",
+    ownerWebhook: "",
+    derived: false,
   };
 }
 
@@ -6475,9 +6506,21 @@ export const ASSIGN_WORDS = {
     `Only an admin of ${title} assigns a source to a worker subject there: the account is now My connected account.`,
   workerSubject: "Worker subject",
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
+  sender: "Who sends the documents",
+  senderWorker: "A worker the host runs",
+  senderPush: "Push (owner's service)",
+  senderPushHint:
+    "Your own service sends the documents with PushSession. The reader, the profile digest and the one item * are filled in; the connection reference is a label of your own.",
   reader: "Reader",
   readerNote:
-    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+    "The reader the host uses for this connection, as the host names it: table for a table the worker reads, push for documents your own service sends. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+  ownerWebhook: "Owner webhook",
+  ownerWebhookNone: "None",
+  ownerWebhookNote:
+    "Told when an erasure removes documents of this source, so the owner erases its own copy. Only this namespace's webhooks that take source.erasure_notice are listed.",
+  ownerWebhooksUnread: "This namespace's webhooks could not be read; the source names none.",
+  derived: "Rows are produced from Loom reads",
+  derivedNote: "Each document then declares the namespaces it was produced from; one that declares nothing is refused.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",
