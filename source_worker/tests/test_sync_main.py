@@ -618,7 +618,21 @@ async def test_the_settings_bound_a_turns_batches(
     assert ran == [(SyncLimits(documents_per_turn=900, batch_entries=25), 4)]
 
 
-class _Lanes(Loom):
+class _Sources(Loom):
+    """`Loom` whose claims each answer a source of its own: `wiki-1`, `wiki-2` and on."""
+
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
+        if answer["status"] == "claimed":
+            number = len([1 for name, _ in self.ops if name == "claim"])
+            answer["claim"] = f"w1.{number}.claim"
+            answer["source"].update(name=f"wiki-{number}", source_id=f"source-{number}")
+        return answer
+
+
+class _Lanes(_Sources):
     """`Loom` that answers three claims, each for a source of its own, and holds every
     put until three are in flight."""
 
@@ -626,16 +640,6 @@ class _Lanes(Loom):
         super().__init__(digest=digest, due=3)
         self.in_flight = 0
         self.overlapped = asyncio.Event()
-
-    async def claim(
-        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
-    ) -> dict[str, Any]:
-        answer = await super().claim(readers, digests, kinds)
-        if answer["status"] == "claimed":
-            number = 3 - self.due
-            answer["claim"] = f"w1.{number}.claim"
-            answer["source"].update(name=f"wiki-{number}", source_id=f"source-{number}")
-        return answer
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self.in_flight += 1
@@ -665,6 +669,63 @@ async def test_turn_concurrency_runs_lanes() -> None:
     ended = {commit["name"]: commit["claim"] for commit in loom.sent("commit") if commit["done"]}
     assert ended == {f"wiki-{n}": f"w1.{n}.claim" for n in (1, 2, 3)}
     assert len(loom.sent("put")) == 6
+
+
+class _Slow(Origin):
+    """`Origin` that holds each answer `answer_s` after the request arrives, and counts
+    the most requests it held in flight at once."""
+
+    def __init__(self, answer: Callable[[httpx.Request], httpx.Response], answer_s: float) -> None:
+        super().__init__(answer)
+        self.answer_s = answer_s
+        self.in_flight = self.most = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        try:
+            answered = await super().handle_async_request(request)
+            await asyncio.sleep(self.answer_s)
+            return answered
+        finally:
+            self.in_flight -= 1
+
+
+@pytest.mark.parametrize(("concurrency", "answer_s"), [(2, 0.0), (1, 0.1)])
+async def test_turns_at_once_of_one_paced_profile_keep_its_pace(
+    concurrency: int, answer_s: float
+) -> None:
+    """Fails when two turns of one paced profile that run at once send requests closer
+    together than its pacing allows, as when each reads the profile's next start before
+    either takes it and both send at that instant, or hold more of them in flight at
+    once than its concurrency, on an upstream that answers slower than its pace."""
+    site = _Slow(PagesApi(["a", "b", "c"]), answer_s)
+    raw = copy.deepcopy(HTTP_MAPPING)
+    raw["pacing"] = {"requests_per_second": 20, "concurrency": concurrency}
+    raw["list"]["changed_since"] = False
+    raw["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    paced = profile("http_mapped", raw)
+    sites = {"http_mapped": partial(HttpSite, **site.options(sleep=asyncio.sleep))}
+    backend = ServiceBackend([paced], sites)
+    loom = _Sources(reader="http_mapped", digest=paced.digest, due=2)
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        if len([commit for commit in loom.sent("commit") if commit["done"]]) == 2:
+            stop.set()
+        await asyncio.sleep(0)
+
+    try:
+        await asyncio.wait_for(_serve(loom, backend, wait, turn_concurrency=2), 10)
+    finally:
+        await backend.aclose()
+
+    # Each turn lists two pages and fetches three documents.
+    ended = [(c["name"], c["error"]) for c in loom.sent("commit") if c["done"]]
+    assert sorted(ended) == [("wiki-1", ""), ("wiki-2", "")]
+    assert len(site.times) == 10
+    gaps = [later - earlier for earlier, later in zip(site.times, site.times[1:], strict=False)]
+    assert min(gaps) >= 0.05 - 1e-3
+    assert site.most <= concurrency
 
 
 async def test_an_error_that_escapes_a_lane_stops_every_lane(

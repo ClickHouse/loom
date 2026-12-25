@@ -147,7 +147,8 @@ async def test_a_server_that_answers_a_version_the_session_does_not_speak_ends_t
 async def test_an_answer_that_arrives_a_byte_at_a_time_is_read_whole(stream: bool) -> None:
     """Fails when an answer whose pieces split a line end, or the blank line that ends an
     event, is not read as the one answer it is, or when an event that answers no request
-    is taken for the answer."""
+    is taken for the answer: a notice, or a request of the server's own whose id it
+    numbers itself and that happens to be the id of the request."""
     server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     server.stream, server.piece = stream, 1
     raw = tool_mapping()
@@ -879,19 +880,33 @@ async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None
     assert server.observed() == [] and {"d1", "d2", "old"} <= set(server.copies)
 
 
-async def test_a_held_document_whose_fetch_fails_calls_nothing_to_check_its_removal() -> None:
+async def test_a_held_document_whose_fetch_fails_spends_nothing_to_check_its_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the removal check after a fetch of a version 2 mapping fails
-    `protocol` calls the upstream: that reader answers no `gone`, so it asks nothing."""
+    `protocol` calls the upstream, or spends a step of the turn's share: that reader
+    answers no `gone`, so it asks nothing, and under an active share each such
+    document would cost two steps for one call."""
     pages = PageTools(["one"])
     pages.answers["get"] = lambda arguments: errored("no such page")
     caller = Caller(pages)
     reader = tool_reader(caller, tool_mapping())
     server = _Server()
     server.hold("one", "r0", "Text one.")
+    steps: list[str] = []
+    step = sync._Turn._step
+
+    async def counted(turn: sync._Turn) -> None:
+        steps.append("step")
+        await step(turn)
+
+    monkeypatch.setattr(sync._Turn, "_step", counted)
     report = await _turn(server, _Backend(reader))
 
     assert report.counts["failed"] == 1 and server.observed() == []
-    assert [name for name, _ in caller.calls].count("get") == 1
+    assert [name for name, _ in caller.calls] == ["list", "get"]
+    # The listing's page and the fetch.
+    assert len(steps) == 2
 
 
 async def test_a_version_1_listing_still_retires_what_it_no_longer_names() -> None:

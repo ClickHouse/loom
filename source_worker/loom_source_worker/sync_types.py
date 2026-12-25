@@ -295,9 +295,10 @@ class CallsPerStep(Protocol):
     more than one call, such as a listing level or a follow-up. The turn sets
     `before_call` to wait for its share of the upstream budget, and the reader awaits it
     before each call of a step after the first, which the turn's own step allowed: every
-    call the upstream gets is then one step of the share. `calls` counts the calls it
-    handed on to be sent (a mapped reader's to its binder), which the turn's log line
-    names."""
+    call the upstream gets is then one step of the share. A removal check is no step of
+    the turn: the reader awaits `before_call` before its first call too, so a check that
+    calls nothing spends none. `calls` counts the calls it handed on to be sent (a
+    mapped reader's to its binder), which the turn's log line names."""
 
     before_call: Callable[[], Awaitable[None]]
     calls: int

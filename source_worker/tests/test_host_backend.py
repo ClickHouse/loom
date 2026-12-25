@@ -42,6 +42,7 @@ from loom_source_worker.sync_types import (
     ToolDefinition,
     ToolResult,
 )
+from loom_source_worker.upstream_http import Spacing
 from mapped_fakes import Clock
 from test_reader_contract import _mapping, _raw, _Upstream
 from test_sync_engine import _NO_COUNTS, _ok, _refused, _Server
@@ -723,6 +724,27 @@ async def test_a_mappings_pace_holds_from_one_run_to_the_next(tmp_path: Path) ->
     # The second run's tool listing, which its first call starts with, waits for the
     # pace of the first run's last call.
     assert host.sent_at[sent] - host.sent_at[sent - 1] == pytest.approx(0.5)
+
+
+def test_a_backend_drops_the_pace_of_a_connection_or_mapping_it_no_longer_runs() -> None:
+    """Fails when the spacings a job keeps from run to run hold one for each connection
+    and mapping a run ever bound: a long-running job whose connections or mappings
+    change would keep every one of them for its lifetime."""
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.01}}
+    held = digest(_mapping(raw))
+    spacings = {
+        (ref, profile): Spacing() for ref in ("docs", "gone") for profile in (held, "e" * 64)
+    }
+    host = _Host(_Assigned())
+    HostBackend(
+        host.call_tool,
+        host.list_tools,
+        mappings={held: _mapping(raw)},
+        allowed_refs=frozenset({"docs"}),
+        home_namespace="team",
+        spacings=spacings,
+    )
+    assert list(spacings) == [("docs", held)]
 
 
 async def test_a_put_over_the_channels_request_cap_is_counted_and_not_sent(

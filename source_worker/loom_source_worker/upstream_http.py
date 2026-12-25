@@ -22,10 +22,12 @@ included:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import ipaddress
 import json
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 from urllib.parse import unquote
@@ -47,6 +49,15 @@ Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[Address | None]]
 # The bearer token of one call, read as the call is sent, within its deadline.
 Token = Callable[[], Awaitable[str]]
+# The character sets an answer may declare, by name; any other is not decoded.
+_CHARSETS: Final = {
+    "utf-8": "utf-8",
+    "utf8": "utf-8",
+    "us-ascii": "ascii",
+    "iso-8859-1": "iso-8859-1",
+    "latin1": "iso-8859-1",
+    "windows-1252": "cp1252",
+}
 # What a status that is no success says of the one call that got it. A rate limit and an
 # outage are read first (`Answer.refuse`).
 _STATUS_CODES: Final[Mapping[int, Literal["reconnect_required", "denied", "not_found"]]] = {
@@ -62,46 +73,91 @@ def loop_time() -> float:
     return asyncio.get_running_loop().time()
 
 
+@dataclass(slots=True)
+class _Schedule:
+    """The starts of the requests to one upstream, which every spacing shared from one
+    keeps: the interval between two starts, the requests that may be in flight at once
+    (None for no bound), when the next may start, and how many starts were reserved."""
+
+    interval_s: float
+    flights: asyncio.Semaphore | None
+    next: float = -math.inf
+    reserved: int = 0
+
+
 class Spacing:
-    """When each request to one upstream may start and by when it ends, one request at a
-    time: `interval_s` after the one before it started at the soonest, and `timeout_s`
-    after it starts at the latest. A start is read on `clock` once its wait is over, so
-    the next one is counted from the start the request had, never further ahead of
-    `clock` than `interval_s`. A replay of a recording, which answers each request at
-    once, is spaced with no interval."""
+    """When each request to one upstream may start and by when it ends: `interval_s`
+    after the one before it started at the soonest, at most `concurrency` of them in
+    flight at once (None for no bound), and `timeout_s` after it starts at the latest.
+    A request reserves its start before it waits, so the turns a service runs at once
+    keep the one pace. The start of the request reserved last is read on `clock` once
+    its wait is over, so the next one is counted from the start it had, never further
+    ahead of `clock` than `interval_s`. `share` answers a spacing on the same schedule
+    that counts its own starts alone (`paced_s`). A replay of a recording, which answers
+    each request at once, is spaced with no interval and no bound."""
 
     def __init__(
         self,
         interval_s: float = 0.0,
         *,
+        concurrency: int | None = None,
         timeout_s: float = REQUEST_TIMEOUT_S,
         clock: Callable[[], float] = loop_time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        self._interval_s, self.timeout_s = interval_s, timeout_s
+        flights = None if concurrency is None else asyncio.Semaphore(concurrency)
+        self._schedule = _Schedule(interval_s, flights)
+        self.timeout_s = timeout_s
         self._clock, self._sleep = clock, sleep
-        # When the next request may start, on `clock`.
-        self._next = -math.inf
-        # The requests it let start.
+        # The requests this spacing let start.
         self._started = 0
+
+    def share(self) -> Spacing:
+        """A spacing on this one's schedule that counts the starts it lets alone: one
+        turn's, beside the other turns of one reader class."""
+        shared = copy.copy(self)
+        shared._started = 0
+        return shared
 
     def paced_s(self) -> float:
         """`interval_s` for each request it let start: over a run of requests, how long
         after the first of them the pace alone lets the next start at the soonest."""
-        return self._started * self._interval_s
+        return self._started * self._schedule.interval_s
 
-    async def slot(self, deadline: float) -> float:
-        """Wait until the next request may start, and answer when it ends: `timeout_s`
-        after it starts, never past `deadline`. A request whose wait would reach
-        `deadline` raises `StepSpent` with that wait and `timeout_s` at once, and does
-        not wait."""
+    @contextlib.asynccontextmanager
+    async def slot(self, deadline: float) -> AsyncIterator[float]:
+        """Hold one request in flight from its start, and answer when it ends:
+        `timeout_s` after it starts, never past `deadline`. A wait for another request
+        in flight to end raises TimeoutError at `deadline`. A request whose start would
+        come at or past `deadline` raises `StepSpent` with its wait and `timeout_s` at
+        once, and does not wait."""
+        flights = self._schedule.flights
+        if flights is None:
+            yield await self._start(deadline)
+            return
+        async with asyncio.timeout_at(deadline):
+            await flights.acquire()
+        try:
+            yield await self._start(deadline)
+        finally:
+            flights.release()
+
+    async def _start(self, deadline: float) -> float:
+        """Reserve the next start, wait for it, and answer when the request ends."""
+        schedule = self._schedule
         now = self._clock()
-        if self._next > now:
-            if self._next >= deadline:
-                raise StepSpent(self._next - now, self.timeout_s)
-            await self._sleep(self._next - now)
+        start = max(now, schedule.next)
+        if start > now and start >= deadline:
+            raise StepSpent(start - now, self.timeout_s)
+        schedule.next = start + schedule.interval_s
+        schedule.reserved += 1
+        reserved = schedule.reserved
+        if start > now:
+            await self._sleep(start - now)
             now = self._clock()
-        self._next = now + self._interval_s
+            if schedule.reserved == reserved:
+                # No request reserved a later start meanwhile.
+                schedule.next = now + schedule.interval_s
         self._started += 1
         return min(deadline, now + self.timeout_s)
 
@@ -141,6 +197,19 @@ def is_path(value: str) -> bool:
 def media_type(headers: httpx.Headers) -> str:
     declared: str = headers.get("content-type", "")
     return declared.split(";", 1)[0].strip().lower()
+
+
+def charset(headers: httpx.Headers) -> str:
+    """The codec of the character set an answer declares, UTF-8 when it declares none.
+    A character set outside `_CHARSETS` is not decoded: `protocol`."""
+    for parameter in headers.get("content-type", "").split(";")[1:]:
+        name, _, value = parameter.partition("=")
+        if name.strip().lower() == "charset":
+            codec = _CHARSETS.get(value.strip().strip("\"'").lower())
+            if codec is None:
+                raise ReaderError("protocol")
+            return codec
+    return "utf-8"
 
 
 @dataclass(frozen=True, repr=False)

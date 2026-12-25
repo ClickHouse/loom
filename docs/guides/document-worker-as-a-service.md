@@ -152,7 +152,11 @@ most.
   of Loom ended is followed by the wait that answer asked, `poll_seconds` at most.
 - A turn moves its source on once it finishes a page, or once Loom stores one of its
   uploads or answers `unchanged` for a copy it held. An upload Loom keeps out is
-  answered `unchanged` too, and moves nothing on.
+  answered `unchanged` too, and moves nothing on. A turn the `pacing` cut sends the
+  batch of the page it cut before it is judged.
+- The turns of one mapped profile that run at once (`turn_concurrency`) share its
+  `pacing`: together they start requests no faster than `requests_per_second`, with at
+  most `concurrency` of them in flight.
 - A turn that a mapping's `pacing` ended leaves its profile out of the claims until its
   next request may start, in two cases: it moved nothing on, or that request may start
   so late that a turn claimed then would leave it less than `call_timeout_seconds`.
@@ -160,9 +164,10 @@ most.
   them is due, the worker waits for the first profile left out, `poll_seconds` at most.
 - After any other turn the pace ended, the profile's next turn waits for the pace.
 - A turn that moved nothing on ends `timeout` when the `pacing` alone would have cut it:
-  one interval for each request since its listing's first already reaches the turn's
-  end at the request it cut. The `pacing` then leaves a turn too few requests to read
-  on. A wait for a qualification or the share, or a slow answer, does not count.
+  one interval for each of its own requests since its listing's first already reaches
+  the turn's end at the request it cut. The `pacing` then leaves a turn too few
+  requests to read on. A wait for a qualification, the share or another turn's
+  requests, or a slow answer, does not count.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write

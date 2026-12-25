@@ -14,15 +14,16 @@ the step's. A step of the turn (a page of the listing, a fetch, a removal check)
 make more than one call: the pages of a listing level, and the follow-ups of a fetch.
 The turn's share of its upstream budget allows a step's first call, and the reader
 awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
-mapping's `pacing` spaces every call at the upstream's own rate as well, one call at a
-time, so the slower of the two holds, and a call's deadline starts once its wait is
-over. A call whose wait would reach the step's deadline is not sent
-(`sync_types.StepSpent`). A service's protocol session sends requests of its own beside
-the calls, its opening and tool listing, so it spaces and ends each of its requests
-itself, and the reader ends a call through it by the step's deadline alone
+mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
+its `concurrency` in flight, so the slower of the two holds, and a call's deadline
+starts once its wait is over. A call whose wait would reach the step's deadline is not
+sent (`sync_types.StepSpent`). A service's protocol session sends requests of its own
+beside the calls, its opening and tool listing, so it spaces and ends each of its
+requests itself, and the reader ends a call through it by the step's deadline alone
 (`Binder.spaces_requests`). A reader class holds one `Spacing` for every reader and
 session it builds, so the pace holds across the readers of a turn, its live checks and
-live operations included, and from one turn to the next.
+live operations included, across the turns a service runs at once, and from one turn
+to the next.
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -42,6 +43,7 @@ turn retires nothing its full listing leaves unnamed (`absence_retires` false).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
@@ -177,6 +179,14 @@ async def _go() -> None:
     """`before_call` of a reader no turn paces."""
 
 
+def _slot(
+    spacing: Spacing, binder: Binder, deadline: float
+) -> contextlib.AbstractAsyncContextManager[float]:
+    """The slot of one call (`Spacing.slot`), which answers when the call ends: the
+    step's deadline alone for a binder that spaces and ends its own requests."""
+    return contextlib.nullcontext(deadline) if binder.spaces_requests else spacing.slot(deadline)
+
+
 def spacing_of(
     mapping: Mapping,
     *,
@@ -185,10 +195,18 @@ def spacing_of(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> Spacing:
     """The spacing of the requests to one upstream under `mapping`: at its `pacing`'s
-    rate, each ended `timeout_s` after it starts, on `clock` and waited with `sleep`."""
+    rate and concurrency, each ended `timeout_s` after it starts, on `clock` and waited
+    with `sleep`."""
     pacing = mapping.pacing
-    interval = 0.0 if pacing is None else 1 / pacing.requests_per_second
-    return Spacing(interval, timeout_s=timeout_s, clock=clock, sleep=sleep)
+    if pacing is None:
+        return Spacing(timeout_s=timeout_s, clock=clock, sleep=sleep)
+    return Spacing(
+        1 / pacing.requests_per_second,
+        concurrency=pacing.concurrency,
+        timeout_s=timeout_s,
+        clock=clock,
+        sleep=sleep,
+    )
 
 
 def _utc_now() -> datetime:
@@ -391,6 +409,9 @@ class _Lister:
     id_path: PathSpec
     next_cursor_path: PathSpec | None
     pagination: Pagination | None
+    # Whether the call names the page size, so a short page ends an offset or page
+    # number level.
+    names_page_size: bool
 
     @classmethod
     def of(cls, level: Listing | Level) -> _Lister:
@@ -402,6 +423,7 @@ class _Lister:
             level.id_path,
             level.next_cursor_path,
             level.pagination,
+            "page_size" in named(call),
         )
 
     @property
@@ -580,9 +602,8 @@ class MappedReader:
         else:
             await self.before_call()
         binder = self._binder
-        ends = deadline if binder.spaces_requests else await self._spacing.slot(deadline)
         try:
-            async with asyncio.timeout_at(ends):
+            async with _slot(self._spacing, binder, deadline) as ends, asyncio.timeout_at(ends):
                 if not self._verified:
                     await binder.verify(ends)
                     self._verified = True
@@ -647,7 +668,7 @@ class MappedReader:
         if style == "cursor":
             following = next_cursor(value, lister.next_cursor_path) or None
         elif style in ("offset", "page_number") and pagination is not None:
-            short = "page_size" in named(lister.call) and len(listed) < pagination.page_size
+            short = lister.names_page_size and len(listed) < pagination.page_size
             if listed and not short:
                 key = "offset" if style == "offset" else "page"
                 following = str(sent[key] + (len(listed) if style == "offset" else 1))
@@ -1016,10 +1037,12 @@ class MappedReader:
         """Whether the upstream still has the document. `gone` needs the mapped
         not-found answer of a version 1 mapping and a scope that answered this reader
         before it and answers again after it; a denial, a timeout and every other
-        failure are `unknown`, and no failure is raised."""
+        failure are `unknown`, and no failure is raised. Its first call awaits
+        `before_call` too: the turn allows no step for the check, so a check that
+        calls nothing spends none (`sync_types.CallsPerStep`)."""
         if self._v2 or self._mapping.removed.mode != "fetch_not_found":
             return "unknown"
-        self._stepped = True
+        self._stepped = False
         try:
             reply = await self._fetch(document_id, deadline)
             texts, is_error = reply.texts, reply.is_error
@@ -1099,9 +1122,10 @@ class MappedSite(ABC):
     and `sleep` are what each request is sent with, the origin's name resolved with and
     a wait of the mapping's pacing waited with, on `clock`; `call_timeout_s` bounds each
     call. One `spacing` paces every reader, session and live operation the class's
-    binders serve: the worker runs one turn at a time. A replay builds a class of its
-    own, not `paced`: a recording answers each request at once, so no request waits for
-    the mapping's pacing."""
+    binders serve, across the turns the worker runs at once; each reader keeps it
+    through a share that counts its own turn's requests (`Spacing.share`). A replay
+    builds a class of its own, not `paced`: a recording answers each request at once,
+    so no request waits for the mapping's pacing."""
 
     kind: ClassVar[Literal["tool", "http"]]
     own_keys: ClassVar[frozenset[str]] = frozenset()
@@ -1135,16 +1159,16 @@ class MappedSite(ABC):
         return profiled_mapping(profile, self.kind, own_keys=self.own_keys)
 
     @abstractmethod
-    def binder(self, origin: PinnedOrigin, token: Token | None) -> Binder:
+    def binder(self, origin: PinnedOrigin, token: Token | None, spacing: Spacing) -> Binder:
         """The binder of one turn: each call to `origin`, with `token` as the bearer
-        token."""
+        token, and each request of a binder that spaces its own by `spacing`."""
 
     async def aclose(self) -> None:
         await self._transport.aclose()
 
-    def turn_binder(self) -> Binder:
+    def turn_binder(self, spacing: Spacing | None = None) -> Binder:
         """The binder of one turn's calls: to a new pinned origin of the profile's, with
-        its credential."""
+        its credential, spacing its own requests by `spacing`, the class's by default."""
         upstream = self._upstream
         origin = PinnedOrigin(
             upstream.origin,
@@ -1153,14 +1177,17 @@ class MappedSite(ABC):
             self._sleep,
             wait_s=self.call_timeout_s,
         )
-        return self.binder(origin, upstream.token if upstream.sends_credential else None)
+        token = upstream.token if upstream.sends_credential else None
+        return self.binder(origin, token, spacing or self.spacing)
 
     def reader(
         self, binding: SyncBinding, *, now: Callable[[], datetime] | None = None
     ) -> MappedReader:
-        """The reader of one claimed source, its clock `now` (the system's by default)."""
+        """The reader of one claimed source, its clock `now` (the system's by default).
+        Its requests keep the class's pace, and its `paced_s` counts them alone."""
+        spacing = self.spacing.share()
         return bound_reader(
-            self.mapping, self.turn_binder(), binding, now=now, spacing=self.spacing
+            self.mapping, self.turn_binder(spacing), binding, now=now, spacing=spacing
         )
 
 
@@ -1215,10 +1242,13 @@ class MappedOperation:
         TimeoutError, and a pace that lets the call start only past it `StepSpent`."""
         op = self._op
         binder = self._binder_of(upstream)
-        ends = deadline
-        if upstream is None and not binder.spaces_requests:
-            ends = await self._spacing.slot(deadline)
-        async with asyncio.timeout_at(ends):
+        # A recording answers at once: a call of one waits for no pace.
+        slot = (
+            _slot(self._spacing, binder, deadline)
+            if upstream is None
+            else contextlib.nullcontext(deadline)
+        )
+        async with slot as ends, asyncio.timeout_at(ends):
             await binder.verify(ends)
             reply = await binder.call(op.call, params, ends, marker=PARAM)
         refuse(self._mapping, reply)

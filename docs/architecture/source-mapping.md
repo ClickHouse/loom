@@ -534,8 +534,11 @@ one is refused, and a host leaves one out.
   not advertised read-only or advertised under another definition refuses the turn with
   `mapping_changed`. A refusal of the listing for a code that would cost one document is
   `upstream_unavailable`: the listing reads no document. The session opens with
-  `initialize`, reads a JSON answer or an event stream, imports no protocol SDK, and its
-  endpoint's own `403` or `404` is `upstream_unavailable`.
+  `initialize`, reads a JSON answer or an event stream, and imports no protocol SDK. A
+  message of the stream that names a `method` is the server's own request or notice and
+  answers no request, whatever its id. An answer of the endpoint that is no success
+  ends the turn: a `401` is `reconnect_required`, a rate limit `rate_limited`, and any
+  other status, a redirect included, `upstream_unavailable`.
 - **HTTP.** `HttpBinder` sends the request each call pins to the profile's origin
   (`HttpSite`, the reader `http_mapped`): its method, its path parts each encoded as one
   segment, its query (a key whose value is absent is left out), its fixed headers and
@@ -568,7 +571,10 @@ connection, the answer's headers and every piece of its body. A call cut by it r
 whose matcher the answer meets ends the turn in its state (`needs_reconnect` as
 `reconnect_required`, `rate_limited`, `upstream_disabled`), ahead of any class the
 transport gives it. Over HTTP the error flag is a status of 400 or more and the one text
-is the body. Then a listing's `expired_cursor`, which starts the listing over once (a
+is the body: a success that a `text` call reads, decoded in the character set its
+`Content-Type` declares (UTF-8, US-ASCII, ISO-8859-1 or Windows-1252, any other being
+`protocol`), and any other answer decoded as UTF-8, bytes that do not decode replaced.
+Then a listing's `expired_cursor`, which starts the listing over once (a
 second expiry in one call is `protocol`); then `denied`; then the transport's own class:
 an error tool result is `protocol`, and an HTTP answer reads as the table says.
 
@@ -593,7 +599,8 @@ an expired cursor, and the follow-ups of a fetch.
   The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
   every call is one step of the share.
 - **The pace.** The mapping's `pacing` spaces the calls at the upstream's own rate as
-  well, one call at a time. A call's own deadline starts once its wait is over.
+  well, with at most its `concurrency` in flight at once. A call's own deadline starts
+  once its wait is over.
 - **A call the pace cuts.** A call whose wait would reach the step's deadline is not
   sent. The step ends at once, and the turn reads it as its time spent, as when its
   share has no step left (`sync_types.StepSpent`). The next turn lists the page that
@@ -603,7 +610,9 @@ an expired cursor, and the follow-ups of a fetch.
 - **Moving on.** A turn moved its source on once it committed a page, or once the server
   stored one of its puts or answered `unchanged` for a copy the source held: the next
   turn finds that copy current and does not fetch it again. An `unchanged` answer for a
-  document with no copy stored nothing, as for a document the server keeps out.
+  document with no copy stored nothing, as for a document the server keeps out. An
+  upload a batch carries counts once the batch is answered: a turn the pace cut sends
+  the batch of the page that was cut first, and is judged after it.
 - **Resting a profile.** A turn the pace cut leaves its profile out of the claims
   (`sync.Resting`) in two cases. When it moved nothing on, the next turn sends the same
   calls before the one that was not sent, so a turn claimed before the pace lets that
@@ -617,11 +626,12 @@ an expired cursor, and the follow-ups of a fetch.
   profile is left out. After any other cut the profile stays in the claims, and its
   next turn waits for the pace and reads on.
 - **Ending `timeout`.** A turn that moved nothing on ends `timeout` when the pace alone
-  would have cut it: one interval for each call since the listing's first
+  would have cut it: one interval for each of its own calls since the listing's first
   (`sync_types.Paced`) starts the call it cut at or past the turn's length, so no turn
   reads further at that pace. The source backs off with that error rather than listing
   the same page at every interval. What else held its calls back (a qualification, the
-  share, a slow answer) does not count, as a turn it does not hold reads on.
+  share, a slow answer, the calls of another turn of the profile) does not count, as a
+  turn it does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
   turn's first call. A service's protocol session sends requests of its own beside the
   calls, so it spaces each of its requests by the pacing in the reader's place. The
@@ -631,10 +641,14 @@ an expired cursor, and the follow-ups of a fetch.
 - **Where the pace is kept.** The pace holds per profile in a service, and per
   connection and mapping beside a host, not per reader. A service's reader class, and
   beside a host each connection under each mapping, holds one spacing for every reader
-  it builds. The readers of a turn, its live checks and live operations included, and
-  the next turn of one worker keep it. Beside a host the next run keeps it too, through
-  the `HostState` the job keeps and gives each run. Two profiles or two mappings of one
-  upstream, and two workers, each keep their own pace.
+  it builds. The readers of a turn, its live checks and live operations included, the
+  turns a service runs at once (`turn_concurrency`) and the next turn of one worker
+  keep it: each call reserves its start before it waits, so two turns never start
+  calls closer than the pace allows. Each reader counts its own turn's calls alone
+  (`Spacing.share`). Beside a host the next run keeps the pace too, through the
+  `HostState` the job keeps and gives each run, which drops the pace of a connection
+  the host no longer allows or a mapping it no longer holds. Two profiles or two
+  mappings of one upstream, and two workers, each keep their own pace.
 - **A replay.** A replay of a recording waits for no pace: its reader class is built
   with `paced` false. A replayed mapped reader reads its clock at the recording's time,
   in a service as beside a host. A tool recording holds the tool calls rather than a

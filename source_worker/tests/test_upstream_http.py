@@ -180,10 +180,11 @@ async def test_a_path_that_leaves_the_origin_is_never_asked() -> None:
 
 
 class _Clock:
-    """A clock its sleep moves, or with `moves` off one no sleep moves, as a replay's."""
+    """A clock its sleep moves, or with `moves` off one no sleep moves, as a replay's.
+    With `yields`, each sleep first lets every other task run, as a wait does."""
 
-    def __init__(self, *, moves: bool = True) -> None:
-        self.t, self.moves = 100.0, moves
+    def __init__(self, *, moves: bool = True, yields: bool = False) -> None:
+        self.t, self.moves, self.yields = 100.0, moves, yields
         self.waits: list[float] = []
 
     def __call__(self) -> float:
@@ -191,8 +192,16 @@ class _Clock:
 
     async def sleep(self, seconds: float) -> None:
         self.waits.append(seconds)
+        if self.yields:
+            await asyncio.sleep(0)
         if self.moves:
             self.t += seconds
+
+
+async def _ends(spacing: Spacing, deadline: float) -> float:
+    """When the request a slot of `spacing` lets start ends; the slot is left at once."""
+    async with spacing.slot(deadline) as ends:
+        return ends
 
 
 async def test_a_request_ends_its_own_timeout_after_its_wait() -> None:
@@ -201,7 +210,7 @@ async def test_a_request_ends_its_own_timeout_after_its_wait() -> None:
     time."""
     clock = _Clock()
     spacing = Spacing(2.0, timeout_s=3.0, clock=clock, sleep=clock.sleep)
-    assert [await spacing.slot(1000.0) for _ in range(3)] == [103.0, 105.0, 107.0]
+    assert [await _ends(spacing, 1000.0) for _ in range(3)] == [103.0, 105.0, 107.0]
     assert clock.waits == [2.0, 2.0]
 
 
@@ -213,10 +222,10 @@ async def test_a_start_at_or_past_the_deadline_spends_the_step_at_once() -> None
     take from then."""
     clock = _Clock()
     spacing = Spacing(2.0, timeout_s=3.0, clock=clock, sleep=clock.sleep)
-    assert await spacing.slot(101.0) == 101.0
+    assert await _ends(spacing, 101.0) == 101.0
     for deadline in (101.0, 102.0):
         with pytest.raises(StepSpent) as spent:
-            await spacing.slot(deadline)
+            await _ends(spacing, deadline)
         assert (spent.value.code, spent.value.wait_s, spent.value.timeout_s) == (
             "timeout",
             2.0,
@@ -232,13 +241,67 @@ async def test_the_pace_counts_one_interval_for_each_request_it_let_start() -> N
     clock = _Clock()
     spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
     assert spacing.paced_s() == 0.0
-    await spacing.slot(1000.0)
+    await _ends(spacing, 1000.0)
     clock.t += 5.0  # a slow answer: the next request starts at once
-    await spacing.slot(1000.0)
+    await _ends(spacing, 1000.0)
     assert spacing.paced_s() == 4.0
     with pytest.raises(StepSpent):
-        await spacing.slot(clock.t + 1.0)
+        await _ends(spacing, clock.t + 1.0)
     assert spacing.paced_s() == 4.0
+
+
+async def test_a_share_keeps_the_pace_and_counts_its_own_starts() -> None:
+    """Fails when a share of a spacing starts its requests on a pace of its own, so two
+    turns of one profile would each send at the full rate, or when its `paced_s` counts
+    the requests of the spacing it was shared from: a turn would read another turn's
+    requests as its own pace and end `timeout` for them."""
+    clock = _Clock()
+    spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
+    shared = spacing.share()
+    await _ends(spacing, 1000.0)
+    await _ends(shared, 1000.0)
+    await _ends(shared, 1000.0)
+    assert clock.waits == [2.0, 2.0]
+    assert (spacing.paced_s(), shared.paced_s()) == (2.0, 4.0)
+
+
+async def test_requests_asked_at_once_reserve_their_starts_one_interval_apart() -> None:
+    """Fails when two requests that wait for the pace at once both read the same next
+    start: the turns a service runs at once would send to the upstream at one instant,
+    faster than its pacing allows."""
+    clock = _Clock(moves=False, yields=True)
+    spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
+    await _ends(spacing, 1000.0)
+    await asyncio.gather(_ends(spacing, 1000.0), _ends(spacing, 1000.0))
+    assert clock.waits == [2.0, 4.0]
+
+
+async def test_no_more_requests_than_the_concurrency_are_in_flight_at_once() -> None:
+    """Fails when a request starts while the concurrency's worth of others are in
+    flight, as two turns of one profile would on an upstream that serves one request at
+    a time, or when the wait for one of them to end outlasts the deadline."""
+    spacing = Spacing(concurrency=1)
+    held, order = asyncio.Event(), []
+
+    async def first() -> None:
+        async with spacing.slot(_soon()):
+            order.append("first")
+            await held.wait()
+        order.append("first ended")
+
+    async def second() -> None:
+        async with spacing.slot(_soon()):
+            order.append("second")
+
+    running = asyncio.create_task(first())
+    await asyncio.sleep(0)
+    with pytest.raises(TimeoutError):
+        await _ends(spacing, _soon(0.05))
+    waiting = asyncio.create_task(second())
+    await asyncio.sleep(0)
+    held.set()
+    await asyncio.gather(running, waiting)
+    assert order == ["first", "first ended", "second"]
 
 
 async def test_a_start_is_read_on_the_clock_after_its_wait() -> None:
@@ -248,5 +311,5 @@ async def test_a_start_is_read_on_the_clock_after_its_wait() -> None:
     deadline."""
     clock = _Clock(moves=False)
     spacing = Spacing(5.0, clock=clock, sleep=clock.sleep)
-    assert [await spacing.slot(130.0) for _ in range(20)] == [130.0] * 20
+    assert [await _ends(spacing, 130.0) for _ in range(20)] == [130.0] * 20
     assert clock.waits == [5.0] * 19

@@ -147,7 +147,7 @@ class McpSite(MappedSite):
         self._path = path
         return mapping
 
-    def binder(self, origin: PinnedOrigin, token: Token | None) -> McpBinder:
+    def binder(self, origin: PinnedOrigin, token: Token | None, spacing: Spacing) -> McpBinder:
         # The session spaces and ends every request by the mapping's pacing, the ones
         # that open it and list its tools inside the turn's first call included.
         session = McpSession(
@@ -155,6 +155,6 @@ class McpSite(MappedSite):
             self._path,
             token=token,
             limit=self.mapping.limits.max_result_bytes,
-            spacing=self.spacing,
+            spacing=spacing,
         )
         return McpBinder(self.mapping, session, spaces_requests=True)

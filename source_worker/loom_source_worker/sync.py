@@ -70,14 +70,15 @@ turn's deadline.
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). A
 reader that makes more than one upstream call in a step (`sync_types.CallsPerStep`) has
-the share allow each call after the first as a step too; any other sends the rest at its
-own pace. The exchanges with the server renew the share when it is due, and `renew` does
-when none is; a server that answers no share leaves the steps unpaced. A renewal the
-server does not answer, from a build without the op or over its rate limit, is a wait and
-never ends the turn.
+the share allow each call after the first as a step too, and each call of a removal
+check, the first included, so a check that calls nothing spends no step; any other
+sends the rest at its own pace. The exchanges with the server renew the share when it
+is due, and `renew` does when none is; a server that answers no share leaves the steps
+unpaced. A renewal the server does not answer, from a build without the op or over its
+rate limit, is a wait and never ends the turn.
 
 A reader whose own pace lets its next request start only past the turn's deadline
-(`sync_types.StepSpent`) ends the step at once: `_Turn._bound` says how the turn ends.
+(`sync_types.StepSpent`) ends the step at once: `_Turn._rest` says how the turn ends.
 
 A reader whose upstream answers that an upstream admin turned its API off ends the turn
 `upstream_disabled`, with what the mapping says that admin does to turn it on again,
@@ -369,7 +370,7 @@ class TurnReport:
     # The reader's own counts for the turn, from a reader that reports them.
     reader_stats: dict[str, int] = field(default_factory=dict)
     # The source's profile digest, and until when on the turn's `now` clock the claims
-    # leave it out for the reader's own pace (`_Turn._bound`).
+    # leave it out for the reader's own pace (`_Turn._rest`).
     paced_until: tuple[str, float] | None = None
 
 
@@ -482,6 +483,9 @@ class _LiveReader:
     async def removed(
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]:
+        if isinstance(self._reader, CallsPerStep):
+            # It steps for the check's first call itself (`_Live.subject`).
+            return await self._reader.removed(document_id, deadline=deadline)
         return await self._live.call(lambda: self._reader.removed(document_id, deadline=deadline))
 
 
@@ -834,16 +838,18 @@ class _Turn(_Paced):
         # Whether the bound reader retires a copy its listing does not name: the last
         # commit of one that does not says so, and clears a retirement held before.
         self._absence_retires = True
-        # Until when, on `now`, the claims leave the profile out for its reader's pace (`_bound`).
+        # Until when, on `now`, the claims leave the profile out for its reader's pace (`_rest`).
         self._paced_until: float | None = None
-        # Whether a put of the turn moved its source on (`_bound`).
-        self._put_moved = False
+        # Whether the turn moved its source on: a page committed, or an upload the next
+        # turn finds current (`_rest`).
+        self._moved_on = False
         # The bound reader, when it paces itself, and its pace once the turn's share
-        # allowed the listing's first request (`_bound`).
+        # allowed the listing's first request (`_rest`).
         self._paced: Paced | None = None
         self._paced_from = 0.0
-        # Whether the reader's pace stalled the turn, which then ends `timeout` (`_bound`).
-        self._stalled = False
+        # The reader's `StepSpent` that cut the turn, with when on `now` its pace lets the
+        # request it did not send start (`_bound`, `_rest`).
+        self._cut: tuple[StepSpent, float] | None = None
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -982,7 +988,7 @@ class _Turn(_Paced):
         try:
             try:
                 listing = await self._bind_and_sync()
-                if self._stalled:
+                if self._rest():
                     error = "timeout"
             except ReaderError as e:
                 error = e.code if e.code in _TURN_ERRORS else "protocol"
@@ -1331,6 +1337,7 @@ class _Turn(_Paced):
                     await self._flush()
                     await self._page(self._observed, page.checkpoint)
                     self._observed = []
+                    self._moved_on = True
                     if more:
                         # Past the last page the deadline cuts only the absence check.
                         if self._now() >= self._deadline:
@@ -1461,11 +1468,29 @@ class _Turn(_Paced):
         A reader's `StepSpent` raises `_Spent` whether or not a commit landed: its pace
         left its next request no time and no request is in flight, as when the share has
         no step left. The listing ends `partial`, and the next turn lists the page that
-        was cut again from its start. The turn moved its source on once it committed a
-        page, or once the server stored one of its puts or answered `unchanged` for a
-        copy the source held: the next turn finds that copy current. An `unchanged`
-        answer for a document with no copy, as for one the server keeps out, stored
-        nothing.
+        was cut again from its start. The turn is judged once that page's uploads are
+        sent (`_rest`)."""
+        try:
+            yield
+        except StepSpent as e:
+            self._cut = (e, self._now() + e.wait_s)
+            raise _Spent from e
+        except ReaderError as e:
+            # A commit that failed ended the turn, so each one counted has landed.
+            if e.code == "timeout" and self._seq and self._now() >= self._deadline:
+                raise _Spent from e
+            raise
+
+    def _rest(self) -> bool:
+        """Judge a turn its reader's pace cut (`_bound`), once the uploads of the page it
+        cut were sent and answered, and answer whether the turn stalled, which then ends
+        `timeout`. The reader sends nothing after the cut, so its pace is still the one
+        that cut the turn.
+
+        The turn moved its source on once it committed a page, or once the server stored
+        one of its uploads or answered `unchanged` for a copy the source held: the next
+        turn finds that copy current. An `unchanged` answer for a document with no copy,
+        as for one the server keeps out, stored nothing.
 
         The report names the profile with the time the pace lets the unsent request
         start (`TurnReport.paced_until`), and a worker's claims leave the profile out
@@ -1477,21 +1502,16 @@ class _Turn(_Paced):
         A turn that moved nothing on is stalled when the pace alone, from the listing's
         first request, would start the unsent request at or past the turn's length: no
         turn reads further at that pace, so the turn ends `timeout` and the source backs
-        off. What else held the listing back (a qualification, the share, a slow
-        answer) does not count, as a turn without it reads on."""
-        try:
-            yield
-        except StepSpent as e:
-            moved = self._seq > 0 or self._put_moved
-            if not moved or e.wait_s + e.timeout_s > self._length_s:
-                self._paced_until = self._now() + e.wait_s
-            self._stalled = not moved and self._pace_s() - self._paced_from >= self._length_s
-            raise _Spent from e
-        except ReaderError as e:
-            # A commit that failed ended the turn, so each one counted has landed.
-            if e.code == "timeout" and self._seq and self._now() >= self._deadline:
-                raise _Spent from e
-            raise
+        off. The pace counts the turn's own requests alone, not those of a turn beside
+        it on the same profile. What else held the listing back (a qualification, the
+        share, a slow answer, another turn's requests) does not count, as a turn
+        without it reads on."""
+        if self._cut is None:
+            return False
+        spent, back = self._cut
+        if not self._moved_on or spent.wait_s + spent.timeout_s > self._length_s:
+            self._paced_until = back
+        return not self._moved_on and self._pace_s() - self._paced_from >= self._length_s
 
     def _current(self, held: _Copy | None, revision: str) -> bool:
         """Whether the copy `held` is the document at `revision` and can be searched,
@@ -1573,8 +1593,10 @@ class _Turn(_Paced):
                 return "", moved
             if held and e.code == "protocol":
                 # A fetch that found nothing fails as any unreadable answer does; only
-                # the reader's own removal check says the document is gone.
-                await self._step()
+                # the reader's own removal check says the document is gone. A reader
+                # that steps for each of its calls steps for the check's first itself.
+                if not isinstance(reader, CallsPerStep):
+                    await self._step()
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
                     return "gone", moved
             counts["failed"] += 1
@@ -1783,7 +1805,7 @@ class _Turn(_Paced):
         if status == "stored" or (status == "unchanged" and one.held):
             # An `unchanged` answer for a document with no copy stored nothing, as for one
             # the server keeps out: the next turn sends it again.
-            self._put_moved = True
+            self._moved_on = True
         self._moved(one.retires, status)
 
     def _moved(self, retires: str, status: str) -> None:

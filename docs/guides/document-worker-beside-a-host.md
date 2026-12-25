@@ -90,7 +90,8 @@ The job keeps one `HostState` for as long as it runs and gives it to every call,
 call at a time.
 
 - The state holds each mapping's pace on each connection, so the pace holds from one
-  call to the next however often the job runs.
+  call to the next however often the job runs. A call drops the pace of a connection
+  it no longer allows and of a mapping its directory no longer holds.
 - A job that starts a new process for each call starts with a new state. Such a job
   must call no more often than its slowest mapping's `pacing` allows one request.
 

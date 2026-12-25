@@ -50,9 +50,12 @@ _ENDPOINT_CODES: Final = frozenset({"denied", "not_found", "protocol"})
 class _Body:
     """The body of one answer as it arrives, read until it holds the answer to the
     request `request_id`: an event stream stops being read at the event that holds it,
-    and a JSON body is read whole. `data` is the body with its carriage returns dropped:
-    a line of an event stream may end with one, and in JSON one is whitespace outside a
-    string and never written inside one, so no valid body reads otherwise."""
+    and a JSON body is read whole. A message of the stream that names a `method` is a
+    request or a notice of the server's own, whose id the server numbers itself, so it
+    answers no request even under the same id. `data` is the body with its carriage
+    returns dropped: a line of an event stream may end with one, and in JSON one is
+    whitespace outside a string and never written inside one, so no valid body reads
+    otherwise."""
 
     def __init__(self, request_id: int) -> None:
         self._id = request_id
@@ -75,7 +78,7 @@ class _Body:
                 if line.startswith(b"data:")
             )
             message = _message(data) if data else None
-            if message is not None and message.get("id") == self._id:
+            if message is not None and message.get("id") == self._id and "method" not in message:
                 self.event = message
         return self.event is None
 
@@ -189,17 +192,17 @@ class McpSession:
         if version not in PROTOCOL_VERSIONS:
             raise ReaderError("protocol")
         self._version = version
-        ends = await self._spacing.slot(deadline)
-        sent = await self._origin.request(
-            "POST",
-            self._path,
-            limit=0,
-            deadline=ends,
-            headers=self._headers(),
-            json_body={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            token=self._token,
-            every_status=True,
-        )
+        async with self._spacing.slot(deadline) as ends:
+            sent = await self._origin.request(
+                "POST",
+                self._path,
+                limit=0,
+                deadline=ends,
+                headers=self._headers(),
+                json_body={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                token=self._token,
+                every_status=True,
+            )
         if sent.status not in (200, 202, 204):
             _refuse(sent)
 
@@ -217,17 +220,17 @@ class McpSession:
         self._sent += 1
         request_id = self._sent
         body = _Body(request_id)
-        ends = await self._spacing.slot(deadline)
-        answer = await self._origin.request(
-            "POST",
-            self._path,
-            limit=limit,
-            deadline=ends,
-            headers=self._headers(),
-            json_body={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
-            token=self._token,
-            feed=body.feed,
-        )
+        async with self._spacing.slot(deadline) as ends:
+            answer = await self._origin.request(
+                "POST",
+                self._path,
+                limit=limit,
+                deadline=ends,
+                headers=self._headers(),
+                json_body={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+                token=self._token,
+                feed=body.feed,
+            )
         if answer.status != 200:
             _refuse(answer)
         if answer.cut:

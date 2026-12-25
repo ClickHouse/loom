@@ -50,6 +50,7 @@ from ..upstream_http import (
     PinnedOrigin,
     Resolver,
     SiteTransport,
+    charset,
     is_path,
     media_type,
 )
@@ -102,15 +103,6 @@ COUNTERS = (
 )
 # A Markdown link's target: `](target)`, `](<target>)` or `](target "title")`.
 _LINK_RE = re.compile(r"\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-# The character sets a page may declare; any other is not decoded.
-_CHARSETS = {
-    "utf-8": "utf-8",
-    "utf8": "utf-8",
-    "us-ascii": "ascii",
-    "iso-8859-1": "iso-8859-1",
-    "latin1": "iso-8859-1",
-    "windows-1252": "cp1252",
-}
 
 
 class _MarkdownAlternate(Strict):
@@ -351,18 +343,6 @@ def _path_tags(path: str, count: int) -> tuple[str, ...]:
     segments = [segment for segment in path.split("?", 1)[0].split("/") if segment][:count]
     tags = (f"path:{segment.lower()}" for segment in segments)
     return tuple(dict.fromkeys(tag for tag in tags if len(tag) <= MAX_TAG_CHARS))
-
-
-def _charset(headers: httpx.Headers) -> str:
-    """The codec of a page's declared character set, UTF-8 when it declares none."""
-    for parameter in headers.get("content-type", "").split(";")[1:]:
-        name, _, value = parameter.partition("=")
-        if name.strip().lower() == "charset":
-            codec = _CHARSETS.get(value.strip().strip("\"'").lower())
-            if codec is None:
-                raise ReaderError("protocol")
-            return codec
-    return "utf-8"
 
 
 def _h1(line: str) -> str | None:
@@ -659,7 +639,7 @@ class SitemapReader:
         # no document; `removed` is the call that reports the page gone.
         if read.status != 200 or media_type(read.headers) != "text/html":
             raise ReaderError("protocol")
-        title, text = to_markdown(read.body.decode(_charset(read.headers), "replace"))
+        title, text = to_markdown(read.body.decode(charset(read.headers), "replace"))
         if self._config.markdown_alternate is not None:
             self._count("markdown_fallback")
         return self._document(path, title, text)
@@ -783,7 +763,7 @@ class SitemapReader:
         if answer.status != 200 or answer.cut or media_type(answer.headers) not in MARKDOWN_TYPES:
             return None
         try:
-            text = answer.body.decode(_charset(answer.headers), "replace")
+            text = answer.body.decode(charset(answer.headers), "replace")
         except ReaderError:
             return None
         return _markdown_title(text), text

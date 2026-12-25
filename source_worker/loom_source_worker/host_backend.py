@@ -77,9 +77,10 @@ class HostBackend:
     tool listing it starts with. A mapping's pacing holds for each connection across
     the readers of a turn, its live checks included, and from one turn to the next: the
     backend runs one turn at a time. `spacings` holds the spacing of each connection
-    under each mapping, which the backend fills; a run beside a host gives the one its
-    job keeps, so the pace holds from one run to the next too. A spacing reads `clock`,
-    the clock of the turns' deadlines, and waits with `sleep`."""
+    under each mapping, which the backend fills, and from which it drops the spacing of
+    a connection it no longer allows or a mapping it no longer holds; a run beside a
+    host gives the one its job keeps, so the pace holds from one run to the next too. A
+    spacing reads `clock`, the clock of the turns' deadlines, and waits with `sleep`."""
 
     def __init__(
         self,
@@ -100,6 +101,9 @@ class HostBackend:
         self._home_namespace = home_namespace
         self._call_timeout_s = call_timeout_s
         self._spacings: Spacings = {} if spacings is None else spacings
+        for ref, held in list(self._spacings):
+            if ref not in allowed_refs or held not in self._mappings:
+                del self._spacings[ref, held]
         self._clock, self._sleep = clock, sleep
 
     def _allowed(self, ref: str) -> bool:

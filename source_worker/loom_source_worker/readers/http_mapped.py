@@ -7,7 +7,10 @@ fixed headers and its body, with only the mapping's placeholders filled in. A PO
 only where the mapping marks it a read. An answer keeps its class: a rate limit and an
 outage end the turn, and a denial or a missing document costs that document
 (`upstream_http.classify`). The error states of the mapping are matched first, against
-the answer's status of 400 or more as its error flag and its body as its one text.
+the answer's status of 400 or more as its error flag and its body as its one text: a
+success read as text decoded in the character set it declares, a character set the
+reader does not decode being `protocol`, and every other answer as UTF-8. Bytes that do
+not decode are replaced.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ import httpx
 from ..mapping import PLACEHOLDER, Call, HttpCall, Mapping, fill
 from ..mapping_read import transport
 from ..sync_types import ReaderError
-from ..upstream_http import PinnedOrigin, Token, classify
+from ..upstream_http import PinnedOrigin, Spacing, Token, charset, classify
 from .mapped import MappedSite, Reply
 
 _ACCEPT: Final = {"json": "application/json", "text": "text/*"}
@@ -95,8 +98,9 @@ class HttpBinder:
         marker: str = PLACEHOLDER,
         link: str = "",
     ) -> Reply:
-        # The walk names only the mapping's requests, and the budget admits a POST only
-        # where the mapping marks it a read: anything else is a defect, refused.
+        # The walk names only the mapping's requests, which is what holds a GET or a HEAD
+        # to them. The budget admits a POST only where the mapping marks it a read, and
+        # a tool call is no request: either is a defect, refused.
         if not isinstance(call, HttpCall) or (call.method == "POST" and not call.read_post):
             raise ReaderError("tool_not_allowed")
         target = _target(call, values, marker)
@@ -119,17 +123,25 @@ class HttpBinder:
             token=self._token,
             every_status=True,
         )
+        refusal = classify(answer)
         structured = None
-        if call.result == "json" and 200 <= answer.status < 300 and not answer.cut:
+        text = answer.body.decode("utf-8", "replace")
+        if refusal is None and call.result == "json":
             try:
                 structured = json.loads(answer.body)
             except (ValueError, RecursionError):
                 structured = None
+        elif refusal is None:
+            # A text result is read in the character set its answer declares.
+            try:
+                text = answer.body.decode(charset(answer.headers), "replace")
+            except ReaderError as e:
+                refusal = e
         return Reply(
             structured,
-            [answer.body.decode("utf-8", "replace")],
+            [text],
             answer.status >= 400,
-            classify(answer),
+            refusal,
             _next_link(answer.headers),
             self._origin.origin + target,
         )
@@ -142,5 +154,6 @@ class HttpSite(MappedSite):
 
     kind = "http"
 
-    def binder(self, origin: PinnedOrigin, token: Token | None) -> HttpBinder:
+    def binder(self, origin: PinnedOrigin, token: Token | None, spacing: Spacing) -> HttpBinder:
+        # Each call is one request, which the reader spaces itself.
         return HttpBinder(self.mapping, origin, token=token)

@@ -260,6 +260,59 @@ async def test_the_access_paths_give_a_fetched_document_its_access_list() -> Non
         await reader.fetch("two", deadline=_soon())
 
 
+def _text_fetch(**changed: Any) -> dict[str, Any]:
+    """A mapping whose fetch reads a page's text."""
+    raw = _mapping(**changed)
+    raw["fetch"] = {
+        "http": {"path": ["p", {"$value": "document_id"}], "result": "text"},
+        "result": "text",
+        "media_type": "text/plain",
+    }
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("declared", "body", "text"),
+    [
+        (
+            "text/plain; charset=iso-8859-1",
+            "Caf\u00e9 notes.".encode("latin-1"),
+            "Caf\u00e9 notes.",
+        ),
+        ('text/plain; charset="windows-1252"', b"\x93Quoted\x94", "\u201cQuoted\u201d"),
+        ("text/plain", "Caf\u00e9 notes.".encode(), "Caf\u00e9 notes."),
+    ],
+)
+async def test_a_text_result_is_read_in_the_character_set_it_declares(
+    declared: str, body: bytes, text: str
+) -> None:
+    """Fails when a text answer is read as UTF-8 whatever character set it declares: a
+    page served as ISO-8859-1 or windows-1252 would be stored with replacement
+    characters and no error."""
+    headers = {"content-type": declared}
+    site = Origin(lambda request: httpx.Response(200, content=body, headers=headers))
+    document = await _reader(site, _text_fetch()).fetch("one", deadline=_soon())
+    assert document.text == text
+
+
+async def test_a_text_result_in_a_character_set_the_reader_does_not_decode_is_protocol() -> None:
+    """Fails when a text answer that declares a character set the reader does not
+    decode is read as UTF-8 rather than refused, or is refused before the mapping's
+    error states are matched against it read as UTF-8."""
+    disabled = {
+        "matcher": {"is_error": False, "text_prefix": "API disabled"},
+        "state": "upstream_disabled",
+        "action": "An admin turns API access on.",
+    }
+    raw = _text_fetch(error_states=[disabled])
+    headers = {"content-type": "text/plain; charset=utf-7"}
+    for body, code in ((b"Some text.", "protocol"), (b"API disabled.", "upstream_disabled")):
+        site = Origin(lambda request, body=body: httpx.Response(200, content=body, headers=headers))
+        with pytest.raises(ReaderError) as refused:
+            await _reader(site, raw).fetch("one", deadline=_soon())
+        assert refused.value.code == code
+
+
 async def test_an_html_page_is_read_as_markdown() -> None:
     raw = _mapping()
     raw["fetch"] = {
@@ -421,10 +474,13 @@ async def test_the_turns_of_a_paced_profile_read_on_past_the_request_the_pace_cu
     assert sorted(server.copies) == ["a", "b"]
 
 
-async def test_a_paced_turn_whose_puts_loom_answers_unchanged_reads_on() -> None:
+@pytest.mark.parametrize("batches", [False, True])
+async def test_a_paced_turn_whose_refreshes_loom_stored_reads_on(batches: bool) -> None:
     """Fails when a turn that its pace cut before its first page commit, after Loom
-    answered a put `unchanged`, ends `timeout` or leaves its profile out of the claims:
-    Loom wrote that copy's list, and the next turn fetches only what is still due. A
+    wrote the list of a copy it held, ends `timeout` or leaves its profile out of the
+    claims: the next turn fetches only what is still due. A put writes the list to the
+    copy alone and answers `unchanged`; a batch writes the copy whole and answers
+    `stored`, once the turn sends the batch of the page that was cut, after the cut. A
     mirrored source reads each list again once it is past half its bound, and a page
     whose lists are all due would end each turn of that refresh `timeout` and back the
     source off. The second turn, claimed at once, lists at 2.5 when the pace allows,
@@ -442,8 +498,11 @@ async def test_a_paced_turn_whose_puts_loom_answers_unchanged_reads_on() -> None
     options = site.options(clock=clock, sleep=clock.sleep, call_timeout_s=0.5)
     held = HttpSite(profile("http_mapped", raw), **options)
     server = _Server()
-    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 2
-    server.features, server.access, server.lag_bound_s = [sync.ACCESS_LISTS], "mirrored", 3600
+    # A turn that sends batches keeps half its reading time for its last batch: each
+    # turn reads for 2 s.
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + (4 if batches else 2)
+    server.features = [sync.ACCESS_LISTS, *([sync.PUT_BATCH] if batches else [])]
+    server.access, server.lag_bound_s = "mirrored", 3600
     for key in "ab":
         # The copy holds the page at its revision, with a list that was never read.
         server.hold(key, "r1", f"The text of {key}.")
@@ -466,8 +525,9 @@ async def test_a_paced_turn_whose_puts_loom_answers_unchanged_reads_on() -> None
         None,
     ]
     assert site.targets() == ["/v1/pages", "/v1/pages/a", "/v1/pages", "/v1/pages", "/v1/pages/b"]
-    assert [put["document_id"] for put in server.sent("put")] == ["a", "b"]
-    assert sum(report.counts["uploaded"] for report in reports) == 0
+    assert server.uploaded() == ["a", "b"]
+    assert len(server.sent("put_batch")) == (2 if batches else 0)
+    assert sum(report.counts["uploaded"] for report in reports) == (2 if batches else 0)
 
 
 async def test_a_paced_turn_whose_put_loom_keeps_out_moved_nothing_on() -> None:
@@ -807,9 +867,10 @@ async def test_a_stalled_call_ends_inside_the_call_timeout() -> None:
     assert loop.time() - started < 1.2
 
 
-async def test_a_request_the_mapping_does_not_hold_is_never_sent() -> None:
+async def test_a_post_that_is_no_read_or_a_tool_call_is_refused_before_any_request() -> None:
     """Fails when the binder sends a POST the mapping does not mark a read, or a tool
-    call, instead of refusing it before any request."""
+    call, instead of refusing it before any request. The walk names only the mapping's
+    requests, which is what holds a GET to them."""
     site = Origin(lambda request: json_answer({}))
     mapping = load(json.dumps(HTTP_MAPPING).encode())
     origin = PinnedOrigin(ORIGIN, site, site.resolve, site.sleep)
