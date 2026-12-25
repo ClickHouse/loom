@@ -8,7 +8,9 @@ checked, and a user granted more than reading blocks the source, with the refuse
 shown to a namespace admin alone. The links and facets a row declares reach its copy
 under the profile its source was given: a link of a known relation is served, one of an
 unknown relation is not and is counted on the source's row, and a facet value the
-profile's rule reads is found by a filter.
+profile's rule reads is found by a filter. A row its owner loaded waits for the source's
+next turn until the owner signals the load with `knowledge.source.sync_now`, and is then
+searchable within the source's content lag bound.
 
 Who reads a per-document copy is checked where the server requires sign-in, so that
 case skips elsewhere and runs in CI's auth-on step. That no other principal sees a
@@ -21,6 +23,7 @@ The tests import the worker package, which is installed beside the server:
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -33,7 +36,7 @@ from loom_source_worker.loom_client import HttpLoom
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import until_searchable, wait_until
 from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
 from tests.integration.fixtures.access import READER, Principal, session
 from tests.integration.test_service_worker_turn import (
@@ -510,6 +513,63 @@ async def test_the_links_and_facets_a_row_declares_reach_its_copy_under_the_prof
             copy = hit["source_uri"]
             linked = wait_until(lambda: edges(copy), max_wait=60)
             assert linked == [(copy, "references", _LINKED)], linked
+        finally:
+            await loom.aclose()
+            await backend.aclose()
+    finally:
+        records.drop()
+
+
+async def test_a_load_its_owner_signals_is_searchable_within_the_content_bound(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    ch_client: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when a row the table's owner loaded is read before the owner signals the
+    load with knowledge.source.sync_now, while the source waits out its interval, or when
+    the worker's next poll after the signal does not make it searchable within the
+    source's content lag bound."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("table-load"))
+    records = _Records(ch_client, tmp_path)
+    try:
+        records.write(1, f"The {_WORDS[0]} pump is primed before each shift.", minute=1)
+        profile = parse_profile(json.dumps(records.profile()).encode())
+        backend = ServiceBackend([profile])
+        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        _assign(base, administrator, org, profile)
+        loom = _service(base, mint_test_token, org, tmp_path)
+        reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
+        owner = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
+
+        def found(number: int) -> bool:
+            """Whether a reader of the namespace finds the copy of record `number`."""
+            search = {"org": org, "namespace": DOCS, "query": f"{_WORDS[number - 1]} pump"}
+            answer = _post(base, reader, "knowledge.search", {**search, "top_k": 5})
+            assert answer.status_code == 200, answer.text[:300]
+            return any(
+                (hit.get("synced_from") or {}).get("document_id") == f"{REPOSITORY}#{number}"
+                for hit in answer.json()["results"]
+            )
+
+        try:
+            await _until_idle(loom, backend)
+            assert found(1)
+            records.write(2, f"The {_WORDS[1]} pump is primed before each shift.", minute=2)
+            # The source is not due again within its interval: the row waits.
+            await _until_idle(loom, backend)
+            assert not found(2)
+            at = {"org": org, "namespace": DOCS, "name": NAME}
+            asked = _post(base, owner, "knowledge.source.sync_now", at)
+            assert asked.status_code == 200, asked.text[:300]
+            signalled = time.monotonic()
+            await _until_idle(loom, backend)
+            entry = _entry(base, reader, org)
+            assert entry["sync"]["status"] == "ok"
+            bound = entry["contract"]["lag_bounds"]["content_s"]
+            await until_searchable(lambda: found(2), signalled, bound)
         finally:
             await loom.aclose()
             await backend.aclose()

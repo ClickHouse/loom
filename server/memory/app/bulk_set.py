@@ -881,6 +881,10 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
             res.version = lifted.get((res.memory_key, res.version), res.version)
 
     retire = _vectors_to_retire(state)
+    commit_pg = (state.strict_append or pg.enabled()) and bool(state.memory_rows)
+    # An earlier searchable entry can merge with a recent peer even when a
+    # later entry leaves its key unsearchable. Check it against the gap.
+    entries = await _reach_of(state) if commit_pg else []
     # A key whose winning row is unembedded keeps no vector, not even one of this batch.
     state.embedding_rows = [
         r for r in state.embedding_rows if str(r.get("memory_key")) not in retire
@@ -890,11 +894,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
         op="memory.append_batch" if state.strict_append else "memory.bulk_set",
         ch=ch,
     ) as answer:
-        committed = (
-            await _commit_batch(state, retire)
-            if (state.strict_append or pg.enabled()) and state.memory_rows
-            else None
-        )
+        committed = await _commit_batch(state, retire, entries) if commit_pg else None
         if committed is not None:
             answer.mark_committed()
         await _land_batch(ch, state, committed, retire)
@@ -976,8 +976,16 @@ async def _insert_batch(
     in that order. The caller announces acknowledged rows even if an insert raises."""
     import server.memory.store as memory_repo
 
+    timers = {
+        identity_key(row): state.existing_rows.get(str(row["memory_key"]))
+        for row in state.memory_rows
+    }
     await memory_repo.insert_memory_versions(
-        state.memory_rows, ch=ch, on_send=on_send, on_inserted=on_inserted
+        state.memory_rows,
+        ch=ch,
+        timer_sources=timers,
+        on_send=on_send,
+        on_inserted=on_inserted,
     )
     await memory_repo.insert_embedding_rows(state.embedding_rows, ch=ch)
 
@@ -1000,7 +1008,9 @@ def _raise_unpublished(state: _BulkWriteState, cause: BaseException) -> None:
 
 
 async def _commit_batch(
-    state: _BulkWriteState, retire: dict[str, tuple[Any, int]]
+    state: _BulkWriteState,
+    retire: dict[str, tuple[Any, int]],
+    entries: list[pg_admission.BatchEntry],
 ) -> pg_memory.Committed:
     """The batch's commit to the Postgres authority: its verdicts' generations and every
     key's head as the batch read it are checked again inside (AdmissionMoved, HeadMoved,
@@ -1025,7 +1035,6 @@ async def _commit_batch(
         for r in state.memory_rows
     ]
     recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
-    entries = await _reach_of(state)
     first = state.memory_rows[0]
     writer = str(first["user_id"])
     if not entries:

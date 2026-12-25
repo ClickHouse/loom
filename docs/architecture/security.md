@@ -1264,6 +1264,12 @@ namespace:
   without writer on the named namespace with 403 `FORBIDDEN` before the lookup, the same
   answer whether or not the key exists. By id, it takes the first path above.
 
+`knowledge.source.worker.claim` reads its `namespace` only beside a source's `name`, to
+claim that one source, and a transport may fill it from the caller's session. It declares
+`skip_namespace_authz=True` and `row_scoped=True`: its handler offers a turn only of a
+source assigned to the caller, in a namespace the caller's token writes, so a claim that
+names a source of a namespace the caller does not write answers `none`.
+
 `audit.list` and `erasure.list` list rows of every namespace the caller reads, so the
 transport has no one namespace to check. Both declare `skip_namespace_authz=True` and
 `row_scoped=True`. `audit.list` authorizes a namespace the call names, and both scope the
@@ -1273,10 +1279,11 @@ cannot read answers as an empty one. `-`, under which a row of no namespace is f
 namespace a claim names, so such a token reads no row filed under it.
 
 An audit row that names a row stored in a derived shadow, or one carrying a removal, holds
-that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail and
-`erasure.export` list it only to a caller whose label scope admits the label, as a read of
-the row would, and no answer carries the label. A label that cannot be read lists the row
-to nobody, and a scope that cannot be loaded fails the call
+that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail,
+`erasure.export` and the audit chain of `memory.lineage` list it only to a caller whose
+label scope admits the label, as a read of the row would, and no answer carries the label.
+A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
+fails the call
 ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and

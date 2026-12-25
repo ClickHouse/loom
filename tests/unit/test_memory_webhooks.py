@@ -32,7 +32,9 @@ from server.core.errors import ValidationError
 from server.memory.api.models_webhook import WebhookRegisterInput
 from server.memory.app import webhooks as app
 from server.memory.domain.webhook_events import (
+    ERASURE_NOTICE,
     EVENT_TYPES,
+    MEMORY_EVENT_TYPES,
     backoff_seconds,
     event_body,
     memory_change,
@@ -120,6 +122,39 @@ def test_the_body_names_the_change_and_never_its_content() -> None:
         assert content not in text
 
 
+def test_an_erasure_notice_names_the_source_and_the_count_and_no_memory() -> None:
+    # The outbox row of a notice holds the source's name, id and document count in the
+    # memory columns; the body names them as what they are.
+    change = {
+        "org": "acme",
+        "namespace": "chat",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "pages",
+        "memory_id": "11111111-2222-4333-8444-555555555555",
+        "version": 1234,
+        "erasure_id": "er-1",
+    }
+    row = app._outbox_row(ERASURE_NOTICE, "wh1", change, actor="", request_id="", now=NOW)
+    body = json.loads(event_body(row))
+    assert list(body) == [
+        "type",
+        "event_id",
+        "org",
+        "namespace",
+        "source",
+        "source_id",
+        "documents",
+        "erasure_id",
+        "raw_copy",
+        "occurred_at",
+    ]
+    assert (body["type"], body["source"], body["documents"]) == (ERASURE_NOTICE, "pages", 1234)
+    assert (body["raw_copy"], body["erasure_id"]) == ("owner_managed", "er-1")
+    assert "memory_key" not in body and "version" not in body
+
+
 def test_a_repeat_of_one_event_shares_its_id_and_nothing_else_does() -> None:
     same = app.event_id("wh1", "memory.tombstoned", _change())
     assert same == app.event_id("wh1", "memory.tombstoned", _change())
@@ -142,7 +177,7 @@ def test_a_repeat_of_one_event_shares_its_id_and_nothing_else_does() -> None:
 
 
 def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
-    assert set(EVENT_TYPES) == {
+    assert set(MEMORY_EVENT_TYPES) == {
         "memory.written",
         "memory.revised",
         "memory.tombstoned",
@@ -150,13 +185,15 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.redacted",
         "memory.erased",
     }
+    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE}
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
+    # The notice goes only to a webhook that names it.
     assert WebhookRegisterInput(
         org="acme", namespace="chat", url="https://x", secret_ref=REF
-    ).events == list(EVENT_TYPES)
+    ).events == list(MEMORY_EVENT_TYPES)
 
 
 # ------------------------------------------------------------ the registry copy

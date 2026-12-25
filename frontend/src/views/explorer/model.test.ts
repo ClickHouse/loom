@@ -3,11 +3,13 @@ import type { FactRow } from "../../api";
 import {
   edgeSource,
   emptyFilters,
+  expandModel,
   fromPath,
   fromTraverse,
   isProvenance,
   matchEntities,
   mergeFacts,
+  nodeLabel,
   type Provenance,
   viaText,
   visibleNodes,
@@ -255,5 +257,34 @@ describe("facts read from a relation's inverse", () => {
       truncated: false,
     });
     expect(path?.nodes.get("bob")).toMatchObject({ via_relation: "owns", via_inverse: true, read_from: "owned_by" });
+  });
+});
+
+// A walk under a Type pick answers each node's entity type, and its label shows it; a walk
+// without one answers none, and the label is the name alone.
+describe("node types", () => {
+  const node = (entity: string, entity_type?: string) => ({
+    entity,
+    hop: 1,
+    cumulative_weight: 1,
+    via_co_occur: 1,
+    via_relation: "",
+    via_direction: "",
+    community_id: null,
+    path: ["checkout", entity],
+    ...(entity_type ? { entity_type } : {}),
+  });
+
+  it("labels a node answered with its type, from a walk and from an expand", () => {
+    const m = fromTraverse({
+      seed: "checkout",
+      seed_community_id: null,
+      nodes: [node("cart", "service"), node("tax")],
+    });
+    expect(nodeLabel(m.nodes.get("cart") as XNode)).toBe("cart (service)");
+    expect(nodeLabel(m.nodes.get("tax") as XNode)).toBe("tax");
+    expect(m.nodes.get("tax")).not.toHaveProperty("entity_type");
+    const out = expandModel(m, "cart", [{ entity: "ledger", co_occur: 2, role: "subject", entity_type: "team" }], 12);
+    expect(nodeLabel(out.model.nodes.get("ledger") as XNode)).toBe("ledger (team)");
   });
 });

@@ -580,6 +580,18 @@ def shown_card(row: Mapping[str, Any] | None) -> SourceCardSummary:
     return summary_for(_fields(row), admin=False, items=True, item_maps_for_all=True)
 
 
+def with_owner(
+    summary: SourceCardSummary, row: Mapping[str, Any] | None, *, admin: bool
+) -> SourceCardSummary:
+    """`summary` with the owner fields of the stored `row`, the blank card's for None:
+    `derived` to anyone, the owner webhook to an admin alone ('' for none)."""
+    held: Mapping[str, Any] = row or CARD_DEFAULTS
+    summary.derived = bool(held.get("derived"))
+    if admin:
+        summary.owner_webhook = str(held.get("owner_webhook") or "")
+    return summary
+
+
 def shown_examples(raw: str) -> list[card.CardExample]:
     """A card's stored examples (`raw`) as its answers show them (`summary_for`): each one
     whose texts no refusing finding holds now. The probe runs these, so each of its
@@ -620,11 +632,15 @@ async def cards_of(
     archives = await lifecycle.card_lifecycles(srcs[0].namespace, list(own.values()), reach)
     out = Cards()
     for (name, row), archive in zip(own.items(), archives, strict=True):
-        out.summaries[name] = summary_for(
-            _fields(row),
-            admin=shown and row is not None,
-            items=items,
-            item_maps_for_all=item_maps_for_all,
+        out.summaries[name] = with_owner(
+            summary_for(
+                _fields(row),
+                admin=shown and row is not None,
+                items=items,
+                item_maps_for_all=item_maps_for_all,
+            ),
+            row,
+            admin=shown,
         )
         out.summaries[name].tags_pending = pending.get(name)
         out.summaries[name].lifecycle = archive
@@ -677,6 +693,13 @@ async def _tags_pending(
     }
 
 
+def changes_card(stored: CardRow | None, changes: Mapping[str, Any]) -> bool:
+    """Whether `changes` sets a column of `stored`, or of the blank card for None, to
+    another value: what a card write writes a row for."""
+    base: Mapping[str, Any] = stored or CARD_DEFAULTS
+    return any(base[column] != value for column, value in changes.items())
+
+
 async def _write_card(
     org: str,
     namespace: str,
@@ -688,8 +711,7 @@ async def _write_card(
     """One row of `changes` over `stored`; nothing, and None, when no column changes. The
     caller holds the namespace's sources lease and read `stored` under it: the row
     written for `source_id`, or None."""
-    base: Mapping[str, Any] = stored or CARD_DEFAULTS
-    if all(base[column] == value for column, value in changes.items()):
+    if not changes_card(stored, changes):
         return None
     version = await catalog_store.card_next_version(org, namespace, key, source_id)
     row = catalog_store.card_row(
@@ -795,7 +817,11 @@ async def update_card(
     if modes := sent.get("modes"):
         # The advice a mode change settles goes, whether or not the rung moved.
         await mode_advice.clear(live, {n: c.rung() if c else None for n, c in modes.items()})
-    shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
+    shown = with_owner(
+        summary_for(_fields(row or stored), admin=True, items=True, advice=advice),
+        row or stored,
+        admin=True,
+    )
     shown.lifecycle = await lifecycle.card_lifecycle(
         live.namespace, row or stored, reach_of(live.org)
     )

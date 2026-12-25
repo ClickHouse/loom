@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
@@ -22,6 +22,12 @@ ReaderCode = Literal[
     "protocol",
     "too_large",
     "denied",
+    # The upstream answers that the document is not there. It costs that document and
+    # is no evidence of a removal.
+    "not_found",
+    # The upstream answers that an upstream admin turned its API off: a person there
+    # must turn it on again.
+    "upstream_disabled",
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
@@ -30,21 +36,53 @@ ReaderCode = Literal[
     "access_missing",
     "acl_stale",
 ]
-# The codes that concern one document: the engine counts it and goes on with the turn.
+# The codes that concern one document: the engine counts it and goes on with the turn. A
+# code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
+# a closed set on the server (`sync`).
 ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
-    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+    {
+        "protocol",
+        "too_large",
+        "denied",
+        "not_found",
+        "profile_refused",
+        "access_missing",
+        "acl_stale",
+    }
 )
 
 
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server."""
+    headers alone (`budget.observation`), which the turn reports to the server. `detail`
+    is text the approved mapping itself holds, never the upstream's: with
+    `upstream_disabled`, what an upstream admin does to turn the API on again.
+    `follow_up` says a fetch failed in a call after its first, one that reads more of
+    the document: the document is counted under that reason, and the failure says
+    nothing of whether the document is there or readable."""
 
-    def __init__(self, code: ReaderCode, *, observation: Observation | None = None) -> None:
+    def __init__(
+        self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
+    ) -> None:
         self.code = code
         self.observation = observation
+        self.detail = detail
+        self.follow_up = False
         super().__init__(code)
+
+
+class StepSpent(ReaderError):
+    """The reader's own pace lets its next request start only at or past the step's
+    deadline, so it sends none. No request is in flight: the turn reads it as its time
+    spent, as when its share answers `budget.Step.SPENT`, and ends the step at once; the
+    conformance harness reads it as its deadline. `wait_s` is how long until the pace
+    lets that request start, and `timeout_s` how long the request may take from its
+    start. Anything else reads it as a `timeout`."""
+
+    def __init__(self, wait_s: float, timeout_s: float) -> None:
+        super().__init__("timeout")
+        self.wait_s, self.timeout_s = wait_s, timeout_s
 
 
 @dataclass(frozen=True)
@@ -64,10 +102,12 @@ class Listed:
 class Page:
     """One page of a listing. `complete` is true only on the last page of a listing
     that the call read from its start and that named every document of its scope: a
-    call that resumes a listing names only the rest of it. `more` is true when the
-    listing has pages after this one, so a call that stops before the listing's end
-    leaves it true on its last page. `gone` names ids the upstream reported removed.
-    The checkpoint resumes the listing after this page."""
+    call that resumes a listing names only the rest of it. A `ConfirmsAbsence` reader's
+    complete listing may leave out a document that moved while it ran, which the engine
+    asks `still_held` about. `more` is true when the listing has pages after this one,
+    so a call that stops before the listing's end leaves it true on its last page.
+    `gone` names ids the upstream reported removed. The checkpoint resumes the listing
+    after this page."""
 
     items: list[Listed]
     gone: list[str]
@@ -132,7 +172,10 @@ class SyncDocument:
     and `facets_invalid` count those the reader could not read, which are not sent. The
     table reader fills the `entry_*` pair alone: a row's link objects carry attributes,
     which a `LinkOut` does not hold, and the server, not the reader, checks them against
-    its relation registry and the source's profile."""
+    its relation registry and the source's profile. `labels` names the namespaces whose
+    Loom reads the document was produced from, `()` for content from outside Loom and
+    None when the reader declares nothing; `derived_from_run` a run whose recorded reads
+    it derives from, '' for none."""
 
     id: str
     title: str
@@ -152,6 +195,8 @@ class SyncDocument:
     entry_facets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     links_invalid: int = 0
     facets_invalid: int = 0
+    labels: tuple[str, ...] | None = None
+    derived_from_run: str = ""
 
 
 @dataclass(frozen=True)
@@ -174,9 +219,10 @@ class ToolResult:
 
 
 class ToolCaller(Protocol):
-    """The whole of a reader's reach. A failed listing or call raises `ReaderError`."""
+    """The whole of a reader's reach. A failed listing or call raises `ReaderError`;
+    `deadline` is when one ends at the latest, on the running loop's clock."""
 
-    async def list_tools(self) -> list[ToolDefinition]: ...
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]: ...
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -265,6 +311,31 @@ class IdentityReader(Protocol):
 
 
 @runtime_checkable
+class CallsPerStep(Protocol):
+    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
+    more than one call, such as a listing level or a follow-up. The turn sets
+    `before_call` to wait for its share of the upstream budget, and the reader awaits it
+    before each call of a step after the first, which the turn's own step allowed: every
+    call the upstream gets is then one step of the share. A removal check is no step of
+    the turn: the reader awaits `before_call` before its first call too, so a check that
+    calls nothing spends none. `calls` counts the calls it handed on to be sent (a
+    mapped reader's to its binder), which the turn's log line names."""
+
+    before_call: Callable[[], Awaitable[None]]
+    calls: int
+
+
+@runtime_checkable
+class Paced(Protocol):
+    """A reader with a pace of its own, which ends a step whose next request it would
+    start only past the step's deadline (`StepSpent`). `paced_s` grows by the pace's
+    interval with each request the reader starts: over a run of requests, how long
+    after the first of them the pace alone lets the next start at the soonest."""
+
+    def paced_s(self) -> float: ...
+
+
+@runtime_checkable
 class ReportsOptions(Protocol):
     """A reader that reports its profile's options and its own counts for the turn,
     which the turn's last commit carries for the source's readers to see. Neither holds
@@ -315,6 +386,17 @@ class RevisionCarriesAccess(Protocol):
 
 
 @runtime_checkable
+class RemovalNeedsProof(Protocol):
+    """A reader whose answers prove a removal only once the conformance harness proved
+    them for its spec, when `removal_needs_proof` is True. The turn acts on its `gone`
+    answers, `removed`'s and a page's, only when its claim names `removal_evidence`
+    proven, and retires a copy its complete listing leaves unnamed (`absence_retires`)
+    only when the claim names `complete_enumeration`."""
+
+    removal_needs_proof: bool
+
+
+@runtime_checkable
 class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document
@@ -336,4 +418,23 @@ class FollowsMoves(Protocol):
         """The id this turn's fetch or `locate` of `document_id` found the document
         moved to, also when that call failed there; None when it found no move, or
         found nothing at that id."""
+        ...
+
+
+@runtime_checkable
+class ConfirmsAbsence(Protocol):
+    """A reader whose complete listing may leave out a document that moved while it ran,
+    as a walk newest first leaves out a row an edit moved above its cursor. Before the
+    engine reports absent the copies a full listing did not name, it asks `still_held`
+    about them, one of `held_batches` a call, and reports only those the upstream no
+    longer holds."""
+
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        """`document_ids` in order, cut into batches that one request to the upstream
+        can name, each of one id at least."""
+        ...
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        """The ids of `document_ids` the upstream still holds, in one request. A
+        failure raises `ReaderError`, which ends the turn as at any step."""
         ...

@@ -1166,9 +1166,9 @@ qualify production credential infrastructure or a particular external service.
 sources an administrator assigned to one service account
 (`knowledge.source.worker_assign`) into shared namespaces: it claims a source,
 reads it with the reader its profile names, uploads what changed and commits,
-one turn at a time. It opens no listener, holds no sealed credential, writes no
-file and keeps no state: a turn that stops anywhere is resumed by the next
-claim from the checkpoint Loom holds. The
+up to `turn_concurrency` turns at once. It opens no listener, holds no sealed
+credential, writes no file and keeps no state: a turn that stops anywhere is
+resumed by the next claim from the checkpoint Loom holds. The
 [guide](../docs/guides/document-worker-as-a-service.md) has the deployment from
 profile to status.
 
@@ -1219,16 +1219,18 @@ The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
 stops the process.
 
-| Key                  | Value                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------ |
-| `loom_origin`        | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
-| `loom_ca_file`       | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
-| `loom_token_file`    | The file that holds the service account's token.                                           |
-| `org`                | The org whose sources the worker claims.                                                   |
-| `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
-| `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
-| `documents_per_turn` | The uploads one turn sends at most, 1 to 10000. Default 500.                               |
-| `batch_entries`      | The uploads one batch carries at most, 1 to 500. Default 500.                              |
+| Key                    | Value                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------ |
+| `loom_origin`          | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
+| `loom_ca_file`         | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
+| `loom_token_file`      | The file that holds the service account's token.                                           |
+| `org`                  | The org whose sources the worker claims.                                                   |
+| `profiles_dir`         | The directory of the approved profiles, one a `*.json` file.                               |
+| `poll_seconds`         | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
+| `documents_per_turn`   | The uploads one turn sends at most, 1 to 10000. Default 500.                               |
+| `batch_entries`        | The uploads one batch carries at most, 1 to 500. Default 500.                              |
+| `turn_concurrency`     | The turns the process runs at once, each claiming its own source, 1 to 16. Default 1.      |
+| `call_timeout_seconds` | How long one upstream call of a mapped reader lasts at most, 1 to 120 seconds. Default 30. |
 
 Every path is absolute. The token file is a regular file owned by root or the
 worker's user with mode `0400` or `0440`. The worker reads it before each
@@ -1330,8 +1332,14 @@ The worker logs one line a turn, with the source's namespace and name, the
 outcome and the counts, and never a claim, a title or a document's text. It
 exposes no health endpoint: a source's status is read in Loom.
 
-One process runs one turn at a time. For more throughput run more processes
-under more service accounts.
+A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
+claims a source of its own: the turn lease a claim takes holds a source to one
+turn. Each lane waits with its own jitter, and the turns share the namespace's
+rate limits and each upstream's budget. The turns of one mapped profile also share
+its mapping's `pacing`: its rate and its `concurrency` hold across them. Each turn holds its own uploads waiting
+for a batch, up to 16 MiB, and the answer its reader is reading, so the memory a
+process needs grows with its lanes. For more throughput beyond that run more
+processes under more service accounts.
 
 In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
 `config.json`, and the CA roots when `loom_ca_file` names them, under

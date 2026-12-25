@@ -81,6 +81,7 @@ from server.knowledge.app import (
     item_links_write,
     screening,
     source_profile,
+    source_push_turns,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
@@ -164,9 +165,13 @@ class _Lane:
         turn: turns.Turn,
         entries: Sequence[KnowledgeSourceWorkerBatchEntry],
         private: contextlib.AsyncExitStack,
+        *,
+        derived: bool,
     ):
         self.turn = turn
         self.entries = entries
+        # Whether the source's card says its documents are produced from Loom reads.
+        self.derived = derived
         self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
         self.home = ""  # where the copies live, once `enter` took it
         self.results: list[Result | None] = [None] * len(entries)
@@ -180,7 +185,7 @@ class _Lane:
         # Each checked entry's declared links and facet values its copy does not keep, and
         # the counts of each copy the write derived, by its address.
         self.invalid: dict[int, tuple[int, int]] = {}
-        self.derived: dict[str, WriteCounts] = {}
+        self.derive_counts: dict[str, WriteCounts] = {}
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -232,8 +237,8 @@ class _Lane:
             if r is None or i > self.stop:
                 r = Result(status="not_attempted")
             elif r.status not in _UNCOUNTED and i in self.invalid:
-                derived = self.derived.get(r.source_uri)
-                r = r.model_copy(update=turns.upload_counts(*self.invalid[i], derived))
+                counts = self.derive_counts.get(r.source_uri)
+                r = r.model_copy(update=turns.upload_counts(*self.invalid[i], counts))
             results.append(r)
         return KnowledgeSourceWorkerPutBatchOutput(results=results)
 
@@ -244,9 +249,13 @@ async def handle_knowledge_source_worker_put_batch(
     turn = await turns.current(
         input.org, input.namespace, domain.normalize_name(input.name), input.claim
     )
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not all(map(write_labels.declares, input.entries)) and (
+        await source_push_turns.source_derived(turn.src, turn.config)
+    )
     src = turn.src
     async with contextlib.AsyncExitStack() as private:
-        lane = _Lane(turn, input.entries, private)
+        lane = _Lane(turn, input.entries, private, derived=derived)
         # A mirrored source with no mirror has none made until an entry's list is
         # accepted (`_plan`).
         if turn.home:
@@ -321,7 +330,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     accepts makes the mirror, as a put of it does, and the call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
     uri, src = lane.uris[i], lane.turn.src
-    declared = write_labels.source_entry_declaration(src, entry)
+    declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
         turn, permissions, _home = await turns.upload_home(lane.turn, entry, lane.now)
     except AccessRefused as e:
@@ -536,7 +545,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                 )
             }
         with (
-            item_links_write.counts_into(lane.derived),
+            item_links_write.counts_into(lane.derive_counts),
             source_profile.pass_profiles(turns.turn_profiles(turn)),
         ):
             done = await writes.store_source_batch(

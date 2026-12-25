@@ -879,8 +879,8 @@ entry's label before anything is written (`bulk_labels.write_labelled`,
 `writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
 `labels.one_call`, the request run's record, the token run's, a cited run's, each
 `derived_from` item and whether the target labels people's writes are each read once (a
-cited run refused 422 `derivation_unknown` is read again for each entry that cites it), and
-each entry adds the items it cites and its declarations. Each entry's label also keeps the
+cited run's record once per call, refused 422 `derivation_unknown` or not), and each entry
+adds the items it cites and its declarations. Each entry's label also keeps the
 label of the version it replaces when the writer is served that version: a memory key's
 versions under the target and its shadow are read for every key at once
 (`labels.key_pairs`), a document's for every address at once
@@ -984,11 +984,13 @@ mirror's scope keeps from every public metric to the end of the request. The tok
 record is read for each copy written, never kept across uploads: a read recorded between
 two uploads labels the later one.
 
-A source whose stored options say `derived: true` carries content built from Loom reads:
-its items take no implicit declaration, and one that sends neither `labels` nor
-`derived_from_run` is refused 422 `VALIDATION_FAILED`, reason `derivation_required`,
-`cause: derived_source` (`labels.source_entry_declaration`); the turn goes on. No
-registration op sets the option yet. A copy is labelled from its upload alone, never
+A table or push source whose card says `derived` (`loom.knowledge_source_cards.derived`,
+set with `derived` on `knowledge.source.worker_assign` or `--derived true` in the CLI)
+carries content built from Loom reads: its items take no implicit declaration, and one
+that sends neither `labels` nor `derived_from_run` is refused 422 `VALIDATION_FAILED`,
+reason `derivation_required`, `cause: derived_source` (`labels.source_entry_declaration`,
+given the flag `source_push_turns.source_derived` reads once per put or put_batch); the
+turn goes on. A copy is labelled from its upload alone, never
 unioned with the copy it replaces, since it holds the upstream's text. A copy is stored,
 listed, counted and retired in the source's home alone, so a copy whose label names a
 namespace is refused: 422 `label_too_wide` with `cause: source_copy` and `limit: 0` on a
@@ -1233,13 +1235,13 @@ document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted
 caller's own audit row of the key or address is listed as it would be with no such version.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
-namespace snapshot's audit tail and `erasure.export` serve such a row only when the
-caller's label scope of each entry's target admits the entry, as it would admit the row
-(`label_scope.admits`), and serve no subject with `row_labels` in it. An entry that cannot
-be read serves the row to nobody, and a scope that cannot be loaded fails the call. A
-request with no caller reads the plain filter, so it is served no row whose entry names a
-shadow. A page of `audit.list` keeps its cursor when the caller is served none of its rows,
-and `erasure.export` counts the rows it serves.
+namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
+serve such a row only when the caller's label scope of each entry's target admits the
+entry, as it would admit the row (`label_scope.admits`), and serve no subject with
+`row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
+caller is served none of its rows, and `erasure.export` counts the rows it serves.
 
 ### Recording the labelled rows a run read
 

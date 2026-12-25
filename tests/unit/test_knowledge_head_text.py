@@ -550,6 +550,45 @@ def test_a_head_is_past_the_horizon_only_where_clickhouse_holds_an_older_row_or_
     assert asked == [[("o", "n", u) for u in ("a", "b", "older", "purged")]]
 
 
+def test_past_the_horizon_a_head_written_above_the_version_a_purged_record_holds_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two heads no hold covers, of which ClickHouse holds no row, each at the address of
+    a `purged` privacy removal record: the one written above the version its record holds
+    is kept and listed as any other head past the horizon, and the one at or below that
+    version, the purged document's, is left."""
+    from server.knowledge.app import restore_reconcile
+    from server.knowledge.app.removal_audit import address_sha256
+    from server.knowledge.store import document_removals
+
+    one, two = "doc://made-up/one", "doc://made-up/two"
+    at = datetime(2027, 1, 10, tzinfo=UTC)
+    records = [(one, "d-1", 5, at), (two, "d-2", 9, at)]
+
+    async def since(after: datetime) -> list[pg_documents.Uncovered]:
+        return [
+            pg_documents.Uncovered("o", "n", u, 7, "human:ana@example.com", False)
+            for u in (one, two)
+        ]
+
+    async def purges(keys: list[Any], *, ch: Any) -> list[Any]:
+        assert sorted(keys) == sorted(("o", "n", address_sha256(u)) for u in (one, two))
+        return [("o", "n", address_sha256(u), *record) for u, *record in records]
+
+    async def purged_heads(org: str, namespace: str, purged: Any) -> dict[str, Any]:
+        assert (org, namespace, sorted(purged)) == ("o", "n", records)
+        return {one: (7, False, False), two: (7, True, False)}
+
+    ch = RecordingCH().on("max(version) AS v FROM loom.documents", [])
+    monkeypatch.setattr(pg_documents, "uncovered_since", since)
+    monkeypatch.setattr(document_removals, "purges", purges)
+    monkeypatch.setattr(pg_documents, "purged_heads", purged_heads)
+    past = asyncio.run(restore_reconcile.past_horizon(at, [], ch))
+    assert [h.source_uri for h in past] == [one]
+    # ClickHouse is asked once, for the heads the holds leave: neither head is `timed`.
+    assert len(ch.calls) == 1
+
+
 def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_or_is_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -583,24 +622,28 @@ def test_after_a_postgres_restore_a_head_behind_clickhouse_follows_it(
     monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
     """One scan of the rows written since the point; a head behind its row follows it,
-    owed or not, and one at it is left."""
+    owed or not, and one at it is left. The dry run leaves the head of a purged document
+    out of its count: an applied run deletes it before this step, and reads no removal
+    record here. A namespace with no head behind is asked for none."""
     from server.knowledge.app import restore_reconcile
 
     after = datetime(2027, 1, 10, tzinfo=UTC)
     newest = [
-        {"org": "o", "namespace": "n", "source_uri": u, "v": v}
-        for u, v in (("behind", 9), ("level", 5), ("owed", 9))
+        {"org": "o", "namespace": ns, "source_uri": u, "v": v}
+        for ns, u, v in (("m", "level", 5), ("n", "behind", 9), ("n", "level", 5), ("n", "owed", 9))
     ]
     ch = RecordingCH().on("FROM loom.documents WHERE version >=", newest)
     moved: list[Any] = []
+    asked: list[Any] = []
 
     async def heads(org: str, namespace: str, uris: list[str], *, columns: Any) -> Any:
         assert columns == ("version",)
-        return {
+        stored = {
             "behind": pg_documents.Head({"version": 4}, owed=False),
             "level": pg_documents.Head({"version": 5}, owed=False),
             "owed": pg_documents.Head({"version": 4}, owed=True),
         }
+        return {uri: stored[uri] for uri in uris}
 
     async def follow_newest(
         org: str, namespace: str, read: dict[str, int], c: Any
@@ -608,10 +651,17 @@ def test_after_a_postgres_restore_a_head_behind_clickhouse_follows_it(
         moved.append(read)
         return set(read), set()
 
+    async def purged_heads(c: Any, keys: list[Any]) -> set[Any]:
+        asked.append(keys)
+        return {("o", "n", "owed")}
+
     monkeypatch.setattr(pg_documents, "heads", heads)
     monkeypatch.setattr(documents, "follow_newest", follow_newest)
-    assert asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply)) == 2
+    monkeypatch.setattr(restore_reconcile, "purged_heads", purged_heads)
+    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply))
+    assert found == (2 if apply else 1)
     assert moved == ([{"behind": 4, "owed": 4}] if apply else [])
+    assert asked == ([] if apply else [[("o", "n", "behind"), ("o", "n", "owed")]])
     [statement] = ch.calls
     assert statement.params == {"since": 1_799_539_200_000_000_000}
 

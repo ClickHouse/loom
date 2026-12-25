@@ -48,6 +48,7 @@ from clickhouse_connect.driver.external import ExternalData
 from server.core import (
     ch_params,
     governance_journal,
+    label_scope,
     leases,
     pg,
     pg_cursors,
@@ -2697,17 +2698,31 @@ async def source_documents(
 
 
 async def sample_source_uris(
-    org: str, namespace: str, tag: str, n: int, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tag: str,
+    n: int,
+    *,
+    labels: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """At most `n` addresses of the live documents the sync wrote under `tag`, by the hash
-    of the address: a stable sample of the source's items, whatever their age. The
-    filters of `source_documents`."""
+    of the address: a stable sample of the source's items, whatever their age, drawn
+    among the copies `labels` admits, a scope over `namespace` alone and the caller's
+    label scope of it when none is given, so a copy that scope leaves out takes none of
+    the `n` places."""
+    params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
+    if labels is None:
+        labels = await label_scope.scope(org, [namespace])
+    elif labels.targets != (namespace,):
+        raise ValueError("a sample takes a label scope over its namespace alone")
+    names = label_scope.namespaces_sql(labels, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+        f"WHERE org = {{org:String}} AND {names} AND has(tags, {{tag:String}}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
         "ORDER BY cityHash64(source_uri), source_uri LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n},
+        params=params,
     )
     return [str(r["source_uri"]) for r in rows]
 

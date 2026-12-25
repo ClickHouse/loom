@@ -814,7 +814,8 @@ async def run(
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
     `options` are the request's: a length hint ends the question, after the cached
     prefix, and the current time ends it after that; its effort, else the deployment's,
-    is asked of every model turn on a route that takes one.
+    is asked of every model turn on a route that takes one, as is the deployment's
+    thinking (`assistant_thinking`).
 
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
@@ -842,6 +843,11 @@ async def run(
     # results from its context, a repeat carries the result it repeats, which the model
     # may no longer see.
     effort = options.effort or settings.assistant_reasoning_effort
+    # Read once too, so a live change applies from the next answer and the turns of one
+    # answer all ask the same.
+    thinking = (
+        settings.assistant_thinking if definition.provider in models.THINKING_PROVIDERS else ""
+    )
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
@@ -894,6 +900,7 @@ async def run(
         turn = models.Turn(
             tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER,
             effort=effort,
+            thinking=thinking,
             clear_tool_results=clearing,
         )
         # The first model call writes the prefix or waits for the answer writing it; the

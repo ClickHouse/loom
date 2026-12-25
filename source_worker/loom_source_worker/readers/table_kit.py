@@ -65,6 +65,9 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     # A JSON array of link objects, as text.
     "links": ("String",),
     "facets": ("Map(String, Array(String))",),
+    # The namespaces a row was produced from, and the run it derives from.
+    "labels": ("Array(String)",),
+    "derived_from_run": ("String",),
 }
 # Not a setting: the skew a row's time may run ahead of the table server's clock, the
 # one an access list's check time may run ahead of the server's.

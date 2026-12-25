@@ -55,10 +55,11 @@ from __future__ import annotations
 import bisect
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from server.code.domain.extract.spans import last_span_at
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import (
     ParsedFile,
     Symbol,
@@ -1283,6 +1284,8 @@ class Edge:
     path: str
     line: int  # 1-indexed call-site line
     confidence: float
+    # Half-open byte ranges of call expressions in the parsed buffer. Empty means unknown.
+    site_ranges: tuple[tuple[int, int], ...] = ()
 
 
 def _call_name(node: Any, source: bytes) -> str:
@@ -1508,16 +1511,12 @@ def call_sites(pf: ParsedFile) -> list[tuple[int, str]]:
         return out
     go_aliases = _go_aliases_of(pf)
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
-                    out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
-            walk(child)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
+                out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
     return out
 
 
@@ -1538,19 +1537,15 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     go_aliases = _go_aliases_of(pf)
     import_keys = _import_keys(pf)
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (
-                    bare not in noise or _go_package_call(child, source, go_aliases)
-                    or _import_exempt(_receiver_text(child, source), bare, import_keys)
-                ):
-                    names.add(bare)
-            walk(child)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (
+                bare not in noise or _go_package_call(child, source, go_aliases)
+                or _import_exempt(_receiver_text(child, source), bare, import_keys)
+            ):
+                names.add(bare)
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
@@ -1722,6 +1717,7 @@ class CallMiss:
     line: int
     disposition: str  # unresolved | ambiguous
     candidates: int = 0
+    site_ranges: tuple[tuple[int, int], ...] = ()
 
 
 REPO_WIDE_CONFIDENCE = 0.6  # grade of a unique repo-wide name match (rule 3)
@@ -3660,7 +3656,7 @@ def extract_edges_and_misses(
         return False
 
     def walk_calls(node: Any) -> None:
-        for child in node.named_children:
+        for child in named_descendants(node):
             if _is_call(child, call_node, pf.lang):
                 line = child.start_point[0] + 1
                 # Additive by design: constructions are recorded ON TOP of
@@ -3675,7 +3671,6 @@ def extract_edges_and_misses(
                 if child.type == "type_conversion_expression" and "function" not in _table_kinds(
                     bare
                 ):
-                    walk_calls(child)
                     continue  # a conversion to a generic type, not a call
                 caller = enclosing(line) or fallback(line)
                 receiver = _receiver_text(child, source)
@@ -3690,8 +3685,9 @@ def extract_edges_and_misses(
                         and bool(resolver.go_packages.get(receiver)))
                 ):
                     edge = _resolve_call(caller, name, bare, line, receiver)
+                    ranges = ((child.start_byte, child.end_byte),)
                     if edge is not None:
-                        edges.append(edge)
+                        edges.append(replace(edge, site_ranges=ranges))
                     elif not (
                         # `Widget(5)` / `DB::Widget(5)`, the temporary form: a
                         # name the ladder could not bind as a function but
@@ -3699,11 +3695,12 @@ def extract_edges_and_misses(
                         cpp and factory is None and "." not in name and _names_a_class(bare)
                         and _ctor_site(line, name, _argc(child.child_by_field_name("arguments")))
                     ):
-                        misses.append(resolver.miss(caller, name, bare, line))
+                        miss = resolver.miss(caller, name, bare, line)
+                        miss.site_ranges = ranges
+                        misses.append(miss)
             elif cpp and child.type in _CTOR_NODE_TYPES:
                 for line, written, argc in _ctor_sites_of_node(child, source):
                     _ctor_site(line, written, argc)
-            walk_calls(child)
 
     def _resolve_ctor(
         caller: Symbol, written: str, bare: str, argc: int, line: int, declared: int = 0,
@@ -3736,7 +3733,7 @@ def extract_edges_and_misses(
                 declared = header.declared_ctors(site.written) if header is not None else 0
                 _ctor_site(site.line, site.written, site.argc, declared)
         edges.extend(_registration_edges(pf, name_table, header, enclosing))
-    return _dedupe(edges, misses)
+    return dedupe_edges(edges), _dedupe_misses(misses)
 
 
 def _registration_edges(
@@ -3761,23 +3758,38 @@ def _registration_edges(
     ]
 
 
-def _dedupe(edges: list[Edge], misses: list[CallMiss]) -> tuple[list[Edge], list[CallMiss]]:
-    """Identical (kind, from, to, path, line) edges and (callee, path, line,
-    from) misses collapse — macro expansion repeats a site."""
-    seen: set[tuple[str, str, str, str, int]] = set()
+def dedupe_edges(edges: list[Edge]) -> list[Edge]:
+    """Keep one row per edge key with the union of its observed sites."""
+    seen: dict[tuple[str, str, str, str, int], int] = {}
     out: list[Edge] = []
+    more: dict[int, set[tuple[int, int]]] = {}
     for e in edges:
         k = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
         if k in seen:
+            if e.site_ranges:
+                more.setdefault(seen[k], set()).update(e.site_ranges)
             continue
-        seen.add(k)
+        seen[k] = len(out)
         out.append(e)
-    seen_m: set[tuple[str, str, int, str]] = set()
+    for i, spans in more.items():
+        spans.update(out[i].site_ranges)
+        out[i] = replace(out[i], site_ranges=tuple(sorted(spans)))
+    return out
+
+
+def _dedupe_misses(misses: list[CallMiss]) -> list[CallMiss]:
+    seen_m: dict[tuple[str, str, int, str], int] = {}
     out_m: list[CallMiss] = []
+    more: dict[int, set[tuple[int, int]]] = {}
     for m in misses:
         km = (m.callee_name, m.path, m.line, m.from_symbol_id)
         if km in seen_m:
+            if m.site_ranges:
+                more.setdefault(seen_m[km], set()).update(m.site_ranges)
             continue
-        seen_m.add(km)
+        seen_m[km] = len(out_m)
         out_m.append(m)
-    return out, out_m
+    for i, spans in more.items():
+        spans.update(out_m[i].site_ranges)
+        out_m[i] = replace(out_m[i], site_ranges=tuple(sorted(spans)))
+    return out_m

@@ -631,10 +631,11 @@ count, and the characters a match, key or strip names count in that text. Applyi
 change still strips text and reads blocks over the whole stored text, so the preview may
 list fewer strips and blocks than a write under the change gives, such as a block
 written as an HTML comment, with the links and facet values that block gives. A range
-check in a preview reads the highest number among the sampled items you can read. A dry
-run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
-a read of the item would. Each listed item names its `source_class`, and over MCP what
-the preview quotes of a copied item (its title, matches and the text around them, keys,
+check in a preview reads the highest number among the sampled items you can read. Of a
+mirrored source, the sample holds only the copies search and listing show you. A dry run
+leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as a
+read of the item would. Each listed item names its `source_class`, and over MCP what the
+preview quotes of a copied item (its title, matches and the text around them, keys,
 facet values, stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
 namespace may preview a change, and a namespace administrator applies it. A refused rule

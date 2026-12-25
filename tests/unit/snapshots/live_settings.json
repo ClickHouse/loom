@@ -13,6 +13,7 @@
  "assistant_prompt_cache_wait_s",
  "assistant_provider",
  "assistant_provider_compaction",
+ "assistant_thinking",
  "assistant_turn_key_window_s",
  "assistant_wrap_up_share",
  "audit_reads_required",

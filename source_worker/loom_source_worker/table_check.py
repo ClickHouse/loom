@@ -29,9 +29,10 @@ from typing import Final
 import httpx
 
 from . import spec_check
-from .readers.table import Resolver, TableSource
+from .readers.table import TableSource
 from .readers.table_kit import Finding
 from .service_backend import PROFILE_BYTES, Profile
+from .upstream_http import Resolver
 
 PROG: Final = "loom-source-sync table-check"
 _DESCRIPTION: Final = (

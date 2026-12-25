@@ -60,6 +60,7 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.focus import PathFocus
 from server.code.domain.search_scope import SearchScope, check_regex
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
@@ -1293,6 +1294,14 @@ def _matching_source_lines(
             yield offset, line, hay, with_ending
 
 
+def _focused_chunks(chunks: list[dict[str, Any]], input: CodeGrepInput) -> list[dict[str, Any]]:
+    # Stable within each class. Batch coverage keeps its own first-page order.
+    if input.focus_paths and input.mode == "matches" and isinstance(input.pattern, str):
+        focus = PathFocus(input.focus_paths)
+        return sorted(chunks, key=lambda row: focus.priority(str(row["path"])))
+    return chunks
+
+
 def _matching_lines(
     chunks: list[dict[str, Any]],
     spans: dict[tuple[str, str], tuple[int, int]],
@@ -1327,7 +1336,7 @@ def _matching_lines(
     matches: list[dict[str, Any]] = []
     seen: dict[tuple[str, int], str] = {}
     scanned = 0
-    for c in chunks:
+    for c in _focused_chunks(chunks, input):
         if pending and priority_until is not None and time.monotonic() >= priority_until:
             pending.clear()
         if len(matches) > keep and not pending:
@@ -1447,6 +1456,8 @@ def _grep_params_hash(input: CodeGrepInput) -> str:
         "path_prefix": input.path_prefix,
         "mode": input.mode,
     }
+    if input.focus_paths:
+        parts["focus_paths"] = sorted(set(input.focus_paths))
     if input.context_lines:
         parts["context_lines"] = input.context_lines
     # Ordering is stored in the pool so either server version can read a live page.

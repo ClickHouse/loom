@@ -129,6 +129,9 @@ class AssistantSettings(BaseModel):
     # Reasoning effort of an answer whose request names none ("" sends none), a default and
     # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
     assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends
+    # no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it.
+    assistant_thinking: Annotated[Literal["", "adaptive"], LIVE] = ""
     # Let the anthropic provider clear old tool results once a request's input tokens pass
     # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
     assistant_provider_compaction: Annotated[bool, LIVE] = False
@@ -2394,8 +2397,8 @@ class CodeSettings(BaseModel):
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-    # and counted.
+    # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest.
+    # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
@@ -4007,10 +4010,12 @@ class KnowledgeSettings(BaseModel):
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
     # The smallest page a source's listing asks for after a page failed with a server error
-    # or no answer; at this size a failing page is asked again at the same size.
+    # or no answer, or, in a source worker's mapped listing, an answer too large to read; at
+    # this size a failing page is asked again at the same size.
     knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
     # Times one failing listing page is asked again, each at half the size before and never
-    # below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once.
+    # below knowledge_page_size_floor, before the listing is stuck there, a source worker's
+    # mapped listing included; 0: stuck at once.
     knowledge_page_retries: Annotated[int, LIVE] = Field(default=6, ge=0, le=10)
     # Seconds the source governance worker waits after a pass that left work it could do
     # at once (what a released legal hold let go beyond one pass's share); a pass with

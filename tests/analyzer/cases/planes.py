@@ -91,6 +91,12 @@ _BY_NAME: dict[str, Any] = {
     "query": "deploy window",
     "seed_entity": "user",
     "entity": "user",
+    # A type filter the stub namespace does not accept refuses its read before any
+    # statement; `facts_type_filters` drives the filtered statements.
+    "subject_type": None,
+    "object_type": None,
+    "neighbor_type": None,
+    "node_types": None,
     "entity_a": "user",
     "entity_b": "clickhouse",
     "adapter_name": "adapter",
@@ -1317,7 +1323,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
-    await A.list_by_request_id("r1", ch=ch)
+    await A.list_by_request_id(ORG, NS, "r1", ch=ch)
     await A.verify_page((0, 3600), ch=ch)
     await A.verify_page((0, 3600), after=[ORG, NS, "memory.set", 1, "r1", "0" * 64], ch=ch)
     await A.latest_progress("audit.verify_progress", ch=ch)
@@ -1839,15 +1845,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.receipted_items(ch, ORG, NS, both, report)
     await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
     await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
-    # The same read narrowed to named items, and for one request in place of a run.
+    # The same read narrowed to named items, and for one request in place of a run, as
+    # a caller who administers the namespace is listed it.
+    request = runs.request_label("q1", admin=[NS], own_subjects=["ana"])
     await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
-    await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
+    await runs.receipted_items(ch, ORG, NS, request, [])
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
     await runs.receipts_kept_by(ch, ORG, NS, _DT)
     await runs.receipted_passages(ch, ORG, NS, own, ["doc://a"])
     await runs.receipted_passages(ch, ORG, NS, both, ["doc://a"])
-    await runs.receipted_passages(ch, ORG, NS, runs.request_label("q1"), ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, request, ["doc://a"])
     await runs.runs_served(ch, ORG, NS, "memory", "k1")
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
@@ -2596,6 +2604,55 @@ async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
                 continue
             first, second = fact_relations.oriented_statements(where, past=past, **shape)
             await ch.query_all(first if c["read"] == "window" else second, params=params)
+
+
+async def _facts_type_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a `facts.list` filtered by entity type and of the type facet: the
+    labels of a page's names, with and without their clusters; the entities of a type set;
+    the counts of each accepted type; and the page of an unanchored filter whose set is
+    bound on the served end, on a plain page (a fact stored under an inverse tests its
+    other end) and on each half of an oriented one, with and without the support test."""
+    from server.core.ch_params import none_of, one_of
+    from server.memory.store import entity_type_rows, fact_relations
+
+    supported = bool(c["supported"])
+    accepted = ["person", "service", "team"]
+    clusters = {"alice": ("alice", "al")} if supported else None
+    await entity_type_rows.entity_types(
+        ch, org=ORG, namespace=NS, entities=["alice"], accepted=accepted, clusters=clusters
+    )
+    sql, params = entity_type_rows.type_set_sql(ORG, {NS: ["service", "api"]}, most=10_001)
+    await ch.query_all(sql, params=params)
+    sql, params = entity_type_rows.type_counts_sql(ORG, NS, accepted)
+    await ch.query_all(sql, params=params)
+    interval = fact_relations.interval_sql(past=False)
+    where = ["org = {org:String}", "namespace = {ns:String}", interval]
+    served, bound = one_of("subject", ["checkout"], "tsubj")
+    swapped, _ = one_of("object", ["checkout"], "tsubj")
+    stated, kept = none_of("relation", ["own_by"], "inv")
+    inverse, _ = one_of("relation", ["own_by"], "inv")
+    page = {"org": ORG, "ns": NS, "lim": 51, **bound, **kept}
+    plain = [*where, f"(({served} AND {stated}) OR ({swapped} AND {inverse}))"]
+    if supported:
+        for sql in fact_relations.list_statements(
+            plain, having="", sort_by="co_occur", past=False, named=False
+        ):
+            await ch.query_all(sql, params=page)
+    else:
+        await ch.query_all(
+            fact_relations.list_sql(plain, having="", sort_by="co_occur"), params=page
+        )
+    halves = {"ends": [], "backward": True, "symmetric": False, "min_co": False}
+    oriented = {**page, "fwd": ["own"], "bwd": ["own_by"], "shown": "owns"}
+    typed = [(served, swapped)]
+    if supported:
+        for sql in fact_relations.oriented_statements(
+            where, **halves, sort_by="co_occur", past=False, typed=typed
+        ):
+            await ch.query_all(sql, params=oriented)
+    else:
+        sql = fact_relations.oriented_list_sql(where, **halves, sort_by="co_occur", typed=typed)
+        await ch.query_all(sql, params=oriented)
 
 
 async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4381,6 +4438,14 @@ def cases() -> list[Case]:
                 "sort_by": ("co_occur", "recency"),
                 "past": (False, True),
             },
+        )
+    )
+    out.append(
+        Case(
+            "facts_type_filters",
+            "server.memory.store.entity_type_rows",
+            _facts_type_filters,
+            {"supported": (False, True)},
         )
     )
     out.append(

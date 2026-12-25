@@ -2890,6 +2890,12 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     assert "export each once those have run" in text, text
     assert "has judged, in 2 of the 40 namespaces to export," in text, text
     assert "export each once an admin" in text, text
+    assert (
+        "Copies left by an erasure that named the person by upstream ids alone are listed only "
+        "by a preview that matches one of those ids in a namespace it searches, such as a "
+        "namespace that holds a source of the id's kind, or a repository namespace for a login."
+        in text
+    ), text
     assert "counted in both" not in text, text
     assert text.count("o/z") == 2, text  # in the list of names, and in what it holds
     assert text.endswith("o/z (erasures: e1, e2)."), text
@@ -4312,6 +4318,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         "granted_at": datetime(2026, 2, 1),
         "granted_by": "process:cli:instance",
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": 7,
         "status": "active",
         "pending_role": "admin",
@@ -4335,6 +4343,101 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         ("cy", "admin", newer + 2),
         ("émile@y.test", "writer", 7),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_import_never_shortens_a_grant_the_target_gave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bundle grant keeps its expiry and reason. One past its expiry lands nowhere, and
+    one that would replace a lower live grant ending later, or never, is left out; one
+    that ends after the target's replaces it."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+    from tests.unit.clickhouse_local import KeptCH
+
+    ch = KeptCH(tmp_path, ddl("namespace_grants"))
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, expires_at,"
+        " version) VALUES ('t', 'team', 'ann', 'viewer', 'active', NULL, 1),"
+        " ('t', 'team', 'bea', 'viewer', 'active', '2031-06-01 00:00:00', 1)"
+    )
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def own(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(aliases, "canonical_subject", same)
+    monkeypatch.setattr(aliases, "verified_spellings", own)
+    monkeypatch.setattr(aliases, "spellings", own)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    # As the export writes a time: ISO text with no offset, in UTC.
+    grants = [
+        {"subject": "ann", "expires_at": "2031-03-01T00:00:00"},  # ann's viewer never ends
+        {"subject": "bea", "expires_at": "2031-09-01T00:00:00", "reason": "audit"},
+        {"subject": "cy", "expires_at": "2029-12-31T00:00:00"},  # ended before the run
+        {"subject": "dee", "reason": "on call"},
+    ]
+    counted: Counter[str] = Counter()
+    run: Any = SimpleNamespace(
+        ch=ch,
+        bundle=SimpleNamespace(
+            arecords=lambda section: _aiter(
+                [{"org": "s", "namespace": "n", "role": "writer", **g} for g in grants]
+            )
+        ),
+        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2030, 1, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 2, "grants_expired": 1, "grants_outlasted_on_target": 1}
+    assert [(r["subject"], r["role"], r["expires_at"], r["reason"]) for r in written] == [
+        ("bea", "writer", datetime(2031, 9, 1), "audit"),
+        ("dee", "writer", None, "on call"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"expires_at": "2200-01-01T00:00:00"},
+        {"expires_at": "0001-01-01T00:00:00+05:00"},  # before datetime's own range in UTC
+        {"reason": "a\x00b"},
+    ],
+)
+def test_an_import_refuses_a_grant_one_store_cannot_keep(
+    tmp_path: Path, sent: dict[str, Any]
+) -> None:
+    """An expiry or reason neither store keeps stops the plan, before any write (the
+    bundle reader refuses a lone surrogate itself)."""
+    from server.cli import instance_import as imp
+    from server.cli.instance_bundle import TransferRefused
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "x"))
+    with w.section("grants") as sink:
+        sink.write({"org": "acme", "namespace": "team", "subject": "ann", "role": "writer"})
+        sink.write({"org": "acme", "namespace": "team", "subject": "bo", "role": "writer", **sent})
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
+    with pytest.raises(TransferRefused, match="the grant to 'bo'"):
+        imp.build_plan(Bundle.open(tmp_path / "b"), parse_map(None), {"acme": EMPTY}, {})
 
 
 async def test_a_raising_grant_watermark_leaves_the_next_org_to_the_rerun(

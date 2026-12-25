@@ -30,6 +30,7 @@ from server.code.domain.extract.lang_go import (
     go_import_aliases,
     go_struct_fields,
 )
+from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.treesitter import node_text
 
 _FUNC_NODES: frozenset[str] = frozenset(
@@ -239,9 +240,7 @@ def _range_bindings(stmt: Any, source: bytes, scopes: list[_Scope]) -> None:
 def _body_bindings(node: Any, source: bytes, into: dict[str, str], scopes: list[_Scope]) -> None:
     """Declarations inside a body, without entering nested func literals
     (their scopes are their own)."""
-    for child in node.named_children:
-        if child.type == "func_literal":
-            continue
+    for child in named_descendants(node, stop_at="func_literal"):
         if child.type == "type_switch_statement":
             _type_switch_bindings(child, source, scopes)
         elif child.type == "for_statement":
@@ -301,7 +300,6 @@ def _body_bindings(node: Any, source: bytes, into: dict[str, str], scopes: list[
                         b = _value_binding(v, source)
                         if b:
                             into.setdefault(node_text(n, source), b)
-        _body_bindings(child, source, into, scopes)
 
 
 class GoReceiverTyper:
@@ -343,7 +341,7 @@ class GoReceiverTyper:
         self._scopes.sort(key=lambda s: s.end - s.start)
 
     def _collect(self, node: Any, source: bytes) -> None:
-        for child in node.named_children:
+        for child in named_descendants(node, stop_at="type_declaration"):
             if child.type == "call_expression":
                 # `Conn(t).Do()` — the receiver is a call whose return types the member
                 # call; its callee joins the read
@@ -388,7 +386,6 @@ class GoReceiverTyper:
                 self._scopes.append(scope)
                 if body is not None:
                     _body_bindings(body, source, scope.bindings, self._scopes)
-            self._collect(child, source)
 
     def same_file_returns(self) -> dict[str, str]:
         return dict(self._same_file)
@@ -560,23 +557,19 @@ def unbound_receiver_heads(pf: Any, typer: GoReceiverTyper) -> set[str]:
         return out
     aliases = set(go_import_aliases(pf))
 
-    def walk(node: Any) -> None:
-        for child in node.named_children:
-            if child.type == "call_expression":
-                fn = child.child_by_field_name("function")
-                if fn is not None and fn.type == "selector_expression":
-                    operand = fn.child_by_field_name("operand")
-                    chain = go_receiver_chain(operand, pf.source) if operand is not None else ""
-                    head = chain.split(".", 1)[0].removesuffix("[]")
-                    if (
-                        head.isidentifier()
-                        and head not in aliases
-                        and not typer.type_of(child.start_point[0] + 1, head)
-                    ):
-                        out.add(head)
-            walk(child)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if child.type == "call_expression":
+            fn = child.child_by_field_name("function")
+            if fn is not None and fn.type == "selector_expression":
+                operand = fn.child_by_field_name("operand")
+                chain = go_receiver_chain(operand, pf.source) if operand is not None else ""
+                head = chain.split(".", 1)[0].removesuffix("[]")
+                if (
+                    head.isidentifier()
+                    and head not in aliases
+                    and not typer.type_of(child.start_point[0] + 1, head)
+                ):
+                    out.add(head)
     return out
 
 
