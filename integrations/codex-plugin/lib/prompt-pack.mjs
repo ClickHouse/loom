@@ -31,7 +31,6 @@ export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
-    (compactPlan() && /```|~~~/u.test(p)) ||
     LITERAL_QUERY_RE.test(query) ||
     LOCAL_QUERY_RE.test(query) ||
     CHAT_RE.test(query)
@@ -127,7 +126,7 @@ const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
 function compactLookup(prompt, query, token) {
-  if (historyCue(prompt) || memoryRequested(query)) return null;
+  if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
   const flow = FLOW.exec(query);
   if (flow) {
     const [, name, flowTo] = flow;
