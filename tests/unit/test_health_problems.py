@@ -1798,9 +1798,9 @@ def test_document_anchors_behind_is_a_warning_naming_where_to_look(
 
 
 _AUDIT_TAIL = (
-    ": each row may be missing from the audit log. A memory write that failed with 503 "
-    "(memory.set.audit) stored its memory and is counted under memory.set; every other "
-    "operation succeeded."
+    ": each row may be missing from the audit log. Under the ClickHouse authority a memory "
+    "write that failed with 503 (memory.set.audit) stored its memory and is counted under "
+    "memory.set; every other operation succeeded."
 )
 
 

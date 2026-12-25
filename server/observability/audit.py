@@ -46,8 +46,8 @@ def count_dropped(event_type: str, rows: int) -> None:
     """Count `rows` audit rows of `event_type` this process could not write. `event_type`
     is a name the server chose, never a request's value: `/v1/health` prints the counted
     types to a caller with no token. `emit_strict` counts nothing, since it raises to a
-    caller that answers for the row: one that has already stored what the row records (a
-    `memory.set` receipt under the ClickHouse authority) counts it here."""
+    caller that answers for the row. The writer of a `memory.set` receipt under the
+    ClickHouse authority, whose memory row is stored by then, counts the receipt here."""
     _dropped[event_type] = _dropped.get(event_type, 0) + rows
 
 
@@ -58,9 +58,10 @@ def stats() -> dict[str, Any]:
     `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may
     have landed, and a failed `memory.auto_supersede` record is owed to the projection
     repair, which writes it), except an op's row a ClickHouse server queued and then
-    failed to flush, which only `system.asynchronous_insert_log` records, and a
-    `memory.set` receipt that was never sent: its row's own insert raised after the row
-    landed, or its write failed or was cancelled before the receipt."""
+    failed to flush, which only `system.asynchronous_insert_log` records, a `memory.set`
+    receipt that was never sent (its row's own insert raised after the row landed, or its
+    write failed or was cancelled before the receipt), and the record of a
+    `namespace.restore` that raised after its rows were restored, which a retry writes."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 

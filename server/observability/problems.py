@@ -1919,9 +1919,9 @@ def _audit_problems(st: HealthState) -> list[Problem]:
             "audit_writes_dropped",
             "warn",
             f"This process could not write {total} {noun} since it started ({types}): each "
-            "row may be missing from the audit log. A memory write that failed with 503 "
-            "(memory.set.audit) stored its memory and is counted under memory.set; every "
-            "other operation succeeded.",
+            "row may be missing from the audit log. Under the ClickHouse authority a memory "
+            "write that failed with 503 (memory.set.audit) stored its memory and is counted "
+            "under memory.set; every other operation succeeded.",
             "Read this process's log for the `audit.emit` failure lines, which name the "
             "event type and the error, and for the `memory.set: audit receipt was not "
             "acknowledged` lines of the memory writes that failed with 503. Read "
