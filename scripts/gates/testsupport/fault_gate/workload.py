@@ -82,9 +82,9 @@ class Tokens:
         from server.auth.jwt import mint_token
 
         key = (org, "admin" if admin else "org")
-        at, token = self._cache.get(key, (0.0, ""))
-        if time.monotonic() - at < 1200:
-            return token
+        cached = self._cache.get(key)
+        if cached and time.monotonic() - cached[0] < 1200:
+            return cached[1]
         if admin:
             token = mint_token(
                 "fault-gate-admin",
