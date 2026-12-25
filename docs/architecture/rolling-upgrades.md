@@ -20434,18 +20434,21 @@ in ClickHouse as before.
      field added or removed; no stored form). Under such an audience, N lists no
      operation of a `connected` or `obo` source, nor one in a namespace the live reach
      refuses (a bot's working namespace in its delegated or strict run that the audience
-     does not read), on its card (`knowledge.catalog`, and `knowledge.get` of the card's
-     `catalog://` address) or as a `search.query` hit; suggests no operation of a
-     `connected` or `obo` source among `live.query`'s close matches; and labels each
-     operation hit it serves with its namespace's `audience_label` as read for the
-     audience. N-1 lists and suggests those operations, each of whose calls answers
-     `skipped: audience` or `not_found`, and labels every operation hit `item_access`,
-     which a client posts to no audience. N's `knowledge.catalog` names in a cut page's
-     `next` the `audience` the request named by its field, the `X-Loom-Audience` header or
-     its token; N-1 names it only when the field did. While both builds serve, the same
-     search or `not_found` call under such an audience lists such an operation from N-1
-     and not from N, and an operation hit both serve reads the namespace's label from N
-     and `item_access` from N-1. A page of such a search that N-1 parked with such an
+     does not read) or cannot verify, on its card (`knowledge.catalog`, and
+     `knowledge.get` of the card's `catalog://` address) or as a `search.query` hit;
+     suggests no operation of a `connected` or `obo` source among `live.query`'s close
+     matches; and labels each operation hit it serves with its namespace's
+     `audience_label` as read for the audience. N-1 lists and suggests those operations,
+     each of whose calls answers `skipped: audience`, `not_found` or
+     `unavailable: reach_unverified`, and labels every operation hit `item_access`, which
+     a client posts to no audience. N's `knowledge.catalog` names in a cut page's `next`
+     the `audience` the request named by its field, the `X-Loom-Audience` header or its
+     token; N-1 names it only when the field did. While both builds serve, the same search
+     or `not_found` call under such an audience lists such an operation from N-1 and not
+     from N, one in a namespace whose reach cannot be read at that moment is listed from
+     N-1 and not from N while its call answers `unavailable: reach_unverified` on either
+     build, and an operation hit both serve reads the namespace's label from N and
+     `item_access` from N-1. A page of such a search that N-1 parked with such an
      operation hit is read on N with that hit counted in `withheld.changed_since_page`, as
      a card that no longer lists it; a page N parked holds no such hit, and N-1 reads it
      with the same count as N, labelling its operation hits `item_access`. Both builds
@@ -20668,7 +20671,34 @@ in ClickHouse as before.
      `tests/unit/test_repo_config_inheritance.py` check N's side; the mixed-version gate
      does not check this rule.
 
-854. **A source worker puts originals** (`424_worker_originals_gate.sql`, no statement;
+854. **`namespace.register` answers whether it created the namespace, and its audit row
+     records it** (no migration; a wire field added: `created` on the answer; a stored
+     form: the audit subject keys `registered` and `created`). N's `namespace.register`
+     answers `created`, true when the call created the namespace and false when it wrote
+     the settings of a registered one or wrote nothing, and the call's audit row holds
+     the answer's `registered` and `created`. `registered` is false for a call that wrote
+     nothing: a dry run, or a previewed change sent without `preview_sha256`. N-1 answers
+     without `created`, whichever the call did, and stores its row without the two keys:
+     a client that reads an absent `created` as false takes a creation N-1 served for a
+     change until the upgrade ends, and on a retry of a key N-1 answered until that
+     stored answer expires (24 hours). N's dashboard words a `namespace.register` row by
+     them: a preview for `registered` false or an input that holds `dry_run` true, else a
+     creation for `created` true, a change of the namespace's settings for `created`
+     false, and "Created or changed namespace" for a row without `created`. That last
+     wording is every other row N-1 stores, the row of a previewed change sent without
+     `preview_sha256` included, though that call wrote nothing. A tab on N-1's bundle
+     words every `namespace.register` row as a creation, N's rows included, until it
+     reloads. A creation whose call fails after the registry row is written leaves no
+     audit row on either build, and N records the retry, which finds the namespace
+     registered, as a change. A row's hash is taken over its subject as stored, so the
+     verifier passes rows with the keys and rows without them on both builds. A rollback
+     leaves N's rows with the keys, which N-1 serves as stored and words as a creation;
+     it needs no step. `tests/unit/test_identity_audit_subjects.py`,
+     `frontend/src/views/admin/Audit.test.tsx` and
+     `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
+     gate does not check this rule.
+
+855. **A source worker puts originals** (`424_worker_originals_gate.sql`, no statement;
      `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
      `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
      `knowledge.source.worker.put`, and the source media jobs of kind `table` they

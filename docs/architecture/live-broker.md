@@ -1201,11 +1201,12 @@ their number (the registrations, then their specs' operations and headers togeth
 5 s), with the operations each reader's role and subject admit (under an audience that
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
 or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
-refuses, such as a bot's working namespace the audience does not read, where the gate
-admits the bot but every leg is `not_found`), and an index line of each registration
-and operation once every replica runs migration 341. Each operation's example call names
-the audience the request named (`reach.sent_argument`), so a call made from the card reads
-for that audience too. An operation's line names it, its title, the first sentence of its
+refuses or cannot verify, such as a bot's working namespace the audience does not read,
+where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
+read, where every leg is `unavailable: reach_unverified`), and an index line of each
+registration and operation once every replica runs migration 341. Each operation's example
+call names the audience the request named (`reach.sent_argument`), so a call made from the
+card reads for that audience too. An operation's line names it, its title, the first sentence of its
 description, its parameters and its tags, and holds no probe state, so a probe never
 embeds a line again; its search hit takes the probe state from the card, its `next` is
 the card's example call, and its `audience_label` is `item_access`, or under an audience

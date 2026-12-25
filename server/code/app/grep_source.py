@@ -479,7 +479,9 @@ async def recover_page_context(
             for result in _missing_context_ranges(source, _unread_headers(source, matches, wanted))
             if budget is None or result.path in window_paths
         ]
-    await _read_verified(repo, org, ns, missing, revisions, max_source_bytes, budget)
+    await _read_verified(
+        repo, org, ns, missing, revisions, max_source_bytes, budget, stage="context_recovery"
+    )
     _merge_verified_context(source, missing)
 
 
@@ -491,16 +493,22 @@ async def _read_verified(
     revisions: dict[str, str],
     max_source_bytes: int,
     budget: Budget | None,
+    *,
+    stage: str,
 ) -> None:
+    """Fill `missing` from the source at `revisions`. `stage` names the caller's step in
+    its span (`grep.<stage>`), its budget cut and its degradation, so a cut answer says
+    which step was cut."""
     if not missing:
         return
     readable = [result for result in missing if result.path in revisions]
-    with code_span("grep.context_recovery") as span:
+    label = f"grep {stage.replace('_', ' ')}"
+    with code_span(f"grep.{stage}") as span:
         if not readable:
             span_attrs(span, abstain=True, reason="revision_unavailable")
             return
         if budget is not None and budget.left_ms() <= 0:
-            budget.drop("grep context recovery skipped")
+            budget.drop(f"{label} skipped")
             span_attrs(span, abstain=True, reason="deadline")
             return
         try:
@@ -515,11 +523,11 @@ async def _read_verified(
                 )
         except TimeoutError:
             if budget is not None:
-                budget.drop("grep context recovery timed out")
+                budget.drop(f"{label} timed out")
             span_attrs(span, reason="deadline")
         except Exception as exc:  # noqa: BLE001 — keep the surrounding indexed evidence when recovery fails
-            degradations.partial("code_index", "context_recovery_dropped", exc)
-            logger.debug("grep context recovery failed: %s", type(exc).__name__)
+            degradations.partial("code_index", f"{stage}_dropped", exc)
+            logger.debug("%s failed: %s", label, type(exc).__name__)
             span_attrs(span, reason="source_unavailable")
         recovered = sum(bool(result.windows) for result in readable)
         eof = sum(result.status == "out_of_range" for result in readable)
@@ -572,7 +580,9 @@ async def recover_split_lines(
     readable = [r for r in missing.values() if revisions[r.path]]
     if not readable:
         return chunks
-    await _read_verified(repo, org, ns, readable, revisions, max_chars, budget)
+    await _read_verified(
+        repo, org, ns, readable, revisions, max_chars, budget, stage="split_line_check"
+    )
     # SQL can count a separator inside a string as a newline. A window from the
     # right commit but the wrong physical line must keep its coverage warning.
     for key, expected in prefixes.items():

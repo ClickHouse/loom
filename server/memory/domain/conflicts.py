@@ -459,7 +459,7 @@ def templated_substitution(a: str, b: str) -> bool:
     words shared, each side holding at least one the other lacks, lengths
     within a word of each other — "basketball was created in the country of
     United States of America" / "… of Soviet Union", "the chairperson of
-    Fatah is Mahmoud Abbas" / "… is Moshe Kahlon". This is the shape of an
+    Fatah is Hugo Banks" / "… is Ivo Lark". This is the shape of an
     update to a single-valued attribute, and under a `newest_wins` namespace
     it needs no judge: the row being written is the newer statement (the
     judge calls the Soviet Union statement a restatement, which would file

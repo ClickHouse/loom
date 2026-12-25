@@ -40,7 +40,13 @@ from itertools import product
 from typing import Any, Final, Literal, get_args
 
 from server.core.diagnostics import public_only
-from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
+from server.core.read_envelope import (
+    RERANK_CALL_SKIPS,
+    Coverage,
+    LegCoverage,
+    NoteReason,
+    selected_legs,
+)
 from server.observability import label_cap
 from server.observability.token_estimate import estimate_value
 from server.settings import rerank_endpoint_map
@@ -2663,11 +2669,11 @@ def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
 @public_only
 def record_coverage(op: str, cov: Coverage) -> None:
     """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
-    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
-    `source_<state>` for a source not current, `connect_to_read` and `source_withheld`
-    for a source that served the caller nothing, `withheld_<reason>` for copies left
-    out. Labels are bounded: the op is one of the search ops, the reasons come from the
-    coverage vocabularies. Never raises."""
+    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched
+    (`leg_not_ready` for one not ready yet), `source_<state>` for a source not current,
+    `connect_to_read` and `source_withheld` for a source that served the caller nothing,
+    `withheld_<reason>` for copies left out. Labels are bounded: the op is one of the
+    search ops, the reasons come from the coverage vocabularies. Never raises."""
     if _search_coverage_incomplete is None or cov.complete:
         return
     try:
@@ -2709,12 +2715,18 @@ def record_search_collapsed(folded: Mapping[str, int]) -> None:
 def coverage_reasons(cov: Coverage) -> list[str]:
     """Why `cov` is not complete, each reason once, in the block's order."""
     reasons = [
-        *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
+        *(_leg_reason(leg) for leg in selected_legs(cov.legs) if leg.state != "searched"),
         *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
         *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
         *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
     ]
     return list(dict.fromkeys(reasons))
+
+
+def _leg_reason(leg: LegCoverage) -> str:
+    # Advice the pack stopped waiting for counts apart from the legs a deadline or a timeout
+    # cut (`leg_cut_off`).
+    return "leg_not_ready" if leg.reason == "not_ready" else f"leg_{leg.state}"
 
 
 UNLISTED_MODEL = "unlisted"
