@@ -2451,7 +2451,8 @@ class _KnowledgeListEntry(ProjectedRow):
     # does.
     replaced_by: ReplacedByOut | None = None
     # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
-    # only. Both ride whatever `fields` names on a document a hold preserves.
+    # only, and on no read narrowed to an audience. Otherwise both ride whatever `fields`
+    # names on a document a hold preserves.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
 

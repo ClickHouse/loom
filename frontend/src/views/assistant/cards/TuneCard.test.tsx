@@ -179,7 +179,9 @@ beforeEach(() => {
       });
       const answer = serve[url];
       if (!answer) throw new Error(`no answer set for ${url}`);
-      return new Response(JSON.stringify(await answer(body)), { status: 200 });
+      const answered = await answer(body);
+      // A Response is the server's own refusal; anything else is a 200's body.
+      return answered instanceof Response ? answered : new Response(JSON.stringify(answered), { status: 200 });
     }),
   );
 });
@@ -214,6 +216,24 @@ async function review(card: HTMLElement, ...drafts: TuneProposal[]) {
   return screen.findByRole("dialog");
 }
 const confirm = (dialog: HTMLElement) => userEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
+/** The register's refusal of a draft whose name the namespace stored after the drafts were read. */
+const refusedAsChanged = () =>
+  new Response(
+    JSON.stringify({
+      detail: {
+        code: "PRECONDITION_FAILED",
+        message: "the entry changed since it was read",
+        reason: "ontology_entry_moved",
+        current_sha256: "0".repeat(64),
+        changed_by: "ann@example.com",
+        changed_at: new Date().toISOString(),
+      },
+    }),
+    { status: 409, headers: { "X-Request-Id": "req-moved" } },
+  );
+/** What a draft of `name` refused that way says. */
+const changedLine = (name: string) => `ann@example.com changed ${name} just now, after these drafts were read.`;
+const UNCHECKED = "Saved. The server that answered is older and did not check for a change since the drafts were read.";
 
 describe("the tune card's apply", () => {
   it("applies the ticked drafts in one call", async () => {
@@ -521,10 +541,18 @@ describe("the tune card's ontology drafts", () => {
   const register = (status: string) => ({
     op: "namespace.register_ontology",
     via: "op" as const,
-    args: { org: "dev", namespace: "team", kind: "relation_verb", name: "depends_on", description: "", status },
+    args: {
+      org: "dev",
+      namespace: "team",
+      kind: "relation_verb",
+      name: "depends_on",
+      description: "",
+      status,
+      if_match_sha256: "absent",
+    },
     args_complete: true,
     required_role: "admin",
-    guard: "None.",
+    guard: "The name must still be unregistered.",
   });
   const VERB = draft({
     id: "eeeeeeeeeeeeeee1",
@@ -598,6 +626,70 @@ describe("the tune card's ontology drafts", () => {
     expect(await screen.findByText(/^Rejecting depends_on failed: /)).toBeInTheDocument();
     expect(within(item).getByRole("button", { name: "Reject depends_on" })).toBeEnabled();
     expect(within(item).queryByText("depends_on: Rejected")).toBeNull();
+  });
+
+  // Fails if a refused write shows as a failure with both buttons back: the draft can never
+  // be accepted from this read, and nothing says what changed.
+  it("says who changed the name and offers Refresh drafts when an accept is refused as changed", async () => {
+    serve[REGISTER] = refusedAsChanged;
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    // The removed button's focus goes to the line that replaced it.
+    expect(await within(item).findByText(changedLine("depends_on"))).toHaveFocus();
+    for (const name of ["Accept depends_on", "Reject depends_on"])
+      expect(within(item).queryByRole("button", { name })).toBeNull();
+    expect(within(item).queryByRole("checkbox", { name: "Select depends_on" })).toBeNull();
+    expect(sentTo(REGISTER).map((c) => c.body.if_match_sha256)).toEqual(["absent"]);
+    expect(await axeViolations(card)).toEqual([]);
+    expect(screen.queryByText(/^Accepting the draft failed/)).toBeNull();
+    await userEvent.click(within(item).getByRole("button", { name: "Refresh drafts" }));
+    await waitFor(() => expect(sentTo("/v1/namespace.tune")).toHaveLength(2));
+  });
+
+  it("a held reject refused as changed shows the same line", async () => {
+    serve[REGISTER] = refusedAsChanged;
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Reject depends_on" }));
+    await userEvent.click(
+      within(toastOf("Rejected depends_on.")).getByRole("button", { name: "Dismiss notification" }),
+    );
+    expect(await within(item).findByText(changedLine("depends_on"))).toBeInTheDocument();
+    expect(within(item).getByRole("button", { name: "Refresh drafts" })).toBeInTheDocument();
+    expect(within(item).queryByRole("button", { name: "Reject depends_on" })).toBeNull();
+    // Its notice says the same, as information and not as a failure, with the request id
+    // of the refused call.
+    const notices = screen.getAllByText(changedLine("depends_on")).flatMap((el) => {
+      const notice = el.closest<HTMLElement>("[data-toast-kind]");
+      return notice ? [notice] : [];
+    });
+    expect(notices.map((notice) => notice.getAttribute("data-toast-kind"))).toEqual(["info"]);
+    expect(within(notices[0]).getByText("request id req-moved")).toBeInTheDocument();
+    expect(screen.queryByText(/^Rejecting depends_on failed/)).toBeNull();
+  });
+
+  it("says a server that did not check an accept", async () => {
+    serve[REGISTER] = () => ({ registered: true, ignored_args: ["if_match_sha256"] });
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    expect(await within(item).findByText("depends_on: Accepted")).toBeInTheDocument();
+    expect(toastOf(UNCHECKED)).toHaveAttribute("data-toast-kind", "info");
+  });
+
+  it("says a server that did not check a held reject, once its notice leaves", async () => {
+    serve[REGISTER] = () => ({ registered: true, ignored_args: ["if_match_sha256"] });
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Reject depends_on" }));
+    expect(screen.queryByText(UNCHECKED)).toBeNull();
+    await userEvent.click(
+      within(toastOf("Rejected depends_on.")).getByRole("button", { name: "Dismiss notification" }),
+    );
+    expect(await screen.findByText(UNCHECKED)).toBeInTheDocument();
+    expect(toastOf(UNCHECKED)).toHaveAttribute("data-toast-kind", "info");
+    expect(within(item).getByText("depends_on: Rejected")).toBeInTheDocument();
   });
 
   it("a caller below admin can neither accept nor reject", async () => {
@@ -840,6 +932,7 @@ describe("the tune card's drafts from code", () => {
       name,
       description,
       code_refs: [`a1b2c3d4e5:db/schema.sql#${name}s`],
+      if_match_sha256: "absent",
     };
     const write = (status: string) => ({
       op: "namespace.register_ontology",
@@ -847,7 +940,7 @@ describe("the tune card's drafts from code", () => {
       args: { ...args, status },
       args_complete: true,
       required_role: "admin",
-      guard: "None.",
+      guard: "The name must still be unregistered.",
     });
     return draft({
       id: `9${name.padEnd(15, "0")}`.slice(0, 16),
@@ -999,6 +1092,24 @@ describe("the tune card's drafts from code", () => {
       expect(within(card).getByRole("status")).toHaveTextContent(/^Accepted 1 of 2; 1 failed: order: /),
     );
     expect(named(draftOf(card, ORDER), "Accept order")).toBeEnabled();
+  });
+
+  it("a bulk accept counts a draft refused as changed as failed, with the same words", async () => {
+    serve[REGISTER] = (body) => (body.name === "order" ? refusedAsChanged() : { registered: true });
+    const card = await openTune();
+    await userEvent.click(named(card, "Select all (2)"));
+    await userEvent.click(named(card, "Accept selected (2)"));
+    await waitFor(() =>
+      expect(within(card).getByRole("status")).toHaveTextContent(
+        `Accepted 1 of 2; 1 failed: order: ${changedLine("order")}`,
+      ),
+    );
+    const order = draftOf(card, ORDER);
+    expect(within(order).getByText(changedLine("order"))).toBeInTheDocument();
+    expect(within(order).getByRole("button", { name: "Refresh drafts" })).toBeInTheDocument();
+    expect(within(order).queryByRole("button", { name: "Accept order" })).toBeNull();
+    // The refused draft is no longer one to select.
+    expect(named(card, "Select all (0)")).toBeInTheDocument();
   });
 
   // Fails if the drafts a bulk accept has still to send stay ticked: a second Accept selected

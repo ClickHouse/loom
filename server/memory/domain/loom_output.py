@@ -87,9 +87,9 @@ LOOM_OUTPUT_RE = re.compile(
     r"Loom: Codex memories (?:keep|were written)|"
     # The session-start line on ended session and branch memories, one or several
     r"session or branch notes? ended since|"
-    # The user-correction offer lines, their trailer and the two person notices
+    # The user-correction offer lines, their trailer and the three person notices
     r"Ask the user whether to pin|Offers: loom_op memory\.user_corrections|"
-    r"Loom counts user corrections|Loom: you corrected the agent on"
+    r"Loom counts user corrections|Loom: you corrected the agent on|Loom: a correction given in "
 )
 
 
