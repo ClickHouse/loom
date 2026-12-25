@@ -1039,6 +1039,59 @@ async def test_verified_lesson_checks_hidden_dependencies_before_spending_a_slot
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ns", ["code-a", "branch"])
+@pytest.mark.parametrize("reason", ["changed", "overflow", "older_revision", "head_advanced"])
+async def test_verified_lesson_checks_all_links_at_the_revision(
+    monkeypatch: pytest.MonkeyPatch, ns: str, reason: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.symbol.edit_lessons import _current
+    from server.memory.app import code_link_reads, for_file
+
+    head = "later" if reason == "head_advanced" else "head-of-code-a"
+    monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", AsyncMock(return_value={"code-a"}))
+    monkeypatch.setattr(
+        code_link_reads, "_guidance_coverage", AsyncMock(return_value=(head, set()))
+    )
+    monkeypatch.setattr(
+        code_link_reads, "_guidance_indexed_heads", AsyncMock(return_value={"code-a": head})
+    )
+    monkeypatch.setattr(for_file, "row_flags", AsyncMock(return_value=[("not_applicable", None)]))
+    row = _excerpt("m1", "test command") | dict(
+        status_text="active",
+        source_trace="",
+        source_resource_id="",
+        requires_review=False,
+        verified_by="human:reviewer",
+        verified_sha256="a" * 64,
+    )
+    mark = {"path": "dep.py", "name": "f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    other = _link("m1", path="src/b.py", qn="src.b::helper", checked=head)
+    if reason == "overflow":
+        other["deps_more"] = 1
+    elif reason != "head_advanced":
+        other["deps_changed"] = [mark]
+        if reason == "older_revision":
+            other["inputs_hash"] = "old"
+    links = [_link("m1", checked=head), other]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+
+    async def lessons(*, verified: bool) -> list[dict[str, Any]]:
+        return await _lessons(monkeypatch, links, [row.copy()], defs, ns=ns, verified=verified)
+
+    # A diagnostic read can show the lesson. Only the edit has to prove it still applies.
+    assert (await lessons(verified=False))[0]["use_guidance"]["next_step"] == "follow_if_applicable"
+    kept = _current(await lessons(verified=True))
+    applies = reason == "older_revision" or (reason == "head_advanced" and ns == "branch")
+    assert [note["memory_key"] for note in kept] == (["test command"] if applies else [])
+    if reason == "changed":
+        row["confirmed_at"] = mark["at"]
+        assert len(_current(await lessons(verified=True))) == 1
+
+
+@pytest.mark.asyncio
 async def test_verified_definition_uses_only_a_single_readable_lesson_scope(monkeypatch) -> None:
     from server.memory.app.code_link_reads import inputs_hash
     from server.memory.app.search import dispute_mark

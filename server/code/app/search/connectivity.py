@@ -27,6 +27,7 @@ from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import ch
+from server.core.background import gather_or_cancel
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
 
@@ -122,8 +123,9 @@ def _roots(
 async def _edges(
     repo: CodeRepo, org: str, ns: str, frontier: list[str], remaining: int
 ) -> list[_Row]:
-    rows = []
-    for direction, key in (("callers", "to_symbol_id"), ("callees", "from_symbol_id")):
+    per_symbol = _MAX_NEIGHBORS + 1
+
+    async def fetch(direction: str, key: str, room: int) -> list[_Row]:
         # One spare site makes a truncated read distinguishable from a complete one.
         batch = await repo.edges_for_symbols(
             org,
@@ -133,16 +135,27 @@ async def _edges(
             edge_kinds=["calls"],
             with_revision=True,
             min_confidence=0.8,
-            per_match=_MAX_NEIGHBORS + 1,
-            limit=remaining + 1,
+            per_match=per_symbol,
+            limit=room + 1,
         )
-        if len(batch) > remaining or any(
+        if len(batch) > room or any(
             n > _MAX_NEIGHBORS for n in Counter(r[key] for r in batch).values()
         ):
             raise _Gap("edge limit")
-        rows.extend(batch)
-        remaining -= len(batch)
-    return rows
+        return batch
+
+    # Only overlap reads when even both per-symbol limits fit. On a wide
+    # frontier the first read decides how much room remains for the second.
+    if len(frontier) * per_symbol * 2 <= remaining:
+        room = len(frontier) * per_symbol
+        incoming, outgoing = await gather_or_cancel(
+            fetch("callers", "to_symbol_id", room),
+            fetch("callees", "from_symbol_id", room),
+        )
+    else:
+        incoming = await fetch("callers", "to_symbol_id", remaining)
+        outgoing = await fetch("callees", "from_symbol_id", remaining - len(incoming))
+    return incoming + outgoing
 
 
 async def _definitions(
@@ -204,7 +217,8 @@ async def _walk(
         if len(seen) > _MAX_NODES:
             raise _Gap("node limit")
         new = sorted(seen - nodes.keys())
-        nodes.update(await _definitions(repo, org, ns, new, allowed))
+        if new:
+            nodes.update(await _definitions(repo, org, ns, new, allowed))
         _record(rows, nodes, calls)
         graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
         frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())

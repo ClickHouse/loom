@@ -26,11 +26,12 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
-  accessListsEnforced,
+  accessListsState,
   assignSource,
   inspectKnowledgeSource,
   previewAssignment,
   updateKnowledgeSource,
+  type AccessLists,
   type AssignmentPreview,
   type SourceAssignment,
 } from "../api/knowledgeSources";
@@ -250,6 +251,26 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
   };
 }
 
+/** Whether a source may be assigned as mirrored (`accessListsState`), read once; `pending`
+ *  while it is out or unread, so no switch to lists is offered before an answer. */
+function useAccessLists(): AccessLists {
+  const [lists, setLists] = useState<AccessLists>("pending");
+  useAbortableEffect(async (signal, live) => {
+    try {
+      const state = await accessListsState(signal);
+      if (live()) setLists(state);
+    } catch {
+      /* unread: the choice stays unavailable */
+    }
+  }, []);
+  return lists;
+}
+
+/** Why the lists choice is unavailable: mirrored sources off, or a replica behind. */
+function listsUnavailable(lists: AccessLists): string {
+  return lists === "off" ? ASSIGN_WORDS.mirroredOff : ASSIGN_WORDS.needsFleet;
+}
+
 /** Whether a refused save is a widening whose review no longer holds, or that was sent
  *  without one: the review is run again. */
 function reviewAgain(e: unknown): boolean {
@@ -292,16 +313,9 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const [access, setAccess] = useState<"namespace" | "mirrored">("namespace");
   const [trust, setTrust] = useState("");
   const [trustUnit, setTrustUnit] = useState<"hours" | "minutes">("hours");
-  // Whether every replica stores access lists; until it is read, no switch to lists is offered.
-  const [listsReady, setListsReady] = useState(false);
-  useAbortableEffect(async (signal, live) => {
-    try {
-      const ready = await accessListsEnforced(signal);
-      if (live()) setListsReady(ready);
-    } catch {
-      /* unread: the choice stays unavailable */
-    }
-  }, []);
+  // Whether a switch to lists is offered; until it is read, none is.
+  const lists = useAccessLists();
+  const listsReady = lists === "enforced";
   // The review in flight, for a dialog closed under it.
   const review = useRef<AbortController | null>(null);
   useEffect(() => () => review.current?.abort(), []);
@@ -623,7 +637,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
                   value: "mirrored",
                   label: ASSIGN_WORDS.listedPeople,
                   // A source that is mirrored already keeps the choice it holds.
-                  unavailable: stored === "namespace" && !listsReady ? ASSIGN_WORDS.needsFleet : undefined,
+                  unavailable: stored === "namespace" && !listsReady ? listsUnavailable(lists) : undefined,
                 },
               ]}
             />
@@ -820,16 +834,9 @@ export function AssignedSourceCreate({
     self?: boolean;
     trust?: boolean;
   } | null>(null);
-  // Whether every replica stores access lists; until it is read, a mirrored source is not offered.
-  const [listsReady, setListsReady] = useState(false);
-  useAbortableEffect(async (signal, live) => {
-    try {
-      const ready = await accessListsEnforced(signal);
-      if (live()) setListsReady(ready);
-    } catch {
-      /* unread: the choice stays unavailable */
-    }
-  }, []);
+  // Whether a mirrored source is offered; until it is read, none is.
+  const lists = useAccessLists();
+  const listsReady = lists === "enforced";
   const reader = draft.reader.trim();
   const owner = OWNER_READERS.includes(reader);
   // The namespace's webhooks that take the erasure notice, read once a table or push reader
@@ -1177,7 +1184,7 @@ export function AssignedSourceCreate({
           {
             value: "mirrored",
             label: ASSIGN_WORDS.listedPeople,
-            unavailable: listsReady ? undefined : ASSIGN_WORDS.needsFleet,
+            unavailable: listsReady ? undefined : listsUnavailable(lists),
           },
         ]}
       />

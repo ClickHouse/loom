@@ -2,14 +2,17 @@
 and the sync writes a mirrored source's documents into one
 (docs/architecture/document-sources.md, The mirror)."""
 
+import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Sequence
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
+from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name, new_mirror_name
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import mirror_latch
 from server.knowledge.store.mirrors import (
     add_mirror,
     forget_frozen,
@@ -17,6 +20,8 @@ from server.knowledge.store.mirrors import (
     mirrors_of,
     owners_of,
 )
+
+_sleep = asyncio.sleep  # the wait a test replaces
 
 
 async def homed(src: KnowledgeSource) -> KnowledgeSource:
@@ -97,19 +102,60 @@ async def home_of(org: str, namespace: str) -> str:
 async def ensure_mirror(
     org: str, namespace: str, *, still_current: Callable[[], Awaitable[object]]
 ) -> str:
-    """The namespace's live mirror, made under its sources lease if it has none.
-    `still_current` raises under the lease when an erasure removed the asking source
-    meanwhile, so no mirror outlives its namespace (rolling-upgrade rules 52 and 54)."""
+    """The namespace's live mirror, made under its sources lease if it has none, once the
+    deployment's mirror latch is set: from the first mirror on, a client that does not
+    declare session protection is refused session content whatever
+    `knowledge_mirrored_sources_enabled` says (document-sources.md, The session rule).
+
+    A new mirror is registered `mirror_latch.KEPT_SECONDS` after a fresh proof set the
+    latch, so an absence any process kept from before the write has expired by then. The
+    wait is outside the lease: it holds no other turn of the namespace. A live mirror is
+    returned once `latch_before_write` answered. `BackendUnavailableError` when the latch
+    could not be set. `still_current` raises under the lease when an erasure removed the
+    asking source meanwhile, so no mirror outlives its namespace (rolling-upgrade rules 52
+    and 54)."""
     if live := await live_mirror(org, namespace):
+        await latch_before_write()
         return live
+    await _latch(reuse_kept=False)
+    await _sleep(mirror_latch.KEPT_SECONDS)
     async with sources_lease(org, namespace):
         if live := await live_mirror(org, namespace):
-            return live  # another turn made it while this one waited for the lease
+            # Another turn made it while this one waited, or a replica of the build
+            # before, which sets no latch for it.
+            await latch_before_write()
+            return live
         await still_current()
         return await _register_mirror(org, namespace)
 
 
+async def latch_before_write() -> None:
+    """Before a turn writes a live mirror it found: the deployment's mirror latch set, or
+    a kept `set` answered, so a mirror made by a build that set no latch, or whose latch a
+    restore took back, is latched by the next turn that writes it. A kept `set` answers in
+    place of a proof for `mirror_latch.KEPT_SECONDS`. `BackendUnavailableError` when the
+    latch could not be set, before anything is written to the mirror."""
+    await _latch(reuse_kept=True)
+
+
+async def _latch(*, reuse_kept: bool) -> None:
+    """Set the deployment's mirror latch (`mirror_latch.ensure`), or answer from a kept
+    `set` with `reuse_kept`. A latch that could not be set answers 503 with a 5 s wait, as
+    a session proof that was not read does (`session_admission.require`): nothing was
+    written, and a resend runs the proof whole."""
+    try:
+        await mirror_latch.ensure(reuse_kept=reuse_kept)
+    except mirror_latch.LatchUnavailable:
+        raise BackendUnavailableError(
+            "Session protection could not be set before a mirror is written; retry shortly",
+            operation="session_protection",
+            retry_after_s=5,
+        ) from None
+
+
 async def _register_mirror(org: str, namespace: str) -> str:
+    """A new mirror for the namespace, registered once the latch has been set for
+    `mirror_latch.KEPT_SECONDS` (`ensure_mirror`)."""
     mirror = new_mirror_name()
     while await directory().in_use(org, mirror):
         mirror = new_mirror_name()
@@ -124,6 +170,7 @@ __all__ = [
     "forget_frozen",
     "forget_mirrors",
     "home_of",
+    "latch_before_write",
     "live_mirror",
     "live_mirrors",
     "mirrors_of",

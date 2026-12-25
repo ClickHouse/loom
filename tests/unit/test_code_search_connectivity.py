@@ -16,6 +16,7 @@ from server.code.app.search import handler
 from server.code.app.search.rerank import _rerank_stage
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.connectivity import connections, support
 from server.code.domain.deadline import Budget
 from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_UNFINISHED_KEY
@@ -190,6 +191,106 @@ async def test_shared_sink_and_duplicate_sites_cannot_outvote_a_directed_bridge(
     assert repo.stats_calls == [[*(f"caller{i}" for i in range(8)), "check", "logger"]]
     assert st.work["connectivity_compiler"] == 0
     assert st.work["connectivity_nodes"] == 12
+
+
+@pytest.mark.asyncio
+async def test_three_calls_beat_an_immediate_shared_sink_but_do_not_change_plain_pagerank() -> None:
+    repo = _Repo()
+    repo.sites = [
+        _site("handler", "check"),
+        _site("check", "commit"),
+        _site("commit", "writer"),
+        _site("handler", "logger", "scip"),
+        _site("writer", "logger", "scip"),
+    ]
+    for _ in range(2):
+        units = await _run(repo, _state())
+        assert [u.symbol for u in units[:4]] == ["handler", "writer", "check", "commit"]
+        assert (await _run(repo, _state(), method="pagerank"))[2].symbol == "logger"
+        repo.sites.reverse()
+
+
+def test_shortest_route_can_pass_through_a_third_seed() -> None:
+    edges = dict.fromkeys([("a", "b"), ("b", "c"), ("a", "x"), ("x", "y"), ("y", "c")], "scip")
+    assert connections(["a", "b", "c"], edges, limit=32).bridges == set()
+
+
+def test_only_shortest_simple_directed_connectors_get_priority() -> None:
+    pairs = [
+        ("a", "x"),
+        ("a", "y"),
+        ("x", "z"),
+        ("y", "z"),
+        ("z", "b"),
+        ("x", "c"),
+        ("c", "x"),
+        ("c", "a"),
+        ("y", "w"),
+        ("w", "z"),
+        ("a", "sink"),
+        ("b", "sink"),
+        ("source", "a"),
+        ("source", "b"),
+    ]
+    edges = dict.fromkeys(pairs, "treesitter")
+    graph = connections(["a", "b"], edges, limit=32)
+    assert graph.bridges == {"x", "y", "z"}
+    values = support(graph)
+    assert min(values[x] for x in graph.bridges) > max(values["sink"], values["source"])
+    edges["a", "b"] = "scip"
+    assert not connections(["a", "b"], edges, limit=32).bridges
+    del edges["a", "b"], edges["z", "b"]
+    assert not connections(["a", "b"], edges, limit=32).bridges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room,peak", [(132, 2), (131, 1)])
+async def test_edge_reads_overlap_only_if_both_fit_the_remaining_budget(
+    monkeypatch, room, peak
+) -> None:
+    repo = _Repo()
+    fetch = repo.edges_for_symbols
+    active = maximum = 0
+    limits = []
+
+    async def count(*args, **kwargs):
+        nonlocal active, maximum
+        limits.append(kwargs["limit"])
+        active += 1
+        maximum = max(active, maximum)
+        try:
+            await asyncio.sleep(0)
+            return await fetch(*args, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(repo, "edges_for_symbols", count)
+    rows = await graph._edges(repo, "org", "ns", ["handler", "writer"], room)
+    assert [r["from_symbol_id"] for r in rows] == ["check", "handler"]
+    assert maximum == peak and active == 0
+    assert limits == ([67, 67] if peak == 2 else [132, 131])
+
+
+@pytest.mark.asyncio
+async def test_failed_edge_read_cancels_its_peer_before_returning(monkeypatch) -> None:
+    repo, st = _Repo(), _state()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def fail(*args, direction, **kwargs):
+        if direction == "callees":
+            await started.wait()
+            raise OSError()
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(repo, "edges_for_symbols", fail)
+    units = await _run(repo, st)
+    assert stopped.is_set() and [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: unavailable"
 
 
 @pytest.mark.asyncio

@@ -1206,15 +1206,15 @@ where the gate admits the bot but every leg is `not_found`, or one whose reach c
 read, where every leg is `unavailable: reach_unverified`), and an index line of each
 registration and operation once every replica runs migration 341. Each operation's example
 call names the audience the request named (`reach.sent_argument`), so a call made from the
-card reads for that audience too. An operation's line names it, its title, the first sentence of its
-description, its parameters and its tags, and holds no probe state, so a probe never
-embeds a line again; its search hit takes the probe state from the card, its `next` is
-the card's example call, and its `audience_label` is `item_access`, or under an audience
-that narrows the read its namespace's.
-`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
-does a source's, and `fields` without `mode` leaves out their mode. A registration's card
-is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
-source of one name each keep an address of their own.
+card reads for that audience too. An operation's line names it, its title, the first
+sentence of its description, its parameters and its tags, and holds no probe state, so a
+probe never embeds a line again; its search hit takes the probe state from the card, its
+`next` is the card's example call, and its `audience_label` is `item_access`, or under an
+audience that narrows the read its namespace's. `knowledge.catalog` narrows these cards by
+`sources` and `kinds` (`live_clickhouse`) as it does a source's, and `fields` without
+`mode` leaves out their mode. A registration's card is read at
+`catalog://<namespace>/registration/<source>`, so a document source and a live source of
+one name each keep an address of their own.
 
 ## Metrics
 

@@ -1820,6 +1820,7 @@ async def guided_file_rows(
     *,
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
+    verified_at: tuple[str, str] | None = None,
     want: frozenset[str] = GUIDANCE_WIRE,
     names: bool = False,
     namespace: str = "",
@@ -1846,7 +1847,9 @@ async def guided_file_rows(
         marks,
     ) = await asyncio.gather(
         asyncio.gather(
-            guidance_code_states(org, rows),
+            guidance_code_states(org, rows, verified_at=verified_at)
+            if verified_at
+            else guidance_code_states(org, rows),
             guidance_source_states(org, rows),
             guidance_event_flags(org, [_with_status(row) for row in rows]),
             row_flags(org, rows, op="memory.for_file"),
