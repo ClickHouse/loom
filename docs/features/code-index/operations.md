@@ -736,6 +736,33 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+A client that still sees inline source can pass `delivered_ranges` to
+`code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
+repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
+at most 2,000 lines), the checkout's Git head in `commit` and the file's Git
+blob ID in `blob_sha`. Both IDs take 40 lowercase hexadecimal characters.
+
+- Include only lines the current session still sees. A pointer, a truncated
+  body or a search hit alone cannot establish that. Omit the ranges on
+  edits, compaction, a workspace or session change, an explicit recheck,
+  or any doubt about visibility. The default is an empty list. The compact
+  plugin option `LOOM_PROMPT_OVERLAP` keeps its ranges local and applies
+  its own preference once.
+- Search checks the published head and live file metadata for candidate
+  paths. Within the same active-file priority, a result can move down one
+  slot if discounting its score by 5% times the fraction of lines already
+  visible puts it below its neighbor. Overlapping lines count once.
+  Reported scores stay the same. Exact lookups, named definitions, reranked
+  results, partial answers, `fresh` searches and searches across repositories
+  skip this preference.
+- `retrieval_work.delivered_ranges`, `overlap_units` and `overlap_swaps` count
+  distinct verified ranges, candidates with covered lines and moves. If
+  verification runs out of time or fails, `overlap_unavailable` is 1 and
+  search skips the preference. A request with ranges skips the shared
+  response memo. The event ledger excludes the ranges from its argument
+  digest. Repeat the same set with the same caller for a cursor.
+  Start a new search if visibility or the head changes.
+
 Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
 through HTTP or the SDK to favor files active in the current task. Send up to
 20 repository-relative paths. Include the same set with a cursor. Omit it

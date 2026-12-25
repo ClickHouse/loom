@@ -33711,6 +33711,33 @@ pub struct CodeSearchOutput {
     pub partial_reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDeliveredRange {
+    pub path: String,
+    pub start_line: Integer,
+    pub end_line: Integer,
+    pub commit: String,
+    pub blob_sha: String,
+}
+impl CodeDeliveredRange {
+    pub fn new(
+        path: impl Into<String>,
+        start_line: impl Into<Integer>,
+        end_line: impl Into<Integer>,
+        commit: impl Into<String>,
+        blob_sha: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            start_line: start_line.into(),
+            end_line: end_line.into(),
+            commit: commit.into(),
+            blob_sha: blob_sha.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CodeSearchInputBodies {
@@ -33841,6 +33868,12 @@ pub struct CodeSearchInput {
     )]
     pub consumer: Option<String>,
     pub query: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub delivered_ranges: Option<Vec<CodeDeliveredRange>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -34048,6 +34081,7 @@ impl CodeSearchInput {
             user_id: None,
             consumer: None,
             query: query.into(),
+            delivered_ranges: None,
             report: None,
             top_k: None,
             token_budget: None,
@@ -34131,6 +34165,10 @@ impl CodeSearchInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn delivered_ranges(mut self, delivered_ranges: Vec<CodeDeliveredRange>) -> Self {
+        self.delivered_ranges = Some(delivered_ranges);
         self
     }
     pub fn report(mut self, report: impl Into<String>) -> Self {
