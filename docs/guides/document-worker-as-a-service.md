@@ -1364,13 +1364,12 @@ bounds the relation registry takes: a relation of up to 64 characters, a target 
 2,048, and up to 64 attributes, each named in up to 64 characters with a value of up to
 2,048. An upload keeps at most 200 links and 32 facet fields of 50 values each, within
 64 KiB of links and 16 KiB of facets; the copy's document row holds them with its
-metadata. A link without a
-relation or a target, a link holding `NaN`, `Infinity` or an escaped half of a surrogate
-pair, a value that is no string, text past its bound, an entry past the copy's size and
-a `links` value that is not a JSON array are left out, and each is counted:
-`links_invalid` and `facets_invalid` in the turn's counts. The row is still uploaded
-with what was kept. A revision must change when a row's links or facets do, or the
-change is not read until the revision changes.
+metadata. A link without a relation or a target, a link holding `NaN`, `Infinity` or an
+escaped half of a surrogate pair, a value that is no string, text past its bound, an entry
+past the copy's size and a `links` value that is not a JSON array are left out, and each
+is counted: `links_invalid` and `facets_invalid` in the turn's counts. The row is still
+uploaded with what was kept. A revision must change when a row's links or facets do, or
+the change is not read until the revision changes.
 
 The copy's links and facets take effect under the source's
 [profile](source-profiles.md), which a namespace admin sets on an assigned source with

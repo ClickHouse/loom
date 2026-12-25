@@ -686,8 +686,7 @@ async def _scope(
     """The scope over `targets` under the org's `removals` (None: they could not be read,
     or the org holds more than `label_removals_max`). An entry whose rule lapsed is held
     only by a caller the gate admits to its namespace now (`_gate_reads`), at the
-    incarnation the entry names; an answer the gate could not verify holds nothing. The
-    rows a target's unheld entries hold by estimate are its `est_hidden`."""
+    incarnation the entry names; an answer the gate could not verify holds nothing."""
     from server.auth.fail_closed import note_answered_unverified
 
     if removals is None:
@@ -702,7 +701,6 @@ async def _scope(
     p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     readable: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
-    hidden: dict[str, int] = {}
     for target, entries in of_target.items():
         facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
@@ -722,9 +720,7 @@ async def _scope(
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-            if rows := sum(r.est_rows for r in entries if r.entry in left_out and not r.cleared):
-                hidden[target] = rows
-    return LabelScope(targets=targets, unheld=unheld, est_hidden=hidden)
+    return LabelScope(targets=targets, unheld=unheld)
 
 
 async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
