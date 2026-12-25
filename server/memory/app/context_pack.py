@@ -2794,14 +2794,14 @@ async def _gather_sections(
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
         # private notes, whose read runs, and is cut, for a caller who has none too.
         st.cut.extend(name for name in stopped if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+        # the decisions section is written from the memories section's hits
+        if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
+            st.cut.append("decisions")
+        # and so is the taken-up section, for a request the scope applied to
+        if "memories" in st.cut and st.asked_taken_up:
+            st.cut.append("taken_up_memories")
     else:
         st.unready.extend(stopped)
-    # the decisions section is written from the memories section's hits
-    if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
-        st.cut.append("decisions")
-    # and so is the taken-up section, for a request the scope applied to
-    if "memories" in st.cut and st.asked_taken_up:
-        st.cut.append("taken_up_memories")
     # A section that counts what the request's per-item scope leaves out and did not finish
     # leaves the count partial, which would read as exact: the pack answers none.
     if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
