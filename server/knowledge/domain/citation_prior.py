@@ -2,11 +2,12 @@
 people and agents cited and checked each hit's document.
 
 The prior reorders only the hits a reader already receives, after every step that drops
-hits, and never changes which hits. A pinned hit (a glossary passage, a hit an open mark
-ranked lower) keeps its exact slot, and a run of consecutive free hits that agree on
-whether they matched the literal never mixes with another run, so a literal-first page
-stays literal first. Pure: the app layer reads the counts (docs/features/knowledge.md,
-"Citation prior").
+hits, and never changes which hits. A pinned hit, one another step placed (a glossary
+passage, a noise section, a hit an open mark ranked lower or a live document replaces),
+keeps its exact slot. The free hits move only within their run: consecutive free hits,
+with no pinned hit between them, that agree on whether they matched the literal. So no
+hit crosses a pinned one, and a literal-first page stays literal first. Pure: the app
+layer reads the counts (docs/features/knowledge.md, "Citation prior").
 """
 
 from __future__ import annotations
@@ -40,11 +41,12 @@ def reorder[H](
     a free hit whose document has a credit. A pinned hit carries none: the prior does not
     place it.
 
-    Only free hits move, and only among the slots free hits held. A free hit is weighed
-    by its place among the free hits of its literal run, from 1: 1 / (RRF_K + place), which
-    falls down the served order whatever scale ordered it, a reranker's that gives no
-    score or a negative one included. Consecutive hits of equal `level` (the value that
-    ordered them; None ties none) share the first one's place. Each moves by
+    Only free hits move, and only within their run: consecutive free hits, with no pinned
+    hit between them, that agree on `literal`. A free hit is weighed by its place in its
+    run, from 1: 1 / (RRF_K + place), which falls down the served order whatever scale
+    ordered it, a reranker's that gives no score or a negative one included. Consecutive
+    hits of equal `level` (the value that ordered them; None ties none) share the first
+    one's place. Each moves by
     (run, -weight * (1 + prior * credits / most credits of a free hit), -credits, position):
     stable, and a tie goes to the more credited hit."""
     ranked = [(h, False) for h in hits]
@@ -56,14 +58,14 @@ def reorder[H](
     if most <= 0:
         return ranked
     rank: dict[int, tuple[int, float, int, int]] = {}
-    run, seen, place = -1, 0, 0
+    run, seen, place, prev = -1, 0, 0, -1
     last: bool | None = None
     above: Hashable | None = None
     for i in free:
         matched, at = literal(hits[i]), level(hits[i])
-        if matched != last:
+        if matched != last or i != prev + 1:  # a literal boundary or a pinned hit between
             run, last, seen, above = run + 1, matched, 0, None
-        seen += 1
+        seen, prev = seen + 1, i
         if at is None or at != above:
             place = seen
         above = at

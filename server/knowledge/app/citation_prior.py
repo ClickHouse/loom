@@ -3,19 +3,19 @@ of each hit's document, the one reader of citation credits.
 
 `knowledge.search` applies it to its results and `search.query` to its knowledge section,
 each after every step that drops hits, so the prior reorders only the hits the reader
-receives. A hit another step placed keeps its slot: a glossary passage, a noise section,
-and a hit `hit_marks.apply` moved below its fresh peers (an open mark ranked it lower, or
-a live document replaces it). A prior of 0 reads nothing and returns the very list it was
-given. The count is read for the request's org, within the receipts' retention, and no
-answer carries it: a credited hit only gains the match reason `citation_prior`. A credit
-store that cannot be read, or not within the time the caller has left, keeps the served
-order, noted in `degraded` (docs/features/knowledge.md, "Citation prior").
+receives. A hit another step placed keeps its slot, and no hit moves across it: a
+glossary passage, a noise section, and a hit `hit_marks.apply` moved below its fresh peers
+(an open mark ranked it lower, or a live document replaces it). A prior of 0 reads nothing
+and returns the very list it was given. The count is read for the request's org, within
+the receipts' retention, and no answer carries it: a credited hit only gains the match
+reason `citation_prior`. A credit store that cannot be read, or not within the time the
+caller has left, keeps the served order, noted in `degraded` (docs/features/knowledge.md,
+"Citation prior").
 """
 
 from __future__ import annotations
 
 import asyncio
-import math
 from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
@@ -41,10 +41,10 @@ _MIN_READ_S = 0.1
 
 async def _counts(org: str, keys: Sequence[Key], within_s: float) -> dict[Key, int] | None:
     """The distinct citers of each document of `keys`; None when the store is unread or
-    has not answered within `within_s` seconds (`math.inf`: no bound), a read ClickHouse
+    has not answered within `within_s` seconds (infinite: no bound), a read ClickHouse
     then stops too."""
     try:
-        async with asyncio.timeout(None if math.isinf(within_s) else within_s):
+        async with asyncio.timeout(within_s):
             with stops_when_cut():
                 return await credits_store.credit_counts(
                     org, sorted(set(keys)), days=int(settings.retention_read_receipts_days)
@@ -115,8 +115,8 @@ async def apply_to_dicts(
     hits: list[dict[str, Any]],
     prior: float,
     *,
-    lowered: Collection[tuple[str, str, int]] = (),
-    within_s: float = math.inf,
+    lowered: Collection[tuple[str, str, int]],
+    within_s: float,
 ) -> list[dict[str, Any]]:
     """The same for `search.query`'s dumped knowledge hits, each keeping its keys' order.
     A dump drops the mark that ranked a hit lower: `lowered` names those hits by

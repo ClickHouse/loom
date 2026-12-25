@@ -92,7 +92,8 @@ async def credit_counts(
     counts once. A service account counts once per user its credential vouched for, and
     once for all the users its requests only named: one token naming many users counts
     once. One `IN` list over a prefix of the sort key, the org first. No item, no
-    statement."""
+    statement. Its one reader is a search's citation prior
+    (`server/knowledge/app/citation_prior.py`)."""
     if not items:
         return {}
     rows = await (ch or _default_client()).query_all(

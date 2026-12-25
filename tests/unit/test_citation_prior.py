@@ -1,5 +1,5 @@
-"""The citation prior's reorder: only free hits move, within the slots free hits held and
-within their literal runs, by a weight of their place that keeps the list's order when
+"""The citation prior's reorder: only free hits move, within their runs between pinned
+hits and literal boundaries, by a weight of their place that keeps the list's order when
 nothing is cited, and a credit decides a tie."""
 
 from __future__ import annotations
@@ -109,19 +109,31 @@ def test_the_weight_follows_the_served_order_not_the_level() -> None:
     assert _ranked(logits, {"d": 1}, prior=1.0)[0] == ("d", True)
 
 
-def test_pinned_hits_keep_their_slots_and_carry_no_reason() -> None:
+def test_pinned_hits_keep_their_slots_and_no_hit_crosses_them() -> None:
+    """Free hits reorder only between pinned hits, so the order the steps that placed them
+    set holds: b and d rise past a and c, and the most credited e passes nothing."""
     hits = [
         Hit("a", 0.9),
+        Hit("b", 0.7),
         Hit("g", 0.0, pinned=True),
-        Hit("b", 0.5),
+        Hit("c", 0.5),
+        Hit("d", 0.4),
         Hit("lowered", 0.8, pinned=True),
+        Hit("e", 0.3),
     ]
-    assert _ranked(hits, {"b": 2, "g": 5, "lowered": 5}, prior=1.0) == [
+    assert _ranked(hits, {"b": 2, "d": 2, "e": 9, "g": 5, "lowered": 5}, prior=1.0) == [
         ("b", True),
-        ("g", False),
         ("a", False),
+        ("g", False),
+        ("d", True),
+        ("c", False),
         ("lowered", False),
+        ("e", True),
     ]
+    # Places restart at 1 past a pinned hit: at prior 0.0163 a second place (1.0163 / 62)
+    # stays below the first (1 / 61), where a third would pass a second (1.0163 / 63).
+    restart = [Hit("a", 0.9), Hit("g", 0.0, pinned=True), Hit("b", 0.5), Hit("c", 0.4)]
+    assert _ranked(restart, {"c": 1}, prior=0.0163)[2:] == [("b", False), ("c", True)]
 
 
 def test_a_literal_run_boundary_is_never_crossed() -> None:

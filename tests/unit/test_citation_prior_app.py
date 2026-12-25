@@ -1,8 +1,8 @@
 """The citation prior on the two searches: a prior of 0 reads nothing and serves the very
-hits, a credited hit moves and gains the match reason last, a placed hit keeps its slot,
-an unread credit store and one that answers past the search's deadline keep the order with
-a note, the dumped hits of `search.query` move as the models of `knowledge.search` do, and
-each op refuses the prior where it reads no credit."""
+hits, a credited hit moves and gains the match reason last, a placed hit keeps its slot
+and no hit crosses it, an unread credit store and one that answers past the search's
+deadline keep the order with a note, the dumped hits of `search.query` move as the models
+of `knowledge.search` do, and each op refuses the prior where it reads no credit."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ async def test_a_prior_of_zero_reads_nothing_and_serves_the_very_hits(credits: A
     hits = [_hit("a", 0.5), _hit("b", 0.4)]
     dumped = [h.model_dump() for h in hits]
     assert await citation_prior.apply_to_models(ORG, hits, 0.0) is hits
-    assert await citation_prior.apply_to_dicts(ORG, dumped, 0.0) is dumped
+    assert await citation_prior.apply_to_dicts(ORG, dumped, 0.0, lowered=(), within_s=1) is dumped
     assert await citation_prior.apply_to_models(ORG, [], 0.5) == []
     assert read.reads == []
 
@@ -110,7 +110,8 @@ async def test_a_credited_hit_moves_and_gains_the_reason_last(credits: Any) -> N
 async def test_a_hit_another_step_placed_keeps_its_slot_and_carries_no_reason(
     credits: Any,
 ) -> None:
-    credits({uri: 9 for uri in ("g", "lowered", "replaced", "noise", "z")})
+    """The free hits on each side of the placed ones reorder there: z passes a, y passes b."""
+    credits({uri: 9 for uri in ("g", "lowered", "replaced", "noise", "y", "z")})
     placed = [
         _hit("g", 0.1, glossary_name="ARR"),
         _lowered(_hit("lowered", 0.1)),
@@ -121,10 +122,23 @@ async def test_a_hit_another_step_placed_keeps_its_slot_and_carries_no_reason(
         ),
         _hit("noise", 0.1, noise=True),
     ]
-    hits = [_hit("a", 0.9), *placed, _hit("z", 0.5)]
+    hits = [_hit("a", 0.9), _hit("z", 0.5), *placed, _hit("b", 0.4), _hit("y", 0.3)]
     out = await citation_prior.apply_to_models(ORG, hits, 1.0)
-    assert [h.source_uri for h in out] == ["z", "g", "lowered", "replaced", "noise", "a"]
-    assert all(h is p for h, p in zip(out[1:5], placed, strict=True))
+    assert [h.source_uri for h in out] == ["z", "a", "g", "lowered", "replaced", "noise", "y", "b"]
+    assert all(h is p for h, p in zip(out[2:6], placed, strict=True))
+
+
+async def test_no_hit_crosses_a_noise_section_or_a_lowered_hit(credits: Any) -> None:
+    """Fails when a credited hit below a placed one rises past it and pushes a hit from
+    above it to below: a close hit under the noise section, or a fresh peer under the hit
+    an open mark moved below it."""
+    credits({"f1": 1, "f2": 1})
+    close = [_hit("c1", 0.9), _hit("c2", 0.8), _hit("n1", 0.7, noise=True), _hit("f1", 0.6)]
+    out = await citation_prior.apply_to_models(ORG, close, 0.05)
+    assert [h.source_uri for h in out] == ["c1", "c2", "n1", "f1"]
+    fresh = [_hit("p1", 0.9), _hit("p2", 0.8), _lowered(_hit("lowered", 0.95)), _hit("f2", 0.6)]
+    out = await citation_prior.apply_to_models(ORG, fresh, 1.0)
+    assert [h.source_uri for h in out] == ["p1", "p2", "lowered", "f2"]
 
 
 async def test_an_unread_credit_store_keeps_the_order_and_says_so(credits: Any) -> None:
@@ -139,7 +153,7 @@ async def test_a_credit_read_past_its_time_keeps_the_order_and_says_so(credits: 
     credits({"b": 2}, delay_s=60)
     degradations.begin()
     hits = [h.model_dump() for h in (_hit("a", 0.5), _hit("b", 0.5))]
-    assert await citation_prior.apply_to_dicts(ORG, hits, 0.5, within_s=0.05) is hits
+    assert await citation_prior.apply_to_dicts(ORG, hits, 0.5, lowered=(), within_s=0.05) is hits
     assert degradations.current() == ["citation_prior: order_kept (TimeoutError)"]
 
 
@@ -168,7 +182,7 @@ async def test_the_dumped_hits_move_as_the_models_do(credits: Any) -> None:
     want = [h.model_dump() for h in await citation_prior.apply_to_models(ORG, models, 0.01)]
     lowered = {(NS, "lowered", 0)}
     got = await citation_prior.apply_to_dicts(
-        ORG, [h.model_dump() for h in models], 0.01, lowered=lowered
+        ORG, [h.model_dump() for h in models], 0.01, lowered=lowered, within_s=math.inf
     )
     assert got == want and [list(h) for h in got] == [list(h) for h in want]
     assert [h["source_uri"] for h in got] == ["b", "a", "c", "lowered", "d", "f", "e"]
@@ -296,8 +310,10 @@ def documents(monkeypatch: pytest.MonkeyPatch) -> list[_SearchHit]:
 async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_hit(
     credits: Any, documents: list[_SearchHit], prior: float
 ) -> None:
-    read = credits({"b": 2, "lowered": 9})
-    documents.extend([_hit("a", 0.6), _lowered(_hit("lowered", 0.5)), _hit("b", 0.6)])
+    read = credits({"b": 2, "lowered": 9, "c": 9})
+    documents.extend(
+        [_hit("a", 0.6), _hit("b", 0.6), _lowered(_hit("lowered", 0.5)), _hit("c", 0.4)]
+    )
     plan = await search_plan(
         org=ORG,
         namespace=NS,
@@ -310,10 +326,21 @@ async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_h
     payload, _ = await fanout.search_sections(plan, NO_DEADLINE)
     served = [(h["source_uri"], h["matched_by"][-1]) for h in payload["knowledge"]["results"]]
     if prior == 0:
-        assert served == [("a", "meaning"), ("lowered", "meaning"), ("b", "meaning")]
+        assert served == [
+            ("a", "meaning"),
+            ("b", "meaning"),
+            ("lowered", "meaning"),
+            ("c", "meaning"),
+        ]
         assert read.reads == []
     else:
-        assert served == [("b", "citation_prior"), ("lowered", "meaning"), ("a", "meaning")]
+        # The most cited c stays below the lowered hit: the prior moves no hit across it.
+        assert served == [
+            ("b", "citation_prior"),
+            ("a", "meaning"),
+            ("lowered", "meaning"),
+            ("c", "citation_prior"),
+        ]
 
 
 class _AfterSections:
