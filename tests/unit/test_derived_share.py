@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.store import derived_share
-from server.knowledge.store.derived_share import DERIVED_TABLES, TableShare
+from server.knowledge.store.derived_share import DERIVED_TABLES, TableShare, table_share
 from server.knowledge.workers import derived_share as worker
 from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import leader, pass_context
+from server.workers.status_store import counts
 from tests.unit.clickhouse_local import ddl
 from tests.unit.clock_fake import ManualClock
 
@@ -49,12 +49,12 @@ class _Recorder:
 async def test_a_table_outside_the_list_sends_nothing() -> None:
     ch = _Recorder()
     with pytest.raises(KeyError):
-        await derived_share.table_share("documents", ch=ch)
+        await table_share("documents", ch=ch)
     assert ch.calls == []
 
 
 async def test_a_table_with_no_answer_reads_zero() -> None:
-    got = await derived_share.table_share("item_links", ch=_Recorder())
+    got = await table_share("item_links", ch=_Recorder())
     assert got == TableShare("item_links", 0, 0) and got.share == 0.0
 
 
@@ -65,7 +65,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     `published` records each gauge call, `failures` what the pass noted."""
     state = SimpleNamespace(published=[], failing=set(), failures=[], rec=None)
 
-    async def table_share(table: str) -> TableShare:
+    async def fake_table_share(table: str) -> TableShare:
         if table in state.failing:
             raise RuntimeError(f"{table} unreadable")
         return TableShare(table, 1_000_000, 150_000 if table == "item_links" else 10_000)
@@ -75,7 +75,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         state.rec = SimpleNamespace(outcome={})
         yield state.rec
 
-    monkeypatch.setattr(worker.derived_share, "table_share", table_share)
+    monkeypatch.setattr(worker.derived_share, "table_share", fake_table_share)
     monkeypatch.setattr(worker, "record_pass", record_pass)
     monkeypatch.setattr(
         worker.metrics_gauges, "set_derived_share", lambda *a: state.published.append(a)
@@ -140,8 +140,6 @@ async def test_the_threshold_is_read_at_each_pass(
 
 
 def test_only_tables_checked_counts_as_items_done() -> None:
-    from server.workers.status_store import counts
-
     outcome = {f"{t}_share": 0.5 for t in DERIVED_TABLES}
     outcome |= {"tables_checked": 7, "over_threshold": 7, "failed": 0}
     assert counts(outcome) == (0, 7, 0)  # (items planned, items done, rows written)
