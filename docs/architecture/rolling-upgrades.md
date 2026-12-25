@@ -19643,7 +19643,7 @@ in ClickHouse as before.
      checks that an N-1 that refuses a switch asks no retry and that N reads the field
      (`tracker_store_switch_across`).
 
-816. **`loom_search` fences the check lines on every page, and a reply measured as MCP
+817. **`loom_search` fences the check lines on every page, and a reply measured as MCP
      writes it counts the line on the markers whenever its text holds one** (no
      migration; no stored form, wire field or setting differs). N's `loom_search` fences
      the words a decision's check line quotes and the term it suggests on its plain hit

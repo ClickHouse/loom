@@ -1338,9 +1338,8 @@ in.
   state of the record's code in that file, so a record whose code changed
   in the second file is printed there. A row the server prints with lines
   under it (its check lines, or the other definitions of a disputed
-  definition) is not taken out: its line spans text lines, and
-  the hook takes out a line of one text line only, so the row is printed
-  with every block that lists it. A row the server marks `binding` (a
+  definition) is taken out with those lines, which its line spans. A row
+  the server marks `binding` (a
   team row, a decision, a constraint) is never taken out: the block's
   header is what says it holds for that file. In a block sent without some
   of its rows the header's count is still the server's, of the rows it

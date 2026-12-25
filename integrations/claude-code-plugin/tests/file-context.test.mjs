@@ -563,7 +563,7 @@ test("withoutHeld: a held row's line is taken out, and a block with no new row i
   assert.equal(withoutHeld(asHeader, (r) => r.line === HEADER).rendered, asHeader.rendered);
 });
 
-test("withoutHeld: a held row whose line spans text lines stays, with the lines under it", () => {
+test("withoutHeld: a held row whose line spans text lines goes with the lines under it", () => {
   // A disputed definition as the server prints it: another definition on a line under
   // its own, both in the row's one `printed` line.
   const disputed = row(
@@ -573,14 +573,15 @@ test("withoutHeld: a held row whose line spans text lines stays, with the lines 
       '  - [definition/b by=agent:b] DISPUTED with definition/a (name "active%20user"): none is preferred, so show ' +
       "both or ask which applies. ninety days (every claim: memory.definitions.disputes)",
   );
-  const alone = answerOf([disputed]);
-  assert.equal(
-    withoutHeld(alone, () => true),
-    alone,
-    "the block is sent as it is",
+  assert.deepEqual(
+    withoutHeld(answerOf([disputed]), () => true),
+    { rendered: "", rows: [] },
   );
-  // A held row of one text line beside it is taken out, and the definition keeps both its lines.
-  const left = withoutHeld(answerOf([disputed, OTHER]), () => true);
+  // Held, it goes with both its lines; not held, it keeps both beside a held row.
+  const gone = withoutHeld(answerOf([disputed, OTHER]), (r) => r === disputed);
+  assert.equal(gone.rendered, [HEADER, COMPARED, OTHER.line].join("\n"));
+  assert.deepEqual(gone.rows, [OTHER]);
+  const left = withoutHeld(answerOf([disputed, OTHER]), (r) => r === OTHER);
   assert.equal(left.rendered, [HEADER, disputed.line].join("\n"));
   assert.deepEqual(left.rows, [disputed]);
 });
