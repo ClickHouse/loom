@@ -230,7 +230,9 @@ async def test_recent_embeds_nothing_and_reads_no_statistics(
     out = await ks.handle_knowledge_search(_input(namespaces=[], top_k=4))
 
     [order] = ch.statements(CUT)
-    assert order.params["nss"] == ["n", "m"] and order.params["page_k"] == 12
+    assert order.params["ls_g0"] == ["m", "n"]
+    assert order.params["nss"] == ["m", "n"]
+    assert order.params["page_k"] == 12
     assert order.params["toks"] == ["harbour", "pilot"]
     assert "q" not in order.params and "idfs" not in order.params
     assert not any("cosineDistance" in s.sql for s in ch.statements())
