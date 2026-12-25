@@ -94,7 +94,7 @@ describe("Audit rows", () => {
     expect(table.querySelector("pre")).toBeNull();
   });
 
-  it("says whether a registration created the namespace, changed its settings or only previewed them", () => {
+  it("says whether a registration created the namespace, changed its settings or wrote nothing", () => {
     const sent = { namespace: "team", visibility: "org" };
     const preview = "Previewed a registration of namespace team";
     expect(summarize("namespace.register", { ...sent, created: true })).toBe("Created namespace team (org)");
