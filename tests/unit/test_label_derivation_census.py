@@ -469,8 +469,8 @@ DERIVES: dict[str, str] = {
         "merged rows' labels"
     ),
     "memory.promote": (
-        "carries:a row that carries a label or a removal is refused (labelled_row), so the "
-        "shared copy names nothing its row did not"
+        "carries:a row that carries a label or a removal is refused (LABELLED_COPY_REFUSED), "
+        "so the shared copy names nothing its row did not"
     ),
     "memory.copy_to": "unlabelled:copies a memory into another namespace with no label",
     "memory.copy_rule.run": (
