@@ -38,3 +38,41 @@ tests:
       - eval_time: 90m
         alertname: LoomTraceOrphans
         exp_alerts: []
+  # The answer's ratio grows by 0.1 a minute (a TTL of 600 s): it reaches 2.0 at 20m, so
+  # the rule fires at 30m, ten minutes after twice the time-to-live, when it reads 3.0.
+  - name: an answer at twice its time-to-live fires ten minutes later
+    interval: 1m
+    input_series:
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-1",kind="answer",loom_transport="http"}
+        values: 0+0.1x40
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-1",kind="request",loom_transport="http"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: LoomStuckWork
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LoomStuckWork
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: answer
+            exp_annotations:
+              summary: The oldest answer in flight has run 3.0 times its budget
+              description: loom_inflight_oldest_age_s_seconds{kind="answer"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomstuckwork
+  - name: work that ends within ten minutes at twice its budget, and work under it
+    interval: 1m
+    input_series:
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-1",kind="answer",loom_transport="mcp"}
+        values: 0+0.1x20 2.1x8 0x20
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-2",kind="request",loom_transport="http"}
+        values: 1.9x60
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomStuckWork
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LoomStuckWork
+        exp_alerts: []

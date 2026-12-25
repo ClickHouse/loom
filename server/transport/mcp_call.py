@@ -60,7 +60,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app import private_notes, read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
-from server.observability import capture_consent, genai, invocation, otel
+from server.observability import capture_consent, genai, inflight, invocation, otel
 from server.observability.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -91,6 +91,7 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
     errors_more,
+    hold_long_poll,
     ledger_arguments,
     ledger_identity,
     sli_columns,
@@ -753,7 +754,7 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     """The handler runs, so the early charge is spent. The org's slot is already held
     (`mcp._charged_call`, `_hold_tenant_slot`), so a long-poll that moves to the held
     pools counts against its org's held share."""
-    tenant_slots.hold_long_poll(op, input_obj)
+    hold_long_poll(op, input_obj)
     ratelimit.keep_charge()
     yield
 
@@ -1227,6 +1228,7 @@ async def _bind_caller_identity(
 
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
+    inflight.note_request(request_id)
 
     # The caller's identity defaults fill what the call left out: the org `filled_org`
     # names, and the namespace where `_takes_default_namespace`.

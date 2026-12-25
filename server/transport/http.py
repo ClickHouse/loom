@@ -47,7 +47,6 @@ from server.core import (
     ratelimit,
     read_envelope,
     request_work,
-    tenant_slots,
 )
 from server.core.errors import (
     AuthInsufficientError,
@@ -75,7 +74,7 @@ from server.memory.domain.request_repo import (
     set_request_repo,
     set_request_repos,
 )
-from server.observability import capture_consent, genai, invocation, otel
+from server.observability import capture_consent, genai, inflight, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -103,6 +102,7 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     errors_more,
+    hold_long_poll,
     http_exception_note,
     ledger_arguments,
     ledger_identity,
@@ -317,6 +317,7 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     if trace_id:
         response.headers["X-Trace-Id"] = trace_id
     bind_request(op.name, request_id)
+    inflight.note_request(request_id)
 
     # Fresh per-op cost accumulator so one op's spend doesn't leak into
     # another's tally; _emit_event drains it at op end.
@@ -1200,7 +1201,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             if not token_org:
                 # A wildcard-org token's slot is its target org's, known once authorized.
                 _hold_tenant_slot(op, call, target, slots)
-            tenant_slots.hold_long_poll(op, payload)  # once the org's slot is held
+            hold_long_poll(op, payload)  # once the org's slot is held
             payload = gates.with_target(op, payload, target)
             _rate_limit(op, response, call, target)
             await _bot_cost(op, call, target)

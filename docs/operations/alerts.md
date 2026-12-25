@@ -534,6 +534,49 @@ of its own or to run untraced. File an issue naming the span. Raise
 `alerts.prometheusRule.traceOrphansThreshold` to silence a known orphan while its fix
 waits; the alert clears an hour after the last one.
 
+## LoomStuckWork
+
+The oldest work of one kind in a process has run `stuckWorkBudgetFactor` (2) times its
+budget, for `stuckWorkFor` (10 minutes). The alert's `kind` label names which:
+
+- a `request` is an HTTP op or an MCP tool call, aged by its Loom time (its wall time less
+  its waits on model providers, live upstreams and gates) against its op's budget, which a
+  long-poll's wait extends;
+- an `answer` is an assistant answer, from admission until its slot is given back, against
+  `LOOM_ASSISTANT_ANSWER_TTL_S`;
+- a `live_leg` is one leg of a live read, against the deadline of the read that runs it.
+
+Each process exports the `loom.inflight.*` gauges for its own work, so this query names the
+process and the transport:
+
+```promql
+max by (instance, loom_transport) (loom_inflight_oldest_age_s_seconds{kind="request"})
+```
+
+The work is still running, so no ledger row names it yet. When an entry first reaches
+twice its budget, the process logs one warning, `work in flight at N times its budget`,
+with `kind`, `op` (`-` for an answer or a leg), `request` (the request id), `age_s` and
+`budget_s`, and no tenant, argument or content. At the chart's defaults the alert fires
+about ten minutes after that line.
+
+First step, by kind:
+
+- `answer`: the answer runs past the time-to-live that ends its model run, so its response
+  or its close has not ended. It holds one of its namespace's answer slots in that process,
+  and askers there read `OVERLOADED` once every slot is held
+  ([failures](../architecture/assistant.md#failures-and-next-steps)). The warning's request
+  id is the answer's, and its `assistant.ask` ledger row appears once the slot is given
+  back.
+- `request`: the warning names the op and the request id while the call runs, and the
+  ledger row of that request id appears when it ends. A request that never ends is a hang:
+  report it in an issue with the warning and a stack dump of the process taken before it
+  restarts. A restart ends it.
+- `live_leg`: the read that ran the leg returned it as `cut_off: deadline` and cancelled
+  it, but the leg has not ended: its engine's runner does not stop when cancelled. The
+  `live.leg` audit rows of the warning's request id name the registration and its engine;
+  report it in an issue with the warning. An upstream that answers with errors is
+  [`LoomLiveLegFailing`](#loomlivelegfailing).
+
 ## LoomAuditVerifyBehind
 
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in

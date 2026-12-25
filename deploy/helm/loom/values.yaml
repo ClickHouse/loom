@@ -346,6 +346,12 @@ alerts:
     # LoomTraceOrphans: orphan trace roots one process may export in an hour before the
     # warning. 0 warns on the first one; raise it while a known orphan waits for its fix.
     traceOrphansThreshold: 0
+    # LoomStuckWork: the age-to-budget ratio of the oldest request (Loom time against its
+    # op's budget), answer (against LOOM_ASSISTANT_ANSWER_TTL_S) or live leg (against its
+    # run's deadline), held for stuckWorkFor. At 2 and 10m, the alert fires within 11
+    # minutes of an answer reaching twice its time-to-live.
+    stuckWorkBudgetFactor: 2
+    stuckWorkFor: 10m
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.
