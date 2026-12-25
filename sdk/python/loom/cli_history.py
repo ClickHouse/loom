@@ -1598,7 +1598,9 @@ def render_run(answer: Mapping[str, Any], *, content: bool, namespace: str = "")
     what happened since and its text, then the coverage sentence. An item that a
     namespace other than `namespace`, the run's, holds says which."""
     if not answer.get("found"):
-        return _sentence_last(answer, ["no run or request with this id in the namespace"])
+        return _sentence_last(
+            answer, ["no run or request with this id in the namespace, or none that you may list"]
+        )
     lines: list[str] = []
     for item in answer.get("items") or []:
         revisions = item.get("revisions") or []

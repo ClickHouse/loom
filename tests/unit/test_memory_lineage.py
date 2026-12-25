@@ -77,7 +77,7 @@ async def test_auto_promoted_no_candidate_match(
     async def fake_fetch_shared(*_a, **_kw):
         return row
 
-    async def fake_audit(rid, *, ch=None, limit=100):
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
         return [
             _audit_row(
                 ts=datetime(2026, 5, 18, 12, 0, 0),
@@ -221,7 +221,7 @@ async def test_reviewer_promoted_with_inferred_candidate(
     async def fake_fetch_shared(*_a, **_kw):
         return row
 
-    async def fake_audit(rid, *, ch=None, limit=100):
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
         return [
             _audit_row(
                 ts=promoted_at,
@@ -596,6 +596,57 @@ async def test_operation_registered_with_viewer_role() -> None:
     assert op.required_role == Role.VIEWER
     assert op.idempotent is True
     assert op.audit is False
+
+
+@pytest.mark.asyncio
+async def test_the_audit_chain_is_read_in_the_shared_rows_organization_and_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A promotion files its audit rows under the organization and namespace of the
+    shared row it writes, and a request id is the caller's to choose: the chain is the
+    events of the promotion's id in that namespace. Fails when the read names the id
+    alone, or another organization or namespace than the shared row was read under."""
+    from server.insights.store import audit as audit_repo
+    from server.memory.api.models_graph import MemoryLineageInput
+    from server.memory.app.dedup import handle_memory_lineage
+    from server.memory.store import learnings as learnings_repo
+    from server.memory.store import shared as shared_repo
+
+    promo_event = uuid.uuid4()
+    row = _shared_row(promoted_by="auto", promotion_event=promo_event)
+    fetched: list[tuple[str, str, str]] = []
+    read: list[tuple[str, str, str, int]] = []
+
+    async def fake_fetch_shared(org, namespace, memory_key, **_kw):
+        fetched.append((org, namespace, memory_key))
+        return row
+
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
+        read.append((org, namespace, rid, limit))
+        return [
+            _audit_row(
+                ts=datetime(2026, 5, 18, 12, 0, 0),
+                event_type="memory.auto_promoted",
+                request_id=rid,
+            )
+        ]
+
+    async def no_candidate(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(shared_repo, "fetch_shared", fake_fetch_shared)
+    monkeypatch.setattr(learnings_repo, "find_candidate_for_promotion", no_candidate)
+    monkeypatch.setattr(audit_repo, "list_by_request_id", fake_audit)
+
+    out = await handle_memory_lineage(
+        MemoryLineageInput(
+            org="clickhouse", namespace="finance", agent="reviewer", memory_key="policy_q1"
+        )
+    )
+
+    assert fetched == [("clickhouse", "finance", "policy_q1")]
+    assert read == [("clickhouse", "finance", str(promo_event), 100)]
+    assert [e.request_id for e in out.audit_chain] == [str(promo_event)]
 
 
 @pytest.mark.asyncio

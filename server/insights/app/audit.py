@@ -30,9 +30,13 @@ from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
 
-async def audit_rows_for_request(request_id: str, *, limit: int = 100) -> list[audit_repo.AuditRow]:
-    """Every audit event tagged with `request_id`, oldest first (at most `limit`)."""
-    return await audit_repo.list_by_request_id(request_id, limit=limit)
+async def audit_rows_for_request(
+    org: str, namespace: str, request_id: str, *, limit: int = 100
+) -> list[audit_repo.AuditRow]:
+    """The audit events of request `request_id` in `namespace` of `org`, oldest first (at
+    most `limit`). The caller names the namespace it already reads: the id alone names
+    no tenant."""
+    return await audit_repo.list_by_request_id(org, namespace, request_id, limit=limit)
 
 
 # A page cursor comes in two formats. The previous build reads only the first,

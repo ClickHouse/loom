@@ -12,6 +12,9 @@ from server.insights.store.audit import (
     AuditRow,
     list_by_request_id,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
 class StubCH:
@@ -44,13 +47,46 @@ def _row() -> dict[str, Any]:
 async def test_list_by_request_id_threads_param_and_hydrates() -> None:
     ch = StubCH()
     ch.query_all_returns.append([_row(), _row()])
-    out = await list_by_request_id("req-1", ch=ch, limit=50)
+    out = await list_by_request_id("clickhouse", "ns", "req-1", ch=ch, limit=50)
     sql, params = ch.query_all_calls[0]
-    assert "WHERE request_id = {rid:String}" in sql
-    assert params["rid"] == "req-1"
-    assert params["limit"] == 50
+    # The organization and the namespace lead: the sort key's prefix, ahead of the id.
+    assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    assert "AND request_id = {rid:String}" in sql
+    assert params == {"org": "clickhouse", "ns": "ns", "rid": "req-1", "limit": 50}
     assert len(out) == 2 and all(isinstance(r, AuditRow) for r in out)
     assert out[0].request_id == "req-1"
+
+
+def _stored_event(org: str, namespace: str, event_type: str, second: int) -> str:
+    """An audit row of request `req-1` in `org/namespace`, `second` seconds into a minute."""
+    return (
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject,"
+        f" request_id) VALUES ('2026-05-16 12:00:{second:02d}', '{event_type}', '{org}',"
+        f" '{namespace}', 'reviewer', '{{}}', 'req-1')"
+    )
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_request_id_lists_the_events_of_the_named_namespace_alone() -> None:
+    """A request id is the caller's to choose, so one id can stand on rows of several
+    organizations and namespaces. Fails when a row of another organization, or of
+    another namespace of the same one, is listed beside the namespace's own."""
+    ch = LocalCH(
+        ddl("audit_log"),
+        _stored_event("clickhouse", "ns", "memory.promote", 2),
+        _stored_event("clickhouse", "ns", "learnings.review", 1),
+        _stored_event("another-org", "ns", "memory.set", 3),
+        _stored_event("clickhouse", "another-ns", "memory.set", 4),
+    )
+
+    out = await list_by_request_id("clickhouse", "ns", "req-1", ch=ch)
+
+    assert [(r.org, r.namespace, r.event_type) for r in out] == [
+        ("clickhouse", "ns", "learnings.review"),
+        ("clickhouse", "ns", "memory.promote"),
+    ]
+    assert await list_by_request_id("clickhouse", "ns", "req-2", ch=ch) == []
 
 
 @pytest.mark.asyncio
@@ -61,7 +97,7 @@ async def test_fixed_string_row_hashes_read_back_as_hex_text() -> None:
     ch.query_all_returns.append(
         [{**_row(), "row_hash": b"c" * 64}, {**_row(), "row_hash": b"\x00" * 64}]
     )
-    out = await list_by_request_id("req-1", ch=ch)
+    out = await list_by_request_id("clickhouse", "ns", "req-1", ch=ch)
     assert [r.row_hash for r in out] == ["c" * 64, ""]
 
 

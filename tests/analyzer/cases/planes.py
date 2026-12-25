@@ -1315,7 +1315,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
-    await A.list_by_request_id("r1", ch=ch)
+    await A.list_by_request_id(ORG, NS, "r1", ch=ch)
     await A.verify_page((0, 3600), ch=ch)
     await A.verify_page((0, 3600), after=[ORG, NS, "memory.set", 1, "r1", "0" * 64], ch=ch)
     await A.latest_progress("audit.verify_progress", ch=ch)
@@ -1817,15 +1817,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.receipted_items(ch, ORG, NS, both, report)
     await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
     await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
-    # The same read narrowed to named items, and for one request in place of a run.
+    # The same read narrowed to named items, and for one request in place of a run, as
+    # a caller who administers the namespace is listed it.
+    request = runs.request_label("q1", admin=[NS], own_subjects=["ana"])
     await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
-    await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
+    await runs.receipted_items(ch, ORG, NS, request, [])
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
     await runs.receipts_kept_by(ch, ORG, NS, _DT)
     await runs.receipted_passages(ch, ORG, NS, own, ["doc://a"])
     await runs.receipted_passages(ch, ORG, NS, both, ["doc://a"])
-    await runs.receipted_passages(ch, ORG, NS, runs.request_label("q1"), ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, request, ["doc://a"])
     await runs.runs_served(ch, ORG, NS, "memory", "k1")
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.

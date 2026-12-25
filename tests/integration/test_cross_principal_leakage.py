@@ -14416,6 +14416,50 @@ def test_run_reliance_request_id_other_namespace(control_plane_url, seed, tokens
     assert held == never and held["found"] is False and held["items"] == []
 
 
+def test_run_reliance_request_id_other_member(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """The request id of one member's read answers another member of the same namespace,
+    a viewer or a writer, as one that never existed, with or without its text or a key;
+    the member who made the read and the namespace's admin are listed it, so the probe
+    is not vacuous."""
+
+    def member(subject: str, role: str) -> str:
+        return mint_test_token(org=seed.org, namespaces=[seed.ns_a], roles=[role], subject=subject)
+
+    reader = member("erin", "writer")
+    request_id = f"member-{_canary()}"
+    body = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.read_key}
+    r = httpx.post(
+        f"{control_plane_url}/v1/memory.get",
+        json=body,
+        headers={"Authorization": f"Bearer {reader}", "X-Request-Id": request_id},
+        timeout=30.0,
+    )
+    assert r.status_code == 200 and r.json().get("found") is True, r.text
+    asked = {"org": seed.org, "namespace": seed.ns_a}
+
+    def answer(token: str, asked_id: str, **more: Any) -> httpx.Response:
+        sent = {**asked, "request_id": asked_id, **more}
+        return _post(control_plane_url, token, "run.reliance", sent)
+
+    for token, who in ((reader, "the member who made it"), (tokens["a_writer"], "the admin")):
+        wait_until(
+            lambda token=token: seed.read_key in answer(token, request_id).text,
+            max_wait=15,
+            description=f"{who} finds the request's read",
+        )
+    for subject, role in (("frank", "viewer"), ("grace", "writer")):
+        token = member(subject, role)
+        for more in ({}, {"include_content": True}, {"keys": [seed.read_key]}):
+            held = answer(token, request_id, **more)
+            never = answer(token, f"never-{_canary()}", **more)
+            assert held.status_code == never.status_code == 200, (role, held.text[:300])
+            assert not seed.leaked(held.text) and seed.read_key not in held.text, role
+            assert _no_instant(dict(held.json())) == _no_instant(dict(never.json())), role
+            assert held.json()["found"] is False and held.json()["items"] == [], role
+
+
 def test_run_list_served_key_other_namespace(control_plane_url, seed, tokens) -> None:
     """An item tenant A's run was served lists no run for tenant B, as a key nobody was
     served; tenant A is listed its run."""
