@@ -36,7 +36,9 @@ ReaderCode = Literal[
     "access_missing",
     "acl_stale",
 ]
-# The codes that concern one document: the engine counts it and goes on with the turn.
+# The codes that concern one document: the engine counts it and goes on with the turn. A
+# code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
+# a closed set on the server (`sync`).
 ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
     {
         "protocol",
@@ -55,7 +57,10 @@ class ReaderError(Exception):
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
     headers alone (`budget.observation`), which the turn reports to the server. `detail`
     is text the approved mapping itself holds, never the upstream's: with
-    `upstream_disabled`, what an upstream admin does to turn the API on again."""
+    `upstream_disabled`, what an upstream admin does to turn the API on again.
+    `follow_up` says a fetch failed in a call after its first, one that reads more of
+    the document: the document is counted under that reason, and the failure says
+    nothing of whether the document is there or readable."""
 
     def __init__(
         self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
@@ -63,6 +68,7 @@ class ReaderError(Exception):
         self.code = code
         self.observation = observation
         self.detail = detail
+        self.follow_up = False
         super().__init__(code)
 
 
@@ -163,7 +169,9 @@ class SyncDocument:
     `facets`); a put carries neither. `labels` names the namespaces whose Loom reads the
     document was produced from, `()` for content from outside Loom and None when the
     reader declares nothing; `derived_from_run` a run whose recorded reads it derives
-    from, '' for none."""
+    from, '' for none. `dropped` counts the elements the HTML conversion of its text left
+    out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`); empty for
+    a document no conversion made."""
 
     id: str
     title: str
@@ -181,6 +189,7 @@ class SyncDocument:
     facets: tuple[FacetOut, ...] = ()
     labels: tuple[str, ...] | None = None
     derived_from_run: str = ""
+    dropped: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -357,6 +366,17 @@ class RevisionCarriesAccess(Protocol):
     and a mirrored turn never fetches it again only to read its list."""
 
     revision_carries_access: bool
+
+
+@runtime_checkable
+class RemovalNeedsProof(Protocol):
+    """A reader whose answers prove a removal only once the conformance harness proved
+    them for its spec, when `removal_needs_proof` is True. The turn acts on its `gone`
+    answers, `removed`'s and a page's, only when its claim names `removal_evidence`
+    proven, and retires a copy its complete listing leaves unnamed (`absence_retires`)
+    only when the claim names `complete_enumeration`."""
+
+    removal_needs_proof: bool
 
 
 @runtime_checkable

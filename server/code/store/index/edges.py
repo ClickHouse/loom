@@ -440,10 +440,9 @@ class EdgesMixin(CodeRepoBase):
         6-column key and reads them once; no FINAL, the same argMax/HAVING
         discipline as live_call_misses_for_path. An optional path list
         restricts that slice before limiting it. `limit` bounds a hub name
-        (`parse`, `execute`) that thousands of sites declined — the rows
-        beyond it are not lost, their paths re-resolve when the paths
-        themselves change. `production_only` leaves out the test paths before the
-        limit, as `edges_for_symbols` does."""
+        (`parse`, `execute`) that thousands of sites declined. The dependents
+        pass pages the remaining paths separately. `production_only` leaves out
+        the test paths before the limit, as `edges_for_symbols` does."""
         if not names or paths == []:
             return []
         path_sql = "AND path IN {paths:Array(String)}" if paths is not None else ""
@@ -484,6 +483,28 @@ class EdgesMixin(CodeRepoBase):
             r["namespace"] = ns
         return rows
 
+    async def live_miss_paths_for_names(
+        self, org: str, ns: str, names: list[str], *, after: str, limit: int
+    ) -> list[str]:
+        """Paths still declining one of the closure step's names, in cursor order."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT path
+            FROM (
+                SELECT path
+                FROM loom.code_call_sites_unresolved
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND callee_name IN {names:Array(String)} AND path > {after:String}
+                GROUP BY callee_name, path, line, from_symbol_id
+                HAVING argMax(tombstoned_at IS NULL, version) = 1
+            )
+            ORDER BY path
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "names": names, "after": after, "limit": limit},
+        )
+        return [str(row["path"]) for row in rows]
+
     async def live_edges_to_symbols(
         self,
         org: str,
@@ -493,45 +514,49 @@ class EdgesMixin(CodeRepoBase):
         tier: str = "treesitter",
         edge_kinds: list[str] | None = None,
         max_confidence: float | None = None,
+        after: str = "",
         limit: int = 5000,
     ) -> list[dict[str, Any]]:
-        """Live edges INTO `symbol_ids` from any path — the reverse lookup the
-        dependents set needs for a target this commit tombstoned or made
-        ambiguous. (org, namespace, tier, to_symbol_id) is
-        the sort-key prefix, so this is the same key read code.callers
-        makes; `max_confidence` (compared in Float32, the column's type)
-        keeps only the repo-wide name grade when asked."""
+        """One row per path with a live edge into the given batch of targets.
+        Filter on the latest confidence per edge before grouping by path. The
+        dependents pass resumes after a path even if its repair retires every
+        edge that selected it."""
         if not symbol_ids:
             return []
         kinds = edge_kinds or ["calls"]
-        conf_sql = "AND confidence <= {maxc:Float32}" if max_confidence is not None else ""
-        rows = await self._ch.query_all(
+        conf_sql = (
+            "AND argMax(confidence, version) <= {maxc:Float32}"
+            if max_confidence is not None
+            else ""
+        )
+        return await self._ch.query_all(
             f"""
-            SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
-                   argMax(to_qualified_name, version) AS to_qualified_name,
-                   argMax(confidence, version) AS confidence,
-                   argMax(tombstoned_at IS NULL, version) AS is_live
-            FROM loom.code_edges
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tier = {{tier:String}}
-              AND to_symbol_id IN {{ids:Array(String)}}
-              AND edge_kind IN {{kinds:Array(String)}}
-            GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
-            HAVING is_live = 1 {conf_sql}
-            ORDER BY path, line
+            SELECT DISTINCT path
+            FROM (
+                SELECT path
+                FROM loom.code_edges
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = {{tier:String}}
+                  AND to_symbol_id IN {{ids:Array(String)}}
+                  AND edge_kind IN {{kinds:Array(String)}}
+                  AND path > {{after:String}}
+                GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
+                HAVING argMax(tombstoned_at IS NULL, version) = 1 {conf_sql}
+            )
+            ORDER BY path
             LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
                 "ns": ns,
                 "tier": tier,
-                "ids": symbol_ids[:1000],
+                "ids": symbol_ids,
                 "kinds": kinds,
+                "after": after,
                 "limit": int(limit),
                 **({"maxc": float(max_confidence)} if max_confidence is not None else {}),
             },
         )
-        return rows
 
     async def edges_for_symbols(
         self,

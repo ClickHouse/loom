@@ -2397,8 +2397,8 @@ class CodeSettings(BaseModel):
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-    # and counted.
+    # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest.
+    # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without

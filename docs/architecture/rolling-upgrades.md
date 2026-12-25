@@ -20280,9 +20280,10 @@ in ClickHouse as before.
      narrows the read serves the hit of each operation the card lists, those the audience
      may call, with that call as its `next`. N-1 names no audience in either call and
      serves no operation hit under such an audience. While both builds serve, the same
-     search under an audience lists operation hits from N and none from N-1, and a call
-     taken from a card N-1 served reads for the caller alone. A page of such a search that
-     N parked with an operation hit is read on N-1 with that hit counted in
+     search under an audience lists operation hits from N and none from N-1, and a card
+     N-1 served names no audience in its calls, so a call sent from it with no audience by
+     header or token reads for the caller alone. A page of such a search that N parked
+     with an operation hit is read on N-1 with that hit counted in
      `withheld.changed_since_page`, as a card no longer shown. Nothing is stored in
      another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
      `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
@@ -20389,6 +20390,91 @@ in ClickHouse as before.
      reads `pending` as it is. `tests/unit/test_memory_set_after_answer.py` and
      `tests/unit/test_mcp_defaults.py` check N's side; the mixed-version gate does not check
      this rule.
+
+843. **The version of the head a privacy removal read** (`419_document_removal_version.sql`,
+     the column `removed_version` of `loom.document_removals` with a default of 0):
+     nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
+     head, the version of that head, and 0 on every other record, and carries the column
+     on every rewrite. N-1 writes its records with the default, and a rewrite N-1 makes
+     of a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version of that record holds 0. After a restore,
+     N's `loom reconcile` judges a `purged` record that holds 0 by the time it entered
+     the state, a head committed before it being the purged document's when ClickHouse
+     holds no row of the address at or above its version, with the line it prints for
+     each head matched that way; it judges a record that holds a version by that
+     version, among the heads committed before the record entered the state: a head at
+     or below it is the purged document's, one above it is kept. N's delivery worker and
+     the publication of N's reconcile judge a claimed delivery the same way. N-1's
+     reconcile and publication judge every record by its time; a delivery N-1 parked
+     above the version a record holds stays parked under N, which parks again whatever
+     carries the text it was parked with
+     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)). The restore
+     procedure runs `loom migrate` before `loom reconcile`
+     ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)).
+     A rollback leaves the column, which N-1 ignores.
+     `tests/unit/test_document_removals_sql.py`, `tests/unit/test_restore_reconcile.py`
+     and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+844. **`context.pack` fences a section that prints a check line** (no migration; no
+     stored form, wire field or setting differs). A decision's `Check …` line quotes a
+     meeting's words and may suggest a glossary term that was copied, and its flag keeps
+     no class for either. N's `context.pack` fences, in `rendered`, a `decisions`,
+     `memories`, `taken_up_memories` or `private_notes` section that prints such a line,
+     whatever the decision's class, and sets `section_meta.<section>.copied`; N-1 prints
+     the section as written and sets `copied` only when a line of it names a copied
+     class. N keeps the fence's room in the section's budget (`fence_room`) whenever a
+     line it may print has a check line, so its section can end a line earlier than
+     N-1's. `sections` and `blocks` carry the body unfenced on both builds. Each process
+     renders its own packs, so while both builds serve, the same call reads the section
+     fenced from N and as written from N-1. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_context_pack_decisions.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+845. **A live profile in the worker routes file** (the source worker and the worker routes
+     file, no migration): a routes file profile entry may carry `live_ops: true`, which
+     marks its digest as a live profile's whose mapped operations the worker runs on
+     `POST /v1/live-op`. A server one release behind refuses to load a routes file that
+     holds the key, so it is added only once every server replica runs N, and removed
+     before a server rollback. A worker one release behind refuses to start on a
+     configuration that holds `live_ops`; one without the key answers the route `404`,
+     which Loom reads as `denied`. So every worker replica that serves live profiles runs
+     N before its digests go into the routes file. N's routes leave such a profile out of
+     the approval list, refuse it as a document source and enroll no account on it, so a
+     document source never reads through it on either build. `tests/unit/test_mcp_worker_route_config.py`
+     and `tests/unit/test_mcp_worker_routes.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
+846. **Under an audience that narrows the read, a live source's card lists only the
+     operations the audience may call, an operation's catalogue hit reads its namespace's
+     label, and a catalogue page's `next` names the audience** (no migration; no wire
+     field added or removed; no stored form). Under such an audience, N lists no
+     operation of a `connected` or `obo` source, nor one in a namespace the live reach
+     refuses (a bot's working namespace in its delegated or strict run that the audience
+     does not read), on its card (`knowledge.catalog`, and `knowledge.get` of the card's
+     `catalog://` address) or as a `search.query` hit; suggests no operation of a
+     `connected` or `obo` source among `live.query`'s close matches; and labels each
+     operation hit it serves with its namespace's `audience_label` as read for the
+     audience. N-1 lists and suggests those operations, each of whose calls answers
+     `skipped: audience` or `not_found`, and labels every operation hit `item_access`,
+     which a client posts to no audience. N's `knowledge.catalog` names in a cut page's
+     `next` the `audience` the request named by its field, the `X-Loom-Audience` header or
+     its token; N-1 names it only when the field did. While both builds serve, the same
+     search or `not_found` call under such an audience lists such an operation from N-1
+     and not from N, and an operation hit both serve reads the namespace's label from N
+     and `item_access` from N-1. A page of such a search that N-1 parked with such an
+     operation hit is read on N with that hit counted in `withheld.changed_since_page`, as
+     a card that no longer lists it; a page N parked holds no such hit, and N-1 reads it
+     with the same count as N, labelling its operation hits `item_access`. Both builds
+     bind a catalogue cursor to the audience (`principal_of` in its digest): N-1's `next`
+     of a page read for an audience sent by header, followed with no header, is refused
+     `CURSOR_FILTERS_CHANGED` on either build, and N's, which names the audience, is
+     served by either. N's read of the ready registrations for close matches leaves those
+     two modes out by `credential_mode`, a column N-1 writes too, so they take no place
+     under its bound. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_live_cards.py`, `tests/unit/test_catalog_section.py`,
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_handler.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.auth.authz import Role
 from server.core import cursor_envelope
 from server.core.background import gather_or_cancel
@@ -209,7 +209,11 @@ async def document_discussion(
         )
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
-    admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
+    admin = (
+        bool(tm.emails())
+        and not reach.narrowed()
+        and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
+    )
     keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
     link, found = await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm, keyed, holders))
     assert isinstance(link, str) and isinstance(found, list)

@@ -50,7 +50,9 @@ _EVIDENCE_SQL = """
 # For each turn `_EVIDENCE_SQL` reads that was stored with no class, the identity of
 # each fact linked to it (`loom.memory_belief_sources`) and every class that fact's
 # versions held. Tombstoned links and versions count too: a class once held is a class
-# the text had. The turns are a subquery: one statement, whatever their number.
+# the text had. The turns are a subquery, and `links` runs at each use: the statement
+# reads the namespace's links twice, plus the versions of the linked facts, found by the
+# `memory_id` bloom filter.
 _FACT_CLASSES_SQL = """
     WITH links AS (
         SELECT evidence_id, memory_id
@@ -169,6 +171,12 @@ class Session:
     @property
     def messages(self) -> list[dict[str, Any]]:
         return [m for p in self.parts for m in p.messages]
+
+    @property
+    def named(self) -> str:
+        """The session as the report's lines name it: by its id, agent and user, since
+        one id (`-` above all) holds the sessions of several agents and users."""
+        return f"{self.session_id} (agent {self.agent}, user {self.user_id})"
 
     @property
     def dated_by_ingest(self) -> bool:
@@ -375,7 +383,7 @@ async def replay(
             rep.calls += 1
             if dry_run:
                 log(
-                    f"  dry-run {s.session_id}: {len(body['messages'])} messages, "
+                    f"  dry-run {s.named}: {len(body['messages'])} messages, "
                     f"date {body.get('observation_date') or '-'}, "
                     f"class {body.get('source_class') or 'extracted'}"
                 )
@@ -393,11 +401,11 @@ async def replay(
                 if not done:
                     failed = True
                     rep.failed += 1
-                    rep.errors.append(f"{s.session_id}: HTTP {r.status_code} {_failure(r)}")
+                    rep.errors.append(f"{s.named}: HTTP {r.status_code} {_failure(r)}")
             except Exception as e:  # noqa: BLE001 — one session, not the replay
                 failed = True
                 rep.failed += 1
-                rep.errors.append(f"{s.session_id}: {type(e).__name__}: {e}")
+                rep.errors.append(f"{s.named}: {type(e).__name__}: {e}")
             else:
                 if answered is not None and done:
                     _hand_over(r, answered)

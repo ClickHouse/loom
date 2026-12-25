@@ -259,11 +259,17 @@ export async function bulkGetMemories(
   return post("/v1/memory.bulk_get", { ...id, memory_keys: keys }, opts.signal);
 }
 
-interface SetResult {
-  version: number;
-  pinned: boolean;
+export interface MemoryWriteReceipt {
+  memory_id?: string;
+  conflict_verdict?: string;
+  duplicate_of?: string;
   /** A proposal stays out of recall until it is accepted. */
   status?: string;
+}
+
+interface SetResult extends MemoryWriteReceipt {
+  version: number;
+  pinned: boolean;
   /** The namespace the row is in. */
   namespace?: string;
   /** True when a save that asked for it was kept private. */
@@ -295,6 +301,8 @@ export async function setMemory(
     charLimit?: number | null;
     /** Keep the note in the caller's own namespace, where nobody on the team reads it. */
     private?: boolean;
+    /** Ask for review even when allowed to publish directly. Never replace a pending proposal. */
+    proposed?: boolean;
   } = {},
 ): Promise<SetResult> {
   const body: Record<string, unknown> = {
@@ -317,6 +325,10 @@ export async function setMemory(
     body.char_limit = opts.charLimit;
   }
   if (opts.private) body.private = true;
+  else if (opts.proposed) {
+    body.proposed = true;
+    body.if_match_sha256 = "absent";
+  }
   return post<SetResult>("/v1/memory.set", body);
 }
 
@@ -541,7 +553,7 @@ export async function proposeMemoryTo(
   toNamespace: string,
   key: string,
   row: MemoryDetail,
-): Promise<{ version: number; status: string }> {
+): Promise<MemoryWriteReceipt & { version: number; status: string }> {
   const { source_trace: _trace, source_resource_id: _resource, ...fields } = rowFields(row);
   return post("/v1/memory.set", {
     org,

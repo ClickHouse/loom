@@ -42,7 +42,9 @@ A profile is a JSON file: the reader to run and that reader's configuration.
   a class builds sets `budgeted`, whether the turn paces its steps to the source's share
   of the upstream budget, and `absence_retires`, whether a complete listing retires
   the copies it leaves unnamed (`True`, as the package's `sitemap` reader sets it). The
-  turn reads both, and a reader without them stops the worker.
+  turn reads both, and a reader without them stops the worker. A reader whose removals
+  count only once [qualification](#qualify-a-profile) proved them also sets
+  `removal_needs_proof` true (`sync_types.RemovalNeedsProof`).
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
@@ -592,9 +594,13 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   a [Markdown source](#markdown-sources) is stored as that source. Otherwise the title is
   the page's `<title>`. The text is that of `<main>`, of the `<article>` elements in a
   page without `<main>`, and of the body otherwise, without scripts, styles,
-  navigation, page headers and footers, asides and forms. Headings, lists, code blocks,
-  table rows and link texts are kept. A page without a `<lastmod>`, or with one that is
-  not a date, is fetched every turn and uploaded when the SHA-256 of its text changed.
+  navigation, page headers and footers, asides, forms, images and embedded media.
+  Headings, nested lists, code blocks with their language, tables (as GFM tables) and
+  link texts are kept, and the source's `sync.dropped_elements` counts by kind what the
+  pages the last turn fetched left out, `{}` when it fetched none
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)). A page without
+  a `<lastmod>`, or with one that is not a date, is fetched every turn and uploaded when
+  the SHA-256 of its text changed.
 - **It retires what the site removed.** A copy is retired when its page answers 404 or
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,
@@ -676,8 +682,8 @@ HTML: code blocks, tables and headings as their author wrote them. With
   500 or another media type, is compressed, is over `max_page_bytes` or names a
   character set the reader does not decode leaves the page to be read as HTML, as
   without the option. A page with a query has no source, and a source `robots.txt`
-  disallows is not requested. A 429, a 503 with `Retry-After` or another 5xx ends the
-  turn, as for a page.
+  disallows is not requested. A 429 or a 503 with `Retry-After` ends the turn, and
+  another 5xx is an outage, as for a page.
 - **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, for its Markdown
   links on the origin, a relative link read against `index_path`, and counts its links
   to another origin, by `http` or `https`. An index that is not found, fails, is
@@ -838,16 +844,16 @@ does not hold.
 
 ### What ends a turn and what is counted
 
-| At the origin                                                                                             | Result                                                                                        |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                   |
-| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.                                           |
-| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule. |
-| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                         |
-| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                     |
-| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                               |
-| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                  |
-| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                  |
+| At the origin                                                                                             | Result                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                                                                                                                                                                                                                                    |
+| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | Reading the sitemap, the turn ends `failed` with `upstream_unavailable`. Reading a page, the page is counted `failed` and the next turn, a minute later, reads again from the checkpoint before it, three turns in a row at most; three such pages in a row end the turn `failed` with `upstream_unavailable`. |
+| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule.                                                                                                                                                                                                                  |
+| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                                                                                                                                                                                                                                          |
+| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                                                                                                                                                                                                                                      |
+| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                                                                                                                                                                                                                                                |
+| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                                                                                                                                                                                                                                   |
+| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                                                                                                                                                                                                                                   |
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.
@@ -928,11 +934,16 @@ it claims words ([qualify a profile](#qualify-a-profile)), is its own key beside
   state. `upstream_disabled` reaches a Loom server that lists it among the claim's
   `server_features`, with the mapping's `action` for the upstream's admin; any other
   server records `upstream_unavailable`. Otherwise a `401` ends the turn
-  `reconnect_required`, a `429` or an outage ends it as a wait or `upstream_unavailable`,
-  and a `403`, `404` or `410` costs that one document, or ends the turn `protocol` when
-  it answers a page of the listing.
-- A version 2 mapping retires no copy its complete listing leaves unnamed, and an item
-  its listing marks removed is neither fetched nor taken as proof of a removal.
+  `reconnect_required` and a `429` ends it as a wait. An outage or a call past its
+  deadline costs that one document at a fetch, until three in a row end the turn, and
+  ends the turn at a listing. A `403`, `404` or `410` costs that one document, or ends
+  the turn `protocol` when it answers a page of the listing, and a failed follow-up call
+  costs its document, counted `follow_up_failed` in `sync.failed_reasons`.
+- A version 2 mapping retires a copy only on a removal the
+  [conformance harness](#qualify-a-profile) proved for its spec: an item its listing or
+  fetch marks removed once `removal_evidence` is proven, and a copy its complete listing
+  leaves unnamed once `complete_enumeration` is. Until then a marked item is not
+  fetched and proves nothing.
 
 ## A table of documents in a team's own ClickHouse
 
@@ -981,8 +992,10 @@ Each listing statement orders the item's rows by `(updated_at, id)`, newest firs
 oldest first, and each read finds one row by its id. A large table needs a sort key or
 a projection that serves both, such as `ORDER BY (container, updated_at, id)` with a
 projection ordered by `(container, id)`. Without one every statement scans the item's
-rows, and a statement that takes 30 seconds ends the turn `failed` with `timeout` or
-`upstream_unavailable`.
+rows. A listing statement that takes 30 seconds ends the turn `failed` with `timeout`
+or `upstream_unavailable`; a row's read that does costs that row, and three such reads
+in a row end the turn the same way
+([what ends a table turn](#what-ends-a-table-turn-and-what-is-counted)).
 
 Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
 table or view:
@@ -1191,8 +1204,11 @@ rows, and `snapshot` only for a table that holds every document.
 - **It reads what changed.** A row whose copy has the row's revision is not read. Any
   other row is read by its id, with the container's value again, and uploaded with its
   title, link, date and tags, and with its author and creation time to a server that
-  stores them. An `html` row is uploaded as Markdown; a `text` or `markdown` row as it
-  is. A per-document row is uploaded with its list, or not at all.
+  stores them. An `html` row is uploaded as Markdown, and `sync.dropped_elements`
+  counts what its conversion left out
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)); a `text` or
+  `markdown` row is uploaded as it is. A per-document row is uploaded with its list, or
+  not at all.
 - **It retires what the table marks.** A row marked deleted is reported gone and its
   copy is retired. So is a row marked private, unless the profile sets `allow_private`:
   it is never read, it is not counted as a failure, and the copy of a row that turned
@@ -1245,27 +1261,29 @@ does not hold.
 
 ### What ends a table turn and what is counted
 
-| At the table's ClickHouse                                                                                                                                                                          | Result                                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| The source's namespace or item is not in the profile                                                                                                                                               | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.            |
-| The profile's `access` is `per_document` and the source is not mirrored, the source is mirrored and the profile's `access` is `namespace`, or the source's bound is longer than `permission_lag_s` | The turn ends `blocked` with `tool_not_allowed`, before any request, and the worker's log names both sides.             |
-| A session whose `readonly` setting is not 2                                                                                                                                                        | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.                   |
-| A password file that cannot be read                                                                                                                                                                | The turn ends `needs_reconnect`.                                                                                        |
-| 429, or 503 with `Retry-After`                                                                                                                                                                     | The turn ends `failed` with `rate_limited`.                                                                             |
-| A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended                                         | The turn ends `failed` with `upstream_unavailable`.                                                                     |
-| A stale table                                                                                                                                                                                      | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                             |
-| A wrong password, a missing grant, a column that does not exist                                                                                                                                    | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                                    |
-| An `updated_at` column finer than a millisecond                                                                                                                                                    | The turn ends `failed` with `protocol` at the first row out of its statement's order, and no copy is retired.           |
-| A row whose body is over 4,000,000 bytes                                                                                                                                                           | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
-| A row whose body is `NULL`                                                                                                                                                                         | The row is counted in `sync.unconverted`, and the turn goes on.                                                         |
-| A row whose title, link, date or revision is `NULL`                                                                                                                                                | The row is imported without that value.                                                                                 |
-| A per-document row whose list is `NULL` or of another type                                                                                                                                         | The row is counted `access_missing`, nothing of it is sent, and the turn goes on.                                       |
-| A per-document row read with a list older than the lag                                                                                                                                             | The row is counted `acl_stale`, nothing of it is sent, and the turn goes on.                                            |
-| A row whose `body_format` is not `text`, `markdown` or `html`                                                                                                                                      | The row is counted in `sync.unconverted`, the worker's log names the format's length once a turn, and the turn goes on. |
-| A row whose `labels` is not an array of strings                                                                                                                                                    | The row is not sent, and the turn goes on.                                                                              |
-| A row of a source assigned `--derived true` that sends neither `labels` nor `derived_from_run`                                                                                                     | The row is refused `derivation_required` and not stored, and the turn goes on.                                          |
-| An `html` row whose Markdown is over 4,000,000 bytes                                                                                                                                               | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
-| A snapshot table whose rows changed while it was listed                                                                                                                                            | The turn retires nothing by absence, and the next full listing reads the table again.                                   |
+| At the table's ClickHouse                                                                                                                                                                          | Result                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The source's namespace or item is not in the profile                                                                                                                                               | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.                                                                                                                                                                                                                          |
+| The profile's `access` is `per_document` and the source is not mirrored, the source is mirrored and the profile's `access` is `namespace`, or the source's bound is longer than `permission_lag_s` | The turn ends `blocked` with `tool_not_allowed`, before any request, and the worker's log names both sides.                                                                                                                                                                                                                           |
+| A session whose `readonly` setting is not 2                                                                                                                                                        | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.                                                                                                                                                                                                                                 |
+| A password file that cannot be read                                                                                                                                                                | The turn ends `needs_reconnect`.                                                                                                                                                                                                                                                                                                      |
+| 429, or 503 with `Retry-After`                                                                                                                                                                     | The turn ends `failed` with `rate_limited`.                                                                                                                                                                                                                                                                                           |
+| A private address the profile does not allow                                                                                                                                                       | The turn ends `failed` with `upstream_unavailable`.                                                                                                                                                                                                                                                                                   |
+| A connection that fails, any other status that is not 200, an answer that was cut or that an exception ended                                                                                       | At a listing statement, the turn ends `failed` with `upstream_unavailable`. At a row's read, the row is counted `failed` and the next turn, a minute later, reads again from the checkpoint before it, three turns in a row at most; three such rows in a row end the turn `failed` with `upstream_unavailable`.                      |
+| A stale table                                                                                                                                                                                      | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                                                                                                                                                                                                                                           |
+| A wrong password or a missing grant                                                                                                                                                                | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable` at its first statement.                                                                                                                                                                                                                           |
+| A column that does not exist                                                                                                                                                                       | ClickHouse answers an exception. A column the listing reads (the id, `updated_at`, the revision, the marks, the container, a per-document row's list's read time) ends the turn `failed` with `upstream_unavailable`; one only a row's read names, such as the body, costs each row read as a failed connection does at a row's read. |
+| An `updated_at` column finer than a millisecond                                                                                                                                                    | The turn ends `failed` with `protocol` at the first row out of its statement's order, and no copy is retired.                                                                                                                                                                                                                         |
+| A row whose body is over 4,000,000 bytes                                                                                                                                                           | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                                                                                                                                                                                                                                     |
+| A row whose body is `NULL`                                                                                                                                                                         | The row is counted in `sync.unconverted`, and the turn goes on.                                                                                                                                                                                                                                                                       |
+| A row whose title, link, date or revision is `NULL`                                                                                                                                                | The row is imported without that value.                                                                                                                                                                                                                                                                                               |
+| A per-document row whose list is `NULL` or of another type                                                                                                                                         | The row is counted `access_missing`, nothing of it is sent, and the turn goes on.                                                                                                                                                                                                                                                     |
+| A per-document row read with a list older than the lag                                                                                                                                             | The row is counted `acl_stale`, nothing of it is sent, and the turn goes on.                                                                                                                                                                                                                                                          |
+| A row whose `body_format` is not `text`, `markdown` or `html`                                                                                                                                      | The row is counted in `sync.unconverted`, the worker's log names the format's length once a turn, and the turn goes on.                                                                                                                                                                                                               |
+| A row whose `labels` is not an array of strings                                                                                                                                                    | The row is not sent, and the turn goes on.                                                                                                                                                                                                                                                                                            |
+| A row of a source assigned `--derived true` that sends neither `labels` nor `derived_from_run`                                                                                                     | The row is refused `derivation_required` and not stored, and the turn goes on.                                                                                                                                                                                                                                                        |
+| An `html` row whose Markdown is over 4,000,000 bytes                                                                                                                                               | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                                                                                                                                                                                                                                     |
+| A snapshot table whose rows changed while it was listed                                                                                                                                            | The turn retires nothing by absence, and the next full listing reads the table again.                                                                                                                                                                                                                                                 |
 
 A turn that failed retires no copy and is retried from the committed checkpoint.
 

@@ -2652,8 +2652,9 @@ settings:
   # so more is not faster. [restart]
   # code_ingest_dependents_concurrency: 4
 
-  # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-  # and counted. [restart]
+  # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A
+  # drain stages at least one path from a cursor even when the queue size is zero.
+  # [restart]
   # code_ingest_dependents_pending_max: 5000
 
   # Closure repair: a bare function name the commit added with exactly ONE live

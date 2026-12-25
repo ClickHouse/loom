@@ -61,6 +61,12 @@ MAX_SOURCE_BYTES = 512 * 1024
 MAX_KEY = 200  # not a setting: a longer key is dropped, since a cut one is stated by nothing
 MAX_FACTS_PER_FILE = 2_000  # not a setting: a cut file counts as read, as one over the size
 
+# Methods that take a handler without an event name.
+OBSERVER_METHODS = frozenset({
+    "subscribe", "observe", "watch", "listen", "register", "addObserver", "addHandler",
+    "addCallback", "onChange", "add_listener", "add_callback", "add_observer", "add_handler",
+})  # fmt: skip
+
 
 @dataclass(frozen=True, slots=True)
 class Registration:

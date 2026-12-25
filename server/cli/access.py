@@ -745,9 +745,12 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         )
     except (AuthorityMismatch, StepOpen):
         raise  # another deployment's shell, or a step not passed: its own one-line refusal
-    except Exception as e:  # a revocation that did not land must say so
+    except Exception as e:  # a revocation that did not land, or a listing, must say so
         if unfinished(e):
             raise  # `_dispatch` prints it
+        if args.list:  # a read: nothing was being recorded
+            print(f"  ✗ could not list the revocations: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
         left = _left_by(e, "not recorded")
         print(f"  ✗ revocation {left}: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
