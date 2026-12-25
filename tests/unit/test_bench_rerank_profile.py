@@ -9,7 +9,8 @@ section collapse or a literal pass changes, a fetch that asks the vector leg for
 candidates than its index read takes, a run on too few queries, a head too few queries
 fill found only after the smaller heads were timed, an out-of-range option, an endpoint
 URL that carries a credential, a token or URL printed, a report that holds query or
-excerpt text, and a table line the page's docs test cannot read."""
+excerpt text or leaves out the budget its budget heads are read against, and a table line
+the page's docs test cannot read."""
 
 from __future__ import annotations
 
@@ -205,7 +206,7 @@ def test_a_run_fetches_unreranked_heads_and_records_timings_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     wires, out = _Wires(), tmp_path / "profile.json"
-    argv = ("--token", LOOM_KEY, "--out", str(out), "--markdown")
+    argv = ("--token", LOOM_KEY, "--budget-s", "0.5", "--out", str(out), "--markdown")
     assert _run(monkeypatch, tmp_path, wires, *argv) == 0
     assert len(wires.searches) == 100 and wires.search_auth == {f"Bearer {LOOM_KEY}"}
     fetch = {"rerank": "none", "collapse_sections": False, "literal": "off", "top_k": 40}
@@ -221,7 +222,11 @@ def test_a_run_fetches_unreranked_heads_and_records_timings_only(
     assert {r.headers["authorization"] for r in wires.ranked} == {f"Bearer {TOKEN}"}
     report = out.read_text()
     assert QUERY not in report and "Acme" not in report and "refunds" not in report
-    assert [row["head"] for row in json.loads(report)["rows"]] == [20, 30, 40]
+    held = json.loads(report)
+    assert [row["head"] for row in held["rows"]] == [20, 30, 40]
+    # the budget each row's budget head is read against is in the report
+    assert held["instrument"]["budget_s"] == 0.5
+    assert all(row["budget_head"] == row["pairs_per_s"] // 2 for row in held["rows"])
     printed = capsys.readouterr()
     assert TOKEN not in printed.out + printed.err and ENDPOINT not in printed.out + printed.err
     lines = [line for line in printed.out.splitlines() if line.startswith("|")]
@@ -238,6 +243,7 @@ def test_a_table_line_is_a_row_of_the_pages_table(tmp_path: Path) -> None:
         concurrency=1,
         excerpt_chars=800,
         warm=5,
+        budget_s=1.0,
         machine="aarch64",
         cpu_count=32,
         load_1m_start=0.1,

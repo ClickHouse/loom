@@ -2,15 +2,16 @@
 page, and returns to steady settings, step by step, through the `loom` CLI and the Python
 SDK against a scripted server.
 
-Each op answer a step reads is a fixture under `tests/fixtures/journeys/backfill/` with the
-request it answers, held to the op's models (`test_assistant_journey_fixtures.problems`)
-before the scripted server serves it, and each SDK step reads its answer through the op's
-output model. `loom settings set` and `loom rechunk` hold the deployment's stores
-themselves: here the settings store is a dict and the re-chunk's counts are given. A
-field renamed or dropped by an op the journey crosses fails here; so does a backfill
-setting that no longer changes live, a CLI line a step reads that changed, the page's
-endpoint entry refused by the settings, or a load report row, segment field or verdict the
-load harness no longer names."""
+Each op answer a step reads is a fixture under `tests/fixtures/journeys/backfill/` with
+the request it answers, held to the op's models
+(`test_assistant_journey_fixtures.problems`) before the scripted server serves it, and
+each SDK step reads its answer through the op's output model. `loom settings set` and
+`loom rechunk` hold the deployment's stores themselves: here the settings store is a dict
+and the re-chunk's counts are given. A field renamed or dropped by an op the journey
+crosses fails here; so does a backfill setting that no longer changes live, or no longer
+resets to the value the deployment started with, a CLI line a step reads that changed,
+the page's endpoint entry refused by the settings, or a load report row, segment field or
+verdict the load harness no longer names."""
 
 from __future__ import annotations
 
@@ -55,8 +56,11 @@ RECENT = timedelta(days=30)
 BACKFILL = {"knowledge_source_sync_concurrency": 16, "knowledge_source_max_documents": 2_000_000}
 # Read once at startup, so it is set in the environment before a restart.
 TURNS = "knowledge_source_worker_turn_concurrency"
-# The org's bucket the worker fleet's writes draw from, raised for the backfill.
-WRITES = ("org=acme", "op_class=source.worker.write", "capacity:=600", "rate:=60")
+# The org's bucket the worker fleet's writes draw from, raised for the backfill and
+# cleared after it.
+WORKER = "source.worker.write"
+BUCKET = ("org=acme", f"op_class={WORKER}")
+RAISED = ("capacity:=600", "rate:=60")
 # The rate a backfill keeps beside the load test's search load.
 BACKFILL_PER_HOUR = 100_000
 EMBEDDER = "acme-embed"
@@ -81,8 +85,8 @@ def _steps() -> deque[Step]:
 class _Server:
     """The deployment the SDK and the CLIs call: each op call answered with the next
     step's answer once the call is that step's op and sends every field of the step's
-    request, and the rate-limit route answered as its handler answers an org override.
-    `sent` is the body of the last call."""
+    request, and the rate-limit route answered as its handler answers an org override
+    installed or cleared. `sent` is the body of the last call."""
 
     def __init__(self) -> None:
         self.steps = _steps()
@@ -92,15 +96,10 @@ class _Server:
         self.sent = body
         if path == RATELIMIT:
             sent = RatelimitSetInput.model_validate(body)
-            stored = RatelimitSetOutput(
-                ok=True,
-                scope="org",
-                key=sent.org or "",
-                op_class=sent.op_class,
-                capacity=sent.capacity,
-                rate=sent.rate,
-            )
-            return stored.model_dump(mode="json")
+            limit = {"capacity": sent.capacity, "rate": sent.rate}
+            stored = {"ok": True, "scope": "org", "key": sent.org, "op_class": sent.op_class}
+            stored |= {"cleared": True} if sent.clear else limit
+            return RatelimitSetOutput.model_validate(stored).model_dump(mode="json")
         op, request, answer = self.steps.popleft()
         assert path == f"/v1/{op}", (path, op)
         assert all(body.get(k) == v for k, v in request.items()), (op, body)
@@ -132,6 +131,9 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, ...], Any]:
     async def put(kind: str, key: tuple[str, ...], value: Any, **_: Any) -> None:
         rows[key] = value
 
+    async def clear(kind: str, key: tuple[str, ...], **_: Any) -> None:
+        del rows[key]
+
     async def load(**_: Any) -> ro.Snapshot:
         return {so.KIND: dict(rows)}
 
@@ -142,6 +144,7 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, ...], Any]:
         return True  # every live process runs this release
 
     monkeypatch.setattr(ro, "put", put)
+    monkeypatch.setattr(ro, "clear", clear)
     monkeypatch.setattr(ro, "load", load)
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -238,6 +241,7 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     # 1. The backfill's settings change live, with no restart. The worker turns are read
     # at startup, so the CLI refuses them and names the environment variable to set. The
     # worker fleet's org bucket is raised.
+    steady = {name: getattr(settings, name) for name in BACKFILL}
     for name, value in BACKFILL.items():
         applied = f"✓ set: {name} = {value} (override)\n"
         assert loom("settings", "set", name, str(value)) == (0, applied, "")
@@ -246,10 +250,10 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     assert rc == 2 and f"LOOM_{TURNS.upper()}" in err and (TURNS,) not in stored
     monkeypatch.setenv(f"LOOM_{TURNS.upper()}", "4")
     assert getattr(Settings(_env_file=None), TURNS) == 4
-    rc, out, _ = loom("call", RATELIMIT, *WRITES)
+    rc, out, _ = loom("call", RATELIMIT, *BUCKET, *RAISED)
     raised = RatelimitSetOutput.model_validate_json(out)
     assert rc == 0 and (raised.scope, raised.key) == ("org", "acme")
-    assert (raised.op_class, raised.capacity, raised.rate) == ("source.worker.write", 600, 60)
+    assert (raised.op_class, raised.capacity, raised.rate) == (WORKER, 600, 60)
 
     # 2. Health → Sources: the listing source's rate, and no full listing yet; an alert
     # fires for a source left behind its bound.
@@ -309,24 +313,42 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     assert timed_out.coverage.legs[0].rerank == rerank_leg(endpoint, "skipped", "timeout")
     assert {h.ranked_by for h in _hits(timed_out)} == {"fusion"}
 
-    # Outcome: every source has finished a full listing; the load test kept the backfill
-    # rate beside its search load, refused nothing with a 429 and passed.
+    # 8. Every source has finished a full listing, so the backfill's overrides are reset
+    # to the values the deployment started with, and the org's bucket is cleared back to
+    # its default.
     assert all(s.first_full_at for s in _ask("knowledge.source.list_org").sources)
+    for name, value in steady.items():
+        rc, out, _ = loom("settings", "reset", name)
+        assert rc == 0 and out.startswith(f"✓ reset: {name} = {json.dumps(value)} (")
+        assert "(override)" not in out and (name,) not in stored
+        assert getattr(settings, name) == value
+    rc, out, _ = loom("call", RATELIMIT, *BUCKET, "clear:=true")
+    cleared = RatelimitSetOutput.model_validate_json(out)
+    assert rc == 0 and cleared.cleared and (cleared.key, cleared.op_class) == ("acme", WORKER)
+
+    # Outcome: the load test kept the backfill rate beside its search load, refused
+    # nothing with a 429 and passed.
     assert not server.steps, "a step's answer was never read"
     report = json.loads(LOAD_REPORT.read_text(encoding="utf-8"))
     rows = report["rows"]
     assert set(rows) == set(documents_scale_load.RUN_ROWS)
     assert {row["verdict"] for row in rows.values()} <= set(VERDICTS)
+    segments = rows["rate"]["segments"]
+    [backfill] = [s for s in segments if s["segment"] == "backfill"]
     # The backfill segment is the load harness's report of a backfill that started the
-    # calls for BACKFILL_PER_HOUR documents within the hour: a renamed field or a rate in
-    # another unit fails here.
+    # calls for BACKFILL_PER_HOUR documents within the hour, at the dispatch lag the
+    # report measured: a renamed field or a rate in another unit fails here.
     calls = -(-BACKFILL_PER_HOUR // documents_scale_load.BACKFILL_BATCH)
     kept = LoopResult(
-        scheduled=calls, started=calls, skipped=0, span_s=3600.0, took_s=3600.0, lag_p99_ms=6.0
+        scheduled=calls,
+        started=calls,
+        skipped=0,
+        span_s=3600.0,
+        took_s=3600.0,
+        lag_p99_ms=backfill["lag_p99_ms"],
     )
     [reported] = documents_scale_load.rate_row([], {"backfill": kept})["segments"]
-    segments = rows["rate"]["segments"]
     assert all(s.keys() == reported.keys() for s in segments)
-    assert [s for s in segments if s["segment"] == "backfill"] == [reported]
+    assert backfill == reported
     assert rows["refusals"]["verdict"] == "pass" and rows["refusals"]["by_tier"] == {}
     assert report["verdict"]["verdict"] == "pass"

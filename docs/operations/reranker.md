@@ -59,7 +59,8 @@ fetch 3 rows for each head row and the index read asks for 8 candidates for each
 1,000. Past it the leg scans (`page_size` in
 [document vector search](../features/document-vector-search.md#read-the-status)), and the
 server logs the head once. `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` is 30. The harness prints
-the head its `--budget-s` (1 s by default) allows at each row's rate as `budget_head`.
+the head its `--budget-s` (1 s by default) allows at each row's rate as `budget_head`, and
+records that budget as `budget_s`.
 
 ### Timeout rule
 
@@ -74,9 +75,10 @@ its cut and serves the fused order.
 
 ### Larger models
 
-Read the 280M and 570M rows as the default class's: when a class's Timeout s at head 30
-is longer than your searches can give the rerank, lower its head by the head rule, or
-serve the model on a GPU or on a remote endpoint of the common shape.
+The head and timeout rules apply to the 280M and 570M rows as they do to the default
+class: when a class's Timeout s at head 30 is longer than your searches can give the
+rerank, lower its head by the head rule, or serve the model on a GPU or on a remote
+endpoint of the common shape.
 
 ## Configure an endpoint
 

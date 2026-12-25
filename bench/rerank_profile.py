@@ -5,24 +5,24 @@ in `docs/operations/reranker.md`.
 The protocol: each query of `--queries` is searched once through `knowledge.search` in a
 namespace the token reads, at the largest head: unreranked (`rerank: "none"`, so a
 deployment default reranker does not run during the fetch), before sections collapse (the
-reranker reads chunks) and with no literal pass (`literal: "off"`). A page of the head
-asks the legs for no more rows than a search reranking that head (`page_rows`), so the
-fetch reads the vector index wherever that search does. From a head of 15 the rows are
-the same; below it a search folding sections asks for three times the default `top_k`, 15
-rows, so the fetch's legs read smaller pools than that search's. The head is the served
-order, which can differ from a search's by two kinds of hit: it moves noise sections
-below the last close hit, which a search's head does not, and it keeps the identifier
-matches that a `search.query` section's literal pass pins ahead of its head and never
-sends. Either is a passage of the namespace, cut as any other. Each hit becomes an
-excerpt by the search's own function (`rerank_excerpt`), from what the hit serves: the
-title and section breadcrumb as its context, then its text, cut at `--excerpt-chars`; a
-hit serves no document description, so the excerpt leaves that out. Then, per head, every
-query with at least that many hits sends its first `head` excerpts straight to the
-endpoint in the common shape's body (`common_shape_body`), shortest first as the search
-sends them, after `--warm` calls that are not counted. A row is the head's p50 and p95 by
-nearest rank over the measured calls, the pairs a second (head × calls ÷ wall seconds),
-the timeout the page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head
-`--budget-s` allows at that rate.
+reranker reads chunks) and with no literal pass (`literal: "off"`). The fetch reads the
+vector index wherever a search reranking that head does (`page_rows`): from a head of 15
+it asks the legs for the same rows as that search; below 15 it asks for fewer, since a
+search that folds sections asks for three times the default `top_k`. The fetched head is
+the served order, which can differ from the head a search reranks by two kinds of hit.
+The served order moves noise sections below the last close hit, and a search reranks its
+head before that move. The served order also holds the identifier matches that a
+`search.query` section's literal pass pins ahead of its head and never sends. Either kind
+is a passage of the namespace, cut as any other. Each hit becomes an excerpt by the
+search's own function (`rerank_excerpt`), from what the hit serves: the title and section
+breadcrumb as its context, then its text, cut at `--excerpt-chars`; a hit serves no
+document description, so the excerpt leaves that out. Then, per head, every query with at
+least that many hits sends its first `head` excerpts straight to the endpoint in the
+common shape's body (`common_shape_body`), shortest first as the search sends them, after
+`--warm` calls that are not counted. A row is the head's p50 and p95 by nearest rank over
+the measured calls, the pairs a second (head × calls ÷ wall seconds), the timeout the
+page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s`
+allows at that rate.
 
     export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
     PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \\
@@ -42,12 +42,12 @@ failed call is not a latency. Calls are not cut at the search's timeout: a call 
 
 The run writes nothing and calls no LLM or reranker provider: each fetch embeds its query
 with the deployment's embedder, once per query, and only the endpoint scores. It prints
-the instrument and one JSON row per head; `--out` writes the same JSON, timings and
-counts only, never a query or an excerpt; `--markdown` prints the rows in the page's
-columns. The instrument's `machine`, `cpu_count` and 1-minute load before and after the
-measured calls are those of the node the harness runs on: the load shows a dedicated
-endpoint idle only when the endpoint shares that node, so read a separate endpoint
-node's load there.
+the instrument, with the `--budget-s` each row's `budget_head` is read against, and one
+JSON row per head; `--out` writes the same JSON, timings and counts only, never a query
+or an excerpt; `--markdown` prints the rows in the page's columns. The instrument's
+`machine`, `cpu_count` and 1-minute load before and after the measured calls are those of
+the node the harness runs on: the load shows a dedicated endpoint idle only when the
+endpoint shares that node, so read a separate endpoint node's load there.
 """
 
 from __future__ import annotations
@@ -125,6 +125,7 @@ class Instrument:
     concurrency: int
     excerpt_chars: int
     warm: int
+    budget_s: float  # what each row's `budget_head` is read against
     machine: str
     cpu_count: int
     load_1m_start: float
@@ -185,12 +186,9 @@ def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
 def fetch_heads(
     post: SyncPost, org: str, namespace: str, queries: Sequence[str], head: int, chars: int
 ) -> list[list[str]]:
-    """Each query's first `head` served hits as rerank excerpts: unreranked, before
-    sections collapse and with no literal pass, so no literal match leads the page. A page
-    of `head` asks the legs for no more rows than a search reranking that head, and as
-    many from a head of 15, so the vector leg stays on the index read wherever that
-    search's does. SystemExit when a server ignored a field, so the fetch did not run as
-    sent."""
+    """Each query's first `head` served hits as rerank excerpts, fetched unreranked, before
+    sections collapse and with no literal pass. SystemExit when the server ignored a
+    field, so the fetch did not run as sent."""
     out = []
     for query in queries:
         answer = post(
@@ -432,6 +430,7 @@ def main(argv: list[str] | None = None) -> int:
         concurrency=args.concurrency,
         excerpt_chars=args.excerpt_chars,
         warm=args.warm,
+        budget_s=args.budget_s,
         machine=platform.machine(),
         cpu_count=os.cpu_count() or 0,
         load_1m_start=round(load_start, 2),
