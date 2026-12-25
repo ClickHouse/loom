@@ -1427,9 +1427,10 @@ async def _scrub_shared_copies(
     every one, or its version stamp is above `promoted_by` (the redaction's time and the
     clocks' bound, as `next_version` stamps it), and whatever its version when `kept`
     names it, a copy the store holds unscrubbed: one promoted since the store's redaction,
-    which it did not scrub. So is a copy holding the scrubbed value that `kept` names and
-    they do not: a promotion of that value as a key's own text. A copy on a key they name
-    no copy of is judged by its stamp alone. `used` gets the (key, version) of each copy of
+    which it did not scrub. A copy on a key they name no copy of is judged by its stamp
+    alone. Every copy that holds the scrubbed value is taken, a promotion of that value as
+    a key's own text too: it holds nothing to scrub, and `scrub_shared_copies` leaves the
+    search row that serves that value alone. `used` gets the (key, version) of each copy of
     `carried` it takes either way.
     With `named_only`, or when `head_now` holds the text, only the copies `carried` names:
     the head stays, and the store's redaction scrubbed those copies whatever a restored
@@ -1451,9 +1452,7 @@ async def _scrub_shared_copies(
 
     def selected(c: SharedCopy) -> bool:
         if c.value == REDACTED_VALUE:
-            # A scrub's, unless the store holds it unscrubbed: a promotion of that value.
-            copy = (c.memory_key, c.version)
-            return copy in bound or kept is None or copy not in kept
+            return True
         if _content_sha256_of_stored(c.value) != content_sha256:
             return False
         if (c.memory_key, c.version) in bound:
@@ -1479,15 +1478,12 @@ async def _scrub_shared_copies(
     in_copy = {(c.memory_key, c.version) for c in copies}
     if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
         known = await memory_repo.shared_key_versions(org, {(namespace, k) for k, _, _ in absent})
-        shared += [
-            SharedCopy(
-                k,
-                v,
-                earliest_next_shared(after, next_shared_after(known.get((namespace, k), []), v)),
-                REDACTED_VALUE,
-            )
-            for k, v, after in absent
-        ]
+        for k, v, after in absent:
+            held_versions = known.get((namespace, k), [])
+            # A version below it that the copy holds is not replaced there: its rows stay.
+            replaced_none = any(h < v for h in held_versions)
+            after = earliest_next_shared(after, next_shared_after(held_versions, v))
+            shared.append(SharedCopy(k, v, after, REDACTED_VALUE, v if replaced_none else 0))
     if used is not None:
         used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in named)
     if not shared:

@@ -41,7 +41,8 @@ the text of a version, and what this module scrubs:
     for the newest, are deleted, unless the live head holds the text too
     (`shared_copies`, `scrub_shared_copies`). A version a merge of loom.shared folded
     away is found in loom.shared_versions. A copy an earlier redact scrubbed is reached
-    again. Writes
+    again, and so is a promotion of the scrubbed value as a key's own text, whose search
+    row holds nothing else and stays. Writes
     racing the redaction are listed on docs/features/memory/history-and-provenance.md.
   loom.memory_records, loom.memory_record_versions, loom.memory_record_fields and
     loom.memory_record_conflicts, the typed record of a decision, requirement,
@@ -119,6 +120,7 @@ they copy from the head are re-emitted empty when the head's are cleared.
 from __future__ import annotations
 
 import itertools
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -128,7 +130,7 @@ from uuid import UUID
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import has_one_of
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
@@ -157,6 +159,8 @@ from server.memory.store.sql import _SEQUENTIAL
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
 _WITHOUT_NOTE = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
 _NOTE_DROPPED = f"tags = {_WITHOUT_NOTE}"
+# The content hash a search row of the scrubbed value carries, a promotion's of it.
+_SCRUBBED_SHA = sha256_value(json.loads(REDACTED_VALUE))
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
@@ -1380,6 +1384,8 @@ class SharedCopy(NamedTuple):
     version: int
     next_shared_version: int
     value: str
+    # The version its search rows go from: 0 for every one below it too.
+    rows_from: int = 0
 
 
 async def shared_copies(
@@ -1486,11 +1492,14 @@ async def scrub_shared_copies(
     key's rows go below the next shared version after its last copy, or all of them when
     that copy is the newest: a promotion writes its vector at the copy's version, a demote
     and the embedding worker above it, and the rows below are older shared versions it
-    replaced, which `FINAL` would serve once the copy's rows are gone. The counts that
-    decide whether a statement runs read sequentially, so they see a vector another
-    replica just wrote, such as the embedding worker's for a copy's stub."""
-    # Each key's last copy decides its bound.
-    bounds = {c.memory_key: c.next_shared_version for c in sorted(copies, key=lambda c: c.version)}
+    replaced, which `FINAL` would serve once the copy's rows are gone. A copy with a
+    `rows_from` takes those from it on alone. A row from the copy's version on that serves
+    the scrubbed value and nothing else stays: a scrub leaves none, so it is that of a
+    promotion of that value as a key's own text. The counts that decide whether a
+    statement runs read sequentially, so they see a vector another replica just wrote,
+    such as the embedding worker's for a copy's stub."""
+    # Each key's last copy decides its bound, one with its own `rows_from` apart.
+    last = {(c.memory_key, c.rows_from): c for c in sorted(copies, key=lambda c: c.version)}
     ns_params = {"org": org, "ns": namespace}
     copies_where = (
         "org = {org:String} AND namespace = {ns:String} "
@@ -1511,13 +1520,20 @@ async def scrub_shared_copies(
             "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
             "AND user_id = '-' AND session_id = '-' AND scope = 'shared' "
             "AND memory_key IN {keys:Array(String)} "
-            "AND arrayExists(b -> b.1 = memory_key AND (b.2 = 0 OR version < b.2), "
-            "{bounds:Array(Tuple(String, UInt64))})",
+            "AND arrayExists(b -> b.1 = memory_key AND version >= b.2 "
+            "AND (b.4 = 0 OR version < b.4) AND NOT (version >= b.3 "
+            "AND content_sha256 = {scrubbed_sha:String} "
+            "AND startsWith(content_excerpt, {redacted:String})), "
+            "{bounds:Array(Tuple(String, UInt64, UInt64, UInt64))})",
             {
                 **ns_params,
                 "a": SHARED_AGENT,
-                "keys": sorted(bounds),
-                "bounds": sorted(bounds.items()),
+                "keys": sorted({c.memory_key for c in copies}),
+                "bounds": sorted(
+                    (k, start, c.version, c.next_shared_version) for (k, start), c in last.items()
+                ),
+                "scrubbed_sha": _SCRUBBED_SHA,
+                "redacted": REDACTED_VALUE,
             },
         ),
         Scrub("loom.shared", _SHARED_SCRUB, copies_where, copies_params),

@@ -408,19 +408,16 @@ _REDACTIONS = (
 # it. A profile version a redaction of another memory marked has no row of its own. An
 # apply's row names when the record's last redaction of the key ended (`_redacted`), the
 # bound of the change requests it deleted; the store's names none. Each names its actor,
-# which the mark's `reason|actor` holds cut and joined (`_attribution`), and whether an
-# apply wrote it (`carried`).
+# which the mark's `reason|actor` holds cut and joined (`_attribution`).
 _REDACTION_ENDS = (
     "SELECT w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id, "
     "w.session_id AS session_id, w.memory_key AS memory_key, w.memory_id AS memory_id, "
     "w.mark AS mark, 1 AS ended, min(a.ts) AS ended_at, "
-    "argMin(a.asked, a.ts) AS asked_through, argMin(a.by, a.ts) AS redacted_by, "
-    "argMin(a.carried, a.ts) AS carried FROM (SELECT "
+    "argMin(a.asked, a.ts) AS asked_through, argMin(a.by, a.ts) AS redacted_by FROM (SELECT "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, ts, "
     "JSONExtractString(subject, 'asked_through') AS asked, "
-    "JSONExtractString(subject, 'redacted_by') AS by, "
-    "JSONExtractBool(subject, 'restore_carry') AS carried FROM loom.audit_log "
+    "JSONExtractString(subject, 'redacted_by') AS by FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.redact') AS a INNER JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "any(redacted_at) AS mark FROM loom.memory_versions WHERE org = {org:String} "
@@ -479,7 +476,8 @@ _HELD_REQUESTS = (
 # as `redaction.shared_copies` reads them: a redaction purged the search rows below it of
 # each it scrubbed (`scrub_shared_copies`). A backup that copied the shared tables before
 # a promotion holds no row a copy lacking the version could select them by. A promotion
-# of that value as a key's own text holds it too: `_marker_written` tells them apart.
+# of that value as a key's own text is among them, and keeps the search row that serves
+# that value alone (`scrub_shared_copies`): no time or value tells it from a scrub.
 _SCRUBBED_SHARED = (
     "SELECT namespace, memory_key, version, next_shared_version, promoted_from FROM ("
     "SELECT namespace, memory_key, version, scrubbed, promoted_from, "
@@ -498,38 +496,9 @@ _SCRUBBED_SHARED = (
     "AND value = {redacted:String}) GROUP BY namespace, memory_key, version)) "
     "WHERE scrubbed ORDER BY namespace, memory_key, version"
 )
-# Each version of `org` a redaction marked, by the key it is of, with whether an apply's
-# `memory.redact` row ended the call that marked it, or when the store's did
-# (`_REDACTION_ENDS`). An expiry's anonymized row is no redaction (`_REDACTIONS`). Read by
-# `_last_redactions`.
-_MARKED_VERSIONS = (
-    "SELECT v.namespace AS namespace, v.agent AS agent, v.user_id AS user_id, "
-    "v.session_id AS session_id, v.memory_key AS memory_key, v.mark AS marked_at, "
-    "e.ended AS ended, e.ended_at AS ended_at, e.carried AS carried FROM ("
-    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
-    "any(redacted_at) AS mark FROM loom.memory_versions WHERE org = {{org:String}} "
-    "AND redacted_at IS NOT NULL AND NOT (toStringCutToZero(content_sha256) = "
-    "{{anonymized_sha:String}} AND startsWith(redaction_reason, {{anonymized:String}}) "
-    "AND value = {{anonymized_value:String}}) GROUP BY namespace, agent, user_id, "
-    "session_id, memory_key, memory_id, version) AS v LEFT JOIN ({ends}) AS e "
-    "ON v.namespace = e.namespace AND v.agent = e.agent AND v.user_id = e.user_id "
-    "AND v.session_id = e.session_id AND v.memory_key = e.memory_key "
-    "AND v.memory_id = e.memory_id AND v.mark = e.mark SETTINGS join_use_nulls = 0"
-)
-# When the store's redactions of each key that may have scrubbed its shared copies ended,
-# as an apply's `memory.redact` row names it, with the key they were promoted from
-# (`_redacted`):
-# a kept head's call marks nothing, and a held version's marks it at the apply's own time.
-_CARRIED_THROUGH = (
-    "SELECT JSONExtractString(subject, 'shared_source') AS source, "
-    "JSONExtractString(subject, 'shared_through') AS through FROM loom.audit_log "
-    "WHERE org = {org:String} AND event_type = 'memory.redact' "
-    "AND JSONExtractString(subject, 'shared_through') != ''"
-)
 # The shared versions of `org` no row of which holds the scrubbed value, promoted from a key
 # a redaction marked a version of, with the sources each was promoted from: a copy of the
 # redacted text among them is one the store kept, promoted since (`_scrub_shared_copies`).
-# The export adds the copies that hold that value as written (`_marker_written`).
 _KEPT_SHARED = (
     "SELECT namespace, memory_key, version, groupUniqArrayArray(promoted_from) AS promoted_from "
     "FROM (SELECT namespace, memory_key, version, value, promoted_from FROM loom.shared "
@@ -1177,9 +1146,9 @@ async def _entries(
 async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The redaction entries of `org`, an earlier apply's kept heads among them, in the
     order the reads give them, each read to its end first (`_spooled`), so an entry's reads
-    of its key run as it is given. A key's first entry names the shared copies of the key a
-    redaction scrubbed and those the store holds unscrubbed (`_scrubbed_shared`), and the
-    change request rows the store holds on the key (`_held_requests`), which its
+    of its key run as it is given. A key's first entry names the shared copies of the key
+    that hold the scrubbed value (`_scrubbed_shared`), those the store holds unscrubbed
+    (`_KEPT_SHARED`) and the change request rows it holds on the key (`_held_requests`), which its
     redactions left, and its first of a version a typed record may copy the key's history
     in the store (`_key_history`): the apply reads them before the steps. An entry whose
     store's head may serve the version's
@@ -1221,7 +1190,6 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
             entry |= {
                 "shared": reads.copies.get((namespace, source), []),
                 "shared_kept": reads.kept.get((namespace, source), []),
-                "shared_through": reads.through.get(source, ""),
                 "requests_kept": reads.requests.get(record_key, []),
             }
         schemas = entry.get("record_schemas") or []
@@ -1263,15 +1231,12 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
 
 class _KeyReads(NamedTuple):
     """What the export reads once of `org` for the first redaction entry of each key: the
-    shared copies a redaction scrubbed and those the store holds unscrubbed, those that
-    hold the scrubbed value as written among them, by namespace and source
-    (`_scrubbed_shared`, `_KEPT_SHARED`), when the redactions of each source that may have
-    scrubbed them ended, and the change request rows the store holds, by namespace and key
-    (`_held_requests`)."""
+    shared copies a redaction scrubbed and those the store holds unscrubbed, by namespace
+    and source (`_scrubbed_shared`, `_KEPT_SHARED`), and the change request rows the store
+    holds, by namespace and key (`_held_requests`)."""
 
     copies: dict[tuple[str, str], list[list[Any]]]
     kept: dict[tuple[str, str], list[list[Any]]]
-    through: dict[str, str]
     requests: dict[tuple[str, ...], list[list[Any]]]
 
 
@@ -1284,11 +1249,7 @@ async def _key_reads(ch: Any, org: str) -> _KeyReads:
         for source in r["promoted_from"]:
             copy = [str(r["memory_key"]), int(r["version"])]
             kept.setdefault((str(r["namespace"]), str(source)), []).append(copy)
-    shared = await _scrubbed_shared(ch, org)
-    for source, written in shared.written.items():
-        kept[source] = sorted([*kept.get(source, []), *written])
-    through = {source: _when(at) for source, at in shared.ended.items()}
-    return _KeyReads(shared.scrubbed, kept, through, await _held_requests(ch, org))
+    return _KeyReads(await _scrubbed_shared(ch, org), kept, await _held_requests(ch, org))
 
 
 async def _held_requests(ch: Any, org: str) -> dict[tuple[str, ...], list[list[Any]]]:
@@ -1342,27 +1303,14 @@ def _second_end_ns(at: datetime) -> int:
     return (second + 1) * 1_000_000_000 - 1
 
 
-class _SharedReads(NamedTuple):
-    """The shared copies of `org` that hold the scrubbed value, by namespace and each
-    source they were promoted from (`_scrubbed_shared`): those a redaction scrubbed, as
-    (key, version, next shared version), and as (key, version) those that hold it as
-    written; and when the redactions of each source that may have scrubbed them ended
-    (`_last_redactions`), by the source."""
-
-    scrubbed: dict[tuple[str, str], list[list[Any]]]
-    written: dict[tuple[str, str], list[list[Any]]]
-    ended: dict[str, datetime]
-
-
-async def _scrubbed_shared(ch: Any, org: str) -> _SharedReads:
-    """The shared copies of `org` a redaction scrubbed (`_SCRUBBED_SHARED`, as
-    `_marker_written` tells them from a promotion of the scrubbed value), by namespace and
-    each source they were promoted from: (key, version, next shared version). With those an
+async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list[Any]]]:
+    """The shared copies of `org` that hold the scrubbed value (`_SCRUBBED_SHARED`), by
+    namespace and each source they were promoted from: (key, version, next shared version),
+    those a redaction scrubbed and a promotion of that value alike. With those an
     apply's history row of a version its copy lacked names (`_APPLY_REDACTED`), and its
     `memory.redact` row of a version its copy held (`_APPLY_SHARED`), which a backup that
     copied the shared tables before the promotion holds no row of, under the store's next
-    version, which the copy may lack: those are scrubbed by the record the apply carried,
-    whatever they hold. Each is bounded by the earliest successor known
+    version, which the copy may lack. Each is bounded by the earliest successor known
     (`earliest_next_shared`): a carried 0, none then, never reaches past a later
     promotion the copy's shared history holds of the copy's key (`shared_key_versions`),
     fresh text promoted since among them."""
@@ -1377,19 +1325,13 @@ async def _scrubbed_shared(ch: Any, org: str) -> _SharedReads:
     )
 
     by_copy: dict[tuple[str, str], dict[tuple[str, int], int]] = {}
-    written: dict[tuple[str, str], set[tuple[str, int]]] = {}
     params = {"org": org, "redacted": REDACTED_VALUE}
-    rows = await ch.query_all(_SCRUBBED_SHARED, params=params)
-    ended = await _last_redactions(ch, org) if rows else {}
-    for r in rows:
+    for r in await ch.query_all(_SCRUBBED_SHARED, params=params):
         copy = (str(r["memory_key"]), int(r["version"]))
-        held = _marker_written(copy[1], [ended.get(str(s)) for s in r["promoted_from"]])
         for source in r["promoted_from"]:
-            at = (str(r["namespace"]), str(source))
-            if held:
-                written.setdefault(at, set()).add(copy)
-            else:
-                by_copy.setdefault(at, {})[copy] = int(r["next_shared_version"])
+            by_copy.setdefault((str(r["namespace"]), str(source)), {})[copy] = int(
+                r["next_shared_version"]
+            )
     carried: list[tuple[tuple[str, str], str, int, int]] = []
     marks = {"org": org, "carried": RESTORE_CARRY_TRACE}
     for r in await ch.query_all(_APPLY_REDACTED, params=marks):
@@ -1410,67 +1352,10 @@ async def _scrubbed_shared(ch: Any, org: str) -> _SharedReads:
         later = next_shared_after(versions.get((source[0], k), []), v)
         copies = by_copy.setdefault(source, {})
         copies[(k, v)] = earliest_next_shared(copies.get((k, v), 0), after, later)
-
-    scrubbed = {
+    return {
         source: [[k, v, after] for (k, v), after in sorted(copies.items())]
         for source, copies in by_copy.items()
     }
-    # A copy an apply's row names is a scrub by the record that apply carried.
-    left = {s: sorted(c - by_copy.get(s, {}).keys()) for s, c in written.items()}
-    written_left = {s: [list(c) for c in cs] for s, cs in left.items() if cs}
-    return _SharedReads(scrubbed, written_left, ended)
-
-
-async def _last_redactions(ch: Any, org: str) -> dict[str, datetime]:
-    """When the last redaction of each key of `org` that may have scrubbed its shared
-    copies ended, as the record dates it, by the key as a promotion names it
-    (`promotion_source`): of each version the store's redaction marked
-    (`_MARKED_VERSIONS`), the time of the row that ended the call, else its mark, one under
-    a head that served its text among them: a later mark of the version replaces an
-    earlier call's, which may have scrubbed them; and the end an apply's `memory.redact`
-    row names (`_CARRIED_THROUGH`), in place of the apply's own call, which scrubs only
-    the copies the record names. A record of a copy an apply wrote dates them as the first
-    did."""
-    from server.core.ch_stream import stream_rows
-    from server.memory.domain.expire_reasons import (
-        ANONYMIZED_REASON,
-        ANONYMIZED_SHA,
-        ANONYMIZED_STORED,
-    )
-    from server.memory.domain.promotion_source import promotion_source
-
-    params = {
-        "org": org,
-        "anonymized": ANONYMIZED_REASON,
-        "anonymized_sha": ANONYMIZED_SHA,
-        "anonymized_value": ANONYMIZED_STORED,
-    }
-    ended: list[tuple[str, datetime]] = []
-    async for r in stream_rows(ch, _MARKED_VERSIONS.format(ends=_REDACTION_ENDS), params):
-        if r["carried"]:
-            continue
-        key = (str(r[c]) for c in ("namespace", "agent", "user_id", "session_id", "memory_key"))
-        at = _at(r["ended_at"] if r["ended"] else r["marked_at"])
-        ended.append((promotion_source(org, *key), at))
-    async for r in stream_rows(ch, _CARRIED_THROUGH, {"org": org}):
-        ended.append((str(r["source"]), _at(r["through"])))
-    last: dict[str, datetime] = {}
-    for source, at in ended:
-        last[source] = max(last.get(source, at), at)
-    return last
-
-
-def _marker_written(version: int, ended: Sequence[datetime | None]) -> bool:
-    """Whether a shared version that holds the scrubbed value holds it as written: promoted
-    past the end of the last redaction of each key it was promoted from that one marked
-    (`_last_redactions`, None for a key the record dates none of), within the clocks'
-    bound (`clock_skew`), as `_promoted_by` bounds a redaction's copies, so none of theirs
-    reached it. Any other is a scrub's, as the store's redaction takes every copy of its
-    key that holds the value, a promotion of it as the key's own text among them
-    (`_scrub_shared_copies`), and so is one of keys the record dates no redaction of: no
-    time shows it promoted past one."""
-    times = [t for t in ended if t is not None]
-    return bool(times) and all(version > _second_end_ns(t + clock_skew()) for t in times)
 
 
 async def _key_history(
@@ -3087,11 +2972,8 @@ class _Apply:
     histories: dict[tuple[str, ...], list[Version]] = field(default_factory=dict)
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = field(default_factory=dict)
     # And the shared copies of each key the store holds unscrubbed, a later promotion's of
-    # the text or of the scrubbed value as its key's own among them, which the apply leaves.
+    # the text among them, which the apply leaves.
     shared_kept: dict[tuple[str, ...], set[tuple[str, int]]] = field(default_factory=dict)
-    # When the store's redactions of each key that may have scrubbed shared copies ended,
-    # as the record names it, which the apply's `memory.redact` rows name (`_redacted`).
-    shared_through: dict[tuple[str, ...], str] = field(default_factory=dict)
     # When the record's last redaction of each key ended, as naive UTC (`_asked_through`),
     # and the change request rows the store holds on each key, which a copy keeps.
     asked_through: dict[tuple[str, ...], datetime] = field(default_factory=dict)
@@ -3832,7 +3714,6 @@ def _key_carries(path: Path) -> dict[str, Any]:
     asked: dict[tuple[str, ...], datetime] = {}
     kept: dict[tuple[str, ...], set[HeldRow]] = {}
     shared_kept: dict[tuple[str, ...], set[tuple[str, int]]] = {}
-    through: dict[tuple[str, ...], str] = {}
     actors: dict[tuple[str, ...], str] = {}
     for e in _read(path, "redaction"):
         key = _entry_key(e)
@@ -3842,8 +3723,6 @@ def _key_carries(path: Path) -> dict[str, Any]:
             shared[key] = [(str(k), int(v), int(after)) for k, v, after in e["shared"]]
         if "shared_kept" in e:
             shared_kept[key] = {(str(k), int(v)) for k, v in e["shared_kept"]}
-        if e.get("shared_through"):
-            through[key] = str(e["shared_through"])
         rows = e.get("requests_kept") or []
         kept.setdefault(key, set()).update((str(m), str(f), str(r), str(t)) for m, f, r, t in rows)
         if "redacted_by" in e:
@@ -3854,7 +3733,6 @@ def _key_carries(path: Path) -> dict[str, Any]:
         "histories": histories,
         "shared": shared,
         "shared_kept": shared_kept,
-        "shared_through": through,
         "asked_through": asked,
         "requests_kept": kept,
         "actors": actors,
@@ -5029,11 +4907,8 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
     holds no row of them, and the version's own history row names none. And when the
     record's last redaction of the key ended (`asked_through`), which bounds the change
     requests the apply deleted: an export of the copy dates the entry by the row, and
-    reads that time from it (`_REDACTION_ENDS`, `_KEPT_HEADS`). And when the store's
-    redactions of the key that may have scrubbed shared copies ended (`shared_through`), by which
-    an export of the copy tells a promotion of the scrubbed value from a scrubbed copy
-    (`_CARRIED_THROUGH`), the record's, not this call's. The audit log keeps the row for
-    its retention, forever by default."""
+    reads that time from it (`_REDACTION_ENDS`, `_KEPT_HEADS`). The audit log keeps the
+    row for its retention, forever by default."""
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.domain.promotion_source import promotion_source
 
@@ -5041,15 +4916,12 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
     where = {c: e[c] for c in ("org", "memory_id", "version")}
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
     more: dict[str, Any] = {"asked_through": _when(run.asked_through[_entry_key(e)])}
-    through = run.shared_through.get(_entry_key(e), "")
-    if shared or through:
+    if shared:
         source = promotion_source(*_entry_key(e))
         more |= {
             "shared_source": source,
             "shared": [[str(k), int(v), int(n)] for k, v, n in shared],
         }
-    if through:
-        more |= {"shared_through": through}
     org, namespace = str(e["org"]), str(e["namespace"])
     await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more)
 

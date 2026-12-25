@@ -1143,9 +1143,9 @@ there, so a search at a past record time does not return it. A copy written befo
 table existed and merged away since is in neither table and is not found. Cached answers
 under a key other than the redacted one stay until they expire.
 
-A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, so a memory
-that holds that text itself and was promoted loses its search rows to the next redact of its
-key.
+A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, and a repeat
+deletes its search rows again. A memory that holds that text itself and was promoted keeps
+the search row of its copy, which holds nothing else.
 
 The profile reach and its limits are in [security](../../architecture/security.md#sensitivity).
 To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#erasure).

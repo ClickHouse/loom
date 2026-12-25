@@ -17,6 +17,7 @@ import server.memory.store as memory_repo
 from server.core import namespace_write_marks
 from server.core.hashing import sha256_value
 from server.memory.app import curation
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
 from server.memory.store import redaction
@@ -145,34 +146,6 @@ async def test_a_restored_copy_of_the_text_on_a_key_the_record_names_none_of_goe
     assert (("renamed", 5, 0) in scrubbed) == goes
 
 
-@pytest.mark.parametrize(
-    ("kept", "bounds", "goes"),
-    [
-        (None, [], True),
-        (set(), [], True),
-        ({("old", 2)}, [], False),
-        ({("old", 2)}, [("old", 2, 0)], True),
-    ],
-)
-async def test_a_restored_copy_of_the_scrubbed_value_the_store_holds_unscrubbed_stays(
-    calls: dict[str, Any],
-    kept: set[tuple[str, int]] | None,
-    bounds: list[tuple[str, int, int]],
-    goes: bool,
-) -> None:
-    """`loom restore-carry`: a copy that holds the scrubbed value is an earlier scrub's,
-    whose search rows go, unless the record names it as one the store holds unscrubbed
-    (`kept`) and not as one a redaction scrubbed (`bounds`): a promotion of that value as
-    its key's own text, whose rows stay. The store's own redaction names none kept."""
-    key = ("acme", "shop", "a", "-", "-", "k")
-    await curation._scrub_shared_copies(
-        key, sha256_value(SECRET), None, restored=True, bounds=bounds, kept=kept
-    )
-    ((_, scrubbed),) = calls["scrubbed"]
-    assert ("k", 4, 6) in scrubbed
-    assert (("old", 2, 0) in scrubbed) == goes
-
-
 async def test_no_copy_rewrites_nothing(
     calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,13 +171,23 @@ def _shared(key: str, version: int, value: str, source: str = SOURCE, demoted: b
     )
 
 
-def _vector(key: str, version: int, *, stub: bool = False, retired: bool = False) -> str:
+def _vector(
+    key: str,
+    version: int,
+    *,
+    stub: bool = False,
+    retired: bool = False,
+    value: str = "secret",
+    excerpt: str = "",
+) -> str:
     vec = "[" + ",".join(["0"] * 3072) + "]" if stub else VECTOR  # a stub is all zeros
+    excerpt = excerpt or build_excerpt(json.dumps(value), memory_key="k")
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
-        " memory_key, memory_type, scope, content_excerpt, embedding_model, embedding,"
-        f" memory_key_embedding, embedding_dim, tombstoned_at, version) VALUES ('acme', 'shop',"
-        f" '_shared', '-', '-', '{key}', 'semantic', 'shared', 'secret', 'm', {vec}, {VECTOR},"
+        " memory_key, memory_type, scope, content_excerpt, content_sha256, embedding_model,"
+        " embedding, memory_key_embedding, embedding_dim, tombstoned_at, version) VALUES ('acme',"
+        f" 'shop', '_shared', '-', '-', '{key}', 'semantic', 'shared', '{excerpt}',"
+        f" '{sha256_value(value)}', 'm', {vec}, {VECTOR},"
         f" {0 if stub else 3072}, {'now()' if retired else 'NULL'}, {version})"
     )
 
@@ -265,6 +248,76 @@ async def test_another_sources_copy_of_the_key_keeps_its_row(
     # The history holds what the table holds: the scrub reached the same rows of each.
     assert history == shared
     assert await _vectors(ch) == [("k", 5)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_promotion_of_the_marker_keeps_its_own_search_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy that holds the marker is an earlier scrub's or a promotion of that text as the
+    key's own, and its search rows say which: a row that serves the marker alone is a
+    promotion's and stays, with the embedding worker's fill and a demote's retired row above
+    it. A row of any other text goes, and so does one of the marker below the key's last
+    copy, which that copy replaced."""
+    secret, marker = json.dumps(SECRET), json.loads(REDACTED_VALUE)
+    ch = KeptCH(
+        tmp_path,
+        *TABLES,
+        _shared("k", 1, secret),
+        _vector("k", 1),
+        _shared("k", 5, REDACTED_VALUE),
+        _vector("k", 5, stub=True, value=marker),
+        _shared("filled", 2, REDACTED_VALUE),
+        _vector("filled", 3, value=marker),
+        _shared("demoted", 2, REDACTED_VALUE),
+        _vector("demoted", 2, value=marker),
+        _shared("demoted", 3, REDACTED_VALUE, demoted=True),
+        _vector("demoted", 3, retired=True, value=marker),
+        _shared("replaced", 2, REDACTED_VALUE),
+        _vector("replaced", 2, value=marker),
+        _shared("replaced", 4, secret),
+        _vector("replaced", 4),
+        _shared("quoted", 2, REDACTED_VALUE),
+        _vector("quoted", 2, excerpt=f"{REDACTED_VALUE} hid the code (#k)"),
+    )
+    for _ in range(2):  # a repeat finds nothing more to purge
+        assert await _run(ch, monkeypatch) == {"k", "filled", "demoted", "replaced", "quoted"}
+        assert await _vectors(ch) == [("demoted", 3), ("filled", 3), ("k", 5)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_carried_copy_the_copy_lacks_keeps_the_row_of_the_version_it_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom restore-carry`: the backup holds a promotion of the key, and the store promoted
+    the redacted text over it afterwards. The restored copy serves that promotion, so its
+    search row stays, and the rows of the version the copy lacks go. Of a key the copy
+    holds no shared version of, every row below goes with it, as in the store."""
+    other = promotion_source("acme", "shop", "b", "-", "-", "k")
+    ch = KeptCH(
+        tmp_path,
+        *TABLES,
+        _shared("s1", 3, json.dumps({"note": "promoted before the backup"}), source=other),
+        _vector("s1", 3),
+        _vector("s1", 9),  # the backup copied the search rows after the later promotion
+        _vector("s2", 3),
+        _vector("s2", 9),
+    )
+    monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+
+    async def bump(org: str, namespace: str, plane: str) -> None:
+        pass
+
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    held, keys = await curation._scrub_shared_copies(
+        ("acme", "shop", "a", "-", "-", "k"),
+        sha256_value(SECRET),
+        None,
+        restored=True,
+        carried=[("s1", 9, 0), ("s2", 9, 0)],
+    )
+    assert (held, keys) == (True, {"s1", "s2"})
+    assert await _vectors(ch) == [("s1", 3)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
