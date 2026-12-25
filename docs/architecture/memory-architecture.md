@@ -209,7 +209,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
       word of their own value that the other key and value lack list the members of a set
       (`updates_value`): the pair goes on to the two checks below. When the write
       `refines` one peer, any other it would conflict with is not flagged; the row is
-      marked for the conflict resolver;
+      marked for the conflict resolver. A `conflict` with a later-dated peer names those
+      others too;
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`) or the two sides state
       different negations (`merge_guard.negations`: every negation word counts as one

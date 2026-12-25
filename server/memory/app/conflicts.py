@@ -572,9 +572,10 @@ async def _substitution_verdict(
     namespace: str,
 ) -> ConflictResult | None:
     """The verdict for peers whose value the new one updates (`updates_value`)
-    under `newest_wins`, or None when there are none or the policy is another. A peer of
-    `near` (those the write would be a `conflict` with) that it does not replace stays live
-    beside the new row, unflagged: the conflict resolver is owed the pair."""
+    under `newest_wins`, or None when there are none or the policy is another. `near`: the
+    peers the write would be a `conflict` with. A `conflict` names them all; beside a
+    `refines`, one it does not replace stays live, unflagged. Either way the conflict
+    resolver is owed the pair of one whose value the write does not update."""
     subst = [
         p for p in peers if updates_value(p.value, new_value, old_key=p.memory_key, new_key=new_key)
     ]
@@ -591,11 +592,13 @@ async def _substitution_verdict(
     if policy != "newest_wins":
         return None
     result = substitution_result(subst, peers, new_valid_at=new_valid_at)
+    review = any(p not in subst for p in near)
     if result.verdict != "conflict":
-        return dataclasses.replace(result, review=any(p not in subst for p in near))
-    # A conflict names no undecided peer; with none left, steps 3a and 3b decide.
-    disputed = [p for p in result.peers if not p.undecided]
-    return dataclasses.replace(result, peers=disputed) if disputed else None
+        return dataclasses.replace(result, review=review)
+    # `near` holds no undecided peer; with no updated one in it, steps 3a and 3b decide.
+    if not any(p in subst for p in near):
+        return None
+    return dataclasses.replace(result, peers=near, review=review)
 
 
 async def _read_peers(
@@ -879,7 +882,7 @@ async def _verdict_on(
     # Deterministic.
     substituted = await _substitution_verdict(
         peers,
-        near=[p for p in disputed if p.similarity >= threshold],
+        near=[p for p in disputed if p.similarity >= threshold and not same_fact(p)],
         new_value=new_value,
         new_key=memory_key,
         new_valid_at=new_valid_at,

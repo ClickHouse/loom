@@ -239,15 +239,20 @@ def restore_calls(
     replaced: Iterable[ConflictPeer], input: MemorySetInput | MemoryBulkSetInput
 ) -> list[str]:
     """The memory.restore call for each peer the write of `input` `replaced`. A restore
-    reads one exact identity, so the call names what the peer's differs in. A peer outside
-    the read scope, or in a label's shadow, which no call reaches, has none."""
+    reads one exact identity: the call names the namespace and the agent, since a private
+    save is stored under others than its caller sent (`private_notes.as_note`), and the user
+    and session where the peer's differ from the write's. A peer outside the read scope, or
+    in a label's shadow, which no call reaches, has none."""
     calls = []
     for p in replaced:
         if is_shadow(p.namespace) or not _peer_in_read_scope(p):
             continue
-        held = {f: getattr(p, f) for f in ("agent", "user_id", "session_id")}
+        held = {f: getattr(p, f) for f in ("user_id", "session_id")}
         other = "".join(f", {f}={v!r}" for f, v in held.items() if v != getattr(input, f))
-        calls.append(f"memory.restore(memory_key={p.memory_key!r}{other})")
+        calls.append(
+            f"memory.restore(namespace={input.namespace!r}, memory_key={p.memory_key!r}, "
+            f"agent={p.agent!r}{other})"
+        )
     return calls
 
 

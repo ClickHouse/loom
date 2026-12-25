@@ -292,6 +292,26 @@ def test_a_refine_or_conflict_with_a_row_another_entry_rewrites_lands() -> None:
             assert plan.conflict_marks == [("id1", ["p"])]
 
 
+def test_a_refine_whose_peer_the_batch_rewrites_keeps_its_resolver_mark(monkeypatch) -> None:
+    """The write left a set's member live beside its row, unflagged: the row it would have
+    replaced being rewritten in the same batch settles nothing for that pair."""
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    replaced, member = (
+        ConflictPeer(memory_id=i, memory_key=i, similarity=0.9, pinned=False, canonical="")
+        for i in ("id0", "member")
+    )
+    for review in (True, False):
+        v = ConflictResult("refines", [replaced, member], refined_peers=[replaced], review=review)
+        m, e, ix, r = _rows(2)
+        plan = apply_bulk_verdicts(m, e, ix, r, {1: v}, stale_rows=(), landed_rows=_landing(m))
+        assert not plan.refines and not plan.conflict_marks
+        assert (r[1].conflict_verdict, r[1].peers, r[1].next) == ("clear", [], "")
+        assert plan.embedding_rows[1].get("conflict_checked_at") == (OWED_MARK if review else None)
+
+
 def _batch(stored_sha: str, *entries: tuple[str, bool]):
     """A bulk of key k's values `entries` ((sha, pinned) each) through the skip gate,
     over a stored row of value `stored_sha` (unpinned, id e1)."""

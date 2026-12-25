@@ -209,6 +209,12 @@ _MEMBERS = [
         "anna_allergie_schalentiere",
         "Anna reagiert allergisch auf Schalentiere",
     ),
+    (
+        "anna_adresse_hauptstrasse",  # "ß" and "ss" are one spelling
+        "Die Adresse von Anna ist die Hauptstraße",
+        "anna_adresse_gartenstrasse",
+        "Die Adresse von Anna ist die Gartenstraße",
+    ),
 ]
 # The same shape, where the keys do not each name their own value.
 _UPDATES = [
@@ -261,20 +267,38 @@ async def test_newest_wins_keeps_a_value_when_each_key_names_its_own(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize(
+    ("beside", "owed"),
+    [
+        (None, False),
+        (_row("p2", "storage_sqlite", "The default storage is SQLite", 0.05), True),
+        # the new value under another key: the same fact, no conflict
+        (_row("p2", "storage_now", "By default the storage is chDB", 0.01), False),
+    ],
+)
 async def test_a_member_left_live_beside_a_replaced_row_is_owed_a_judgement(
-    env: NS, kept: bool
+    env: NS, beside: dict[str, Any] | None, owed: bool, later: bool
 ) -> None:
     """One write can replace one row and leave another, whose key names its own value. No
-    flag links that pair, so the resolver is asked to judge it."""
-    env.rows[:] = [_row(_P1, "storage_note", "The default storage is Redis", 0.02)]
-    if kept:
-        env.rows.append(_row("p2", "storage_sqlite", "The default storage is SQLite", 0.05))
+    flag links that pair, so the resolver is asked to judge it. Where the first row is dated
+    after the write, nothing is replaced and the conflict names both."""
+    note = _row(_P1, "storage_note", "The default storage is Redis", 0.02)
+    env.rows[:] = [note | {"valid_at": datetime(2026, 6, 1)} if later else note]
+    if beside is not None:
+        env.rows.append(beside)
     res = await _check(
-        "The default storage is chDB", memory_key="storage_chdb", resolved_policy="newest_wins"
+        "The default storage is chDB",
+        memory_key="storage_chdb",
+        new_valid_at=datetime(2026, 1, 1),
+        resolved_policy="newest_wins",
     )
-    assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
-    assert res.review is kept
+    if later:
+        assert res.verdict == "conflict"
+        assert [p.memory_id for p in res.peers] == ([_P1, "p2"] if owed else [_P1])
+    else:
+        assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
+    assert res.review is owed
 
 
 def test_templated_substitution_shape() -> None:

@@ -191,7 +191,9 @@ words only, so it has limits:
   digests `memory.import` writes under), or where only one of the two does, still replace
   each other.
 - A key can name the value in its other number or tense (`allergy_peanut`, "peanuts"), but
-  not in another language, spelling or abbreviation.
+  not in another language, spelling or abbreviation. The value must stand as its own word in
+  the key, set off by `_`, `-`, `/`, `:` or `.`: `aliceAllergyPeanuts` does not name
+  "peanuts".
 
 A `memory.set` or a `memory.bulk_set` entry that replaced a row the caller may read says so
 in `next`, with the `memory.restore` call that brings it back. It names no row left live,

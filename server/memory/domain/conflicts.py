@@ -134,8 +134,9 @@ class ConflictResult:
     # verdict=='refines': the peers the new row replaces; the caller inserts the row
     # active and supersedes these.
     refined_peers: list[ConflictPeer] = field(default_factory=list)
-    # The conflict resolver owes this write a judgement: a `conflict`, or a `clear`
-    # with a peer between the resolver floor and the conflict threshold.
+    # The conflict resolver owes this write a judgement: a `conflict`, a `refines` that
+    # leaves a peer it disputes live, or a `clear` with a peer between the resolver floor
+    # and the conflict threshold.
     review: bool = False
     # The memory ids of the rows of the write's scope the verdict was reached on: a
     # batch's commit sends a gap that changed one back to its verdicts
@@ -473,11 +474,10 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
     """Whether each key holds a word of its own value that the other key and the other
     value lack ("allergy_peanuts" / "allergy_shellfish"). Words meet in the forms the
     duplicate test folds ("allergy_peanut" names "peanuts")."""
-    from server.memory.domain.graph_quality import fold_case
-    from server.memory.domain.triples_follow_rows import split_words
+    from server.memory.domain.triples_follow_rows import _fold, split_words
 
     stems = [
-        [_word_stem(w) for w in split_words(fold_case(text).replace("-", " "))]
+        [_word_stem(w) for w in split_words(_fold(text).replace("-", " "))]
         for text in (readable_json(old), readable_json(new), old_key, new_key)
     ]
     old_words, new_words, in_old, in_new = _meet_cut_stems(stems)

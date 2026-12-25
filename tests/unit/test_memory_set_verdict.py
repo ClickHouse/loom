@@ -359,7 +359,10 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
     assert [p.memory_id for p in out.peers] == [kept_id]
     assert "memory.update(memory_key='deploy_day_ops'" in out.next
     # The retired row is offered for a restore, not for an update.
-    assert out.next.endswith("bring it back: memory.restore(memory_key='deploy_day').")
+    assert out.next.endswith(
+        "bring it back: memory.restore("
+        "namespace='personal', memory_key='deploy_day', agent='cursor')."
+    )
     assert out.next.count("'deploy_day'") == 1
 
 
@@ -367,8 +370,9 @@ async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_
 async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_back(
     monkeypatch,
 ) -> None:
-    """A restore reads one exact identity, so the call names what differs from the write's.
-    A row in a label's shadow has no such call."""
+    """A restore reads one exact identity, so the call names the namespace and the agent,
+    and the user and session that differ from the write's. A row in a label's shadow has no
+    such call."""
     own = _peer(agent="cursor", user_id="-", session_id="-")
     other = _peer(memory_id="o", memory_key="ops_day", agent="codex", user_id="-", session_id="s1")
     hidden = _peer(memory_id="h", memory_key="hidden_day", namespace="personal--derived")
@@ -385,8 +389,10 @@ async def test_a_write_that_replaces_other_keys_names_the_calls_that_bring_them_
         out = await write_mod.handle_memory_set(_input(dry_run=dry_run))
         assert out.conflict_verdict == "refines"
         assert out.next.endswith(
-            "bring it back: memory.restore(memory_key='deploy_day'); "
-            "memory.restore(memory_key='ops_day', agent='codex', session_id='s1')."
+            "bring it back: "
+            "memory.restore(namespace='personal', memory_key='deploy_day', agent='cursor'); "
+            "memory.restore(namespace='personal', memory_key='ops_day', agent='codex', "
+            "session_id='s1')."
         )
 
 
@@ -433,7 +439,7 @@ async def test_an_agents_pin_that_replaces_a_row_answers_both_hints(monkeypatch)
     monkeypatch.setattr(write_mod.protection_gate, "own_call", lambda: False)
     monkeypatch.setattr(write_mod.protection_gate, "of", _people_only)
     out = await write_mod.handle_memory_set(_input(pinned=True))
-    assert "memory.restore(memory_key='deploy_day'" in out.next
+    assert "memory.restore(namespace='personal', memory_key='deploy_day'" in out.next
     assert out.next.endswith(protection.AGENTS_PIN)
 
 
