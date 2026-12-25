@@ -14,7 +14,6 @@ from typing import Any
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
 from server.core.ch import checked_attempts, class_timeout_s, statement_timeout
-from server.core.ch_errors import error_code
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -96,25 +95,12 @@ SETTINGS lightweight_deletes_sync = 0"""
 # Past a write's bound: ClickHouse counts it from when the write reaches the server and
 # stops it at the next block it checks, so it can run on for its trip and one block's write.
 _SERVER_TAIL_S = 5.0  # not a setting: a margin past ClickHouse's own bound
-# Server errors that do not prove a write ended, as `CHClient.insert` reads a carried
-# send's: the same query id still running (216) and the connection's own failures (209
-# SOCKET_TIMEOUT, 210 NETWORK_ERROR). An error with no server code is the client's, which
-# gave up on the write.
-_NOT_ENDED_CODES = frozenset({209, 210, 216})
 
 
-class _NotRetried(TimeoutError):
-    """The client's retry of a write the purge sends once. It is raised while the client
-    handles the error of the attempt it follows, which is its `__context__`."""
-
-
-def _may_run_on(e: BaseException) -> bool:
-    """Whether the write that raised `e` may still run on the server: no server error code,
-    on the attempt's error or the error it wraps, says it ended."""
-    if isinstance(e, _NotRetried) and e.__context__ is not None:
-        e = e.__context__
-    codes = {error_code(x) for x in (e, e.__cause__) if x is not None} - {None}
-    return not codes or bool(codes & _NOT_ENDED_CODES)
+class _NotRetried(Exception):
+    """The client's retry of a write the purge sends once. The client raises it while it
+    handles the error of the one send, its `__context__`, which the block raises instead
+    (`_until`)."""
 
 
 @dataclass
@@ -124,11 +110,12 @@ class _Sent:
     bound: float
     at: float | None = None
 
-    async def outlast(self, e: BaseException) -> None:
-        """Return once the write that raised `e`, when the server may still run it, has
-        reached its bound and the server's tail past it. ClickHouse runs a write on after
-        its client gives up on it, until its `max_execution_time`, the bound."""
-        if self.at is not None and _may_run_on(e):
+    async def outlast(self) -> None:
+        """Return, once the write was sent, when it has reached its bound and the server's
+        tail past it. ClickHouse runs a write on after its client gives up on it, until its
+        `max_execution_time`, the bound, and the error the client raises does not always say
+        which: its reconnect after a dropped connection raises its own."""
+        if self.at is not None:
             await sleep(self.at + self.bound + _SERVER_TAIL_S - time.monotonic())
 
 
@@ -137,9 +124,11 @@ def _until(stop_at: float, cls: str) -> Iterator[_Sent]:
     """The block's statements are sent with a bound of the time left to `stop_at`
     (`time.monotonic()`), within the deadline of class `cls` (`ch.class_timeout_s`). Past
     `stop_at` the block raises TimeoutError before it sends a statement. A write is sent
-    once: the client's retry of it raises `_NotRetried`; a read's retry is not checked. A
+    once: the client's retry of it is refused, and the block raises the one send's error. A
     statement waits for its pool slot and its trip to the server before its bound starts, so
-    it can end that long past `stop_at`. Yields when the write was sent."""
+    it can end that long past `stop_at`, and a read's retries are not checked: a read the
+    client retries on a replica-bound error (`ch_replica_bound_retries`) runs a bound per
+    attempt. Yields when the write was sent."""
     left = stop_at - time.monotonic()
     if left <= 0:
         raise TimeoutError("the purge's time ran out")
@@ -152,7 +141,13 @@ def _until(stop_at: float, cls: str) -> Iterator[_Sent]:
         sent.at = time.monotonic()
 
     with statement_timeout(sent.bound), checked_attempts(once):
-        yield sent
+        try:
+            yield sent
+        except _NotRetried as e:
+            failed = e.__context__
+            if failed is None:
+                raise
+            raise failed from failed.__cause__
 
 
 class PrefixTwinMixin(CodeRepoBase):
@@ -163,9 +158,8 @@ class PrefixTwinMixin(CodeRepoBase):
         (`purge_sql`) when its rows reach `min_ratio` times its live keys, each statement
         ending by `stop_at` (`time.monotonic()`). Returns the rows and live keys it counted,
         or None below the ratio. Raises when the label is not a configured prefix twin, and
-        TimeoutError when `stop_at` passes before a statement; a copy that failed and that
-        the server may still run returns only once it has reached its bound
-        (`_Sent.outlast`)."""
+        TimeoutError when `stop_at` passes before a statement; a copy that failed once sent
+        returns only once it has reached its bound (`_Sent.outlast`)."""
         if not is_prefix_twin(label):
             raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         parsed = parse_prefix_label(label)
@@ -184,14 +178,12 @@ class PrefixTwinMixin(CodeRepoBase):
         # on every purge.
         with _fenced(), _until(stop_at, "ddl") as sent:
             try:
-                # No token: a resend selects again, and a token would drop its first blocks
-                # as the first send's, whatever rows they hold, and the delete would take
-                # theirs.
-                await self._ch.execute(copy, params, dedup=False)
-            except Exception as e:
-                # A copy the client gave up on still writes until its bound: the step
-                # returns after it, so the pass, which erasure waits for, outlasts it.
-                await sent.outlast(e)
+                await self._ch.execute(copy, params)
+            except Exception:
+                # A copy the client gave up on still writes until its bound, whatever error
+                # reached the purge: the step returns after it, so the pass, which erasure
+                # waits for, outlasts it.
+                await sent.outlast()
                 raise
         with _fenced(), _until(stop_at, "ddl"):
             await self._ch.execute(delete, params)

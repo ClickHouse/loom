@@ -1204,14 +1204,13 @@ before the pass's deadline, which erasure waits for, and within its usual deadli
 class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy and the delete, which take the namespace's
 twin rows whole; each write is sent once, with no retry by the client. The rest of the tail
 is the pass's to finish in, a cut purge included. ClickHouse runs a write on after its
-client gives up on it, until its bound and the block it is writing then, so a copy that
-failed returns only once it has reached its bound and a few seconds more, and the pass
-outlasts it; it returns at once when the server answered it with its own error, other than a
-socket timeout, a network error or the same query id still running. A refresh
-(`code.refresh`) runs its pass with no deadline and purges nothing, so with
-`LOOM_CODE_INGEST_ENABLED=false` no twin is purged. It copies each key whose newest twin row
-is live and older than the interval, and which the base label's table also serves, to one
-version past the cutoff, then deletes every row up to the cutoff in one lightweight
+client gives up on it, until its bound and the block it is writing then, and the error the
+purge sees does not always say whether the server stopped it, so a copy that failed once
+sent returns only once it has reached its bound and a few seconds more, and the pass
+outlasts it. A refresh (`code.refresh`) runs its pass with no deadline and purges nothing,
+so with `LOOM_CODE_INGEST_ENABLED=false` no twin is purged. It copies each key whose newest
+twin row is live and older than the interval, and which the base label's table also serves,
+to one version past the cutoff, then deletes every row up to the cutoff in one lightweight
 `DELETE`. The delete's predicate is constant, which replicated engines accept, and it
 reaches the parts one at a time after it returns: until then a dropped key's older version
 may show in the shortlist. The rerank drops it, since it re-reads each key on the base

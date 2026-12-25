@@ -4,17 +4,18 @@ On clickhouse-local, the purge leaves one row per key the twin and `loom.code_ch
 serve and the rows written since its cutoff, every column of a kept row as it was, and
 another namespace's rows; a key the twin serves and the index dropped goes, and below the
 ratio nothing is written. On fakes, each statement ends by the purge's stop and within its
-usual deadline, a write is sent once, a failed copy returns once the server has stopped it,
-and the pass step purges only in a supervised pass, records its time before it purges, runs
-once an interval per namespace, ends halfway through the tail the pass budget leaves before
-the pass's deadline and reports a failed purge as a pass error. The interval setting
-refuses a value shorter than a pass."""
+usual deadline, a write is sent once and a failed one reports its send's error, a copy that
+failed once sent returns once its bound has passed, and the pass step purges only in a
+supervised pass, records its time before it purges, runs once an interval per namespace,
+ends halfway through the tail the pass budget leaves before the pass's deadline and reports
+a failed purge as a pass error. The interval setting refuses a value shorter than a pass."""
 
 from __future__ import annotations
 
 import json
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,7 +29,6 @@ from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
-from server.core import ch as ch_mod
 from server.core.ch import _check_attempt, statement_timeout_var
 from server.core.errors import OverloadedError
 from server.core.vectors import code_tables as vt
@@ -296,16 +296,34 @@ async def test_each_statement_ends_by_the_purges_stop(
     assert len(late.sent) == 2
 
 
-class _Retried(_Statements):
-    """Retries the write that starts with `kind` once, as the client does after a transient
-    error, running the check the client runs before each attempt."""
+class _Failed(_Statements):
+    """Sends each statement once after the check the client runs before each attempt, and
+    raises `error` for the one that starts with `kind`, or, with `retried`, raises it into
+    the client's retry, which runs its check inside the handler of that error and sends the
+    statement again, as `CHClient` does."""
 
-    def __init__(self, clock: ManualClock, takes: float, kind: str) -> None:
+    def __init__(
+        self,
+        clock: ManualClock,
+        takes: float,
+        error: Exception,
+        *,
+        kind: str = "INSERT",
+        retried: bool = False,
+    ) -> None:
         super().__init__(clock, takes)
-        self.kind = kind
+        self.error, self.kind, self.retried = error, kind, retried
 
     async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
-        for _attempt in range(2 if sql.startswith(self.kind) else 1):
+        _check_attempt()
+        self._send(sql)
+        if not sql.startswith(self.kind):
+            return
+        try:
+            raise self.error
+        except Exception:
+            if not self.retried:
+                raise
             _check_attempt()
             self._send(sql)
 
@@ -317,34 +335,13 @@ async def test_the_client_does_not_retry_a_write(
     twin_configured: None, monkeypatch: pytest.MonkeyPatch, kind: str, sent: list[str]
 ) -> None:
     clock = _clock(monkeypatch)
-    ch = _Retried(clock, takes=10.0, kind=kind)
-    with pytest.raises(pt_store._NotRetried):
+    error = ConnectionError("peer closed")
+    ch = _Failed(clock, takes=10.0, error=error, kind=kind, retried=True)
+    with pytest.raises(ConnectionError) as caught:
         await _purge(ch, stop_at=1000.0)
+    # The pass reports the one send's error, not the refused retry.
+    assert caught.value is error
     assert [sql.split()[0] for sql in ch.sent] == sent
-
-
-class _FailedCopy(_Statements):
-    """Sends the copy once and raises `error` for it, or, with `retried`, raises it into
-    the client's retry, which runs its check inside the handler of that error, as
-    `CHClient` does."""
-
-    def __init__(
-        self, clock: ManualClock, takes: float, error: Exception, *, retried: bool = False
-    ) -> None:
-        super().__init__(clock, takes)
-        self.error, self.retried = error, retried
-
-    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
-        _check_attempt()
-        self._send(sql)
-        if not sql.startswith("INSERT"):
-            return
-        try:
-            raise self.error
-        except Exception:
-            if not self.retried:
-                raise
-            _check_attempt()
 
 
 def _wrapped(text: str) -> Exception:
@@ -355,44 +352,78 @@ def _wrapped(text: str) -> Exception:
     return e
 
 
-# The copy is sent 10 s in with the DDL class's 300 s: an attempt the server may still run
-# writes until 310 s and its tail.
+def _after_reconnect(text: str) -> Exception:
+    """The error of the client's reconnect after a dropped connection, raised while it
+    handles the send's."""
+    e = RuntimeError(text)
+    e.__context__ = ConnectionError("peer closed")
+    return e
+
+
+# The copy is sent 10 s in with the DDL class's 300 s: it writes until 310 s and its tail.
 _RUNS_ON = 310.0 + pt_store._SERVER_TAIL_S
 
 
 @pytest.mark.parametrize("retried", [False, True])
 @pytest.mark.parametrize(
-    "error, ends_at",
+    "make",
     [
-        # The client gave up on it, as a dropped connection does.
-        (ConnectionError("peer closed"), _RUNS_ON),
-        # The server's own error for the attempt: it is over.
-        (_wrapped("Code: 241. DB::Exception: Memory limit (total) exceeded"), 20.0),
-        (RuntimeError("Code: 242. DB::Exception: Table is in readonly mode"), 20.0),
-        (RuntimeError("Code: 252. DB::Exception: Too many parts"), 20.0),
-        # Its socket timeout or network error, or the same query id still running.
-        (RuntimeError("Code: 209. DB::Exception: Timeout exceeded while reading"), _RUNS_ON),
-        (RuntimeError("Code: 216. DB::Exception: Query with id = q is already running"), _RUNS_ON),
+        # The client gave up on the copy, as a dropped connection does.
+        pytest.param(lambda: ConnectionError("peer closed"), id="dropped"),
+        # The server's own error for the copy, or the reconnect's after a dropped
+        # connection: the error does not say which, so the purge waits for either.
+        pytest.param(
+            lambda: _wrapped("Code: 241. DB::Exception: Memory limit (total) exceeded"),
+            id="memory",
+        ),
+        pytest.param(
+            lambda: RuntimeError("Code: 242. DB::Exception: Table is in readonly mode"),
+            id="readonly",
+        ),
+        pytest.param(
+            lambda: _after_reconnect("Code: 202. DB::Exception: Too many simultaneous queries"),
+            id="reconnect",
+        ),
     ],
 )
-async def test_a_failed_copy_returns_once_the_server_has_stopped_it(
+async def test_a_failed_copy_returns_once_its_bound_has_passed(
     twin_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    error: Exception,
-    ends_at: float,
+    make: Callable[[], Exception],
     retried: bool,
 ) -> None:
     clock = _clock(monkeypatch)
-    ch = _FailedCopy(clock, takes=10.0, error=error, retried=retried)
-    with pytest.raises(pt_store._NotRetried if retried else type(error)):
+    error = make()
+    ch = _Failed(clock, takes=10.0, error=error, retried=retried)
+    with pytest.raises(type(error)) as caught:
         await _purge(ch, stop_at=1000.0)
-    assert clock.monotonic() == ends_at
+    assert caught.value is error
+    assert clock.monotonic() == _RUNS_ON
     # The delete is not sent.
     assert [sql.split()[0] for sql in ch.sent] == ["SELECT", "INSERT"]
 
 
-def test_the_codes_that_do_not_end_a_write_are_the_clients() -> None:
-    assert pt_store._NOT_ENDED_CODES == ch_mod._NOT_ENDED_CODES
+async def test_a_copy_refused_before_it_is_sent_returns_at_once(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _clock(monkeypatch)
+    checks: list[int] = []
+
+    def fence() -> None:
+        # The purge's own check passes; the client's before the copy's attempt refuses.
+        checks.append(1)
+        if len(checks) > 1:
+            raise RuntimeError("lease lost")
+
+    ch = _Failed(clock, takes=10.0, error=ConnectionError("peer closed"))
+    token = write_fence.set(fence)
+    try:
+        with pytest.raises(RuntimeError, match="lease lost"):
+            await _purge(ch, stop_at=1000.0)
+    finally:
+        write_fence.reset(token)
+    assert [sql.split()[0] for sql in ch.sent] == ["SELECT"]
+    assert clock.monotonic() == 10.0
 
 
 class _Repo:
