@@ -745,9 +745,11 @@ jobs:
           assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
           # TLS on Loom's port; native tools stay in process. The remote transcriber renders with it.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}" "${remote[@]}")
+          # A test cell's fault proxy sidecars (faultProxy), on the web and workers pods.
+          faults=(--set faultProxy.enabled=true --set faultProxy.image.repository=registry.example.com/loom-fault-proxy --set faultProxy.image.tag=ci --set faultProxy.controlUrl=http://loom-fault-gate:8790 --set faultProxy.tokenSecret.name=ci --set faultProxy.gateServiceAccount=loom-fault-gate)
           # Egress lists for both components, so the per-component policies render too.
           components=(--set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"203.0.113.0/24","port":443}]' --set-json 'networkPolicy.components.workers.httpsPods=[{"namespace":"proxy","matchLabels":{"app":"egress-proxy"},"port":3128}]')
-          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}")
+          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}" "${faults[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -964,6 +966,10 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # A test cell's fault proxy: sidecars on the web and workers pods only, the gate's Role,
+      # nothing of it when off, and its refusals.
+      - name: fault proxy
+        run: python3 -m scripts.gates.helm_fault_proxy
       # The cell overlay: git mirrors cloned on the workers pods only, and settings the build has.
       - name: cell values
         run: python3 -m scripts.gates.helm_cell_values
@@ -1474,6 +1480,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_labelled_audit_rows.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -1947,6 +1954,7 @@ jobs:
           tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
+          tests/integration/test_bench_documents_ladder_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
@@ -2578,6 +2586,7 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_labelled_audit_rows.py
           tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority

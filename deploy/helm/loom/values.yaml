@@ -727,3 +727,34 @@ devClickhouse:
   image: clickhouse/clickhouse-server:26.9.18.11
   password: loomdev
   storage: 10Gi
+
+# A test cell's only: fault proxy sidecars in the web pods and the workers pods, which the
+# hosted fault gate drives (docs/operations/kubernetes.md#fault-proxy). Loom dials each
+# store through a sidecar on the pod's loopback: ClickHouse as plain HTTP on
+# `clickhousePort`, which the sidecar carries over TLS to the service, and Postgres at
+# postgres.host, which hostAliases maps to the pod, on postgres.port, where the sidecar
+# relays the bytes, so the certificate check against the provider's name holds. Each
+# sidecar polls the gate's control endpoint for its mode. Needs Kubernetes 1.29 or later
+# (native sidecars).
+faultProxy:
+  enabled: false
+  # The sidecar image, built from deploy/fault-proxy/Dockerfile at the run's commit.
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+  # The loopback port the ClickHouse sidecar takes Loom's plain HTTP on.
+  clickhousePort: 18123
+  # The gate's control endpoint, which every sidecar polls each second, e.g.
+  # http://loom-fault-gate:8790. A sidecar the gate leaves unanswered goes back to pass.
+  controlUrl: ""
+  # The Secret key holding the bearer token the sidecars and the gate share.
+  tokenSecret:
+    name: ""
+    key: token
+  # The service account the gate's Job runs as, which the block creates and grants what
+  # the gate does to the release's workloads in this namespace.
+  gateServiceAccount: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 128Mi }

@@ -199,7 +199,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:handle_observe_crystallize",
-            "server.memory.app.ops:handle_memory_outcome_run",
+            "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
             "server.memory.app.pipeline:_existing_keys_named",

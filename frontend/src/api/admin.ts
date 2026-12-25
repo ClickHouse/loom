@@ -304,6 +304,10 @@ export interface NamespaceInfo {
    *  never set, else the stored word, which reads as on and can be one a newer server
    *  stored. A server that does not serve the rule sends no field. */
   review_policy?: string | null;
+  /** Whether new shared memories from writers and agents wait for an admin. */
+  writer_proposals?: string | null;
+  writer_proposals_ready?: boolean;
+  writer_proposals_exempt?: boolean;
   /** Whether only a person may change a memory a person pinned or verified: `off` when never
    *  set, else the stored word (`people`), which can be one a newer server stored. A server
    *  that does not serve the rule sends no field. */
@@ -553,6 +557,7 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
   curator_mode?: CuratorMode;
   /** Omit to keep the stored rule. */
   review_policy?: "off" | "independent";
+  writer_proposals?: "off" | "required";
   /** Omit to keep the stored rule. */
   memory_protection?: MemoryProtection;
   /** The repository the namespace's documents describe when they name none; "" clears it.
@@ -567,6 +572,7 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
 }
 
 export type RegisterResult = {
+  writer_proposals?: string;
   registered: boolean;
   namespace: string;
   updated_at: string;
@@ -645,6 +651,9 @@ export async function registerNamespace(
   if (opts.review_policy !== undefined) {
     body["review_policy"] = opts.review_policy;
   }
+  if (opts.writer_proposals !== undefined) {
+    body["writer_proposals"] = opts.writer_proposals;
+  }
   if (opts.memory_protection !== undefined) {
     body["memory_protection"] = opts.memory_protection;
   }
@@ -684,6 +693,21 @@ export async function reregisterNamespace(
     requires_approval: ns.requires_approval ?? false,
     capture_generation_io: ns.capture_generation_io,
     ...patch,
+  });
+}
+
+/** Changing who can add shared memories must leave unrelated settings intact. */
+export async function setWriterProposals(
+  id: Pick<Identity, "org" | "namespace">,
+  row: Pick<NamespaceInfo, "owner_email">,
+  writer_proposals: NonNullable<NamespaceRegisterFields["writer_proposals"]>,
+): Promise<RegisterResult> {
+  return post("/v1/namespace.register", {
+    org: id.org,
+    namespace: id.namespace,
+    owner_email: row.owner_email,
+    expected_owner_email: row.owner_email,
+    writer_proposals,
   });
 }
 
@@ -1038,13 +1062,22 @@ export interface ErasureHoldFields {
  *  see, which are not all that person's. */
 export const BY_EMAIL_NOT_READY = "Not every Loom replica can find erasures by email yet; retry in a minute.";
 
+/** One page of `erasure.list`. */
+export interface ErasureListPage {
+  rows: ErasureListRow[];
+  next_cursor?: string | null;
+  /** What a user erasure erases, the same bytes as a person receipt's; absent from a
+   *  server a release behind. */
+  user_erasure_sentence?: string | null;
+}
+
 /** Audit roll-up of every erasure ever issued in this org. Scoped
  *  by caller: platform/org admin sees all; others see only
  *  namespace-scoped erasures on their accessible namespaces. */
 export async function listErasures(
   id: Pick<Identity, "org">,
   opts: { limit?: number; status?: ErasureListRow["status"]; personEmail?: string; cursor?: string } & RequestOpts = {},
-): Promise<{ rows: ErasureListRow[]; next_cursor?: string | null }> {
+): Promise<ErasureListPage> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 50,
@@ -1054,11 +1087,7 @@ export async function listErasures(
   if (opts.cursor) body["cursor"] = opts.cursor;
   // The speaker erasures of the person with this email (admins; the server matches its hash).
   if (opts.personEmail) body["person_email"] = opts.personEmail;
-  const out = await post<{ rows: ErasureListRow[]; next_cursor?: string | null; ignored_args?: string[] }>(
-    "/v1/erasure.list",
-    body,
-    opts.signal,
-  );
+  const out = await post<ErasureListPage & { ignored_args?: string[] }>("/v1/erasure.list", body, opts.signal);
   if (opts.personEmail && out.ignored_args?.includes("person_email")) throw new Error(BY_EMAIL_NOT_READY);
   return out;
 }
@@ -1206,6 +1235,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** Absent from a complete answer. Each note names a part of the receipt left out, such
    *  as an added row behind a grant that could not be read: still counted, not listed. */
   degraded?: string[];
+  /** What a user erasure erases, which no person erasure does: the same words on every
+   *  person receipt. */
+  user_erasure_sentence?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */

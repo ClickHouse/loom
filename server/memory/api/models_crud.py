@@ -87,8 +87,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # Version precondition: the version the caller already
     # holds. When the live row still carries it, the response is
-    # `unchanged: true` with the version and no body — a poll that holds the
-    # row pays one point read and no payload. None = always return the body.
+    # `unchanged: true` with the row's id, version, type, class, `updated_at` and `pinned`
+    # and no body — a poll that holds the row pays one point read and no payload. None =
+    # always return the body.
     if_version: int | None = None
     # Opt-in: the per-agent read breakdown and served_count / last_served_at; off by
     # default to keep get cheap.
@@ -310,7 +311,8 @@ class MemoryGetOutput(
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
-    # True when `if_version` matched the live row: version below, no body.
+    # True when `if_version` matched the live row: id, version, type, class, `updated_at`
+    # and `pinned` below, no body.
     unchanged: bool = False
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
@@ -359,8 +361,8 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; `imported` for a row that stores no class or an unknown one
-    # (`provenance.fenced_class`); '' when not found.
+    # imported | external; `imported` for a row that stores none or an unknown one; for a
+    # `chunk:` key its copied class, '' for Loom's own text; '' when not found.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.

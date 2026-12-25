@@ -1518,7 +1518,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 ## `knowledge.reports.request_removal`
 
-Ask this namespace's admins to remove a meeting or thread, or your words in it.
+Ask this namespace's admins to remove a meeting, a thread (a chat, issue, change request or email thread) or a page, or your words in it.
 
 `POST /v1/knowledge.reports.request_removal` · MCP `loom_knowledge_reports_request_removal` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -1527,7 +1527,7 @@ Ask this namespace's admins to remove a meeting or thread, or your words in it.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target` | `RemovalTarget` | required |  |
-| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting or thread out of Loom; my_words removes your words from it. |
+| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting, thread or page out of Loom; my_words removes your words from it. |
 | `note` | `str` | `''` | An optional note for the admins. |
 
 | Output field | Type | Meaning |

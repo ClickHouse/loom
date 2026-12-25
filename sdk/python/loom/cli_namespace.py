@@ -24,10 +24,9 @@ inbox, the proposal rule, the user-correction switch, the link-suggestion switch
 coverage sweep first, then every other field the server answers.
 
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
-reads the row and sends the stored owner and tags with only the fields that differ, so
-every other setting keeps its value. It is a dry run until `--apply`, which sends a
-person's change (`protected_prefixes`, `document_review`, `memory_protection` or
-`classification`) only once the person at the terminal agrees.
+reads the row and changes only the settings that differ. A dry run writes nothing.
+`--apply` sends a person's change (`protected_prefixes`, `document_review`, `memory_protection`,
+`writer_proposals` or `classification`) only once the person at the terminal agrees.
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read
@@ -115,6 +114,7 @@ POLICY_FIELDS = (
     "retention_days",
     "review_policy",
     "memory_protection",
+    "writer_proposals",
     "clean_up_auto",
     "curator_mode",
     "reminder_inbox",
@@ -125,7 +125,8 @@ POLICY_FIELDS = (
 )
 # The fields of `namespace.register` that `set` takes no token for: the org is `--org`,
 # the namespace is the first argument, and the op merges `tag_registry` entry by entry.
-NOT_SET = ("org", "namespace", "tag_registry")
+# The command takes the expected owner from the row it read.
+NOT_SET = ("org", "namespace", "tag_registry", "expected_owner_email")
 # The fields whose change `namespace.register` previews: a run without --apply sends their
 # dry run alone, and --apply sends them with the preview_sha256 that dry run printed.
 OPT_OUT_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
@@ -287,8 +288,9 @@ key of an object. The names are the fields of `namespace.register`:
 
 The command reads the namespace's row with `namespace.get` and prints each setting
 given with its stored value and the new one. With `--apply` it sends one
-`namespace.register`: the stored owner and tags, and only
-the fields that differ from the stored row, so every other setting keeps its value.
+`namespace.register` to change the fields that differ from the stored row.
+When changing `writer_proposals`, a transfer since the read stops the save.
+Read the new owner before retrying.
 When nothing differs it sends nothing. It creates no namespace.
 
 What the settings `loom namespace show` prints first take:
@@ -300,6 +302,8 @@ What the settings `loom namespace show` prints first take:
                     deployment's retention
   review_policy     `off` or `independent`; only a signed-in person who administers
                     the namespace changes it
+  writer_proposals  `off` or `required`. With `required`, writers and agents submit
+                    shared memories for an admin to review. An admin can save directly.
   memory_protection `off` or `people`: with `people` only a person changes a memory
                     a person pinned or verified; only a signed-in person who
                     administers the namespace changes it
@@ -330,8 +334,8 @@ keeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken onl
 the inherited value. It is refused for every other setting, where the operation reads
 a null as "keep the stored value". `tag_registry` is not set here: the operation adds or
 replaces an entry and removes none, so it goes through `loom call namespace.register`.
-`protected_prefixes`, `document_review` and `memory_protection` are a person's changes:
-`--apply` asks the person at the terminal before it sends one, and without a terminal
+Only a person changes `protected_prefixes`, `document_review`, `writer_proposals` or
+`memory_protection`. `--apply` asks for confirmation at the terminal. Without one it
 sends nothing and exits 2. `classification=restricted` is one too, and permanent: after
 it, a read or write needs a token that names the namespace and a direct grant of the
 caller's own, so grants that are not direct, tokens whose namespace claim is `*` and
@@ -725,15 +729,16 @@ def _as_stored(name: str, value: Any) -> Any:
 def register_row(
     org: str, namespace: str, stored: Mapping[str, Any], changes: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The `namespace.register` row that changes `changes` on a stored row. The owner is
-    required, and it rides with every write beside the stored tags."""
-    return {
-        "org": org,
-        "namespace": namespace,
-        "owner_email": stored["owner_email"],
-        "tags": list(stored.get("tags") or []),
-        **changes,
-    }
+    """The registration that applies the changes the person saw."""
+    row = {"org": org, "namespace": namespace, "owner_email": stored["owner_email"]}
+    if "writer_proposals" in changes:
+        if "writer_proposals" not in stored:
+            raise _Usage("This server does not serve the proposal rule for writers.")
+        # The owner or tags may have changed during the confirmation prompt.
+        row["expected_owner_email"] = stored["owner_email"]
+    else:
+        row["tags"] = list(stored.get("tags") or [])
+    return {**row, **changes}
 
 
 def _say(text: str, answer: object = None) -> None:

@@ -217,9 +217,9 @@ class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
     reads by the answer's preview_id (addresses, revisions and hashes, kept 90 days), and
     an audit row with hashed identifiers. ["*"] over more namespaces with meetings, chats
     or the person's change history in the caller's view than
-    erasure_preview_org_max_namespaces is refused 422 preview_org_too_large. A later minor
-    release stops serving it over MCP: a person previews on the dashboard's Erasures tab or
-    with `loom erasure speaker preview`."""
+    erasure_preview_org_max_namespaces is refused 422 preview_org_too_large. MCP does not
+    serve it: a person previews on the dashboard's Erasures tab or with `loom erasure
+    speaker preview`."""
 
     org: str
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(

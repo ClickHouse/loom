@@ -262,6 +262,8 @@ export async function bulkGetMemories(
 interface SetResult {
   version: number;
   pinned: boolean;
+  /** A proposal stays out of recall until it is accepted. */
+  status?: string;
   /** The namespace the row is in. */
   namespace?: string;
   /** True when a save that asked for it was kept private. */

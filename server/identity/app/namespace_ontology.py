@@ -148,7 +148,7 @@ _TEXT = {
     ),
     "parent_type_cycle": "Not registered: {chain} would make {name} its own parent type.",
     "parent_type_depth": (
-        "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most 3."
+        "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most {max}."
     ),
     "parent_type_pending": (
         "Not registered: {name}'s parent type {parent} is pending; accept {parent} first."
@@ -1631,6 +1631,7 @@ def _type_refusal(
             "chain": " > ".join(refused.chain),
             "n": str(len(refused.chain) - 1),
             "leaf": refused.chain[-1],
+            "max": str(type_tree.MAX_ABOVE),
         }
     if refused.children:
         shown = list(refused.children[:_CHILDREN_LISTED])

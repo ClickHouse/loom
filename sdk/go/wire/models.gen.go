@@ -9104,13 +9104,14 @@ type ErasureListInput struct {
 
 // ErasureListOutput is the response from erasure.list.
 type ErasureListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []ErasureListRow   `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
-	Truncated   *bool              `json:"truncated,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Rows                []ErasureListRow   `json:"rows"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated           *bool              `json:"truncated,omitempty"`
+	UserErasureSentence Optional[string]   `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureListRow is a model used by Loom operations.
@@ -9303,6 +9304,7 @@ type ErasureStatusOutput struct {
 	ReachedNamespaces             Optional[[]string]               `json:"reached_namespaces,omitempty"`
 	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
 	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
+	UserErasureSentence           Optional[string]                 `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -13055,6 +13057,7 @@ type KnowledgeReport struct {
 	UpdatedAt         string                         `json:"updated_at"`
 	RemoveWhat        *string                        `json:"remove_what,omitempty"`
 	ResolutionAction  Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
+	TargetDiscussion  *string                        `json:"target_discussion,omitempty"`
 }
 
 // KnowledgeReportDetail is a model used by Loom operations.
@@ -13073,6 +13076,7 @@ type KnowledgeReportDetail struct {
 	UpdatedAt           string                                `json:"updated_at"`
 	RemoveWhat          *string                               `json:"remove_what,omitempty"`
 	ResolutionAction    Optional[ResolutionActionWire]        `json:"resolution_action,omitempty"`
+	TargetDiscussion    *string                               `json:"target_discussion,omitempty"`
 	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
 	Problem             string                                `json:"problem"`
 	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`
@@ -21123,6 +21127,7 @@ type NamespaceEntry struct {
 	Visibility           *string           `json:"visibility,omitempty"`
 	CuratorMode          *string           `json:"curator_mode,omitempty"`
 	ReviewPolicy         *string           `json:"review_policy,omitempty"`
+	WriterProposals      *string           `json:"writer_proposals,omitempty"`
 	MemoryProtection     *string           `json:"memory_protection,omitempty"`
 	CleanUpAuto          *string           `json:"clean_up_auto,omitempty"`
 	UserCorrections      Optional[bool]    `json:"user_corrections,omitempty"`
@@ -21219,6 +21224,9 @@ type NamespaceGetOutput struct {
 	CodeChangePolicy                    Optional[string]                       `json:"code_change_policy,omitempty"`
 	CuratorMode                         Optional[string]                       `json:"curator_mode,omitempty"`
 	ReviewPolicy                        Optional[string]                       `json:"review_policy,omitempty"`
+	WriterProposals                     Optional[string]                       `json:"writer_proposals,omitempty"`
+	WriterProposalsExempt               *bool                                  `json:"writer_proposals_exempt,omitempty"`
+	WriterProposalsReady                *bool                                  `json:"writer_proposals_ready,omitempty"`
 	MemoryProtection                    Optional[string]                       `json:"memory_protection,omitempty"`
 	CleanUpAuto                         Optional[string]                       `json:"clean_up_auto,omitempty"`
 	MemoryProtectionReady               *bool                                  `json:"memory_protection_ready,omitempty"`
@@ -21614,6 +21622,7 @@ type NamespaceRegisterInput struct {
 	Org                        string                               `json:"org"`
 	Namespace                  string                               `json:"namespace"`
 	OwnerEmail                 string                               `json:"owner_email"`
+	ExpectedOwnerEmail         Optional[string]                     `json:"expected_owner_email,omitempty"`
 	Description                Optional[string]                     `json:"description,omitempty"`
 	Kind                       Optional[string]                     `json:"kind,omitempty"`
 	Tags                       Optional[[]string]                   `json:"tags,omitempty"`
@@ -21653,6 +21662,7 @@ type NamespaceRegisterInput struct {
 	CodeChangePolicy           Optional[string]                     `json:"code_change_policy,omitempty"`
 	CuratorMode                Optional[string]                     `json:"curator_mode,omitempty"`
 	ReviewPolicy               Optional[string]                     `json:"review_policy,omitempty"`
+	WriterProposals            Optional[string]                     `json:"writer_proposals,omitempty"`
 	MemoryProtection           Optional[string]                     `json:"memory_protection,omitempty"`
 	CleanUpAuto                Optional[string]                     `json:"clean_up_auto,omitempty"`
 	ArchivedOn                 Optional[string]                     `json:"archived_on,omitempty"`
@@ -21730,6 +21740,7 @@ type NamespaceRegisterOutput struct {
 	Classification     *string                      `json:"classification,omitempty"`
 	RetentionAppliesBy Optional[string]             `json:"retention_applies_by,omitempty"`
 	ReviewPolicy       *string                      `json:"review_policy,omitempty"`
+	WriterProposals    *string                      `json:"writer_proposals,omitempty"`
 	MemoryProtection   *string                      `json:"memory_protection,omitempty"`
 	CleanUpAuto        *string                      `json:"clean_up_auto,omitempty"`
 	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`

@@ -3146,6 +3146,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
             ("memory_protection", "memory_protection"),
+            ("writer_proposals", "writer_proposals"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
             ("working_for", ""),
@@ -48852,6 +48853,8 @@ pub struct ErasureListOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_erasure_list_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_erasure_list_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50223,6 +50226,8 @@ pub struct ErasureStatusOutput {
     pub outside_left: Option<Integer>,
     #[serde(default = "default_erasure_status_output_outside_line")]
     pub outside_line: Option<String>,
+    #[serde(default = "default_erasure_status_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67491,6 +67496,19 @@ pub struct ResolutionActionWire {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeReportDetailTargetDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "page")]
+    Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeReportDetailResolutionKind {
     #[serde(rename = "")]
     Empty,
@@ -67558,6 +67576,8 @@ pub struct KnowledgeReportDetail {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_detail_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
+    #[serde(default = "default_knowledge_report_detail_target_discussion")]
+    pub target_discussion: KnowledgeReportDetailTargetDiscussion,
     #[serde(default = "default_knowledge_report_detail_target_changed")]
     pub target_changed: bool,
     pub problem: String,
@@ -67778,6 +67798,19 @@ pub enum KnowledgeReportTargetKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportTargetDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "page")]
+    Page,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReport {
@@ -67802,6 +67835,8 @@ pub struct KnowledgeReport {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
+    #[serde(default = "default_knowledge_report_target_discussion")]
+    pub target_discussion: KnowledgeReportTargetDiscussion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118258,6 +118293,12 @@ pub struct NamespaceGetOutput {
     pub curator_mode: Option<String>,
     #[serde(default = "default_namespace_get_output_review_policy")]
     pub review_policy: Option<String>,
+    #[serde(default = "default_namespace_get_output_writer_proposals")]
+    pub writer_proposals: Option<String>,
+    #[serde(default = "default_namespace_get_output_writer_proposals_exempt")]
+    pub writer_proposals_exempt: bool,
+    #[serde(default = "default_namespace_get_output_writer_proposals_ready")]
+    pub writer_proposals_ready: bool,
     #[serde(default = "default_namespace_get_output_memory_protection")]
     pub memory_protection: Option<String>,
     #[serde(default = "default_namespace_get_output_clean_up_auto")]
@@ -119663,6 +119704,8 @@ pub struct NamespaceEntry {
     pub curator_mode: String,
     #[serde(default = "default_namespace_entry_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_entry_writer_proposals")]
+    pub writer_proposals: String,
     #[serde(default = "default_namespace_entry_memory_protection")]
     pub memory_protection: String,
     #[serde(default = "default_namespace_entry_clean_up_auto")]
@@ -121047,6 +121090,8 @@ pub struct NamespaceRegisterOutput {
     pub retention_applies_by: Option<String>,
     #[serde(default = "default_namespace_register_output_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_register_output_writer_proposals")]
+    pub writer_proposals: String,
     #[serde(default = "default_namespace_register_output_memory_protection")]
     pub memory_protection: String,
     #[serde(default = "default_namespace_register_output_clean_up_auto")]
@@ -121538,6 +121583,15 @@ pub enum NamespaceRegisterInputReviewPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum NamespaceRegisterInputWriterProposals {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "required")]
+    Required,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceRegisterInputMemoryProtection {
     #[serde(rename = "off")]
     Off,
@@ -121581,6 +121635,12 @@ pub struct NamespaceRegisterInput {
     )]
     pub namespace: Option<String>,
     pub owner_email: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_owner_email: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -121820,6 +121880,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub writer_proposals: Option<Option<NamespaceRegisterInputWriterProposals>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub memory_protection: Option<Option<NamespaceRegisterInputMemoryProtection>>,
     #[serde(
         default,
@@ -121912,6 +121978,7 @@ impl NamespaceRegisterInput {
             org: None,
             namespace: None,
             owner_email: owner_email.into(),
+            expected_owner_email: None,
             description: None,
             kind: None,
             tags: None,
@@ -121951,6 +122018,7 @@ impl NamespaceRegisterInput {
             code_change_policy: None,
             curator_mode: None,
             review_policy: None,
+            writer_proposals: None,
             memory_protection: None,
             clean_up_auto: None,
             archived_on: None,
@@ -121974,6 +122042,14 @@ impl NamespaceRegisterInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expected_owner_email(mut self, expected_owner_email: impl Into<String>) -> Self {
+        self.expected_owner_email = Some(Some(expected_owner_email.into()));
+        self
+    }
+    pub fn expected_owner_email_null(mut self) -> Self {
+        self.expected_owner_email = Some(None);
         self
     }
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -122294,6 +122370,17 @@ impl NamespaceRegisterInput {
     }
     pub fn review_policy_null(mut self) -> Self {
         self.review_policy = Some(None);
+        self
+    }
+    pub fn writer_proposals(
+        mut self,
+        writer_proposals: NamespaceRegisterInputWriterProposals,
+    ) -> Self {
+        self.writer_proposals = Some(Some(writer_proposals));
+        self
+    }
+    pub fn writer_proposals_null(mut self) -> Self {
+        self.writer_proposals = Some(None);
         self
     }
     pub fn memory_protection(
@@ -161810,6 +161897,9 @@ fn default_erasure_list_output_next_cursor() -> Option<String> {
 fn default_erasure_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_erasure_list_output_user_erasure_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_step_result_notes() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -162244,6 +162334,9 @@ fn default_erasure_status_output_outside_left() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_outside_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_user_erasure_sentence() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {
@@ -164662,6 +164755,9 @@ fn default_resolution_action_wire_reason() -> String {
 fn default_knowledge_report_detail_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_report_detail_target_discussion() -> KnowledgeReportDetailTargetDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_report_detail_target_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -164769,6 +164865,9 @@ fn default_knowledge_report_remove_what() -> String {
 }
 fn default_knowledge_report_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_report_target_discussion() -> KnowledgeReportTargetDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
     serde_json::from_str("[]").expect("schema default")
@@ -172601,6 +172700,15 @@ fn default_namespace_get_output_curator_mode() -> Option<String> {
 fn default_namespace_get_output_review_policy() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_writer_proposals() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_writer_proposals_exempt() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_get_output_writer_proposals_ready() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_namespace_get_output_memory_protection() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -172799,6 +172907,9 @@ fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_entry_writer_proposals() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_memory_protection() -> String {
@@ -173069,6 +173180,9 @@ fn default_namespace_register_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_output_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_register_output_writer_proposals() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_register_output_memory_protection() -> String {

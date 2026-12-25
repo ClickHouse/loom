@@ -869,12 +869,16 @@ change it. Saving is allowed while some are missing. The pass runs only where th
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
 
+Use **Settings → Proposals → Require proposals from writers** when an admin should
+review what the team adds. Pick **Required** and **Save**. Writers' and agents' new
+shared memories now wait in **Review queue → Proposals**. Admins can still save directly
+or ask for review. Turning this off leaves pending proposals in the queue.
+
 On a memory namespace the dialog's **Independent review** turns the namespace's
-[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Under it the dialog
-says who the rule covers: "Shared-memory writes by service accounts (tokens made for
-agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in
-as a person writes as that person and is not covered. While it is off, an admin also
-accepts their own proposals and publishes their own skill drafts, recorded as their own."
+[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Turn it on when another
+admin needs to check each submission, including proposals and skill drafts by admins.
+Leave it off if admins should be able to approve their own work. To have an agent
+signed in as a person submit proposals too, use **Require proposals from writers**.
 A pick of **On** first lists what changes and saves from **Save**: new shared facts from
 service accounts and pipelines become proposals; they cannot revise a shared fact, settle
 a conflict between shared rows or save the namespace guide; a fact is changed through a
@@ -3503,7 +3507,9 @@ row's details show the request id with **Copy** and, for a row of the picked nam
 **What this request served**, which opens the request's panel on the Runs page. When the
 server reports audit rows it could not write, a notice above the list says "This log may
 be incomplete."
-([limits and failure modes](observability/audit.md#limits-and-failure-modes)).
+([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
+lists no row while older ones remain, as when its rows name labelled rows the reader does
+not read, says that no event is loaded yet, never that there are none, above **Load more**.
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's

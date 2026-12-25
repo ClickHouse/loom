@@ -259,21 +259,22 @@ def same_content_words(a: str, b: str) -> bool:
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
-    "beat my PB, 26:30"). Two values whose `negations` differ say different things,
-    though one side's words hold all of the other's ("supports X" / "does not support X",
-    "The Stop hook runs" / "The Stop hook does not run"), wherever the words stand, so a
-    restatement that adds a negated clause goes to the conflict check too; one negation
-    in other words ("does not skip" / "never skips") is the same. Negations are counted,
-    not placed: one moved to another clause reads as the same ("never retries uploads but
-    retries downloads" / "retries uploads but does not retry downloads"). Each negation
-    word counts as one "not", so "None of the tests pass" / "Not all of the tests pass"
-    read as the same."""
+    "beat my PB, 26:30"), and so does one replaced span (`_value_replaced`). Two values
+    whose `negations` differ say different things, though one side's words hold all of the
+    other's ("supports X" / "does not support X", "The Stop hook runs" / "The Stop hook does
+    not run"), wherever the words stand, so a restatement that adds a negated clause goes to
+    the conflict check too; one negation in other words ("does not skip" / "never skips") is
+    the same. Negations are counted, not placed: one moved to another clause reads as the
+    same ("never retries uploads but retries downloads" / "retries uploads but does not
+    retry downloads"). Each negation word counts as one "not", so "None of the tests pass" /
+    "Not all of the tests pass" read as the same."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
-    if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
+    a, b = _HISTORY_ASIDE_RE.sub("", a), _HISTORY_ASIDE_RE.sub("", b)
+    if negations(a) != negations(b) or _value_replaced(a, b):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
-    if values_differ(a, b) or negations(a) != negations(b):
+    if values_differ(a, b) or negations(a) != negations(b) or _value_replaced(a, b):
         return False
     wa, wb = _content_word_sets(a, b, negation_as_not=True)
     if not wa or not wb:
@@ -291,6 +292,41 @@ def same_content_words(a: str, b: str) -> bool:
         return False  # the same shape with a different fill is an update, not a restatement
     jaccard = len(wa & wb) / len(wa | wb)
     return jaccard < 0.5
+
+
+def _value_replaced(a: str, b: str) -> bool:
+    """Whether the two texts differ by one replaced span that says something else
+    ("dark_mode is enabled" / "dark_mode is disabled"): a changed value, however short the
+    span ("Option A" / "Option B") and however few words the texts share. Another form or
+    spacing of the same words ("retries" / "retried", "10 km" / "10km"), a contraction
+    ("she's" / "she is") and a span that only adds words ("NY" / "downtown NY since May")
+    say the same. A swap of function words alone ("a" / "the") reads as the same, also where
+    it changes the meaning ("to" / "from"). A synonym ("likes" / "enjoys") reads as a new
+    value: nothing in the words tells the two apart."""
+    from server.memory.domain.triples_follow_rows import replaced_span
+
+    spans = replaced_span(a, b)
+    if spans is None:
+        return False
+    old, new = (canonical(s).replace(" ", "") for s in spans)
+    if old == new or _contracts(*spans) or _contracts(*reversed(spans)):
+        return False
+    # between two texts of one word each, the span can be a piece of the word ("s" / "d")
+    one_word = " " not in canonical(a) + canonical(b)
+    # "no" is too short to count as a word; as "not" it meets "doesn't" ("has no" / "doesn't have")
+    said = [" ".join("not" if w == "no" else w for w in s.split()) for s in spans]
+    wa, wb = _content_word_sets(*((a, b) if one_word else said), negation_as_not=True)
+    if wa and wb:
+        return not (wa <= wb or wb <= wa)
+    wa, wb = (set(canonical(s).split()) for s in spans)
+    return not (wa < wb or wb < wa or wa | wb <= _CONTENT_STOP)
+
+
+def _contracts(span: str, other: str) -> bool:
+    """Whether `span` is `other` with an apostrophe for the space and the one or two letters
+    after it ("she's" / "she is", "I've" / "I have"). With more letters another verb would
+    read as a contraction ("she's" / "she needs")."""
+    return "'" in span and bool(re.fullmatch(re.escape(span).replace("'", r" \w{1,2}"), other))
 
 
 # The fold below takes only the Porter stemmer's inflection steps and its short-word test:

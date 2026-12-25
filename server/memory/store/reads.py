@@ -12,7 +12,7 @@ from operator import itemgetter
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import label_scope, pg, usage_counters
+from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
@@ -180,9 +180,10 @@ async def get_by_key(
     write path that reads the row it replaces passes `WHOLE_NAMESPACE`.
 
     A head the request's label scope leaves out reads as None. A write that goes above
-    the key's head, or refuses or scrubs by it, calls `get_by_key_for_write`.
+    the key's head, or refuses or scrubs by it, calls `get_by_key_for_write`. The head
+    served is noted for the request's audit rows that name it (`audit_label.note`).
     """
-    return await _get_by_key(
+    row = await _get_by_key(
         identity,
         memory_key,
         for_write=False,
@@ -193,6 +194,9 @@ async def get_by_key(
         strong=strong,
         include_expired=include_expired,
     )
+    if row is not None:
+        audit_label.note(row)
+    return row
 
 
 async def get_by_key_for_write(
@@ -772,8 +776,41 @@ async def get_by_id(
     `include_tombstoned`: a deleted row is returned too, as get_by_key's.
     `own_actor`: a write's writer, whose own rows in the namespace's derived shadow are
     found too (`label_scope.OWN_ACTOR_COLUMNS`); a read never passes it.
+
+    The row found is noted for the request's audit rows that name it (`audit_label.note`),
+    a writer's own shadow row too, as the row builders note it when it is written.
     """
     ch = ch or _default_client()
+    row = await _row_by_id(
+        memory_id,
+        scope=scope,
+        org=org,
+        namespace=namespace,
+        ch=ch,
+        fresh=fresh,
+        strong=strong,
+        include_tombstoned=include_tombstoned,
+        own_actor=own_actor,
+    )
+    if row is None:
+        return None
+    audit_label.note(row)
+    return await _overlay_usage_totals(row, ch) if include_usage_totals else row
+
+
+async def _row_by_id(
+    memory_id: str,
+    *,
+    scope: ReadFilters,
+    org: str,
+    namespace: str,
+    ch: _CHClient,
+    fresh: bool,
+    strong: bool,
+    include_tombstoned: bool,
+    own_actor: str,
+) -> MemoryRow | None:
+    """`get_by_id`'s read, under either authority, without the usage totals."""
     if pg.enabled():
         head = await pg_memory.head_by_id(
             memory_id,
@@ -783,10 +820,7 @@ async def get_by_id(
             include_tombstoned=include_tombstoned,
             own_actor=own_actor,
         )
-        if head is None:
-            return None
-        hydrated = _hydrate(head)
-        return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+        return None if head is None else _hydrate(head)
     try:
         mid = str(UUID(memory_id))
     except ValueError:
@@ -850,10 +884,7 @@ async def get_by_id(
         fresh=fresh,
         strong=strong,
     )
-    if row is None:
-        return None
-    hydrated = _hydrate(row)
-    return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+    return None if row is None else _hydrate(row)
 
 
 # The identity keys any version of each id was written under, read without FINAL for
@@ -875,10 +906,14 @@ async def heads_by_ids(
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids_for_write`, less the heads the namespace's label scope leaves out
-    (`label_scope.admits`)."""
+    (`label_scope.admits`). Each head served is noted for the request's audit rows that
+    name it (`audit_label.note`)."""
     heads = await heads_by_ids_for_write(org, namespace, memory_ids, ch=ch, strong=strong)
     label = await label_scope.scope(org, [namespace])
-    return {given: head for given, head in heads.items() if label_scope.admits(head, label)}
+    served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
+    for head in served.values():
+        audit_label.note(head)
+    return served
 
 
 async def heads_by_ids_for_write(
@@ -1459,7 +1494,8 @@ KIND_HEAD_TEXT_CHARS = 400
 _KIND_HEADS_SQL = """
 SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
        memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
-       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed, source_class
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value, reach_removed, source_class,
+       namespace, input_namespaces, label_set_id
 FROM loom.memory FINAL
 WHERE org = {org:String} AND /*label*/
   AND memory_key IN {keys:Array(String)}
@@ -1525,7 +1561,9 @@ async def kind_heads(
     namespace's label scope leaves out is not read; a write that derives what it sets from
     the rows it reads calls `kind_heads_for_write`.
     Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
-    the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
+    the same way. A caller that writes after reading wraps it in `sequential_reads()`.
+    Each row served is noted for the request's audit rows that name it
+    (`audit_label.note`)."""
     return await _kind_heads(
         org,
         namespace,
@@ -1535,6 +1573,7 @@ async def kind_heads(
         held=held,
         first=first,
         ch=ch,
+        served=True,
     )
 
 
@@ -1560,6 +1599,7 @@ async def kind_heads_for_write(
         held=False,
         first=first,
         ch=ch,
+        served=False,
     )
 
 
@@ -1573,8 +1613,10 @@ async def _kind_heads(
     held: bool,
     first: tuple[str, str, str] | None,
     ch: _CHClient | None,
+    served: bool,
 ) -> list[record_kinds.KindHead]:
-    """`kind_heads`' read under `label`."""
+    """`kind_heads`' read under `label`; `served` notes each row (`audit_label.note`), for a
+    read whose rows the request is served."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
@@ -1615,6 +1657,9 @@ async def _kind_heads(
             .replace("/*first*/", _FIRST_SQL if first else "")
         )
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
+    if served:
+        for r in rows:
+            audit_label.note({**r, "org": org})
     return [_kind_head(namespace, r) for r in rows]
 
 

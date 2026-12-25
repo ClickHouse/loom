@@ -206,8 +206,9 @@ async def export_memory(
     ch: _CHClient | None = None,
 ) -> list[MemoryExportRow]:
     """Read loom.memory rows for one scope: a user's, a namespace's or a namespace
-    list's, in `MEMORY_KEY` order past `after`. The caller asks one row past its page,
-    as `page_cut` reads it."""
+    list's, in `MEMORY_KEY` order past `after`, with the label columns the audit row of a
+    high row names, which the export serves none of. The caller asks one row past its
+    page, as `page_cut` reads it."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
@@ -218,7 +219,7 @@ async def export_memory(
         SELECT org, namespace, agent, user_id, session_id, memory_id,
                memory_key, memory_type,
                value, confidence, source_trace, version, tombstoned_at, created_at,
-               expires_at, sensitivity
+               expires_at, sensitivity, input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}{after_sql}
         ORDER BY {MEMORY_KEY.order()}
@@ -304,6 +305,9 @@ async def export_memory_heads(
             "created_at": times["created_at"],
             "expires_at": times["expires_at"],
             "sensitivity": head.get("sensitivity", _SPARSE["sensitivity"]),
+            "input_namespaces": list(head.get("input_namespaces") or []),
+            "label_set_id": int(head.get("label_set_id") or 0),
+            "reach_removed": list(head.get("reach_removed") or []),
         }
         out.append(cast("MemoryExportRow", row))
     return out

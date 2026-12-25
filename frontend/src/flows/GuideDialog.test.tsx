@@ -495,13 +495,46 @@ describe("GuideDialog under a namespace's review rule", () => {
     expect(screen.getByLabelText("Guide (Markdown)")).toBeInTheDocument();
   });
 
-  // Fails when a person's dialog makes the added read.
-  it("a person's dialog reads no namespace row", async () => {
-    useStore.setState({ whoami: { ...SERVICE_ACCOUNT, subject: "me@example.com", is_service_account: false } });
-    open(true);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const person = { ...SERVICE_ACCOUNT, subject: "me@example.com", is_service_account: false };
+
+  it.each([
+    ["writer", ["writer"]],
+    ["admin using a delegated client", ["admin"]],
+  ] as const)("disables edits and restores for a %s who must submit proposals", async (_role, roles) => {
+    useStore.setState({ whoami: { ...person, roles: [...roles] } });
+    vi.mocked(api.getNamespace).mockResolvedValue({
+      ...row("off"),
+      writer_proposals: "required",
+      writer_proposals_exempt: false,
+    });
+    await openHistory();
+    for (const name of ["Edit", "Restore revision 2"]) {
+      const action = await screen.findByRole("button", { name });
+      expect(action).toHaveAttribute("aria-disabled", "true");
+      expect(action).toHaveAccessibleDescription("Only an admin signed in directly can edit or restore this guide.");
+      await userEvent.click(action);
+    }
+    expect(screen.queryByLabelText("Guide (Markdown)")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Restore revision 2" })).toBeNull();
+  });
+
+  it.each([
+    ["a writer under independent review", "off", false],
+    ["an admin publishing directly", "required", true],
+  ] as const)("allows edits and restores by %s", async (_role, writer_proposals, writer_proposals_exempt) => {
+    useStore.setState({ whoami: { ...person, roles: [writer_proposals_exempt ? "admin" : "writer"] } });
+    vi.mocked(api.getNamespace).mockResolvedValue({
+      ...row("independent"),
+      writer_proposals,
+      writer_proposals_exempt,
+    });
+    await openHistory();
+    expect(await screen.findByRole("button", { name: "Restore revision 2" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getByLabelText("Guide (Markdown)")).toBeInTheDocument();
-    expect(api.getNamespace).not.toHaveBeenCalled();
   });
 
   // Fails when a caller who is offered no edit is read the row an edit would need.
