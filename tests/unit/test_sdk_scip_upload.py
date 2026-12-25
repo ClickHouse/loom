@@ -77,7 +77,20 @@ def _one_function(tmp_path: Path, scheme: str, path: str, source: str, symbol: s
 
 def _built(producer: str, root: Path) -> Path:
     if producer == "scip-clang":
-        return _index(root)
+        source = "int run() { return 1; }\nint use() { return run(); }\n"
+        index = _pb().Index()
+        index.metadata.project_root = root.as_uri()
+        doc = index.documents.add(relative_path="a.cpp", language="cpp")
+        for row, name, role in [(0, "run", 1), (1, "use", 1), (1, "run", 0)]:
+            col = source.splitlines()[row].index(name)
+            occ = doc.occurrences.add(
+                symbol=f"cxx . . $ {name}(a81648bb8024aece).", symbol_roles=role
+            )
+            occ.range.extend([row, col, col + len(name)])
+        (root / "a.cpp").write_text(source)
+        path = root / "index.scip"
+        path.write_bytes(index.SerializeToString())
+        return path
     if producer == "scip-typescript":
         typescript._checkout(root)
         return typescript._index(root, "index.scip", members="ab")
@@ -122,6 +135,9 @@ def test_an_index_converts_as_the_harness_converts_it(
     ours = (tmp_path / "ours.json").read_bytes()
     assert ours == (tmp_path / "harness.json").read_bytes()
     assert any(f["symbols"] for f in json.loads(ours)["files"])
+    if producer == "scip-clang":
+        [edge] = json.loads(ours)["files"][0]["edges"]
+        assert (edge["from_qualified_name"], edge["to_qualified_name"]) == ("use", "run")
 
 
 def test_a_delta_file_is_sent_as_it_is_in_parts_of_one_batch(

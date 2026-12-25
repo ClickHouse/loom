@@ -58,7 +58,7 @@ def convert(
 ) -> None:
     """Write to `out` the delta of `index`, a SCIP index `producer` built of the whole
     repository at `commit`. `source_root`: the checkout it was built in (default: the
-    directory the index names). Needs protobuf (`pip install 'clickhouse-loom[scip]'`).
+    directory the index names). Install the converter with `pip install 'clickhouse-loom[scip]'`.
     The converter prints its counts and warnings; subprocess.CalledProcessError when it
     fails, ValueError when the index holds no file, or no file of it kept a symbol."""
     argv = [sys.executable, _converter(), "--full", "--index", str(index)]
