@@ -27,17 +27,12 @@ from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_typescript_nodes import _is_function_like, _unwrap
 from server.code.domain.extract.package_keys import py_import_bindings, ts_import_bindings
 from server.code.domain.extract.py_receivers import PyReceiverTyper
-from server.code.domain.extract.registrations import MAX_KEY, Registration
+from server.code.domain.extract.registrations import MAX_KEY, OBSERVER_METHODS, Registration
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.treesitter import ParsedFile, node_text
 from server.code.domain.extract.ts_receivers import _FUNCTION_NODES, ReceiverTyper
 
 _ON = frozenset({"on", "once", "addListener", "prependListener", "addEventListener"})
-# methods that take the handler and name no event
-_ADDERS = frozenset({
-    "subscribe", "observe", "watch", "listen", "register", "addObserver", "addHandler",
-    "addCallback", "onChange", "add_listener", "add_callback", "add_observer", "add_handler",
-})  # fmt: skip
 _LIST_ADDS = frozenset({"push", "unshift", "append", "insert", "add"})
 _SIGNAL_SENDS = frozenset({"send", "send_robust"})
 # a library's types: two objects of one need not be the same
@@ -80,8 +75,10 @@ def _sites(methods: frozenset[str]) -> re.Pattern[bytes]:
     return re.compile(rf"[.@]\s*({'|'.join(sorted(methods))})(?=\s*[(<])".encode())
 
 
-_JS_SITES = _sites(_ON | _ADDERS | _LIST_ADDS | {"emit", "forEach"})
-_PY_SITES = _sites(_ON | _ADDERS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"})
+_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "forEach"})
+_PY_SITES = _sites(
+    _ON | OBSERVER_METHODS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"}
+)
 _JS_LOOPS = re.compile(
     rb"for\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([\w$]+)\s+of\s+[\w$.#]+\s*\)"
 )
@@ -298,7 +295,7 @@ class _File:
         elif method == "emit":
             if key := self._literal(first):
                 yield self._event("emit", key, line, self._caller(line), receiver)
-        elif method in _ADDERS:
+        elif method in OBSERVER_METHODS:
             if handler := self._function(first):
                 yield self._event("on", f"{method}()", line, handler, receiver)
         elif method in _LIST_ADDS:

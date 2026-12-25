@@ -2549,6 +2549,8 @@ Ask for one turn of one document source assigned to the calling worker subject.
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `features` | `list[str]` | *(computed)* | What this worker runs of the turn protocol, at most 8 short lower-case words: `qualify_canary` puts the access probe a qualification turn names; `qualify_revision` qualifies a revision of a source's spec it holds beside the assigned one. |
 | `kinds` | `list[Literal['documents', 'identities']]` | `['documents']` | The turn kinds this worker runs: `documents`, and `identities` when one of its readers reads a source's users and groups. |
+| `name` | `str` | `''` | The one source to offer, by its name; '' for every source assigned to the caller. |
+| `namespace` | `str` | `''` | The namespace of the source `name` names; required with `name`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2812,6 +2814,8 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
 | `identity_stream` | `bool \| None` | `None` | Whether the worker also reads the source's users and groups, in identity turns of their own under the source's upstream budget: users become entity records of `identity_kind` in this namespace, and a mirrored source's group memberships… |
 | `identity_kind` | `str \| None` | `None` | The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. |
+| `owner_webhook` | `str \| None` | `None` | Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the source so the owner erases its own copy; '' clears it, null keeps the source's. |
+| `derived` | `bool \| None` | `None` | Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the source's. |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
@@ -2825,7 +2829,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `name` | `str` | The source assigned. |
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
-| `changed` | `bool` | Whether this call wrote the source's registry row, false when the assignment was already as sent; a contract change shows in `contract`. |
+| `changed` | `bool` | Whether this call wrote the source's registry row or its card, false when the assignment was already as sent; a contract change shows in `contract`. |
 | `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. |
 
@@ -2855,6 +2859,8 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
 | `identity_stream` | `bool \| None` | `None` | Whether the worker also reads the source's users and groups, in identity turns of their own under the source's upstream budget: users become entity records of `identity_kind` in this namespace, and a mirrored source's group memberships… |
 | `identity_kind` | `str \| None` | `None` | The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. |
+| `owner_webhook` | `str \| None` | `None` | Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the source so the owner erases its own copy; '' clears it, null keeps the source's. |
+| `derived` | `bool \| None` | `None` | Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the source's. |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 | `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
 | `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |

@@ -939,6 +939,39 @@ def test_grep_excludes_paths_and_issues_a_cursor_for_the_extracted_tail(
     assert page.partial_reason == out.partial_reason
 
 
+def test_grep_active_files_keep_the_same_priority_across_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = ["lib/other.cpp", "src/peer.cpp", "src/work.cpp"]
+    repo = _GrepRepo([_chunk(path, 2) for path in paths])
+    monkeypatch.setattr(grep, "CodeRepo", lambda: repo)
+
+    async def as_of(*_):
+        return {}
+
+    monkeypatch.setattr(grep, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
+    pools: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: pools.append(payload)
+    )
+    inp = CodeGrepInput(pattern="needle", limit=3, focus_paths=[paths[-1]])
+    first = asyncio.run(grep.handle_code_grep(inp))
+    assert first.next_cursor
+
+    async def get_pool(*_):
+        return {"payload": pools[0], "indexed_commit": "", "created_at": None}
+
+    monkeypatch.setattr(paging, "get_pool", get_pool)
+    next_request = inp.model_copy(update={"cursor": first.next_cursor})
+    second = asyncio.run(grep.handle_code_grep(next_request))
+    assert [(m["path"], m["line"]) for m in first.matches + second.matches] == [
+        (path, i) for path in reversed(paths) for i in (1, 2)
+    ]
+    with pytest.raises(ValidationError, match="invalid cursor"):
+        asyncio.run(grep.handle_code_grep(next_request.model_copy(update={"focus_paths": []})))
+
+
 def test_grep_cursor_for_another_pattern_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(grep, "CodeRepo", lambda: _GrepRepo([]))
     c = paging.encode(

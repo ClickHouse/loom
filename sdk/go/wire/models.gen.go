@@ -3017,6 +3017,7 @@ type CodeEditContextInput struct {
 	UserID               *string          `json:"user_id,omitempty"`
 	Consumer             *string          `json:"consumer,omitempty"`
 	Name                 *string          `json:"name,omitempty"`
+	FlowTo               *string          `json:"flow_to,omitempty"`
 	Clues                *[]string        `json:"clues,omitempty"`
 	Names                *[]string        `json:"names,omitempty"`
 	IncludeRelatedSource *bool            `json:"include_related_source,omitempty"`
@@ -3231,6 +3232,7 @@ type CodeGrepInput struct {
 	ReplySet              Optional[string] `json:"reply_set,omitempty"`
 	IncludeLessons        *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces      *[]string        `json:"lesson_namespaces,omitempty"`
+	FocusPaths            *[]string        `json:"focus_paths,omitempty"`
 	Org                   *string          `json:"org,omitempty"`
 	Namespace             *string          `json:"namespace,omitempty"`
 	Agent                 *string          `json:"agent,omitempty"`
@@ -4658,6 +4660,7 @@ type CodeSearchInput struct {
 	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
+	FocusPaths       *[]string        `json:"focus_paths,omitempty"`
 	Org              *string          `json:"org,omitempty"`
 	Namespace        *string          `json:"namespace,omitempty"`
 	Agent            *string          `json:"agent,omitempty"`
@@ -4933,6 +4936,7 @@ type CodeSymbolOutput struct {
 	NeighbourTokens     *int64                                   `json:"neighbour_tokens,omitempty"`
 	Presence            *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary             *map[string][]string                     `json:"summary,omitempty"`
+	Flow                *map[string]json.RawMessage              `json:"flow,omitempty"`
 	EditBudget          *map[string]json.RawMessage              `json:"edit_budget,omitempty"`
 	EditTargets         *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit            *map[string]json.RawMessage              `json:"at_commit,omitempty"`
@@ -14758,6 +14762,8 @@ type KnowledgeSourceWorkerAssignInput struct {
 	DiscoverOrgWide     Optional[bool]                   `json:"discover_org_wide,omitempty"`
 	IdentityStream      Optional[bool]                   `json:"identity_stream,omitempty"`
 	IdentityKind        Optional[string]                 `json:"identity_kind,omitempty"`
+	OwnerWebhook        Optional[string]                 `json:"owner_webhook,omitempty"`
+	Derived             Optional[bool]                   `json:"derived,omitempty"`
 	PreviewSHA256       *string                          `json:"preview_sha256,omitempty"`
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
@@ -14801,6 +14807,8 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	DiscoverOrgWide     Optional[bool]                   `json:"discover_org_wide,omitempty"`
 	IdentityStream      Optional[bool]                   `json:"identity_stream,omitempty"`
 	IdentityKind        Optional[string]                 `json:"identity_kind,omitempty"`
+	OwnerWebhook        Optional[string]                 `json:"owner_webhook,omitempty"`
+	Derived             Optional[bool]                   `json:"derived,omitempty"`
 	PreviewSHA256       *string                          `json:"preview_sha256,omitempty"`
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
@@ -14904,6 +14912,8 @@ type KnowledgeSourceWorkerClaimInput struct {
 	BudgetWantRps  Optional[float64] `json:"budget_want_rps,omitempty"`
 	Features       *[]string         `json:"features,omitempty"`
 	Kinds          *[]string         `json:"kinds,omitempty"`
+	Name           *string           `json:"name,omitempty"`
+	Namespace      *string           `json:"namespace,omitempty"`
 }
 
 // KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
@@ -15252,6 +15262,8 @@ type KnowledgeSourceWorkerTurn struct {
 	Checkpoint          *string                                `json:"checkpoint,omitempty"`
 	RemainingDocuments  *int64                                 `json:"remaining_documents,omitempty"`
 	Excluded            *[]string                              `json:"excluded,omitempty"`
+	PageSizeFloor       *int64                                 `json:"page_size_floor,omitempty"`
+	PageRetries         *int64                                 `json:"page_retries,omitempty"`
 	Access              *string                                `json:"access,omitempty"`
 	PermissionLagBoundS *int64                                 `json:"permission_lag_bound_s,omitempty"`
 	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`
@@ -28026,6 +28038,8 @@ type SourceCardSummary struct {
 	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 	Examples         *[]CardExample                `json:"examples,omitempty"`
 	Lifecycle        Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
+	OwnerWebhook     Optional[string]              `json:"owner_webhook,omitempty"`
+	Derived          *bool                         `json:"derived,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.
