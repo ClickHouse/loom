@@ -101,21 +101,37 @@ def _roots(
     used: set[str] = set()
     names: set[str] = set()
     seeds: dict[str, CodeUnit] = {}
+    # Reserve an explicit name before a leading partial match can spend its concept.
+    literal: list[tuple[str, str, CodeUnit]] = []
+    partial: list[tuple[str, str, CodeUnit]] = []
     for unit in ranked:
         name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
-        if name.lower() in whole:
+        named = name.lower() in whole
+        if named:
             exact.add(unit.unit_id)
         sid = ids.get(unit.unit_id)
-        if not sid or sid in seeds or unit.kind != "function" or name.lower() in names:
+        if sid and unit.kind == "function":
+            (literal if named else partial).append((name, sid, unit))
+    for name, sid, unit in literal + partial:
+        if len(seeds) == _MAX_SEEDS:
+            break
+        if sid in seeds or name.lower() in names or not allowed(unit.path):
             continue
-        if len(seeds) == _MAX_SEEDS or not allowed(unit.path):
-            continue
-        matches = [
-            concepts[t] for t in code_tokens(name) if t in concepts and concepts[t] not in used
-        ]
-        if matches:
+        concept = (
+            name.lower()
+            if name.lower() in whole
+            else next(
+                (
+                    concepts[t]
+                    for t in code_tokens(name)
+                    if t in concepts and concepts[t] not in used
+                ),
+                "",
+            )
+        )
+        if concept and concept not in used:
             seeds[sid] = unit
-            used.add(matches[0])
+            used.add(concept)
             names.add(name.lower())
     return seeds, exact
 

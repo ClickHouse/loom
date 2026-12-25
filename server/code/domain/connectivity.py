@@ -140,7 +140,10 @@ def blend(
 ) -> list[str]:
     """Mix normalized graph relevance with reciprocal rank. Protect exact matches."""
     peak = max(values.values(), default=1.0)
-    weights = {u: 1 / (i + 1) for i, u in enumerate(base)}
+    # Exact matches already occupy the first slots when graph evidence is present.
+    # Charge those slots before computing the reciprocal rank of a partial match.
+    prior = sorted(base, key=lambda u: u not in exact) if values else base
+    weights = {u: 1 / (i + 1) for i, u in enumerate(prior)}
     candidates = (weights.keys() | values.keys()) - exact
     scores = {
         u: (weights.get(u, 0) + 0.65 * values.get(u, 0) / peak) * (1 - 0.3 * discounts.get(u, 0))

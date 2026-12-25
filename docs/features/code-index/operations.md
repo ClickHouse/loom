@@ -800,7 +800,10 @@ The default is `"off"`. The `"pagerank"` and `"weighted"` options run personaliz
 PageRank on the same candidates with uniform or tier-weighted edges. Each uses
 25 iterations and a restart probability of 0.25. All three options bypass the
 response memo. Repeat the same option with a cursor. The walk requires two
-distinct query terms on separate definitions in one namespace. It skips exact
+distinct query terms on separate definitions in one namespace. It chooses
+functions named in full before matching parts of other names. It preserves
+the original rank within each group of starting points. When blending ranks,
+exact hits take their slots before other candidates compete. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.

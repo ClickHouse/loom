@@ -294,6 +294,30 @@ async def test_failed_edge_read_cancels_its_peer_before_returning(monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_named_functions_start_the_walk_even_when_partial_matches_rank_first(monkeypatch):
+    repo = _Repo()
+    repo.sites = [_site("handler", "join"), _site("join", "writer")]
+    monkeypatch.setitem(
+        globals(), "_ORDER", ["handlerFactory", "writerFactory", "handler", "writer"]
+    )
+    units = await _run(repo, _state())
+    assert repo.calls[0] == ["handler", "writer"]
+    assert [u.symbol for u in units[:3]] == ["handler", "writer", "join"]
+
+
+def test_partial_seeds_fill_only_missing_allowed_concepts():
+    names = ["handlerFactory", "writerFactory", "handler", "writer"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    seeds, _ = graph._roots(_QUERY, units, ids, lambda path: path != "src/handler.py")
+    assert list(seeds) == ["writer", "handlerFactory"]
+    seeds, _ = graph._roots("handlerFactory", units, ids, lambda _: True)
+    assert list(seeds) == ["handlerFactory"]
+    seeds, _ = graph._roots(_QUERY, units[:2], ids, lambda _: True)
+    assert list(seeds) == names[:2]
+
+
+@pytest.mark.asyncio
 async def test_skip_without_independent_seeds_or_when_order_is_protected() -> None:
     repo = _Repo()
     for query in ("handler handler", "handler writer src/handler.py:32", "handler"):
