@@ -84,7 +84,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_de
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
@@ -532,7 +532,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         content_sha256=_served_sha256(r) if r.value and not withheld else "",
         withheld="refused" if guard.refused(r) else None,
         actor=r.actor,
-        source_class=r.source_class,
+        source_class=fenced_class(r.source_class),
         agent=r.agent,
         written_at=written_at,
         status=r.status,
