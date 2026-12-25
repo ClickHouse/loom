@@ -163,7 +163,7 @@ def test_the_smoke_names_the_cpu_features_that_pick_the_kernel(
     cpuinfo.write_text("Features\t: fp asimd evtstrm aes\n")
     assert smoke._kernel_features(cpuinfo) == "none"
     assert smoke._kernel_features(tmp_path / "absent") == "none"
-    cpuinfo.write_text("model name\t: avx512 cpu\nflags\t\t: fpu sse4_1 avx avx2 bmi2\n")
+    cpuinfo.write_text("flags\t\t: fpu sse4_1 avx avx2 bmi2\n")
     monkeypatch.setattr(smoke, "_CPUINFO", cpuinfo)
     _run(monkeypatch, _Docker())
     line = "transcriber: of avx2, avx512f, avx_vnni, avx512_vnni the host CPU names: avx2\n"
