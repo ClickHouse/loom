@@ -40,12 +40,12 @@ from server.memory.app import copy_ops, labels
 from server.memory.app.loom_search.fanout import profile_hit_matches
 from server.memory.app.profile_search import search_profile
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.domain.labels import Pair
 from server.memory.store import MemoryRow, reads
 from server.memory.store import rows as memory_rows
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.copy_fakes import unlabelled_copies
 
 _MID = "11111111-1111-1111-1111-111111111111"
 _VALUE = "Deploys freeze on Fridays after 3pm."
@@ -88,20 +88,6 @@ class _Writes:
 
     def rows(self) -> list[dict[str, Any]]:
         return self.plain + [row for row, _ in self.documented]
-
-
-def unlabelled_copies(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every copy unlabelled, as with auth off, into a destination that holds no version of
-    its key: a copy's label is `test_copy_labels.py`'s."""
-
-    async def unlabelled(*_: Any) -> tuple[None, str]:
-        return None, "-"
-
-    async def no_versions(*_: Any, **__: Any) -> Pair[Any]:
-        return Pair(None, (), ())
-
-    monkeypatch.setattr(copy_ops, "_shared_label", unlabelled)
-    monkeypatch.setattr(labels, "key_pair", no_versions)
 
 
 @pytest.fixture
