@@ -80,7 +80,7 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -143,7 +143,10 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_passes,
+    source_push_turns,
     source_retirements,
+    source_unread,
     suppression,
     writes,
 )
@@ -153,6 +156,7 @@ from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
 from server.knowledge.domain import access_list, card_tags, convert
 from server.knowledge.domain import source_exclusions as exclusions
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -172,6 +176,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
+from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -411,8 +416,10 @@ async def _claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no namespace bucket for it: the
-    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The claim op skips the transport's namespace authorization (`skip_namespace_authz`),
+    # so the transport draws no namespace bucket for it: the poll's is drawn here, on the
+    # caller's home or its own slot, before the first read, and `_row_of` checks the
+    # caller's write role on each source it offers from elsewhere.
     # The org's bucket, and with it the share of the agent's trust domain, only when
     # the transport's early charge did not draw them.
     admit_route(
@@ -431,6 +438,11 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
+    if input.name:
+        # A claim that names a source weighs it alone, by the name `sync_now` reads, so an
+        # owner's service claims the source it pushes and no other.
+        named = (input.namespace, domain.normalize_name(input.name))
+        offers = [offer for offer in offers if (offer.namespace, offer.name) == named]
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
@@ -556,6 +568,8 @@ async def _under_lease(
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
+        if passes.running_turn(detail) is not None:
+            await _fold_lapsed(fresh, home)
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
@@ -567,6 +581,50 @@ async def _under_lease(
             name="knowledge.source.worker.claim.release",
         )
         raise
+
+
+async def _fold_lapsed(found: _Due, home: str) -> None:
+    """Fold the counts of the turn the source's sync state names, which ran past its bound
+    without its last commit, into its listing, and record its pass as failed; the new
+    turn holds the lease, so that turn commits nothing more. Under the sources lease, its
+    state read again there. Never raises: the listing then misses the turn's counts."""
+    src = found.src
+    try:
+        async with source_ops.sources_lease(src.org, src.namespace):
+            stored = await source_ops._read_state(src)
+            detail = domain.json_object(stored.get("detail", ""))
+            now = utc_now()
+            folded = passes.lapsed(detail, now=_second(now))
+            if folded is None:
+                return
+            counted, listing = folded
+            folded_in = {passes.LISTING: listing.stored()}
+            await source_ops._update_state(src, stored, folded_in)
+        state = schedule.turn_state(detail)
+        claimed_at = schedule.parsed_time(counted.started_at) or now
+        full = schedule.claimed_full(
+            state,
+            version=src.version,
+            full_interval=source_ops.assigned_full_interval(src),
+            claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(found.config),
+        )
+        recorded = _ended_pass(
+            src,
+            home,
+            claimed_at,
+            {**detail, **folded_in},
+            state,
+            full=full,
+            status="failed",
+            complete=False,
+            trigger=None,
+            now=now,
+        )
+    except Exception as e:  # noqa: BLE001 — a lapsed turn's progress must not fail the claim
+        log.warning("source worker: folding a lapsed turn failed: %s", type(e).__name__)
+        return
+    await source_passes.record(recorded)
 
 
 async def _take(src: KnowledgeSource) -> str:
@@ -588,12 +646,17 @@ async def _take(src: KnowledgeSource) -> str:
     return claim if lease is not None else ""
 
 
+def _resumed_at(state: schedule.TurnState, version: int) -> str:
+    """The checkpoint a turn on row version `version` claimed from `state` resumes at: a
+    cursor is the registration's it was stored for, so another row version starts over
+    ('', from the start)."""
+    return state.checkpoint if state.turn.startswith(f"{version}.") else ""
+
+
 def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWorkerClaimOutput:
     src, config, items, state = started.found
     copies = started.copies
     mirrored = src.access == MIRRORED_ACCESS
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
     reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
@@ -615,8 +678,9 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
                 version=src.version,
                 full_interval=source_ops.assigned_full_interval(src),
                 now=now,
+                periodic=source_push_turns.periodic(config),
             ),
-            checkpoint=state.checkpoint if same else "",
+            checkpoint=_resumed_at(state, src.version),
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
             access="mirrored" if mirrored else "namespace",
@@ -798,10 +862,15 @@ async def _commit(
     """Record the commit `input`: the turn it proved and the answer."""
     _check_commit(input)
     report = _reader_report(input)
-    name = domain.normalize_name(input.name)
     revoked = input.done and input.error == "access_revoked"
     async with source_ops.sources_lease(input.org, input.namespace):
-        turn = await current(input.org, input.namespace, name, input.claim, ended_ok=True)
+        turn = await current(
+            input.org,
+            input.namespace,
+            domain.normalize_name(input.name),
+            input.claim,
+            ended_ok=True,
+        )
         src = turn.src
         lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
         answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id=src.source_id)
@@ -825,7 +894,11 @@ async def _commit(
             raise _lost()  # no commit clears `revoked`: only a new row version does
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
-            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            state,
+            version=src.version,
+            full_interval=full_interval,
+            claimed_at=turn.claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         same_turn = state.turn == turn_id
         _refuse_absence_cut(
@@ -864,6 +937,7 @@ async def _commit(
                 # A `selected` source's listing names each document it holds.
                 absence_checked=checked or turn.config.selection != "listed",
                 absent_held=absent.held > 0,
+                periodic=source_push_turns.periodic(turn.config),
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -880,6 +954,10 @@ async def _commit(
             # A listing whose absence check did not run to its end clears no held count.
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
+            **_unread(src, input, full=full, turn_id=turn_id),
+        )
+        recorded = _turn_progress(
+            turn, after, state, input, full=full, same_turn=same_turn, held=absent.held, now=now
         )
         if input.qualification is not None:
             after, answer.qualification = conformance.recorded(
@@ -899,14 +977,150 @@ async def _commit(
         )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
-        _count_field_profile(after["counts"], state.counts if same_turn else {})
+        _counted(after, state.counts if same_turn else {}, turn_id=turn_id)
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
-    answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
+    answer.retired += await _past_lease(
+        turn, input, recorded, held=held, revoked=revoked, whole=whole
+    )
     return turn, answer
+
+
+def _unread(
+    src: KnowledgeSource,
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    full: bool,
+    turn_id: str,
+) -> dict[str, Any]:
+    """The sync state's record of what the turn `turn_id`'s listing did not read, from
+    the counts its last commit carried, when that commit ends a complete full listing;
+    else nothing, and the last record stays."""
+    if not (input.done and full and input.listing == "complete" and not input.error):
+        return {}
+    counts = input.counts
+    unread = {
+        "too_large": counts.too_large,
+        "over_cap": counts.over_cap,
+        "over_budget": counts.over_budget,
+        "acl_stale": counts.acl_stale,
+    }
+    return {SUMMARY_KEY: source_unread.counted(src, listing_id=turn_id, counts=unread).stored()}
+
+
+def _counted(after: dict[str, Any], before: dict[str, int], *, turn_id: str) -> None:
+    """Count what the commit of the turn `turn_id` wrote in its sync state `after`: what
+    its field profile did since `before` (`_count_field_profile`), and the record of what
+    its listing did not read when the commit made it, so a write that fails counts
+    nothing."""
+    _count_field_profile(after["counts"], before)
+    summary = Summary.of(after.get(SUMMARY_KEY))
+    if summary is not None and summary.listing_id == turn_id:
+        source_unread.recorded(summary)
+
+
+def _turn_progress(
+    turn: Turn,
+    after: dict[str, Any],
+    state: schedule.TurnState,
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    full: bool,
+    same_turn: bool,
+    held: int,
+    now: datetime,
+) -> list[passes.PassRecord]:
+    """What the commit `input` of `turn` adds at `now` to the progress the sync state
+    `after` keeps: when the turn was claimed, the estimate its listing sent (kept within
+    the turn), and with `done` the turn's counts folded into the source's listing
+    (`source_passes.fold`). A turn whose claim handed out no checkpoint lists from the
+    start, so its first commit drops the listing the last turn left: the turn's counts
+    start a new one. The records of the pass a last commit ended (`_ended_pass`), from
+    the state `state` the commit read, `held` while the share guard holds copies; []
+    before the last commit."""
+    after[passes.TURN_STARTED] = _second(turn.claimed_at or now)
+    if not same_turn and not _resumed_at(state, turn.src.version):
+        after.pop(passes.LISTING, None)
+    if input.total_estimate is not None:
+        after[passes.TURN_ESTIMATE] = input.total_estimate
+    elif not same_turn:
+        after.pop(passes.TURN_ESTIMATE, None)
+    if not input.done:
+        return []
+    complete = input.listing == "complete" and not input.error
+    if (counted := passes.turn_counts(after)) is not None:
+        listing = passes.fold(
+            passes.ListingProgress.of(after), counted, now=_second(now), complete=complete
+        )
+        after[passes.LISTING] = listing.stored()
+    return _ended_pass(
+        turn.src,
+        turn.home,
+        turn.claimed_at or now,
+        after,
+        state,
+        full=full,
+        status=passes.status_of_worker(input.error, input.listing, held),
+        complete=complete,
+        trigger="qualify" if input.qualification is not None else None,
+        now=now,
+    )
+
+
+def _second(at: datetime) -> str:
+    return at.replace(microsecond=0).isoformat()
+
+
+def _ended_pass(
+    src: KnowledgeSource,
+    home: str,
+    claimed_at: datetime,
+    after: Mapping[str, Any],
+    state: schedule.TurnState,
+    *,
+    full: bool,
+    status: passes.Status,
+    complete: bool,
+    trigger: passes.Trigger | None,
+    now: datetime,
+) -> list[passes.PassRecord]:
+    """The records of the pass of `src` claimed at `claimed_at` whose copies live at
+    `home` (`Turn.home`), ended at `now` with the sync state `after`, its listing's
+    estimate among it, from the state `state` it read: started by the request it claimed
+    with, the full one when that asked for it, else by the schedule, unless `trigger`
+    says. A mirrored source's records are placed as `source_passes.copy_records` says."""
+    listing = passes.ListingProgress.of(after)
+    if trigger is None:
+        trigger = "schedule"
+        if schedule.own_request(state, claimed_at):
+            trigger = "full" if state.request_full else "request"
+    counts = after.get("counts")
+    retired = after.get("retired")
+    record = passes.PassRecord(
+        org=src.org,
+        namespace=src.namespace,
+        source_id=src.source_id,
+        home_namespace=src.namespace,
+        source_name=src.name,
+        pass_id=str(after.get("turn") or ""),
+        actor=writer_actor(domain.SYNC_WORKER_ACTOR),
+        engine=passes.engine_of(src),
+        trigger=trigger,
+        full=full,
+        complete=complete,
+        status=status,
+        started_at=claimed_at,
+        ended_at=now,
+        total_estimate=listing.total_estimate if listing is not None else None,
+        **passes.worker_counts(
+            counts if isinstance(counts, dict) else {},
+            retired if isinstance(retired, int) else 0,
+        ),
+    )
+    return passes.copy_records(record, mirrored=src.access == MIRRORED_ACCESS, mirror=home)
 
 
 def _profile_read(
@@ -956,13 +1170,22 @@ def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
 
 
 async def _past_lease(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, held: int, revoked: bool, whole: bool
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    recorded: Sequence[passes.PassRecord],
+    *,
+    held: int,
+    revoked: bool,
+    whole: bool,
 ) -> int:
     """What a commit does outside the sources lease, which every write of the namespace's
-    sources waits for: a revoked turn's retirement, whose entry is queued and state
-    written, so the retirement worker finishes whatever this request's bound leaves; and
-    after the last commit of a whole listing, the fields of the copies it left, read
-    beside the request (`catalog_probe.record_fields`). The copies it retired."""
+    sources waits for: the records of the pass its last commit ended (`recorded`), first,
+    so a retirement that fails loses none; a revoked turn's retirement, whose entry is
+    queued and state written, so the retirement worker finishes whatever this request's
+    bound leaves; and after the last commit of a whole listing, the fields of the copies
+    it left, read beside the request (`catalog_probe.record_fields`). The copies it
+    retired."""
+    await source_passes.record(recorded)
     retired = await _retire_revoked(turn, held) if revoked else 0
     if input.done and whole:
         catalog_probe.record_fields(turn.src, read=input.counts.listed)
@@ -1448,7 +1671,11 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
 
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     now = utc_now()
-    declared = write_labels.source_entry_declaration(turn.src, input)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not write_labels.declares(input) and await source_push_turns.source_derived(
+        turn.src, turn.config
+    )
+    declared = write_labels.source_entry_declaration(input, derived=derived)
     try:
         turn, permissions, home = await _write_home(turn, input, now)
     except AccessRefused as e:
@@ -1840,6 +2067,7 @@ async def _record(
             version=src.version,
             full_interval=source_ops.assigned_full_interval(src),
             claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         return change(detail, full)
 

@@ -13,6 +13,7 @@ import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import type { SourceLifecycle } from "./sourceArchive";
+import type { KnowledgeSourceUnread } from "./sourceUnread";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -48,10 +49,13 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its copies were last removed because its connection
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
-  /** Only on an assigned source: when a turn that lists every document last completed its
-   *  listing; "" when none has, and while one has started and not completed. Absent from
-   *  an older server. */
+  /** When a sync pass that lists every document last completed its listing; "" when none
+   *  has, and for an assigned source while one has started and not completed. Absent
+   *  from an older server, which answers it for an assigned source alone. */
   last_full_at?: string;
+  /** When the source's first complete listing ended, set once; "" until then, and absent
+   *  from an older server. */
+  first_full_at?: string;
   /** Only on an assigned source: how many copies its last full listing no longer named
    *  and did not retire, because they were more than the share one turn may retire; 0
    *  when none is held. Absent from an older server. */
@@ -356,6 +360,25 @@ export interface KnowledgeSourceRateBudget {
   classes: Record<string, number>;
 }
 
+/** How far a source's current listing has come (`progress` of `knowledge.source.list` and
+ *  `.inspect`). `scope` `admitted`: a source whose copies only some readers may read,
+ *  shown to one who is no platform administrator: only the documents they may read, which
+ *  only the catalogue counts. Every count is null where the server knows none. */
+export interface KnowledgeSourceProgress {
+  engine: string;
+  scope?: "all" | "admitted";
+  pages_listed?: number | null;
+  documents_done?: number | null;
+  documents_total_estimate?: number | null;
+  /** Documents the source's passes wrote in the last hour. */
+  rate_per_hour?: number | null;
+  items_done?: number | null;
+  items_total?: number | null;
+  listing_started_at?: string;
+  /** "" while the listing runs. */
+  listing_ended_at?: string;
+}
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -486,9 +509,13 @@ export interface KnowledgeSource {
   /** How the source is read: indexed, a rolling window, a cache or live; a server without
    *  the field sends none. */
   mode?: string;
-  /** How far the source's import has come, in the server's words; a server without the
-   *  field sends none. */
-  progress?: { summary: string } | null;
+  /** How far the source's current listing has come, as the server shows it to this
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** What the source's last complete full listing did not read, to a namespace admin: null
+   *  before one was recorded, when it could not be read, and to anyone else; absent from a
+   *  server that does not count it. */
+  unread?: KnowledgeSourceUnread | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */
@@ -653,9 +680,12 @@ export function digestPrefix(digest: string): string {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** The source's card: here only its archive, null when no archive date is set. Absent from
-   *  an older server, and null when the cards could not be read. */
-  card?: { lifecycle?: SourceLifecycle | null } | null;
+  /** What the read fell back on or left out, each `source: effect (kind)`. */
+  degraded?: string[];
+  /** The source's card: its archive, null when no archive date is set; whether its
+   *  documents are derived; and, to a namespace admin alone, the id of its owner webhook,
+   *  "" for none. Absent from an older server, and null when the cards could not be read. */
+  card?: { lifecycle?: SourceLifecycle | null; derived?: boolean; owner_webhook?: string | null } | null;
   /** What the subject that assigned a source wrote for it, answered to that subject alone:
    *  the host's connection and its generation, the approved profile, how the items are
    *  read and whether a pass asks only for changes. Null or absent to anyone else. */
@@ -772,7 +802,7 @@ export function accessCountsLine(
   const missing = source.access_missing ?? 0;
   const kept = source.withheld_n1 ?? 0;
   if (stale > 0) parts.push(`${stale} copies withheld because their access list is older than its bound`);
-  if (missing > 0) parts.push(`${missing} documents not stored because they have no list`);
+  if (missing > 0) parts.push(`${missing} documents not stored because they have no usable list`);
   if (kept > 0) parts.push(`${kept} kept back by the worker`);
   return parts.join("; ");
 }
@@ -3667,7 +3697,13 @@ export const ASSIGNED_ROWS = {
   limit: "Document limit",
   manager: "Assigned by",
   prefix: "Address prefix",
+  derived: "Derived",
+  ownerWebhook: "Erasure notice",
 } as const;
+/** What the Derived row says of a source whose card says its documents are derived. */
+export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";
+/** What the Erasure notice row says, to a namespace admin, of a source with an owner webhook. */
+export const OWNER_WEBHOOK_LINE = "Notifies its owner on erasure.";
 /** The document limit of an assigned source that has none. */
 export const NO_DOCUMENT_LIMIT = "None";
 
@@ -3934,7 +3970,29 @@ export interface AssignmentDraft {
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
+  /** Of a table or push source: the webhook told of an erasure of its documents, "" for
+   *  none, and whether its documents are produced from Loom reads. */
+  ownerWebhook: string;
+  derived: boolean;
 }
+
+/** The reader of a source whose documents the owner's own service sends (`PushSession`
+ *  in the SDKs), and the profile digest every push source is assigned with: SHA-256 of
+ *  `loom push contract 1`, as the server and the SDKs hold it. */
+export const PUSH_READER = "push";
+export const PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6";
+
+/** What the push choice fills in: a push source is assigned with its reader, its digest
+ *  and the one listed item `*`, its whole set. */
+export const PUSH_ASSIGNMENT = {
+  reader: PUSH_READER,
+  profileDigest: PUSH_PROFILE_DIGEST,
+  selection: "listed",
+  container: "*",
+} as const satisfies Partial<AssignmentDraft>;
+
+/** The readers whose sources name an owner webhook and may say they are derived. */
+export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
@@ -3960,6 +4018,8 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     access: "namespace",
     trust: "",
     trustUnit: "hours",
+    ownerWebhook: "",
+    derived: false,
   };
 }
 
@@ -3978,9 +4038,21 @@ export const ASSIGN_WORDS = {
     `Only an admin of ${title} assigns a source to a worker subject there: the account is now My connected account.`,
   workerSubject: "Worker subject",
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
+  sender: "Who sends the documents",
+  senderWorker: "A worker the host runs",
+  senderPush: "Push (owner's service)",
+  senderPushHint:
+    "Your own service sends the documents with PushSession. The reader, the profile digest and the one item * are filled in; the connection reference is a label of your own.",
   reader: "Reader",
   readerNote:
-    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+    "The reader the host uses for this connection, as the host names it: table for a table the worker reads, push for documents your own service sends. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+  ownerWebhook: "Owner webhook",
+  ownerWebhookNone: "None",
+  ownerWebhookNote:
+    "Told when an erasure removes documents of this source, so the owner erases its own copy. Only this namespace's webhooks that take source.erasure_notice are listed.",
+  ownerWebhooksUnread: "This namespace's webhooks could not be read; the source names none.",
+  derived: "Rows are produced from Loom reads",
+  derivedNote: "Each document then declares the namespaces it was produced from; one that declares nothing is refused.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

@@ -1143,6 +1143,8 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
+# The sync state's end of a source's first full listing that completed, set once.
+FIRST_FULL_KEY = "first_full_at"
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
@@ -1186,6 +1188,10 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # When a full listing last and first completed; a mirrored source's namespace row
+    # copies both from its mirror row.
+    "last_full_at": str,
+    FIRST_FULL_KEY: str,
 }
 
 
@@ -1293,8 +1299,10 @@ def _aware(stored: Any) -> datetime | None:
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
-# reasons or its error text, which describe what the mirror holds.
-_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
+# reasons or its error text, which describe what the mirror holds; only times and a code.
+_MIRRORED_SYNC_SHOWN = frozenset(
+    {"requested_at", "last_synced_at", "status", "last_full_at", FIRST_FULL_KEY}
+)
 # What the extraction leg records about documents that wait. With mining off none
 # waits and the leg leaves the source out, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
@@ -1354,6 +1362,7 @@ __all__ = [
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",

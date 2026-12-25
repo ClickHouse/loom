@@ -117,9 +117,11 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_passes,
     source_probes,
     source_publication,
     source_titles,
+    source_unread,
     sources_queue,
     sync_health,
 )
@@ -155,6 +157,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
@@ -167,6 +170,7 @@ from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import source_rules as rules_store
+from server.knowledge.store import source_unread as unread_store
 from server.knowledge.store import sources as store
 from server.knowledge.store import store_check as check_store
 from server.knowledge.store.source_retirements import REMOVED, Retirement
@@ -901,11 +905,12 @@ async def _fill_access_counts(
 ) -> None:
     """Set the access counts of every assigned source in `found` on its answer entry, for
     a namespace administrator only: the documents the last turn could not store for want
-    of an access list and those its worker kept back, from the turn's counts in its sync
-    state (`states`, by name), and for a mirrored source the copies whose list is past
-    its bound now. The stale copies are counted in the namespace's mirror, one statement
-    for the request, on a request that can be marked; None when they cannot be read. Any
-    other caller costs no statement and is answered none of the three."""
+    of a usable access list, those whose list the worker found past the source's lag
+    (`acl_stale`) among them, and those its worker kept back, from the turn's counts in
+    its sync state (`states`, by name), and for a mirrored source the copies whose list
+    is past its bound now. The stale copies are counted in the namespace's mirror, one
+    statement for the request, on a request that can be marked; None when they cannot be
+    read. Any other caller costs no statement and is answered none of the three."""
     assigned = [(s, e) for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
     if not assigned or not await viewer.admin(assigned[0][0]):
         return
@@ -913,7 +918,12 @@ async def _fill_access_counts(
     mirrored = []
     for s, entry in assigned:
         counts = schedule.turn_state(_state_detail(states.get(s.name))).counts
-        entry.access_missing = int(counts.get("access_missing", 0))
+        # A row the worker found past the lag stores nothing, so it is a document not
+        # stored. A copy it already holds keeps a list at least as old, which is past the
+        # same bound: `access_stale` counts that copy too.
+        entry.access_missing = int(counts.get("access_missing", 0)) + int(
+            counts.get("acl_stale", 0)
+        )
         entry.withheld_n1 = int(counts.get("withheld_n1", 0))
         entry.access_stale = 0
         if s.access != domain.MIRRORED_ACCESS:
@@ -1144,6 +1154,13 @@ async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewe
     return src.owner_subject if await _admin_reads(src, viewer) else ""
 
 
+def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
+    """Whether the caller is shown `src`'s sync block (`_shown_sync`), and with it the
+    source's last good passes: a source whose details it is shown, or one assigned to a
+    worker subject, whose block every reader of its namespace is shown."""
+    return details or domain.is_assigned(src)
+
+
 def _rate_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether a namespace administrator may be shown `src`'s upstream budget (`rate`) and
     declared rate (`rate_budget`). A connected source's budget is its account
@@ -1198,11 +1215,15 @@ async def handle_knowledge_source_list(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
+    synced: set[str] = set()  # the sources whose sync block the caller is shown
+    parsed: dict[str, dict[str, Any]] = {}  # each source's sync-state detail, by name
     for s in found:
         owned, details = await _source_access(s, caller)
         if _rate_shown(s, details):
             rated.append(s)
-        detail = _state_detail(states.get(s.name))
+        if _sync_block_shown(s, details):
+            synced.add(s.name)
+        detail = parsed[s.name] = _state_detail(states.get(s.name))
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
@@ -1256,6 +1277,31 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    platform_admin = authz.is_platform_admin(current_auth())
+    # One read of the mirror for the progress and the unread record.
+    side = await source_passes.mirror_side(
+        input.org, input.namespace, found, platform_admin=platform_admin
+    )
+    await _fill_coverage(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        parsed,
+        op="knowledge.source.list",
+        platform_admin=platform_admin,
+        sync_block_shown=synced,
+        side=side,
+    )
+    await _fill_unread(
+        found,
+        entries,
+        parsed,
+        viewer,
+        platform_admin=platform_admin,
+        side=side,
+        op="knowledge.source.list",
+    )
     return KnowledgeSourceListOutput(
         accepts_sources=await place_refusal(input.org, input.namespace) is None,
         sources=entries,
@@ -1263,6 +1309,64 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )
+
+
+async def _fill_unread(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[Any],
+    details: Mapping[str, dict[str, Any]],
+    viewer: _WorkerViewer,
+    *,
+    platform_admin: bool,
+    side: source_passes.MirrorSide,
+    op: str,
+    rows: bool = False,
+) -> None:
+    """Each entry's `unread` (`source_unread.answers`), from the sources' sync states
+    `details` by name and the mirror's (`side`), to a caller who administers their
+    namespace, a platform admin or not; with `rows` (inspect) the sampled items too."""
+    answered = await source_unread.answers(
+        found,
+        details,
+        admin=viewer.admin,
+        platform_admin=platform_admin,
+        side=side,
+        op=op,
+        rows=rows,
+    )
+    for src, entry in zip(found, entries, strict=True):
+        entry.unread = answered.get(src.name)
+
+
+async def _fill_coverage(
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: Sequence[Any],
+    details: Mapping[str, dict[str, Any]],
+    *,
+    op: str,
+    platform_admin: bool,
+    sync_block_shown: Container[str],
+    side: source_passes.MirrorSide,
+) -> None:
+    """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
+    sources' sync states `details` by name and the mirror's (`side`), for a caller who is
+    a platform admin or not; the last good passes only of the sources `sync_block_shown`
+    names (`_sync_block_shown`)."""
+    covered = await source_passes.coverage(
+        org,
+        namespace,
+        found,
+        details,
+        platform_admin=platform_admin,
+        op=op,
+        sync_block_shown=sync_block_shown,
+        side=side,
+    )
+    for src, entry in zip(found, entries, strict=True):
+        shown = covered[src.name]
+        entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
 
 
 async def _governance(
@@ -1413,12 +1517,14 @@ async def handle_knowledge_source_inspect(
         viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
         # A worker source's state is read for its `sync` or its `worker` block, and an
-        # assigned source's for its reader's options.
-        states = (
-            await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-            if details or domain.is_worker_source(src)
-            else {}
-        )
+        # assigned source's for its reader's options. Sequentially, as the pass records
+        # are (`_fill_inspected_coverage`): one source's state is one row.
+        with sequential_reads():
+            states = (
+                await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+                if details or domain.is_worker_source(src)
+                else {}
+            )
         detail = _state_detail(states.get(src.name))
         assigned, assignment = _assignment(src, detail)
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
@@ -1543,7 +1649,60 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
+        await _fill_inspected_coverage(src, output, detail, viewer, read=read, details=details)
         return output
+
+
+async def _fill_inspected_coverage(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
+    *,
+    read: bool,
+    details: bool,
+) -> None:
+    """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
+    `src`, from the sync-state `detail` the handler read (`read`), with sequential
+    consistency as that read: inspect right after a turn shows the pass it recorded and
+    the listing it wrote, with the rows it sampled. A state the handler did not read is
+    read here once, only for a caller shown the source's counts or one whose unread record
+    that row holds (an administrator of the namespace, of a source not every item of which
+    is private). A platform admin's mirror is read once for both."""
+    platform_admin = authz.is_platform_admin(current_auth())
+    reread = not read and (
+        platform_admin
+        or counts_shown(src)
+        or (not source_unread.all_private(src) and await viewer.admin(src))
+    )
+    with sequential_reads():
+        if reread:
+            states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+            detail = _state_detail(states.get(src.name))
+        side = await source_passes.mirror_side(
+            src.org, src.namespace, [src], platform_admin=platform_admin
+        )
+        await _fill_coverage(
+            src.org,
+            src.namespace,
+            [src],
+            [output],
+            {src.name: detail},
+            op="knowledge.source.inspect",
+            platform_admin=platform_admin,
+            sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
+            side=side,
+        )
+        await _fill_unread(
+            [src],
+            [output],
+            {src.name: detail},
+            viewer,
+            platform_admin=platform_admin,
+            side=side,
+            op="knowledge.source.inspect",
+            rows=True,
+        )
 
 
 async def _list_rates(
@@ -3563,7 +3722,10 @@ async def _request_assigned_sync(
     operator alone, the request is a full one that accepts the retirement a turn held.
     It is always written, with a stamp of its own in place of a request that waits: a
     turn already running started before that stamp, so only a turn claimed after the
-    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
+    acceptance retires under it, and it ends with that turn (`schedule.ended`).
+    A full request over a plain one that waits asks for more, as an update's does
+    (`request_full_turn`): it replaces that request, or waits beside it while a turn that
+    started with it runs, so a plain request never answers a full one."""
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
@@ -3576,6 +3738,7 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
+        waiting = domain.json_object(state.get("detail", ""))
         # A turn compares the stamp with when its lease was taken.
         stamp = _request_stamp()
         if input.accept_absent:
@@ -3584,8 +3747,10 @@ async def _request_assigned_sync(
             # (`full_again`) is answered by this one.
             asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
             await _update_state(fresh, state, {**asked, "full_again": False})
-        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+        elif not waiting.get("requested_at"):
             await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
+        elif input.full and waiting.get("full") is not True:
+            await request_full_turn(fresh, state=state)
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -3674,16 +3839,18 @@ async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> boo
     return True
 
 
-async def request_full_turn(src: KnowledgeSource) -> None:
+async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds. An assigned source's is a new request, stamped now: a turn already running
+    holds, on its sync state `state` when the caller read it under that lease.
+    An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
     which that turn's commits know the request, and with it whether the turn is full,
     as their own (`schedule.own_request`); the new request is kept beside it as
     `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
     Any other source keeps a full request that already waits."""
-    state = await _read_state(src)
+    if state is None:
+        state = await _read_state(src)
     if not domain.is_assigned(src):
         if not _full_request_waiting(state):
             await _update_state(src, state, _asked(full=True))
@@ -3910,6 +4077,7 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
     await catalog_store.delete_namespaces(org, namespaces)
+    await unread_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -3923,6 +4091,7 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
     await catalog_store.delete_namespaces(org, namespaces)
+    await unread_store.delete_namespaces(org, namespaces)
     return retired
 
 

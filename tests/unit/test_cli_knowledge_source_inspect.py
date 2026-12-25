@@ -244,6 +244,49 @@ def test_an_admin_s_retirements_print_as_their_block(
     assert not any("retirements" in line for line in _shown(monkeypatch, capsys, _plain()))
 
 
+def test_an_admin_s_unread_record_prints_under_not_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the unread record prints as one JSON object, a keep-out line names no
+    entry or date, a sampled item leaves out its reason, rule or address, a cut sample is
+    not said, or an answer with no record prints a block."""
+    at = "2026-12-01T09:30:00+00:00"
+    items = [
+        {
+            "reason": "excluded",
+            "rule_id": "person",
+            "entry_id": "sx_1",
+            "created_at": at,
+            "count": 2,
+        },
+        {"reason": "excluded", "rule_id": "person", "entry_id": "sx_2", "count": 1},
+        {"reason": "excluded", "rule_id": "r-1", "address": "https://docs.example.com/a"},
+    ]
+    unread = {
+        "listing_id": "pass-1",
+        "at": at,
+        "counts": {"excluded": 4},
+        "uncounted": ["acl_stale"],
+        "truncated": True,
+        "items": items,
+    }
+    lines = _shown(monkeypatch, capsys, _plain(unread=unread))
+    assert lines[-6:] == [
+        f"Not read (listing pass-1, {at}): excluded=4, acl_stale=unknown",
+        f"  kept out by a person erasure: entry sx_1, {at}, 2 documents",
+        "  kept out by a person erasure: entry sx_2, date unknown, 1 document",
+        "  sample: 1",
+        "    excluded\tr-1\thttps://docs.example.com/a",
+        "  the sample leaves out some of the items not read",
+    ]
+    assert not any("unread" in line for line in lines)
+    assert not any("Not read" in line for line in _shown(monkeypatch, capsys, _plain()))
+    # A record only platform admins are shown is one line, never "none".
+    private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
+    lines = _shown(monkeypatch, capsys, _plain(unread=private))
+    assert lines[-1] == "Not read: platform admins only: every item of the source is private"
+
+
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

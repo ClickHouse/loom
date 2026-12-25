@@ -14,9 +14,9 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
-from record_mapped import CALLS, NEUTRAL, Neutral, Replay, record, upstream_ids
+from record_mapped import CALLS, NEUTRAL, Neutral, Replay, expected, record, upstream_ids
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example"
 _WORKSPACE, _PERSON = "Northwind Field Notes", "Robin Vale"
@@ -40,7 +40,7 @@ class _Workspace:
         # The link spells the id without its dashes.
         return "https://docs.example.test/" + key.replace("-", "")
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return Replay(_EXAMPLE).tools
 
     async def call_tool(
@@ -134,7 +134,7 @@ async def test_the_recorder_writes_a_recording_without_upstream_ids_or_names(
     # The reader replays it: the second page by the first page's cursor, the changed
     # listing, the document, and each refusal.
     replay = Replay(tmp_path)
-    reader = MappedReader(mapping, replay, items=[], scope="scope-0001")
+    reader = mcp_reader(mapping, replay, items=[], scope="scope-0001")
     deadline = asyncio.get_running_loop().time() + 30
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     ids = [item.id for page in pages for item in page.items]
@@ -187,7 +187,7 @@ async def test_one_document_keeps_its_value_in_every_epoch_of_a_run(tmp_path: Pa
     deadline = asyncio.get_running_loop().time() + 30
     listed = {}
     for epoch in ("e0", "e1"):
-        reader = MappedReader(mapping, Replay(tmp_path / epoch), items=[], scope="scope-0001")
+        reader = mcp_reader(mapping, Replay(tmp_path / epoch), items=[], scope="scope-0001")
         pages = reader.list_since(None, full=True, deadline=deadline)
         listed[epoch] = [item.id async for page in pages for item in page.items]
     assert listed == {
@@ -214,12 +214,25 @@ async def test_the_recorder_replaces_an_id_as_a_link_spells_it(tmp_path: Path) -
         for spelling in ("Field note", "Field_note", "Field%20note"):
             assert spelling not in text, name
 
-    reader = MappedReader(mapping, Replay(tmp_path), items=[], scope="scope-0001")
+    reader = mcp_reader(mapping, Replay(tmp_path), items=[], scope="scope-0001")
     deadline = asyncio.get_running_loop().time() + 30
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     assert [item.link for page in pages for item in page.items] == [
         f"https://docs.example.test/doc-000{n}" for n in range(1, 5)
     ]
+
+
+async def test_the_reading_of_a_recording_waits_for_no_pace() -> None:
+    """Fails when the reader that writes `expected.json` keeps the mapping's pace: the
+    recording answers each call at once, and at one call every 1,000 s each call after
+    the first would be refused as the step's time spent."""
+    raw = json.loads((_EXAMPLE / "mapping.json").read_text())
+    pacing = {"requests_per_second": 0.001}
+    paced = load(json.dumps({**raw, "version": 2, "pacing": pacing}).encode())
+    async with asyncio.timeout(5):
+        made = await expected(paced, _EXAMPLE, "scope-0001", "doc-0001")
+    recorded = json.loads((_EXAMPLE / "expected.json").read_text())["documents"]
+    assert [one["id"] for one in made["documents"]] == [one["id"] for one in recorded]
 
 
 async def test_the_recorder_refuses_a_scope_that_is_not_two_pages(tmp_path: Path) -> None:

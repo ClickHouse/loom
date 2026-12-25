@@ -2708,6 +2708,24 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
+// KnowledgeSourceLocateEntry is a model used by Loom operations.
+type KnowledgeSourceLocateEntry = wire.KnowledgeSourceLocateEntry
+
+// KnowledgeSourceLocateHolder is a model used by Loom operations.
+type KnowledgeSourceLocateHolder = wire.KnowledgeSourceLocateHolder
+
+// KnowledgeSourceLocateInput is the request to knowledge.source.locate.
+type KnowledgeSourceLocateInput = wire.KnowledgeSourceLocateInput
+
+// KnowledgeSourceLocateMatch is a model used by Loom operations.
+type KnowledgeSourceLocateMatch = wire.KnowledgeSourceLocateMatch
+
+// KnowledgeSourceLocateOutput is the response from knowledge.source.locate.
+type KnowledgeSourceLocateOutput = wire.KnowledgeSourceLocateOutput
+
+// KnowledgeSourceLocateUnrecognised is a model used by Loom operations.
+type KnowledgeSourceLocateUnrecognised = wire.KnowledgeSourceLocateUnrecognised
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
 
@@ -2717,8 +2735,14 @@ type KnowledgeSourceParseLinksOutput = wire.KnowledgeSourceParseLinksOutput
 // KnowledgeSourceParsedLink is a model used by Loom operations.
 type KnowledgeSourceParsedLink = wire.KnowledgeSourceParsedLink
 
+// KnowledgeSourcePass is a model used by Loom operations.
+type KnowledgeSourcePass = wire.KnowledgeSourcePass
+
 // KnowledgeSourceProbe is a model used by Loom operations.
 type KnowledgeSourceProbe = wire.KnowledgeSourceProbe
+
+// KnowledgeSourceProgress is a model used by Loom operations.
+type KnowledgeSourceProgress = wire.KnowledgeSourceProgress
 
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
 type KnowledgeSourcePushConfigureInput = wire.KnowledgeSourcePushConfigureInput
@@ -2779,6 +2803,9 @@ type KnowledgeSourceSyncNowInput = wire.KnowledgeSourceSyncNowInput
 
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
 type KnowledgeSourceSyncNowOutput = wire.KnowledgeSourceSyncNowOutput
+
+// KnowledgeSourceUnread is a model used by Loom operations.
+type KnowledgeSourceUnread = wire.KnowledgeSourceUnread
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
@@ -5992,6 +6019,9 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UnreadItem is a model used by Loom operations.
+type UnreadItem = wire.UnreadItem
 
 // UpgradeSeparated is a model used by Loom operations.
 type UpgradeSeparated = wire.UpgradeSeparated
@@ -9855,6 +9885,17 @@ func (s KnowledgeService) SourceLive(ctx context.Context, in KnowledgeSourceLive
 	return callOperation[KnowledgeSourceLiveOutput](s.client, ctx, "knowledge.source.live", in)
 }
 
+// SourceLocate calls knowledge.source.locate.
+func (s KnowledgeService) SourceLocate(ctx context.Context, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceLocateOutput](s.client, ctx, "knowledge.source.locate", in)
+}
+
 // SourceParseLinks calls knowledge.source.parse_links.
 func (s KnowledgeService) SourceParseLinks(ctx context.Context, in KnowledgeSourceParseLinksInput) (*KnowledgeSourceParseLinksOutput, error) {
 	if in.Namespace == "" {
@@ -9988,6 +10029,9 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 
 // SourceWorkerClaim calls knowledge.source.worker.claim.
 func (s KnowledgeService) SourceWorkerClaim(ctx context.Context, in KnowledgeSourceWorkerClaimInput) (*KnowledgeSourceWorkerClaimOutput, error) {
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
 	}
@@ -14524,6 +14568,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.inspect":               {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.list":                  {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true, replays: true},
+	"knowledge.source.locate":                {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.push_confirm":          {idempotent: false, readOnly: false, replays: false},

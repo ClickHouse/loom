@@ -94,6 +94,9 @@ summary = await run_once(
 - `HostLimits.request_bytes` is the channel's request cap. A document whose upload is
   longer than the cap less 4,096 bytes is counted `too_large` and not sent. Leave it
   unset for a channel with no cap.
+- `HostLimits.call_timeout_s` is how long one tool call lasts at most, 30 seconds by
+  default; the turn's first call lists the connection's tools within it too. A call cut
+  by it ends the turn `timeout`.
 - `summary.turns` holds one report a turn: its `outcome`, `listing`, `error`, `counts`
   and `retired`. `summary.attention` names the sources that wait for a person, each with
   its `status` and `reason`. `summary.served` is false when the server does not serve

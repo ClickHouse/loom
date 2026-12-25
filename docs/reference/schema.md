@@ -258,7 +258,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `document_parses` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` |  |  |  |
 | `document_removals` | `ReplacingMergeTree(version)` | `(org, namespace, address_sha256, removal_id)` |  |  | 2 skip index (minmax, set) |
 | `document_rules` | `ReplacingMergeTree(version)` | `(org, namespace)` |  |  |  |
-| `documents` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` | `toYYYYMM(ingested_at)` |  | 2 skip index (bloom_filter) |
+| `documents` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` | `toYYYYMM(ingested_at)` |  | 3 skip index (bloom_filter) |
 | `embedder_calibration` | `ReplacingMergeTree(version)` | `embedder_model` |  |  |  |
 | `embedding_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(30)` |  |
 | `entity_canonical_map` | `ReplacingMergeTree(version)` | `(org, namespace, mention_text)` | `org` |  | 1 skip index (bloom_filter); 1 projection |
@@ -308,9 +308,11 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `knowledge_source_controls` | `ReplacingMergeTree(version)` | `(org, namespace, source_name)` |  |  |  |
 | `knowledge_source_kept_items` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, item_id)` |  | `toDateTime(recorded_at) + toIntervalDay(90)` |  |
 | `knowledge_source_listings` | `ReplacingMergeTree(version)` | `(org, namespace, source_id)` |  |  |  |
+| `knowledge_source_passes` | `MergeTree` | `(org, namespace, source_id, ended_at, pass_id)` |  | `toDateTime(ended_at) + toIntervalDay(90)` |  |
 | `knowledge_source_push` | `ReplacingMergeTree(version)` | `(org, namespace, source_id)` |  |  |  |
 | `knowledge_source_rules` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, rule_id)` |  |  |  |
 | `knowledge_source_stats` | `ReplacingMergeTree(version)` | `(org, namespace, source_id, kind, computed_at, item_key, access_digest)` |  | `toDateTime(computed_at) + toIntervalDay(7)` |  |
+| `knowledge_source_unread` | `ReplacingMergeTree(version)` | `(org, namespace, source_id, listing_id, reason, address)` |  | `toDateTime(seen_at) + toIntervalDay(30)` |  |
 | `knowledge_sources` | `ReplacingMergeTree(version)` | `(org, namespace, name)` |  |  |  |
 | `knowledge_suite_drafts` | `MergeTree` | `(org, namespace, suite, case_id, drafted_at)` |  |  |  |
 | `knowledge_suite_results` | `MergeTree` | `(org, namespace, memory_key, suite, recorded_at)` |  |  |  |

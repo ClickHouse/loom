@@ -1119,6 +1119,20 @@ async def delete_source_stats_by_namespace(
     )
 
 
+async def delete_source_passes_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """What each pass of a source did; a mirrored source's counts are under the mirror,
+    which a scope holding it erases."""
+    return await delete_scoped(
+        "loom.knowledge_source_passes",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

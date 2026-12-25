@@ -1613,6 +1613,8 @@ describe("an assignment typed in Add a source", () => {
       access: "namespace",
       trust: "",
       trustUnit: "hours",
+      ownerWebhook: "",
+      derived: false,
     });
   });
 });

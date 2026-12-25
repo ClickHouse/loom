@@ -1363,6 +1363,10 @@
               "body",
               "options"
             ],
+            "source_locate": [
+              "body",
+              "options"
+            ],
             "source_parse_links": [
               "body",
               "options"
@@ -5307,6 +5311,12 @@
     "Publication",
     "PublicationError",
     "PublicationSet",
+    "PushDocument",
+    "PushError",
+    "PushNotDue",
+    "PushResult",
+    "PushSession",
+    "PushTurnExpired",
     "Question",
     "ROLE_RANK",
     "RateLimit",

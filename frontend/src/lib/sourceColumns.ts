@@ -9,6 +9,7 @@ import {
   syncBadge,
   workerModeWords,
   type KnowledgeSource,
+  type KnowledgeSourceProgress,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -28,9 +29,38 @@ export interface SourceColumn {
 
 const ABSENT = "—";
 
-/** How far a source's import has come, in the server's words; "—" while it sends none. */
-export function progressText(s: Pick<KnowledgeSource, "progress">): string {
-  return s.progress?.summary || ABSENT;
+function counted(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function numberOf(value: number | null | undefined): number | null {
+  return typeof value === "number" ? value : null;
+}
+
+/** How far a source's current listing has come, in the words `loom knowledge source list
+ *  --progress` prints: the items it read whole, the documents it read, of the upstream's
+ *  estimate when one was given, and the pages a worker committed, "so far" while the
+ *  listing runs, then the documents its passes wrote in the last hour when the server
+ *  sends that rate; of a source shown `admitted`, only the documents the caller may read.
+ *  "—" where the server sends nothing to word. */
+export function progressWords(p: KnowledgeSourceProgress | null | undefined): string {
+  if (!p) return ABSENT;
+  const done = numberOf(p.documents_done);
+  if (p.scope === "admitted") return done === null ? ABSENT : `${counted(done)} documents you can read`;
+  const parts: string[] = [];
+  const items = numberOf(p.items_done);
+  const total = numberOf(p.items_total);
+  if (items !== null && total !== null) parts.push(`${counted(items)} of ${counted(total)} items`);
+  const estimate = numberOf(p.documents_total_estimate);
+  if (done !== null) {
+    parts.push(estimate ? `${counted(done)} of ~${counted(estimate)} documents` : `${counted(done)} documents`);
+  }
+  const pages = numberOf(p.pages_listed);
+  if (pages !== null) parts.push(`${counted(pages)} pages`);
+  if (parts.length === 0) return ABSENT;
+  const rate = numberOf(p.rate_per_hour);
+  const written = rate === null ? "" : ` · ${counted(rate)}/h`;
+  return `${parts.join(", ")}${p.listing_ended_at ? "" : " so far"}${written}`;
 }
 
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
@@ -55,7 +85,7 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
     },
     // How a source worker's registration reads ("read live") until the server sends a mode.
     { key: "mode", label: "Mode", text: s.mode || workerModeWords(s) || ABSENT },
-    { key: "progress", label: "Progress", text: progressText(s) },
+    { key: "progress", label: "Progress", text: progressWords(s.progress) },
     { key: "who_reads", label: "Who reads", text: readerPolicyShort(s.access_rule) },
     successText
       ? { key: "last_success", label: "Last success", text: successText, time: success }

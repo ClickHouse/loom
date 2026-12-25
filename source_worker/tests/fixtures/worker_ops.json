@@ -15,6 +15,16 @@
           ],
           "default": null
         },
+        "name": {
+          "default": "",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "namespace": {
+          "default": "",
+          "maxLength": 256,
+          "type": "string"
+        },
         "org": {
           "type": "string"
         },
@@ -314,6 +324,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "acl_stale": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "failed": {
               "default": 0,
               "minimum": 0,
@@ -343,6 +358,30 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            },
+            "pages": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "passed": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "profile_refused": {
               "default": 0,
@@ -711,6 +750,19 @@
         "seq": {
           "minimum": 1,
           "type": "integer"
+        },
+        "total_estimate": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

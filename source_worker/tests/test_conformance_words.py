@@ -137,6 +137,8 @@ class _Items:
     listing call that fails raises."""
 
     budgeted: ClassVar[bool] = False
+    removal_needs_proof = False
+    absence_retires = True
     # Whether a listing whose call failed ends complete anyway: the mistake
     # `complete_enumeration` catches.
     complete_on_error: ClassVar[bool] = False
@@ -202,6 +204,8 @@ class _UpstreamItems:
     `gone_on` reads gone."""
 
     budgeted: ClassVar[bool] = True
+    removal_needs_proof = False
+    absence_retires = True
 
     def __init__(self, upstream: Upstream, gone_on: frozenset[int]) -> None:
         self._upstream, self._gone_on = upstream, gone_on

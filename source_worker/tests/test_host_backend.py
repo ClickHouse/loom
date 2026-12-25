@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,13 @@ from loom_source_worker.host_backend import HostBackend
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
 from loom_source_worker.mapping_budget import MappingRefused
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import (
+    ONE_DOCUMENT,
+    ReaderError,
+    StepSpent,
+    ToolDefinition,
+    ToolResult,
+)
 from test_reader_contract import _mapping, _raw, _Upstream
 from test_sync_engine import _NO_COUNTS, _Server
 
@@ -105,7 +112,8 @@ class _Host:
         assert ref == "docs"
         if self.listing_raises is not None:
             raise self.listing_raises
-        return await self.upstream.list_tools()
+        # The host's function is given no deadline: the reader holds the call to its own.
+        return await self.upstream.list_tools(deadline=math.inf)
 
     async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
         self.received.append(("call_tool", args, kwargs))
@@ -210,6 +218,7 @@ async def test_host_backend_never_sees_a_token(
         "mappings",
         "allowed_refs",
         "home_namespace",
+        "call_timeout_s",
     ]
     assert list(inspect.signature(run_once).parameters) == [
         "call_tool",
@@ -457,6 +466,44 @@ async def test_a_result_the_channel_refuses_for_size_is_too_large(tmp_path: Path
     assert sorted(server.copies) == [page for page in _PAGES if page != "page-2"]
 
 
+class _Stalled(_Host):
+    """A host whose channel never answers a call of the upstream server."""
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
+        if args[0] != LOOM_REF:
+            await asyncio.Event().wait()
+        return await super().call_tool(*args, **kwargs)
+
+
+async def test_a_tool_call_ends_by_the_hosts_call_timeout(tmp_path: Path) -> None:
+    """Fails when a tool call the host's channel never answers holds the turn past the
+    host's own bound of one call."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    limits = HostLimits(turns=1, call_timeout_s=0.2)
+    (turn,) = (await _run(_Stalled(_Assigned()), tmp_path, limits=limits)).turns
+    assert (turn.outcome, turn.error, turn.listing) == ("done", "timeout", "partial")
+    assert loop.time() - started < 2
+
+
+async def test_a_mappings_pace_holds_across_the_readers_of_one_connection() -> None:
+    """Fails when each reader bound to a connection starts the mapping's pace again: a
+    turn's live checks bind readers one after another, and each one's first call would
+    reach the upstream with no wait after the last one's."""
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.01}}
+    host = _Host(_Assigned())
+    backend = _backend(host, raw=raw)
+    deadline = asyncio.get_running_loop().time() + 30
+    await (await backend.bind(_binding(raw))).fetch("page-1", deadline=deadline)
+
+    # The next call may start 100 s after the first, past the step's deadline: the next
+    # reader sends nothing.
+    second = await backend.bind(_binding(raw))
+    with pytest.raises(StepSpent):
+        await second.fetch("page-1", deadline=deadline)
+    assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
+
+
 async def test_a_put_over_the_channels_request_cap_is_counted_and_not_sent(
     tmp_path: Path,
 ) -> None:
@@ -485,7 +532,7 @@ _CHANNEL_CODES = (
 )
 # The codes the engine counts on one document, read from the engine: one it gains is a
 # case here. A tool listing reads no document, so each of them ends the turn there.
-_DOCUMENT_CODES = sorted(sync._ONE_DOCUMENT)
+_DOCUMENT_CODES = sorted(ONE_DOCUMENT)
 _REFUSALS = [
     *((code, "call", "listed") for code in (*_CHANNEL_CODES, "none of them")),
     *(
@@ -573,37 +620,39 @@ async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
         assert server.commits[-1]["done"] and server.observed() == [] and server.copies == {}
 
 
-def _follow_up(raw: dict[str, Any]) -> dict[str, Any]:
-    """`raw` as version 2, with a follow-up this build does not run."""
-    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
-    return {
-        **raw,
-        "version": 2,
-        "fetch": {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]},
+def _over_http(raw: dict[str, Any]) -> dict[str, Any]:
+    """`raw` as version 2, with a fetch that is an HTTP request, which the host's
+    channel does not send."""
+    fetch = {
+        key: value
+        for key, value in raw["fetch"].items()
+        if key not in ("tool", "definition_sha256", "arguments")
     }
+    fetch["http"] = {"path": ["pages", {"$value": "document_id"}]}
+    return {**raw, "version": 2, "fetch": fetch}
 
 
-def test_a_mapping_with_a_feature_this_build_does_not_run_is_left_out(
+def test_a_mapping_with_an_http_request_is_left_out(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a mapping with a follow-up is held, which would read its documents in
-    part, when the warning does not name its file, or when the version 1 mapping beside
-    it is left out too."""
+    """Fails when a mapping with an HTTP request is held, which the host's channel
+    cannot send, when the warning does not name its file, or when the tool mapping
+    beside it is left out too."""
     directory = _mappings(tmp_path)
-    (directory / "comments.json").write_text(json.dumps(_follow_up(_raw())))
+    (directory / "pages.json").write_text(json.dumps(_over_http(_raw())))
     with caplog.at_level(logging.WARNING, logger="loom_source_worker.host"):
         assert list(load_mappings(directory)) == [_DIGEST]
     (line,) = [r.getMessage() for r in caplog.records if r.name == "loom_source_worker.host"]
-    assert line == "mapping comments.json is left out: this worker does not run follow_ups"
+    assert line == "mapping pages.json is left out: this worker calls tools only"
 
 
-async def test_a_bound_mapping_this_build_does_not_run_is_refused_before_any_call() -> None:
-    """Fails when a backend given a mapping that `load_mappings` leaves out reads it in
-    part instead of refusing it before any call of the host."""
+async def test_a_bound_mapping_with_an_http_request_is_refused_before_any_call() -> None:
+    """Fails when a backend given a mapping that `load_mappings` leaves out sends any of
+    it through the host instead of refusing it before any call."""
     host = _Host(_Assigned())
-    raw = _follow_up(_raw())
+    raw = _over_http(_raw())
     backend = _holding(host, load(json.dumps(raw).encode()))
-    with pytest.raises(ValueError, match="^the mapped reader does not run follow_ups$"):
+    with pytest.raises(ValueError, match="^the mcp_mapped reader calls tools only$"):
         await backend.bind(_binding(raw))
     assert host.received == []
 
@@ -713,6 +762,59 @@ async def test_a_mapping_that_claims_words_is_qualified_on_its_recording(tmp_pat
     assert outcome(await qualified(plan), "listing") == ("proven", "")
     # A mapping without the block claims nothing.
     assert _backend(host).qualification_plan(_binding()) is None
+
+
+async def test_a_paced_mapping_is_qualified_on_its_recording_with_no_wait(
+    tmp_path: Path,
+) -> None:
+    """Fails when the reader of a recorded epoch keeps the mapping's pace: the recording
+    answers each call at once, and at one call every 1,000 s each call after the first
+    would be refused as the step's time spent, so words the recording proves would
+    fail."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    paced = {"requests_per_second": 0.001}
+    raw = _claiming(_recording(tmp_path, {"ids": ids}), ["listing"], pacing=paced)
+    mapping = load(json.dumps(raw).encode())
+    plan = _holding(_Host(_Assigned()), mapping).qualification_plan(
+        _binding(raw, items=("scope-0001",))
+    )
+    assert plan is not None
+    async with asyncio.timeout(5):
+        assert outcome(await qualified(plan), "listing") == ("proven", "")
+
+
+class _Counting(_Upstream):
+    """The scripted server, advertising `count-pages` read-only beside its own tools."""
+
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        counted = ToolDefinition("count-pages", _COUNT_INPUT, None, True)
+        return [*await super().list_tools(deadline=deadline), counted]
+
+
+async def test_a_live_operation_keeps_the_pace_of_its_connections_readers() -> None:
+    """Fails when a live operation calls the bound connection with no wait for the
+    mapping's pace: a turn's live check would reach the upstream back to back with the
+    turn's reader."""
+    raw = {
+        **_raw(),
+        "version": 2,
+        "pacing": {"requests_per_second": 0.01},
+        "live_ops": [_PAGE_COUNT],
+        "conformance": {"words": ["live_ops"]},
+    }
+    host = _Host(_Assigned())
+    host.upstream = _Counting()
+    backend = _backend(host, raw=raw)
+    plan = backend.qualification_plan(_binding(raw))
+    assert plan is not None
+    (operation,) = plan.live_ops
+    deadline = asyncio.get_running_loop().time() + 30
+    await (await backend.bind(_binding(raw))).fetch("page-1", deadline=deadline)
+
+    # The operation's call may start 100 s after the reader's, past its deadline.
+    with pytest.raises(StepSpent):
+        await operation.run(operation.golden, upstream=None, deadline=deadline)
+    assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
 
 
 @pytest.mark.parametrize(

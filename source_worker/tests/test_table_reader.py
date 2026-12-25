@@ -208,10 +208,10 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
     reader = table.reader(profile(password, page_rows=2))
     await _pages(reader)
     await reader.fetch("row-1", deadline=_soon())
-    assert table.kinds() == ["readonly", "listing", "listing", "body"]
+    assert table.kinds() == ["readonly", "listing", "listing", "count", "body"]
     asked, *bounded = table.requests
     assert not {*_LIMITS, "max_result_rows"} & set(asked.url.params)
-    for request, most in zip(bounded, ("2", "2", "1"), strict=True):
+    for request, most in zip(bounded, ("2", "2", "1", "1"), strict=True):
         settings = {name: request.url.params[name] for name in _LIMITS}
         assert (settings, request.url.params["max_result_rows"]) == (_LIMITS, most)
 
@@ -254,7 +254,15 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
             Row(hostile, START_MS, body="Another container's row.", container="other"),
         ]
     )
-    held = profile(password, "container", "deleted", "private", items=[item], page_rows=1)
+    held = profile(
+        password,
+        "container",
+        "deleted",
+        "private",
+        items=[item],
+        page_rows=1,
+        deletion_mode="column",
+    )
     reader = table.reader(held, dataclasses.replace(BINDING, items=(item,)))
     assert _ids(await _pages(reader)) == [hostile, "plain"]
     assert (await reader.fetch(hostile, deadline=_soon())).text == "The hostile row."
@@ -266,8 +274,11 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         assert hostile not in statement and item not in statement and " OR " not in statement
         if kind != "readonly":
             assert values["item"] == item
+    # A column listing from the table's start reads the scope's count, its estimate, on
+    # its own before its first page.
+    assert table.kinds()[:2] == ["readonly", "count"]
     assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
-        ("readonly", "listing", "body", "marks"), 1
+        ("readonly", "count", "listing", "body", "marks"), 1
     )
     (listing,) = by_kind["listing"]
     # Every column is written with its table, so a column the profile maps is never
@@ -290,7 +301,7 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         (f"{START_MS // 1000}.000", hostile),
         (f"{START_MS // 1000}.001", "plain"),
     ]
-    sent = table.requests[2].url.params["param_id"]
+    sent = table.requests[3].url.params["param_id"]
     assert sent == "it's \\\\ a\\tid' OR 1 = 1 --"
     # `FINAL` is the profile's to ask.
     final = Table(_rows(1))
@@ -311,7 +322,7 @@ async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password
     await _pages(source.reader(BINDING))
 
     keys = [request.headers["x-clickhouse-key"] for request in table.requests]
-    assert keys == ["first-password"] * 3 + ["second-password"] * 2
+    assert keys == ["first-password"] * 4 + ["second-password"] * 3
     for request in table.requests:
         assert request.headers["x-clickhouse-user"] == "reader"
         assert "authorization" not in request.headers
@@ -426,7 +437,7 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
     for kind, statement, values in table.sent[1:]:
         assert "`feed`.`documents`.`repository` = {item:String}" in statement, kind
         assert values["item"] == "acme/widgets"
-    assert table.kinds() == ["readonly", "listing", "body", "body", "marks"]
+    assert table.kinds() == ["readonly", "listing", "count", "body", "body", "marks"]
 
 
 async def test_a_stale_table_ends_the_turn_and_retires_nothing(
@@ -456,7 +467,7 @@ async def test_a_stale_table_ends_the_turn_and_retires_nothing(
     # A profile that maps no `fresh_until` asks no such statement.
     plain = Table(_rows(1))
     await _pages(plain.reader(profile(password)))
-    assert plain.kinds() == ["readonly", "listing"]
+    assert plain.kinds() == ["readonly", "listing", "count"]
 
 
 _WHOLE = b'{"meta":[],"data":[{"id":"row-1","at":"1767571201000"}],"rows":1}'
@@ -706,6 +717,31 @@ async def test_an_oversized_or_reserved_tag_is_left_out(
         "https://example.com/a",
         "2026-01-05T00:00:00+00:00",
     )
+
+
+async def test_a_row_sends_what_it_declares_it_was_produced_from(password: Path) -> None:
+    """Fails when a profile that maps `labels` or `derived_from_run` does not send what
+    the row declares, an empty array included (content from outside Loom), when one that
+    maps neither sends either, or when a value that is no array of strings costs more
+    than its row."""
+    rows = [
+        Row("a", START_MS, labels=["handbook"], run="run-7"),
+        Row("b", START_MS + 1000, labels=[]),
+        Row("c", START_MS + 2000, labels=["handbook", 7]),
+    ]
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "labels", "derived_from_run"))
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    assert (puts["a"]["labels"], puts["a"]["derived_from_run"]) == (["handbook"], "run-7")
+    assert puts["b"]["labels"] == [] and "derived_from_run" not in puts["b"]
+    assert "c" not in puts and report.counts["uploaded"] == 2
+    (_, body, _) = next(sent for sent in table.sent if sent[0] == "body")
+    assert "`read_from` AS labels" in body and "`run_id` AS derived_from_run" in body
+
+    table, loom = Table([Row("a", START_MS, labels=["handbook"], run="run-7")]), _Held()
+    await _turn(loom, table, profile(password))
+    (put,) = loom.sent("put")
+    assert not {"labels", "derived_from_run"} & set(put)
 
 
 @pytest.mark.parametrize(

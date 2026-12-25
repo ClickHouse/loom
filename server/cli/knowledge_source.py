@@ -1,7 +1,9 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`
-and its `worker-*` commands: a namespace's document sources over a running server's
-`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
-and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
+"""`loom knowledge source list|inspect|check|locate|add|update|rotate|sync-now|assign|exclude|
+push|remove` and its `worker-*` commands: a namespace's document sources over a running
+server's `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored
+source and `check` probes one; both are in `server.cli.knowledge_source_inspect`.
+`locate`, in `server.cli.knowledge_source_locate`, prints where Loom stands on links or
+stored addresses. `push` reads,
 starts, confirms and ends the change notifications a source's provider sends; its
 commands are in `server.cli.knowledge_source_push`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
@@ -145,7 +147,13 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
         "or a service account's",
     )
-    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument(
+        "--reader",
+        required=True,
+        help="The reader the worker runs; push for a source the owner's own service sends "
+        "(PushSession in the SDKs), with the push profile digest, --selection listed and the "
+        "one --item '*'",
+    )
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
     p_assign.add_argument(
         "--generation", required=True, type=int, help="The connection's generation, from 1"
@@ -195,6 +203,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "read it; left out, the deployment's default",
     )
     p_assign.add_argument(
+        "--owner-webhook",
+        default=None,
+        metavar="WEBHOOK_ID",
+        help="Of a table or push source: the webhook_id of a webhook of the namespace that "
+        "takes source.erasure_notice, told when an erasure removes documents of the source; "
+        "'' clears it. Left out, the source keeps its own",
+    )
+    p_assign.add_argument(
+        "--derived",
+        choices=("true", "false"),
+        default=None,
+        help="Of a table or push source: true when its documents are produced from Loom "
+        "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
+        "own",
+    )
+    p_assign.add_argument(
         "--preview-sha256",
         default="",
         metavar="HASH",
@@ -237,14 +261,30 @@ def register_knowledge_source_cli(ksub: Any) -> None:
 
 
 def _register_reads(ssub: Any) -> None:
-    """`list`, then `inspect` and `check`."""
+    """`list`, then `inspect`, `check` and `locate`."""
     p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
     _common(p_list)
+    shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--progress",
+        action="store_true",
+        help="Print a table of each source's first and last complete listing, listing "
+        "progress, write rate and last good pass instead",
+    )
+    shown.add_argument(
+        "--unread",
+        action="store_true",
+        help="Print a table of what each source's last complete full listing did not read, "
+        "by reason, instead; an admin of the namespace is shown the counts",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
 
     register_knowledge_source_inspect_cli(ssub)
+    from server.cli.knowledge_source_locate import register_knowledge_source_locate_cli
+
+    register_knowledge_source_locate_cli(ssub)
 
 
 def _register_exclude(ssub: Any) -> None:
@@ -1616,7 +1656,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
 # Each access count of a source entry and what it counts, in the order a line names them.
 _ACCESS_COUNTS = (
     ("access_stale", "copies withheld because their access list is older than its bound"),
-    ("access_missing", "documents not stored because they have no list"),
+    ("access_missing", "documents not stored because they have no usable list"),
     ("withheld_n1", "kept back by the worker"),
 )
 
@@ -1624,8 +1664,8 @@ _ACCESS_COUNTS = (
 def _access_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
     """`<name>: ...` of each listed source whose access counts, which a namespace admin
     alone is answered, are not all zero: its copies withheld for a list past the source's
-    bound, its documents not stored for want of a list, and those its worker kept back,
-    each part only when non-zero."""
+    bound, its documents not stored for want of a usable list, and those its worker kept
+    back, each part only when non-zero."""
     lines = []
     for source in sources:
         if not isinstance(source, Mapping):
@@ -1657,6 +1697,11 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.progress:
+        return _call(args, "knowledge.source.list", {}, show=_print_progress)
+    if args.unread:
+        return _call(args, "knowledge.source.list", {}, show=_print_unread)
+
     def notes(out: dict[str, Any]) -> list[str]:
         return (
             _lifecycle_lines(out.get("sources") or [])
@@ -1672,6 +1717,126 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+# What `list --progress` prints for an answer whose sources carry no `progress`.
+_NO_PROGRESS = "This server does not report progress."
+
+
+def _print_progress(out: dict[str, Any]) -> None:
+    """`list --progress`: one row a source, its engine, when its first and its last
+    complete listing ended, how far its current listing has come (`_progress_words`), the
+    documents its passes wrote in the last hour and when its newest good pass ended; '—'
+    for what the answer leaves empty."""
+    sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
+    if sources and not any("progress" in s for s in sources):
+        print(_NO_PROGRESS, file=sys.stderr)
+        return
+    rows = [
+        (
+            "SOURCE",
+            "ENGINE",
+            "FIRST COMPLETE",
+            "LAST COMPLETE",
+            "PROGRESS",
+            "WRITTEN/H",
+            "LAST GOOD PASS",
+        )
+    ]
+    for source in sources:
+        found, sync = source.get("progress"), source.get("sync")
+        progress: dict[str, Any] = found if isinstance(found, dict) else {}
+        synced: dict[str, Any] = sync if isinstance(sync, dict) else {}
+        passes = [p for p in source.get("last_good_pass") or [] if isinstance(p, dict)]
+        ended = max((str(p.get("ended_at") or "") for p in passes), default="")
+        rate = progress.get("rate_per_hour")
+        rows.append(
+            (
+                str(source.get("name") or ""),
+                str(progress.get("engine") or "—"),
+                str(synced.get("first_full_at") or "—"),
+                str(synced.get("last_full_at") or "—"),
+                _progress_words(progress),
+                f"{rate:,}" if type(rate) is int else "—",
+                ended or "—",
+            )
+        )
+    _print_table(rows)
+
+
+def _print_table(rows: Sequence[Sequence[str]]) -> None:
+    """`rows`, the first its header, as columns aligned to their widest cell."""
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+
+
+def _print_unread(out: dict[str, Any]) -> None:
+    """`list --unread`: one row a source, when its last complete full listing was recorded
+    and what it did not read (`unread_counts`); '—' for a source the answer gives no
+    summary of."""
+    rows = [("SOURCE", "LISTING", "NOT READ")]
+    for source in out.get("sources") or ():
+        if not isinstance(source, dict):
+            continue
+        found = source.get("unread")
+        unread: dict[str, Any] = found if isinstance(found, dict) else {}
+        rows.append(
+            (
+                _one_line(str(source.get("name") or "")),
+                _one_line(str(unread.get("at") or "—")),
+                unread_counts(unread) if unread else "—",
+            )
+        )
+    _print_table(rows)
+
+
+# What an admin below platform admin is told of a source whose every item is private.
+PRIVATE_ONLY = "platform admins only: every item of the source is private"
+
+
+def unread_counts(unread: dict[str, Any]) -> str:
+    """An `unread` summary's counts as `reason=n`, then `reason=unknown` for each reason
+    whose count could not be read; `none` when it counts nothing, and `PRIVATE_ONLY` for a
+    record only platform admins are shown (`private_only`)."""
+    if unread.get("private_only") is True:
+        return PRIVATE_ONLY
+    counts = unread.get("counts")
+    pairs = [
+        f"{_one_line(str(reason))}={n}"
+        for reason, n in (counts.items() if isinstance(counts, dict) else ())
+        if type(n) is int
+    ]
+    pairs += [f"{_one_line(str(r))}=unknown" for r in unread.get("uncounted") or ()]
+    return ", ".join(pairs) or "none"
+
+
+def _progress_words(progress: dict[str, Any]) -> str:
+    """A source's `progress` in the words the dashboard shows without the rate: its items
+    and documents done, of the upstream's estimate, and the pages a worker committed, "so
+    far" while its listing runs; only the documents the caller may read of a mirrored
+    source. '—' when it says nothing."""
+
+    def number(key: str) -> int | None:
+        value = progress.get(key)
+        return value if type(value) is int else None
+
+    done, estimate = number("documents_done"), number("documents_total_estimate")
+    if progress.get("scope") == "admitted":
+        return "—" if done is None else f"{done:,} documents you can read"
+    parts = []
+    items, total = number("items_done"), number("items_total")
+    if items is not None and total is not None:
+        parts.append(f"{items:,} of {total:,} items")
+    if done is not None:
+        parts.append(f"{done:,} of ~{estimate:,} documents" if estimate else f"{done:,} documents")
+    if (pages := number("pages_listed")) is not None:
+        parts.append(f"{pages:,} pages")
+    if not parts:
+        return "—"
+    return ", ".join(parts) + ("" if progress.get("listing_ended_at") else " so far")
 
 
 _RECORDING_ITEMS = "a recording source takes --meeting-id, not --link, --item or --item-json"
@@ -2177,6 +2342,8 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--owner-webhook", args.owner_webhook),
+        ("--derived", args.derived),
     ):
         if given is not None:
             words += option(flag, str(given))
@@ -2257,6 +2424,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["access"] = args.access
     if args.permission_lag_bound_s is not None:
         body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Kept on the source's card: a run that leaves one out keeps the card's.
+    if args.owner_webhook is not None:
+        body["owner_webhook"] = args.owner_webhook
+    if args.derived is not None:
+        body["derived"] = args.derived == "true"
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and

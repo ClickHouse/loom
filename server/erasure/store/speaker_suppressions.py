@@ -128,6 +128,24 @@ async def active_entries(
         )
 
 
+async def created_at_of(
+    org: str, namespace: str, entry_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` was created, by id: an id with no active row
+    (an entry removed since) is absent. Reads no hash of the person."""
+    ids = sorted(set(entry_ids))
+    if not ids:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT entry_id, created_at FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND entry_id IN {ids:Array(String)} LIMIT {n:UInt32}",
+            {"org": org, "ns": namespace, "ids": ids, "n": len(ids)},
+        )
+    return {str(r["entry_id"]): r["created_at"] for r in rows}
+
+
 async def entries_erased_whole_at(
     org: str, namespace: str, address_sha256: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -168,6 +186,40 @@ async def entries_erased_whole_among(
             " AND hasAny(added_sha256, {at:Array(String)}))"
             " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
             {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
+        )
+
+
+async def entries_holding(
+    org: str,
+    namespaces: Sequence[str],
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The active entries of `namespaces` that hold any of the documents at
+    `address_sha256s`, oldest first, at most `limit`: each with the hashes its
+    `added_sha256` holds (`whole_hits`, the document kept out whole) and those its
+    `unit_sha256` holds (`unit_hits`, the person's turns kept out of it). Never a hash of
+    the person."""
+    if not (namespaces and address_sha256s):
+        return []
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT namespace, entry_id, created_at,"
+            " arrayFilter(h -> has(added_sha256, h), {at:Array(String)}) AS whole_hits,"
+            " arrayFilter(h -> has(unit_sha256, h), {at:Array(String)}) AS unit_hits"
+            f" FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {nss:Array(String)} AND state = 'active'"
+            " AND (hasAny(added_sha256, {at:Array(String)})"
+            " OR hasAny(unit_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {
+                "org": org,
+                "nss": sorted(set(namespaces)),
+                "at": sorted(set(address_sha256s)),
+                "cap": limit,
+            },
         )
 
 

@@ -32,7 +32,8 @@ from ._syntax import canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
 from .loom_client import HttpLoom, LoomOps
-from .service_backend import Profile, ServiceBackend, load_profiles
+from .readers.table_contract import ContractRefused
+from .service_backend import Profile, ServiceBackend, load_profiles, reader_classes
 from .sync import SyncLimits, run_turn
 from .sync_binding import SyncBackend
 
@@ -69,6 +70,9 @@ class _Settings(Strict):
     documents_per_turn: Annotated[int, Field(ge=1, le=10_000)] = 500
     # The uploads one batch carries at most, to a server that takes batches.
     batch_entries: Annotated[int, Field(ge=1, le=500)] = 500
+    # How long one upstream call of a mapped reader waits at most, in seconds: the
+    # connection, the answer's headers and every piece of its body.
+    call_timeout_seconds: Annotated[int, Field(ge=1, le=120)] = 30
 
 
 class _Stopped(Exception):
@@ -131,10 +135,14 @@ def parse_settings(raw: bytes) -> _Settings:
 
 def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
     """The profiles of the settings' directory and their backend. A file that is no
-    profile, and a profile its reader does not admit, stop the process."""
+    profile, and a profile its reader does not admit, stop the process; one that breaks
+    its table contract names its file, the rule's keys and the rule's code."""
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
-        return profiles, ServiceBackend(profiles.values())
+        classes = reader_classes(call_timeout_s=settings.call_timeout_seconds)
+        return profiles, ServiceBackend(profiles.values(), classes)
+    except ContractRefused as refused:
+        raise StartupError(f"invalid reader profile {refused.text} ({refused.code})") from None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 
@@ -150,34 +158,52 @@ async def serve(
     stop: asyncio.Event,
     jitter: Callable[[], float] = random.random,
     wait: Callable[[asyncio.Event, float], Awaitable[None]] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> None:
     """Run turns until `stop` is set, one at a time. After a turn that ended, the next
     claim follows at once; when nothing is due, or the server paced the turn, the loop
     waits what the answer asked, `poll_seconds` at most; after anything else it waits
-    `poll_seconds`. `jitter` answers a number from 0 to 1, and `wait` waits for `stop`
-    for some seconds."""
+    `poll_seconds`. A profile whose reader's own pace ended a turn is left out of the
+    claims until that pace lets its next request start, so the other profiles' sources
+    are claimed meanwhile; when nothing else is due, the loop waits for the first
+    profile left out to be back. `jitter` answers a number from 0 to 1, `wait` waits
+    for `stop` for some seconds, and `clock` reads the running loop's time, which a
+    reader's deadline and pace are read on."""
     wait = wait or _wait
+    clock = clock or asyncio.get_running_loop().time
     guarded = _UntilStopped(loom, stop)
+    # When each profile left out of the claims is back, on `clock`.
+    resting: dict[str, float] = {}
     while not stop.is_set():
         pause = float(poll_seconds)
-        # A claim names at least one profile digest: without a profile nothing is sent.
-        if digests:
+        at = clock()
+        resting = {digest: back for digest, back in resting.items() if back > at}
+        claimable = [digest for digest in digests if digest not in resting]
+        idle = True  # no source of a claimable profile is due
+        # A claim names at least one profile digest: without one nothing is sent.
+        if claimable:
             try:
                 report = await run_turn(
                     guarded,
                     backend,
                     readers=readers,
-                    digests=digests,
+                    digests=claimable,
                     limits=limits,
-                    now=asyncio.get_running_loop().time,
+                    now=clock,
                     sleep=partial(_sit_out, stop),
                 )
             except _Stopped:
                 return
+            if report.pace_wait is not None:
+                digest, wait_s = report.pace_wait
+                resting[digest] = clock() + wait_s
             if report.outcome == "done" and not report.retry_after_s:
                 continue
             if report.outcome in ("none", "done") and report.retry_after_s > 0:
                 pause = min(pause, float(report.retry_after_s))
+            idle = report.outcome == "none"
+        if idle and resting:
+            pause = min(pause, max(min(resting.values()) - clock(), 0.0))
         await wait(stop, pause * (1 + JITTER * jitter()))
 
 

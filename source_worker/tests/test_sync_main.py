@@ -4,6 +4,7 @@ stops."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +22,11 @@ import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
 from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
+from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
+from mapped_fakes import HTTP_MAPPING, ORIGIN, Clock, Origin, PagesApi, profile, tool_call
 from turn_fakes import Loom, Pages, over_http, refusal
 
 _PAGES = {"reader": "pages", "documents": {"a": "text a", "b": "text b"}}
@@ -68,12 +72,13 @@ def test_an_unknown_settings_key_stops_the_process(
 ) -> None:
     """Fails when settings with an unknown or repeated key, a Loom origin that is not
     https, a poll interval outside 15 to 3600, a turn's uploads outside 1 to 10,000, a
-    batch's outside 1 to 500 or a relative path start the process, or the refusal
-    repeats a value."""
+    batch's outside 1 to 500, a call's timeout outside 1 to 120 or a relative path start
+    the process, or the refusal repeats a value."""
     good = _settings(tmp_path)
     parsed = parse_settings(json.dumps(good).encode())
     assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.batch_entries) == (60, 500, 500)
     assert parsed.loom_ca_file is None
+    assert parsed.call_timeout_seconds == 30
     for changed in (
         {"loom_tokenfile": "/run/token"},
         {"loom_origin": "http://loom.example"},
@@ -85,6 +90,8 @@ def test_an_unknown_settings_key_stops_the_process(
         {"documents_per_turn": 10_001},
         {"batch_entries": 0},
         {"batch_entries": 501},
+        {"call_timeout_seconds": 0},
+        {"call_timeout_seconds": 121},
         {"profiles_dir": "profiles"},
         {"loom_ca_file": "ca.pem"},
         {"org": ""},
@@ -119,6 +126,42 @@ def test_a_profile_digest_is_canonical_and_check_prints_it(
 
     feeds = parse_profile(b'{"reader": "feeds"}').digest
     assert capsys.readouterr().out == f"{feeds}  feeds.json\n{profile.digest}  wiki.json\n"
+
+
+def test_check_prints_the_digest_of_each_mapped_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a profile of a mapped reader, over HTTP or over a protocol server, does
+    not load, or when `--check` sends a request for one."""
+    tools = copy.deepcopy(HTTP_MAPPING)
+    tools["fetch"] = {
+        **{key: value for key, value in tools["fetch"].items() if key != "http"},
+        **tool_call("get", id={"$value": "document_id"}),
+    }
+    tools["list"] = {
+        **{key: value for key, value in tools["list"].items() if key != "http"},
+        **tool_call("list", cursor={"$value": "cursor"}, since={"$value": "since"}),
+    }
+    documents = {
+        "http.json": {"reader": "http_mapped", "origin": ORIGIN, "mapping": HTTP_MAPPING},
+        "tools.json": {"reader": "mcp_mapped", "origin": ORIGIN, "path": "/mcp", "mapping": tools},
+    }
+    settings = _settings(tmp_path, call_timeout_seconds=10)
+    for name, document in documents.items():
+        (tmp_path / "profiles" / name).write_text(json.dumps(document))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _no_request)
+    _run_main(monkeypatch, tmp_path, settings, "--check")
+
+    digests = {
+        name: parse_profile(json.dumps(doc).encode()).digest for name, doc in documents.items()
+    }
+    assert capsys.readouterr().out == "".join(
+        f"{digests[name]}  {name}\n" for name in sorted(documents)
+    )
+
+
+async def _no_request(*_: object) -> httpx.Response:
+    raise AssertionError("--check sent a request")
 
 
 def test_check_prints_how_many_paths_a_field_profile_keeps_and_redacts(
@@ -183,6 +226,47 @@ def test_a_profile_its_reader_does_not_admit_stops_the_process(
             with pytest.raises(SystemExit) as stopped:
                 _run_main(monkeypatch, tmp_path, unlisted, *arguments)
             assert stopped.value.code == "loom-source-sync: invalid reader profile"
+
+
+def test_a_table_profile_that_breaks_its_contract_names_its_file_and_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the process starts, or `--check` passes, with a table profile that
+    breaks its contract, or the refusal leaves out the file, the rule's keys or its
+    code."""
+    settings = _settings(tmp_path)
+    password = table_fakes.secret(tmp_path / "password", "table-password")
+    path = tmp_path / "profiles" / "wiki.json"
+    broken = [
+        (
+            {"deletion_mode": ["column", "snapshot"]},
+            "deletion_mode names one mode, not both (deletion_mode_both)",
+        ),
+        (
+            {"namespaces": ["team", "other"]},
+            "a contract 1 profile names exactly one namespace (namespaces_not_one)",
+        ),
+    ]
+    for keys, refused in broken:
+        path.write_text(json.dumps(table_fakes.document(password, **keys)))
+        for arguments in ((), ("--check",)):
+            with pytest.raises(SystemExit) as stopped:
+                _run_main(monkeypatch, tmp_path, settings, *arguments)
+            assert stopped.value.code == (
+                f"loom-source-sync: invalid reader profile wiki.json: {refused}"
+            )
+    for key, refused in (
+        ("contract", "contract: 1 is required in a table profile (contract_missing)"),
+        ("access", "access is required: namespace or per_document (access_mode_missing)"),
+    ):
+        unmarked = table_fakes.document(password)
+        del unmarked[key]
+        path.write_text(json.dumps(unmarked))
+        with pytest.raises(SystemExit) as stopped:
+            _run_main(monkeypatch, tmp_path, settings, "--check")
+        assert (
+            stopped.value.code == f"loom-source-sync: invalid reader profile wiki.json: {refused}"
+        )
 
 
 def test_a_missing_token_file_stops_the_process_and_names_no_path(
@@ -309,6 +393,92 @@ async def test_a_turn_the_server_paced_is_followed_by_a_wait(
     assert [name for name, _ in served.ops] == ["claim", "stored", "commit"]
     assert (served.sent("commit")[0]["done"], served.sent("commit")[0]["error"]) == (True, "")
     assert waits.asked == [waited]
+
+
+class _ByProfile(Loom):
+    """`Loom` over one source of each profile in `turns`, by digest, with its reader and
+    the turns it has left: a claim answers the first of them it names, in `turns`'
+    order, and `none` once none of them has a turn left."""
+
+    def __init__(self, turns: dict[str, tuple[str, int]]) -> None:
+        super().__init__()
+        self.turns = turns
+        self.retry_after_s = 3600
+
+    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+        self.due = 0
+        for digest, (reader, left) in self.turns.items():
+            if digest in digests and left > 0:
+                self.turns[digest] = (reader, left - 1)
+                self.reader, self.digest, self.due = reader, digest, 1
+                break
+        return await super().claim(readers, digests)
+
+
+async def test_a_profile_the_reader_pace_ended_is_left_out_of_the_claims_for_that_pace() -> None:
+    """Fails when a turn whose mapping's pacing lets its next request start only past the
+    turn's end is followed by a claim of its profile before the pacing allows a request,
+    which would end at that request with nothing sent, or by a wait while another
+    profile's source is due: that one is claimed meanwhile, and the loop waits only once
+    nothing else is due, until the paced profile is back."""
+    clock = Clock()
+    site = Origin(PagesApi(["a", "b"]))
+    # One request every 200 s, longer than a turn's 150 s, and a full listing as the
+    # claim's source reads.
+    raw = copy.deepcopy(HTTP_MAPPING)
+    raw["pacing"] = {"requests_per_second": 0.005}
+    raw["list"]["changed_since"] = False
+    raw["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    paced = profile("http_mapped", raw)
+    other = parse_profile(json.dumps(_PAGES).encode())
+    sites = {
+        "http_mapped": partial(HttpSite, **site.options(clock=clock, sleep=clock.sleep)),
+        "pages": Pages,
+    }
+    backend = ServiceBackend([paced, other], sites)
+    loom = _ByProfile({paced.digest: ("http_mapped", 2), other.digest: ("pages", 1)})
+    loom.turn_ends_in_s = sync.COMMIT_RESERVE_S + 150
+    waits: list[float] = []
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        waits.append(seconds)
+        clock.t += seconds
+        if len(waits) == 2:
+            stop.set()
+
+    try:
+        await serve(
+            loom,
+            backend,
+            readers=backend.readers,
+            digests=backend.digests,
+            limits=SyncLimits(),
+            poll_seconds=3600,
+            stop=asyncio.Event(),
+            wait=wait,
+            jitter=lambda: 0.0,
+            clock=clock,
+        )
+    finally:
+        await backend.aclose()
+
+    # Each paced turn lists a page and cannot fetch. The claims during its pace name the
+    # other profile alone, and the one that finds nothing due waits for the pace.
+    both, alone = sorted([paced.digest, other.digest]), [other.digest]
+    assert [claim["profile_digests"] for claim in loom.sent("claim")] == [
+        both,
+        alone,
+        alone,
+        both,
+        alone,
+    ]
+    assert [commit["listing"] for commit in loom.sent("commit") if commit["done"]] == [
+        "partial",
+        "complete",
+        "partial",
+    ]
+    assert waits == [pytest.approx(200.0), pytest.approx(200.0)]
+    assert site.targets() == ["/v1/pages", "/v1/pages"]
 
 
 @pytest.mark.parametrize(
@@ -502,12 +672,15 @@ async def test_a_turn_logs_one_line_with_its_source_and_no_text(
 
 
 def test_the_sync_worker_loads_no_listener() -> None:
-    """Fails when the sync entry point imports the read service, its HTTP server or the
-    credential store: the sync worker listens to nothing and holds no sealed credential."""
+    """Fails when the sync entry point imports the read service, its HTTP server, the
+    protocol SDK, the read service's protocol client or the credential store: the sync
+    worker listens to nothing, holds no sealed credential, and its mapped readers speak
+    to a protocol server through their own minimal session."""
     script = (
         "import sys, loom_source_worker.sync_main\n"
-        "loaded = [name for name in ('uvicorn', 'starlette', 'loom_source_worker.main',"
+        "loaded = [name for name in ('uvicorn', 'starlette', 'mcp', 'loom_source_worker.main',"
         " 'loom_source_worker.http_service', 'loom_source_worker.credential_store',"
+        " 'loom_source_worker.protocol', 'loom_source_worker.mcp_client',"
         " 'loom_source_worker.read_service') if name in sys.modules]\n"
         "print('loaded:', ','.join(loaded))"
     )

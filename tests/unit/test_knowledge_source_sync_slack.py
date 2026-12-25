@@ -37,9 +37,10 @@ from server.knowledge.app import sources as app
 from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, sync_of
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
 from server.settings import settings
@@ -1711,6 +1712,98 @@ def test_a_walk_resumes_at_day_boundaries_and_writes_each_day_once(
     assert befores == [_ts(slack_domain.day_start(days[i].date())) for i in (2, 5, 8)] + [""]
     assert _entry(result)["walked_at"] == started
     assert result.kind_state["slack_changes_reflected_at"] == started
+
+
+def test_a_listing_adds_what_the_walks_read_and_counts_the_recent_days_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the recent days leg 1 lists again every turn join the source's listing
+    at each turn, a day the walk read over the turns is left out of it or counted walked
+    twice, or the listing does not end with the walk."""
+    src = _added(world)
+    recent = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in (1, 2)]
+    old = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 10)]
+    world.slack.messages[DESIGN] = [_msg(d, f"day {i}") for i, d in enumerate(recent + old)]
+    turns, listings = [], []
+    for _ in range(4):
+        turns.append(_turn(world, src, monkeypatch, left=3))
+        listings.append(passes.ListingProgress.of(_detail(world)))
+        world.advance(900)
+    assert len(docs.written()) == len(recent + old) and not _entry(turns[2])["before"]
+    # The bound cuts the first two walks inside a day, which the next walk lists whole:
+    # it counts walked once, there.
+    assert [t.documents_walked for t in turns] == [1, 3, 2, 0]
+    assert [t.documents_seen - t.documents_walked for t in turns] == [3, 3, 2, 2]
+    # The listing ends with the walk: every day it walked, and the most one turn listed
+    # again, the recent days and a day its walk was cut inside.
+    ended, after = listings[2], listings[3]
+    assert ended is not None and after is not None and ended.ended_at
+    assert (ended.base_done, ended.relisted) == (len(old) + 3, 3)
+    # The next turn's listing holds the walk's days and what it listed again, and ends
+    # with it.
+    assert (after.base_done, after.relisted, bool(after.ended_at)) == (len(old) + 2, 2, True)
+
+
+@pytest.mark.parametrize("restart", ["full_request", "walk_due"])
+def test_a_walk_that_starts_again_inside_an_open_listing_counts_its_channel_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, restart: str
+) -> None:
+    """Fails when a channel whose walk finished starts it again while another channel's
+    walk keeps the listing open, on a full request or once its walk is due again, and the
+    listing adds that channel's history a second time."""
+    src = _added(world, links=_links(DESIGN, LEADERSHIP))
+    short = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in (4, 5)]
+    long = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 14)]
+    world.slack.messages[DESIGN] = [_msg(d, f"design {i}") for i, d in enumerate(short)]
+    world.slack.messages[LEADERSHIP] = [_msg(d, f"leadership {i}") for i, d in enumerate(long)]
+    history = len(short) + len(long)
+    first = _turn(world, src, monkeypatch, left=3)
+    design, leadership = _entry(first, DESIGN), _entry(first, LEADERSHIP)
+    assert design["walked_at"] and not design["before"] and leadership["before"]
+    if restart == "full_request":
+        world.advance(60)
+        detail = _detail(world) | {"full": True, "requested_at": world.now[0].isoformat()}
+        world.store.states["eng-slack"]["detail"] = json.dumps(detail)
+    else:
+        monkeypatch.setattr(settings, "knowledge_source_sync_full_interval_seconds", 900)
+    restarted, ended = False, None
+    for _ in range(8):
+        world.advance(900)
+        result = _turn(world, src, monkeypatch, left=3)
+        restarted |= _entry(result, DESIGN)["walked_at"] != design["walked_at"]
+        listing = passes.ListingProgress.of(_detail(world))
+        assert listing is not None and listing.base_done - listing.relisted <= history
+        if listing.ended_at:
+            ended = listing
+            break
+    # Every channel's history counts once, as its newest walk read it.
+    assert restarted and ended is not None and ended.base_done - ended.relisted == history
+
+
+def test_the_last_complete_listing_ends_with_the_turn_that_finished_its_walks(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Slack source's last complete listing is dated by the start of the walk
+    that completed it, before the end of the turn that did, or a turn that completes no
+    listing moves it."""
+    monkeypatch.setattr(source_sync, "_now_iso", lambda: world.now[0].isoformat())
+    src = _added(world)
+    days = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 14)]
+    world.slack.messages[DESIGN] = [_msg(d, f"day {i}") for i, d in enumerate(days)]
+    walk_started = slack_domain.iso_second(world.now[0])
+    shown = []
+    for _ in range(5):
+        _turn(world, src, monkeypatch, left=3)
+        detail = _detail(world)
+        shown.append((sync_of(json.dumps(detail)).get("last_full_at", ""), detail))
+        world.advance(900)
+    # The walk takes four turns: no listing completed before its last one.
+    assert [last for last, _ in shown[:3]] == ["", "", ""]
+    (ended, at_end), (after, _) = shown[3], shown[4]
+    assert at_end["full_listed_at"] == walk_started
+    assert ended == at_end["last_synced_at"]
+    assert datetime.fromisoformat(ended) > datetime.fromisoformat(walk_started)
+    assert after == ended
 
 
 def test_a_finished_walk_starts_again_once_the_full_interval_has_passed(

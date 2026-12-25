@@ -1170,7 +1170,7 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
     expect(within(notes).getByTestId("access-counts")).toHaveTextContent(
-      "4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list",
+      "4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no usable list",
     );
     expect(within(notes).getByRole("link", { name: /What to do/ })).toHaveAttribute(
       "href",

@@ -31,6 +31,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
+import type { LocateAnswer } from "../lib/sourceLocate";
 import type { SourceLifecycle } from "../lib/sourceArchive";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
@@ -182,6 +183,17 @@ export async function explainAccess(
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
     { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
+}
+
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
     opts.signal,
   );
 }
@@ -473,6 +485,13 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the

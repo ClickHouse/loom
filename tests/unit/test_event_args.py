@@ -474,6 +474,54 @@ def test_a_marked_row_keeps_neither_key() -> None:
     assert marked_request_args(args) == {"out_ch_statements": "4"}
 
 
+def test_a_locate_answer_projects_its_entry_count_and_states() -> None:
+    """Fails when `out_entries` is not the number of entries answered, when `out_states`
+    leaves out a match's state, a match answered by its listing state alone (`listing`) or
+    an entry that names nothing (`unrecognised`), or when the row holds a link, an address
+    or a keep-out entry's id."""
+    from server.knowledge.api.models_source_locate import (
+        KnowledgeSourceLocateEntry,
+        KnowledgeSourceLocateHolder,
+        KnowledgeSourceLocateMatch,
+        KnowledgeSourceLocateOutput,
+        KnowledgeSourceLocateUnrecognised,
+    )
+    from server.observability.event_args import project_result
+
+    held = KnowledgeSourceLocateHolder(entry_id="sx_1", created_at="2026-03-04", whole=True)
+    answer = KnowledgeSourceLocateOutput(
+        entries=[
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/a",
+                matches=[
+                    KnowledgeSourceLocateMatch(state="indexed", address="notion:a"),
+                    KnowledgeSourceLocateMatch(
+                        state="excluded", address="notion:b", reason="person", holders=[held]
+                    ),
+                    KnowledgeSourceLocateMatch(source="drive", listing_state="fresh"),
+                ],
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/b",
+                matches=[],
+                unrecognised=KnowledgeSourceLocateUnrecognised(
+                    message="link not recognised", kinds_not_reading=[]
+                ),
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="notion:c", matches=[KnowledgeSourceLocateMatch(state="indexed")]
+            ),
+        ]
+    )
+    out = project_result(answer, op_name="knowledge.source.locate")
+    assert out["out_entries"] == "3"
+    assert out["out_states"] == "indexed=2,excluded=1,listing=1,unrecognised=1"
+    stored = json.dumps(out)
+    for trace in ("example.com", "notion:", "sx_1", "drive"):
+        assert trace not in stored, trace
+    assert "out_states" not in project_result(answer, op_name="knowledge.source.list")
+
+
 def test_another_ops_result_is_unchanged() -> None:
     """Fails when the result of another op that answers a `tokens_estimate` gains a key."""
     from server.observability.event_args import project_result

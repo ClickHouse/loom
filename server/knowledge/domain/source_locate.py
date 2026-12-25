@@ -1,0 +1,191 @@
+"""Where Loom stands on a link or a stored address (`knowledge.source.locate`): the
+documents an entry may name, read from the entry and the namespace's sources alone, and
+the state each answers. Pure: no I/O (docs/architecture/document-sources.md, Check a link).
+
+A web link names the documents its kind's native link forms read: a page, file or
+issue store's forms (`source_links.document_addresses`), and a chat message link's thread
+and day addresses in each workspace a chat source reads, with its channel's prefix, under
+which a listing records a channel it did not read. Each source of the kind that keeps a
+copy per source (`SourceForms.suffixed`) gets the forms as it stores them (`mirror_uri`);
+the plain forms stay, owned by no one source, for a kind with any other source or none.
+Any other entry is a stored address, owned by the source whose address form it is. The
+documents whose stored `source_link` equals the link are found by the store, not here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Final, Literal, cast
+
+from server.knowledge.domain import slack, source_fields, source_links
+from server.knowledge.domain.assigned_source import copy_source_id
+from server.knowledge.domain.source_unread import Reason
+from server.knowledge.domain.sources import mirror_uri, mirror_uri_suffix
+
+LocateState = Literal["indexed", "excluded", "retired", "pending", "withheld", "not_seen"]
+# The state a listing's unread reason answers; the reason itself says why.
+LOCATE_STATE: Final[Mapping[Reason, LocateState]] = MappingProxyType(
+    {
+        "excluded": "excluded",
+        "shared_channel": "excluded",
+        "pending_notice": "pending",
+        "acl_stale": "withheld",
+        "not_member": "not_seen",
+        "over_cap": "not_seen",
+        "too_large": "not_seen",
+        "over_budget": "not_seen",
+    }
+)
+
+
+def unread_state(reason: str) -> LocateState:
+    """The state a listing's unread `reason` answers; `not_seen` for a reason this build
+    does not know."""
+    return LOCATE_STATE.get(cast(Reason, reason), "not_seen")
+
+
+# The reason of a match no head, listing row or keep-out entry places.
+NOT_LISTED: Final = "not_listed"
+# The rule id of a match its source's exclusion list keeps out.
+EXCLUDE_LIST_RULE: Final = "exclude_list"
+
+LOCATE_MAX_ENTRIES: Final = 20  # not a setting: bounds one call's point reads
+ENTRY_MAX_CHARS: Final = 2048  # not a setting: a link longer than this names nothing
+MATCHES_MAX: Final = 16  # not a setting: distinct addresses one entry answers
+CHECK_BATCH: Final = 64  # not a setting: mirror rows one access check takes, as mirror search
+UNRECOGNISED_WORDS: Final = (
+    "link not recognised: no link form here reads it, and no document stores it as its "
+    "link; give the document's address, from a person erasure's receipt or its copy filed "
+    "with the request"
+)
+# What an entry answers when a call about one source dropped every document it names as
+# another source's.
+OTHER_SOURCE_WORDS: Final = (
+    "not this source's: every document this names belongs to another source of the "
+    "namespace; ask without a source to see where it stands"
+)
+# What an entry answers when a call about one source found nothing: no other source's
+# documents were read, so whether one names it is not said.
+NOT_IN_SOURCE_WORDS: Final = (
+    "not found in this source: no link form of this source reads it, and none of its "
+    "documents stores it as its link; ask without a source to see where it stands in the "
+    "namespace"
+)
+
+Via = Literal["form", "address"]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceForms:
+    """What `resolve` reads of one active source of the namespace."""
+
+    source_id: str
+    name: str
+    kind: str
+    # A chat source's workspaces.
+    team_ids: tuple[str, ...] = ()
+    # It stores each copy at `mirror_uri(address, source_id)`.
+    suffixed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Placed:
+    """One document a link form or an address names: `addresses` are its lookup forms,
+    most specific first; `source_id` is '' for a kind's plain forms, which no one source
+    owns."""
+
+    source_id: str
+    addresses: tuple[str, ...]
+    via: Via
+    kind: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Resolution:
+    """An entry resolved: `link` is the entry as a document stores its link ('' for an
+    address or a link no document may store), `placed` the documents its forms name, and
+    `kinds_not_reading` the native kind whose host the link is on when that kind's forms
+    name nothing."""
+
+    link: str
+    placed: tuple[Placed, ...]
+    kinds_not_reading: tuple[str, ...]
+
+
+def resolve(entry: str, sources: Sequence[SourceForms]) -> Resolution:
+    """`entry` resolved against the namespace's `sources`, with no I/O: anything but an
+    http(s) link is read as a stored address."""
+    if not source_links.is_web_link(entry):
+        return Resolution("", (_address(entry, sources),), ())
+    kind = source_links.link_kind(entry)
+    placed = tuple(dict.fromkeys(_native(entry, kind, sources)))
+    return Resolution(
+        link=source_fields.stored_link(entry) or "",
+        placed=placed,
+        kinds_not_reading=(kind,) if kind and not placed else (),
+    )
+
+
+def _native(entry: str, kind: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
+    of_kind = [s for s in sources if s.kind == kind]
+    if kind == "slack":
+        yield from _chat(entry, of_kind)
+    elif kind:
+        forms = tuple(source_links.document_addresses(entry))
+        yield from _stored_as(forms, kind, of_kind)
+
+
+def _chat(entry: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
+    """A chat link's documents in each workspace a chat source reads: a message's thread
+    and day, then its channel's prefix, which names no document and stays plain."""
+    link = slack.parse_link(entry.strip())
+    if isinstance(link, str):
+        return
+    for src in sources:
+        for team in src.team_ids:
+            if link.team_id and link.team_id != team:
+                continue
+            documents = source_links.slack_link_addresses(entry, team)
+            channel = (slack.channel_prefix(team, link.channel_id),)
+            yield from _stored_as(documents, "slack", [src], tail=channel)
+
+
+def _stored_as(
+    forms: tuple[str, ...], kind: str, sources: Sequence[SourceForms], tail: tuple[str, ...] = ()
+) -> Iterator[Placed]:
+    """`forms` as each of `sources` stores them: a suffixed source's own, and the plain
+    forms once for any other source or for none."""
+    plain = not sources
+    for src in sources:
+        if src.suffixed:
+            own = tuple(mirror_uri(f, src.source_id) for f in forms)
+            yield Placed(src.source_id, own + tail, "form", kind)
+        else:
+            plain = True
+    if plain and forms + tail:
+        yield Placed("", forms + tail, "form", kind)
+
+
+def _address(entry: str, sources: Sequence[SourceForms]) -> Placed:
+    """A stored address, owned by the one source whose address form it is: a worker
+    source's copy address, a suffixed source's copy, or a chat address of the one chat
+    source reading its workspace."""
+    owners = list(_owners(entry, sources))
+    owner = owners[0] if len(owners) == 1 else None
+    if owner is not None:
+        return Placed(owner.source_id, (entry,), "address", owner.kind)
+    return Placed("", (entry,), "address", "slack" if slack.parse_address(entry) else "")
+
+
+def _owners(entry: str, sources: Sequence[SourceForms]) -> Iterator[SourceForms]:
+    if sid := copy_source_id(entry):
+        yield from (s for s in sources if s.source_id == sid)
+        return
+    suffixed = [s for s in sources if s.suffixed and entry.endswith(mirror_uri_suffix(s.source_id))]
+    if suffixed:
+        yield from suffixed
+        return
+    if (chat := slack.parse_address(entry)) is not None:
+        yield from (s for s in sources if s.kind == "slack" and chat.team_id in s.team_ids)

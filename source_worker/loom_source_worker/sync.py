@@ -24,7 +24,18 @@ each put carries the document's list, and one without a list is answered
 every reader of the namespace. A mirrored turn sends a document again when the list its
 copy holds was read more than half the turn's `permission_lag_bound_s` ago, so the list
 is read again before readers stop trusting it, and a put answered `unchanged` spends
-none of the turn's uploads.
+none of the turn's uploads. A reader whose listed revision names when the list was read
+(`sync_types.RevisionCarriesAccess`) is not asked again: a list read again upstream is a
+new revision, so a copy at the listed revision holds the newest list there is. A reader
+that finds no list it can read for a document, or one read upstream too long ago, sends
+none of it: the document counts `access_missing` or `acl_stale`, and its copy keeps the
+list it holds until that one is too old to read.
+
+A document a complete full listing no longer names loses its copy, unless the reader
+says absence retires nothing (`absence_retires`): such an upstream marks each document
+it removes, which the listing reports gone, and may drop a row it no longer keeps. The
+copy of a dropped row stays as it was made, so such a listing says it judged every copy
+(`absence_checked`) only when it named each one.
 
 A put carries a document's `created_at` and `source_author` only to a server that stores
 them, one whose claim answer lists `put_dates`. An older server would drop both, and the
@@ -54,12 +65,25 @@ while builds are replaced, takes the batch and the rest of the turn's uploads by
 none past the turn's deadline.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
-step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
-share counts a step once: a step that sends the upstream more than one request sends the
-rest at the reader's own pace. The exchanges with the server renew the share when it is
-due, and `renew` does when none is; a server that answers no share leaves the steps
-unpaced. A renewal the server does not answer, from a build without the op or over its
-rate limit, is a wait and never ends the turn.
+step the turn's share of its source's upstream budget allows first (`budget.Pacer`). A
+reader that makes more than one upstream call in a step (`sync_types.CallsPerStep`) has
+the share allow each call after the first as a step too; any other sends the rest at its
+own pace. The exchanges with the server renew the share when it is due, and `renew` does
+when none is; a server that answers no share leaves the steps unpaced. A renewal the
+server does not answer, from a build without the op or over its rate limit, is a wait and
+never ends the turn. A reader whose own pace lets its next request start only past the
+turn's deadline ends the turn `partial` at once (`sync_types.StepSpent`), and the report
+names the source's profile with the wait until that pace lets the request start
+(`TurnReport.pace_wait`): a claim of that profile's sources before then would end at the
+same request, with nothing sent.
+
+A reader whose upstream answers that an upstream admin turned its API off ends the turn
+`upstream_disabled`, with what the mapping says that admin does to turn it on again,
+only against a server that lists `upstream_disabled` among its `server_features`. Any
+other server knows no such error: the turn ends `upstream_unavailable`.
+
+A reader that proves no removal by its listing (`removal_needs_proof`) retires nothing a
+complete listing leaves unnamed.
 
 A claim whose turn names `qualify`, from a server that lists `contract_v2` among its
 `server_features`, has the conformance harness qualify the source's spec before the
@@ -110,13 +134,17 @@ from .loom_client import (
 )
 from .sync_binding import SyncBackend, SyncBinding
 from .sync_types import (
+    ONE_DOCUMENT,
+    CallsPerStep,
     FollowsMoves,
     Listed,
     Page,
     Profiled,
     ReaderError,
     ReportsOptions,
+    RevisionCarriesAccess,
     SourceReader,
+    StepSpent,
     SyncDocument,
 )
 
@@ -152,6 +180,9 @@ PUT_DATES = "put_dates"
 PUT_BATCH = "put_batch"
 # The JSON of the puts one batch carries at most, in bytes.
 BATCH_BYTES = 16 * 1024 * 1024  # not a setting: half the server's default request cap
+# The word that says a commit takes the error `upstream_disabled` and its
+# `disabled_action`.
+UPSTREAM_DISABLED = "upstream_disabled"
 
 _COUNTS = (
     "listed",
@@ -168,8 +199,12 @@ _COUNTS = (
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
     "absent",
-    # Uploads of a mirrored source the server did not store: they had no usable list.
+    # Documents of a mirrored source with no usable list: the server did not store the
+    # upload, or the reader read none and sent nothing.
     "access_missing",
+    # Documents the reader sent nothing of: their list was read upstream longer ago than
+    # the source's permission lag.
+    "acl_stale",
     # Documents with an access list that were not sent to a server that stores none.
     "withheld_n1",
 )
@@ -177,8 +212,8 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
-# A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
+# Those that keep a document back for its access list: each is a count of its name.
+_WITHHELD = frozenset({"access_missing", "acl_stale"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -192,6 +227,8 @@ _TURN_ERRORS = frozenset(
         "timeout",
         "protocol",
         "internal",
+        # Sent only to a server that lists `UPSTREAM_DISABLED`.
+        "upstream_disabled",
     }
 )
 # A put the server refused for the one document it carries, and the code of a batch entry
@@ -250,6 +287,10 @@ class TurnReport:
     retired: int = 0
     # The reader's own counts for the turn, from a reader that reports them.
     reader_stats: dict[str, int] = field(default_factory=dict)
+    # When the reader's own pace ended a step (`sync_types.StepSpent`): the source's
+    # profile digest, and the seconds until that pace lets the request it did not send
+    # start. Every source of the profile shares the pace.
+    pace_wait: tuple[str, float] | None = None
 
 
 class _Spent(Exception):
@@ -273,14 +314,19 @@ class _Live:
 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             reader = await subject.make_reader(upstream, faults)
-            return reader if upstream is not None else _LiveReader(reader, self)
+            if upstream is not None:
+                return reader
+            if isinstance(reader, CallsPerStep):
+                reader.before_call = self.step
+            return _LiveReader(reader, self)
 
         live_ops = tuple(_LiveOperation(op, self) for op in subject.live_ops)
         return dataclasses.replace(subject, make_reader=make_reader, live_ops=live_ops)
 
-    async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
-        """`send`'s answer, sent once the share allows the step. The turn's deadline
-        raises TimeoutError, which the harness reads as its own."""
+    async def step(self) -> None:
+        """Wait until the share allows one more step: before each call, and before each
+        upstream call of a reader's step after its first (`sync_types.CallsPerStep`).
+        The turn's deadline raises TimeoutError, which the harness reads as its own."""
         if self.ended is not None:
             raise self.ended
         try:
@@ -290,6 +336,10 @@ class _Live:
         except Exception as e:  # a stop, a lost claim or a renewal that failed
             self.ended = e
             raise
+
+    async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
+        """`send`'s answer, sent once the share allows the step."""
+        await self.step()
         try:
             return await send()
         except ReaderError as e:
@@ -307,6 +357,8 @@ class _LiveReader:
 
     def __init__(self, reader: SourceReader, live: _Live) -> None:
         self._reader, self._live = reader, live
+        self.removal_needs_proof = reader.removal_needs_proof
+        self.absence_retires = reader.absence_retires
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -494,6 +546,7 @@ class _Turn:
     ) -> None:
         source = _read(claimed, "source", dict)
         items = _read(source, "items", list)
+        bound = source.get("permission_lag_bound_s")
         self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
         self._wall, self._sleep = wall, sleep
         self._claim: str = _read(claimed, "claim", str)
@@ -509,6 +562,10 @@ class _Turn:
             selection=_read(source, "selection", str),
             changed_since=_read(source, "changed_since", bool),
             items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
+            # An older server names no access: its sources are all namespace ones.
+            access="mirrored" if source.get("access") == "mirrored" else "namespace",
+            # An older server names no bound.
+            permission_lag_bound_s=bound if type(bound) is int and bound > 0 else 0,
         )
         # The source as a log line names it: its namespace and name, never an item.
         self.source = f"{self._binding.namespace}/{self._binding.name}"
@@ -522,6 +579,15 @@ class _Turn:
         )
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
+        # The listing's pages whose checkpoint a commit that landed carried, and the rows
+        # they named, excluded and removed ones too, as the reader's estimate counts them:
+        # how far the source's listing has come, which every commit carries. A page a
+        # deadline cut, or whose commit failed, is listed again by the next turn, so it
+        # counts in neither.
+        self._pages = self._passed = 0
+        # The upstream's estimate of the documents the listing names, from its last page
+        # that gave one; every commit carries it.
+        self._estimate: int | None = None
         self._puts = 0
         self._retired = 0
         # After the first `over_cap` no new address is sent; after the first
@@ -534,10 +600,14 @@ class _Turn:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
         self._absence_cut = False
-        # Whether the absence check of a listing that completed ran to its end: the last
-        # commit says so, and only such a listing clears a held retirement or the mark
-        # of a changed field profile. One resumed from a checkpoint runs none.
+        # Whether the absence check of a listing that completed ran to its end, and, of a
+        # reader whose absence retires nothing, found no copy the listing did not name:
+        # the last commit says so, and only such a listing clears a held retirement or
+        # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
+        # How long until the reader's pace lets the request it did not send start, once
+        # that pace ended a step (`StepSpent`).
+        self._pace_wait_s = 0.0
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -563,6 +633,8 @@ class _Turn:
         features = frozenset(
             one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
         )
+        # Whether the server takes the error `upstream_disabled` and its action.
+        self._disabled = UPSTREAM_DISABLED in features
         # Whether the server stores a put's access list, and whether this source's copies
         # are read by their lists (an older server names no `access`).
         self._lists = ACCESS_LISTS in features
@@ -598,11 +670,10 @@ class _Turn:
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
         # The report the turn's last commit carries.
         self._qualification: dict[str, Any] | None = None
-        self._mirrored = _read(source, "access", str) == "mirrored"
+        self._mirrored = self._binding.access == "mirrored"
         # A mirrored copy's list is read again once it is older than half the bound the
-        # server trusts it for; an older server names no bound.
-        bound = source.get("permission_lag_bound_s")
-        self._refresh_after_s = bound // 2 if type(bound) is int and bound > 0 else 0
+        # server trusts it for, unless the bound reader's revision carries the list.
+        self._refresh_after_s = self._binding.permission_lag_bound_s // 2
         # The turn's share of the upstream budget, from a server that answers one.
         self.pacer = pacer
         pacer.take(claimed, features=features)
@@ -637,15 +708,23 @@ class _Turn:
             counts=self._counted(),
             retired=self._retired,
             reader_stats=self._reports.counters() if self._reports is not None else {},
+            pace_wait=(
+                (self._binding.profile_digest, self._pace_wait_s) if self._pace_wait_s else None
+            ),
         )
 
     async def run(self) -> TurnReport:
-        listing, error, paced = "partial", "", 0
+        listing, error, paced, action = "partial", "", 0, ""
         try:
             try:
                 listing = await self._bind_and_sync()
             except ReaderError as e:
                 error = e.code if e.code in _TURN_ERRORS else "protocol"
+                if error == "upstream_disabled":
+                    if self._disabled:
+                        action = e.detail
+                    else:
+                        error = "upstream_unavailable"
                 if e.observation is not None:
                     # The upstream's rate limit: the last commit reports it before the
                     # share is released.
@@ -671,7 +750,7 @@ class _Turn:
         except LoomError:
             error = error or "internal"
         try:
-            await self._commit(done=True, listing=listing, error=error)
+            await self._commit(done=True, listing=listing, error=error, disabled_action=action)
         except ClaimLost:
             return self._report("lost")
         except LoomError:
@@ -691,8 +770,15 @@ class _Turn:
         self._fields_digest = self._profiled.fields_digest if self._profiled else ""
         if isinstance(reader, FollowsMoves) and reader.follows_moves():
             self._mover = reader
+        if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
+            # A copy at the listed revision holds the newest list the upstream has.
+            self._refresh_after_s = 0
         if self._qualify:
             await self._qualify_spec()
+        if isinstance(reader, CallsPerStep):
+            # Each call of a step after its first waits for the share too. Set after
+            # the qualification, whose live readers wait through its own steps.
+            reader.before_call = self._step
         return await self._sync(reader)
 
     async def _qualify_spec(self) -> None:
@@ -788,23 +874,32 @@ class _Turn:
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
+        passed: int | None = None,
+        disabled_action: str = "",
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
-        never carries one that a failed commit asked for. The last commit carries the
+        never carries one that a failed commit asked for. A commit that carries a page's
+        checkpoint counts the page and the `passed` rows it named, and the turn keeps
+        them only when it landed too, as it keeps the cursor. The last commit carries the
         reader's options and counts, from a reader that reports them, `absence_cut` when
         the deadline cut the absence check, and `absence_checked` when that check ran to
         its end. Each commit once the reader is bound names the digest of its field
-        profile, '' for none (`fields_digest`). A server that does not read these names
-        them ignored and records the rest."""
+        profile, '' for none (`fields_digest`), and once the reader estimated the
+        listing's documents, the estimate (`total_estimate`). A server that does not read
+        these names them ignored and records the rest. `disabled_action`, sent only when set, says
+        what an upstream admin does to turn the API on again after `upstream_disabled`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
+        pages, rows = self._pages, self._passed
+        if passed is not None:
+            pages, rows = pages + 1, rows + passed
         self._seq += 1
         arguments: dict[str, Any] = {
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": self._counted(),
+            "counts": {**self._counted(), "pages": pages, "passed": rows},
             "done": done,
             "listing": listing,
             "error": error,
@@ -822,8 +917,12 @@ class _Turn:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if disabled_action:
+            arguments["disabled_action"] = disabled_action
         if self._fields_digest is not None:
             arguments["fields_digest"] = self._fields_digest
+        if self._estimate is not None:
+            arguments["total_estimate"] = self._estimate
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
@@ -837,19 +936,24 @@ class _Turn:
                 status if isinstance(status, str) and status else "ignored",
             )
         self._checkpoint = checkpoint
+        self._pages, self._passed = pages, rows
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
         held = answer.get("absent_held")
         self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
-    async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
+    async def _page(
+        self, observations: list[tuple[str, str]], checkpoint: str, *, passed: int | None = None
+    ) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
-        the last of them: the cursor never passes a removal that was not reported."""
+        the last of them: the cursor never passes a removal that was not reported. A page
+        the listing passed counts, with the `passed` rows it named, once that last commit
+        landed; a page a deadline cut (None) counts in neither."""
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
-        await self._commit(observations=observations, checkpoint=checkpoint)
+        await self._commit(observations=observations, checkpoint=checkpoint, passed=passed)
 
     async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
         """The source's copies by document id: those of the documents `ids`, at most
@@ -940,6 +1044,8 @@ class _Turn:
                         break
                     page = self._kept(listed)
                     self._counts["listed"] += len(page.items)
+                    if listed.total_estimate is not None:
+                        self._estimate = listed.total_estimate
                     complete, more = page.complete, page.more
                     stored = await self._held(page)
                     self._observed = [(gone, "gone") for gone in page.gone if gone in stored]
@@ -953,7 +1059,11 @@ class _Turn:
                         if kind:
                             self._observed.append((item.id, kind))
                     await self._flush()
-                    await self._page(self._observed, page.checkpoint)
+                    await self._page(
+                        self._observed,
+                        page.checkpoint,
+                        passed=len(listed.items) + len(listed.gone),
+                    )
                     self._observed = []
                     # Past the last page the deadline cuts only the absence check.
                     if more and self._now() >= self._deadline:
@@ -980,10 +1090,16 @@ class _Turn:
         # which uploads nothing, reads until the commit reserve, as in a turn of puts.
         self._deadline += self._last_batch_s
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once, and asks a mover where the documents it
-        # stored nothing for live.
-        if self._full and complete and self._binding.selection == "listed" and seen:
+        # that named every document of the scope and at least one. Finding it reads every
+        # copy the source holds, once, and asks a mover where the documents it stored
+        # nothing for live.
+        if (
+            self._full
+            and complete
+            and self._binding.selection == "listed"
+            and seen
+            and not reader.removal_needs_proof
+        ):
             try:
                 copies = await self._stored()
                 # An excluded document was dropped from the listing, so the listing is
@@ -992,12 +1108,17 @@ class _Turn:
                     held for held in copies if held not in seen and held not in self._excluded
                 }
                 await self._locate(unnamed)
-                if unnamed and self._now() >= self._deadline:
+                if unnamed and reader.absence_retires and self._now() >= self._deadline:
                     raise _Spent  # no time is left to report them
             except _Spent:
                 # The listing named every document: end `complete` and wait the interval, as
                 # a turn due at once would be cut at the same place; a held retirement stays.
                 self._absence_cut = True
+                return "complete"
+            if not reader.absence_retires:
+                # A copy the listing did not name stays as it was made: the listing judged
+                # every copy only when it named each one.
+                self._absence_checked = not unnamed
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]
             # Declared on every commit from here on, the last one included: one commit
@@ -1035,7 +1156,7 @@ class _Turn:
                 try:
                     moved = await mover.locate(listed, deadline=self._deadline)
                 except ReaderError as e:
-                    if e.code not in _ONE_DOCUMENT:
+                    if e.code not in ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
             if moved in unnamed:
@@ -1049,9 +1170,15 @@ class _Turn:
         commit of the turn landed: the deadline lands in the request in flight, and that
         is the turn's own time bound. A turn that committed nothing keeps the `timeout`,
         so a request that never answers fails the turn and its source backs off, rather
-        than being due again at once to be cut at the same request."""
+        than being due again at once to be cut at the same request. A reader's
+        `StepSpent` raises `_Spent` whether or not a commit landed: its pace left its
+        next request no time and no request is in flight, as when the share has no step
+        left. The report says how long until that pace lets the request start."""
         try:
             yield
+        except StepSpent as e:
+            self._pace_wait_s = e.wait_s
+            raise _Spent from e
         except ReaderError as e:
             # A commit that failed ended the turn, so each one counted has landed.
             if e.code == "timeout" and self._seq and self._now() >= self._deadline:
@@ -1072,7 +1199,8 @@ class _Turn:
 
     def _list_due(self, held: _Copy) -> bool:
         """Whether a mirrored turn reads the list of the copy `held` again: it is older
-        than half the turn's bound, by the wall clock, or has no time it was read."""
+        than half the turn's bound, by the wall clock, or has no time it was read, and
+        the reader's revision does not name when it was read."""
         if not self._mirrored or not self._refresh_after_s:
             return False
         at = _epoch(held.access_checked_at)
@@ -1122,21 +1250,23 @@ class _Turn:
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
-            if e.code not in _ONE_DOCUMENT:
+            if e.code not in ONE_DOCUMENT:
                 raise
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.
             moved = (self._mover.moved_to(item.id) if self._mover is not None else None) or ""
-            if e.code == "too_large":
-                counts["too_large"] += 1
+            if e.code == "too_large" or e.code in _WITHHELD:
+                # The copy it holds stays as it is.
+                counts[e.code] += 1
                 return "", moved
             if e.code == "profile_refused":
                 # Nothing of the record leaves: the copy it holds stays as it is.
                 self._profile_refused += 1
                 return "", moved
-            if held and e.code == "protocol":
+            if held and e.code == "protocol" and not reader.removal_needs_proof:
                 # A fetch that found nothing fails as any unreadable answer does; only
-                # the reader's own removal check says the document is gone.
+                # the reader's own removal check says the document is gone, and a reader
+                # that proves no removal answers no `gone` for one.
                 await self._step()
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
                     return "gone", moved
@@ -1357,8 +1487,8 @@ class _Turn:
 
 def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
-    its access list when it has one, and with `with_dates` its creation time and author
-    when it has them."""
+    its access list when it has one, with `with_dates` its creation time and author when
+    it has them, and what it declares it was produced from when it declares it."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
@@ -1381,6 +1511,10 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
         arguments["source_author"] = document.author[:_AUTHOR_CHARS]
+    if document.labels is not None:
+        arguments["labels"] = list(document.labels)
+    if document.derived_from_run:
+        arguments["derived_from_run"] = document.derived_from_run
     access = document.access
     if with_access and access is not None:
         arguments["access"] = {

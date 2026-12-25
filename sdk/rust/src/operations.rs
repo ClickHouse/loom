@@ -2341,6 +2341,25 @@ impl crate::Client {
         self.call("knowledge.source.parse_links", &request, options)
             .await
     }
+    /// Call `knowledge.source.locate`.
+    pub async fn knowledge_source_locate(
+        &self,
+        request: crate::KnowledgeSourceLocateInput,
+    ) -> Result<crate::KnowledgeSourceLocateOutput, crate::Error> {
+        self.knowledge_source_locate_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.locate` with per-request options and metadata.
+    pub async fn knowledge_source_locate_with_options(
+        &self,
+        request: crate::KnowledgeSourceLocateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceLocateOutput>, crate::CallFailure> {
+        self.call("knowledge.source.locate", &request, options)
+            .await
+    }
     /// Call `knowledge.source.check`.
     pub async fn knowledge_source_check(
         &self,

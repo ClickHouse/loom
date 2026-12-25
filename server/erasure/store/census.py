@@ -636,6 +636,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # under its mirror's name with the access lists its copies carry: derived, rebuilt by
     # the next refresh from the copies a person erasure rewrote, and gone after 7 days.
     Substrate("loom.knowledge_source_stats", None, "knowledge_source_stats.delete", None),
+    # What each pass of a source did, in counts, codes and times, and the source's name;
+    # a mirrored source's counts under its mirror's name: gone after 90 days.
+    Substrate("loom.knowledge_source_passes", None, "knowledge_source_passes.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
     # A replayed response body quotes whatever the op returned. The rows name the
@@ -1140,7 +1143,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
-    # and who wrote them; no memory content.
+    # and who wrote them; no memory content. And what each source's full listing did not
+    # read: addresses (chat channel and thread ids, issue and page addresses), reasons and
+    # rule ids, no content and no person; deleted with the namespace, never counted, and
+    # gone after 30 days.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
@@ -1148,6 +1154,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
         "loom.knowledge_source_cards",
+        "loom.knowledge_source_unread",
     ),
     # The requester of a source removal and the admins who wrote, confirmed or removed a
     # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`

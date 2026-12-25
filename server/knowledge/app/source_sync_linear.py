@@ -37,7 +37,14 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
+from server.knowledge.domain.source_passes import LISTED_ITEMS
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    item_ids,
+    item_key,
+    json_object,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -86,15 +93,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     projects = item_ids(src.items, "project")
     listed_at = datetime.now(UTC)
     files: dict[str, dict[str, Any]] = {}
+    # The projects whose documents the turn listed: its listing's progress.
+    read: list[str] = []
+    result.kind_state[LISTED_ITEMS] = read
     for project_id in projects:
         try:
-            permissions = access_list.UNREAD
-            if src.credential_mode == "connected":
-                permissions = access_list.AccessList(
-                    owner=src.owner_subject,
-                    emails=await linear.project_member_emails(key, project_id),
-                )
-            nodes = await linear.project_documents(key, project_id)
+            permissions, nodes = await _project(src, key, project_id)
         except linear.RateLimited:
             result.fail("rate_limited", "rate_limited")
             return result
@@ -106,6 +110,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             # and the other projects' documents are still written.
             result.fail("failed", sync.client_error(e))
             continue
+        read.append(item_key({"type": "project", "id": project_id}))
         for node in nodes:
             f = _as_file(node)
             if src.credential_mode == "connected":
@@ -133,6 +138,20 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         gone = functools.partial(_document_gone, key, projects=set(projects), result=result)
         await sync.retire_absent(src, listed, gone, run, result)
     return result
+
+
+async def _project(
+    src: KnowledgeSource, key: Credential, project_id: str
+) -> tuple[access_list.AccessList, list[dict[str, Any]]]:
+    """A project's documents, with the access its copies take: of a connected source the
+    project's members, else unread."""
+    permissions = access_list.UNREAD
+    if src.credential_mode == "connected":
+        permissions = access_list.AccessList(
+            owner=src.owner_subject,
+            emails=await linear.project_member_emails(key, project_id),
+        )
+    return permissions, await linear.project_documents(key, project_id)
 
 
 async def _fetch_and_write(

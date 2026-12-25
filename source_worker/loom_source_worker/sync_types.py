@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -21,21 +21,60 @@ ReaderCode = Literal[
     "protocol",
     "too_large",
     "denied",
+    # The upstream answers that the document is not there. It costs that document and
+    # is no evidence of a removal.
+    "not_found",
+    # The upstream answers that an upstream admin turned its API off: a person there
+    # must turn it on again.
+    "upstream_disabled",
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
+    # The document carries no access list the reader can read, or one read upstream
+    # longer ago than the source's permission lag: none of it left the worker.
+    "access_missing",
+    "acl_stale",
 ]
+# The codes that concern one document: the engine counts it and goes on with the turn.
+ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
+    {
+        "protocol",
+        "too_large",
+        "denied",
+        "not_found",
+        "profile_refused",
+        "access_missing",
+        "acl_stale",
+    }
+)
 
 
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server."""
+    headers alone (`budget.observation`), which the turn reports to the server. `detail`
+    is text the approved mapping itself holds, never the upstream's: with
+    `upstream_disabled`, what an upstream admin does to turn the API on again."""
 
-    def __init__(self, code: ReaderCode, *, observation: Observation | None = None) -> None:
+    def __init__(
+        self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
+    ) -> None:
         self.code = code
         self.observation = observation
+        self.detail = detail
         super().__init__(code)
+
+
+class StepSpent(ReaderError):
+    """The reader's own pace lets its next request start only at or past the step's
+    deadline, so it sends none. No request is in flight: the turn reads it as its time
+    spent, as when its share answers `budget.Step.SPENT`, and ends the step at once; the
+    conformance harness reads it as its deadline. `wait_s` is how long until the pace
+    lets that request start. Anything else reads it as a `timeout`."""
+
+    def __init__(self, wait_s: float) -> None:
+        super().__init__("timeout")
+        self.wait_s = wait_s
 
 
 @dataclass(frozen=True)
@@ -58,13 +97,15 @@ class Page:
     call that resumes a listing names only the rest of it. `more` is true when the
     listing has pages after this one, so a call that stops before the listing's end
     leaves it true on its last page. `gone` names ids the upstream reported removed.
-    The checkpoint resumes the listing after this page."""
+    The checkpoint resumes the listing after this page. `total_estimate` is how many
+    documents the upstream says the listing names, when it says; None otherwise."""
 
     items: list[Listed]
     gone: list[str]
     checkpoint: str
     complete: bool
     more: bool = False
+    total_estimate: int | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -87,7 +128,10 @@ class SyncDocument:
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
-    record was read through, '' for none."""
+    record was read through, '' for none. `labels` names the namespaces whose Loom reads
+    the document was produced from, `()` for content from outside Loom and None when the
+    reader declares nothing; `derived_from_run` a run whose recorded reads it derives
+    from, '' for none."""
 
     id: str
     title: str
@@ -101,6 +145,8 @@ class SyncDocument:
     created_at: str = ""
     author: str = ""
     fields_digest: str = ""
+    labels: tuple[str, ...] | None = None
+    derived_from_run: str = ""
 
 
 @dataclass(frozen=True)
@@ -123,9 +169,10 @@ class ToolResult:
 
 
 class ToolCaller(Protocol):
-    """The whole of a reader's reach. A failed listing or call raises `ReaderError`."""
+    """The whole of a reader's reach. A failed listing or call raises `ReaderError`;
+    `deadline` is when one ends at the latest, on the running loop's clock."""
 
-    async def list_tools(self) -> list[ToolDefinition]: ...
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]: ...
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -138,6 +185,13 @@ class SourceReader(Protocol):
     # answers no rate limit to learn from, such as a database: the reader is paced only
     # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
+    # True: the reader's answers prove no removal, so the turn retires no copy its full
+    # listing leaves unnamed, and `removed` answers no `gone`.
+    removal_needs_proof: bool
+    # True: a document a complete full listing no longer names is reported absent, and
+    # its copy retired. False, for an upstream that marks each removed document and may
+    # drop a row it no longer keeps: only a document the upstream reports gone is.
+    absence_retires: bool
 
     def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -158,6 +212,17 @@ class SourceReader(Protocol):
         `unknown`, but for the upstream's rate limit, which raises `rate_limited` and
         ends the turn as at any step."""
         ...
+
+
+@runtime_checkable
+class CallsPerStep(Protocol):
+    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
+    more than one call, such as a listing level or a follow-up. The turn sets
+    `before_call` to wait for its share of the upstream budget, and the reader awaits it
+    before each call of a step after the first, which the turn's own step allowed: every
+    call the upstream gets is then one step of the share."""
+
+    before_call: Callable[[], Awaitable[None]]
 
 
 @runtime_checkable
@@ -188,6 +253,16 @@ class Profiled(Protocol):
 
     fields_digest: str
     field_counts: FieldCounts
+
+
+@runtime_checkable
+class RevisionCarriesAccess(Protocol):
+    """A reader whose listed revision names when each document's access list was read
+    upstream, when `revision_carries_access` is True: a list read again is a new
+    revision, so a copy at the listed revision holds the newest list the upstream has,
+    and a mirrored turn never fetches it again only to read its list."""
+
+    revision_carries_access: bool
 
 
 @runtime_checkable

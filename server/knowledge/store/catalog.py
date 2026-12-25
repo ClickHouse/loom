@@ -22,6 +22,7 @@ from datetime import date, datetime
 from typing import Any, Literal, TypedDict, cast
 
 from server.core import ch_params
+from server.core.ch import decision_reads
 from server.core.datetimes import utc_now
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -51,6 +52,8 @@ CARD_DEFAULTS: dict[str, Any] = {
     "examples": "[]",
     "archived_on": None,
     "preferred_sources": [],
+    "owner_webhook": "",
+    "derived": False,
 }
 ROW_COLUMNS = (
     "org",
@@ -107,6 +110,8 @@ class CardRow(TypedDict):
     examples: str
     archived_on: date | None
     preferred_sources: list[str]
+    owner_webhook: str
+    derived: bool
 
 
 def card_row(
@@ -189,6 +194,24 @@ async def read_cards(
         (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): cast("CardRow", dict(r))
         for r in rows
     }
+
+
+async def card_derived(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the card of `card_key` written for `source_id` says its source's documents
+    are produced from Loom reads; False for no card. A decision read: the flag decides
+    whether an entry that declares nothing is refused or labelled as from outside Loom."""
+    with decision_reads():
+        rows = await _select(
+            ("derived",),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
+            {"org": org, "ns": namespace},
+            [(card_key, source_id)],
+            ch,
+        )
+    return bool(rows and rows[0]["derived"])
 
 
 async def read_card_tags(

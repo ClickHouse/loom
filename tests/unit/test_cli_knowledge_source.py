@@ -195,7 +195,14 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None,
+        org="acme",
+        namespace="docs",
+        server_url="http://x",
+        progress=False,
+        unread=False,
+    )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
 
@@ -214,7 +221,14 @@ def test_list_prints_the_rule_the_server_answered(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None,
+        org="acme",
+        namespace="docs",
+        server_url="http://x",
+        progress=False,
+        unread=False,
+    )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
     assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
@@ -251,6 +265,8 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         paused=True,
         access=None,
         permission_lag_bound_s=None,
+        owner_webhook=None,
+        derived=None,
         preview_sha256="",
         dry_run=False,
     )
@@ -827,6 +843,86 @@ def test_each_answer_prints_its_sentences(
     assert _run([*ASSIGN, "--dry-run"]) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines() == lines and printed.err == ""
+
+
+def test_list_progress_prints_a_row_a_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source's complete listings, its progress, its rate or its newest good
+    pass leaves its row, a listing that ended reads as running, a mirrored source's
+    admitted documents read as the listing's, or an older server's answer is printed as a
+    table of dashes."""
+    progress = {
+        "engine": "table",
+        "scope": "all",
+        "pages_listed": 2,
+        "documents_done": 40,
+        "documents_total_estimate": 120000,
+        "rate_per_hour": 1210,
+        "listing_ended_at": "",
+    }
+    good = [{"ended_at": "2026-03-01T11:00:00+00:00"}, {"ended_at": "2026-03-01T12:00:00+00:00"}]
+    sync = {
+        "first_full_at": "2026-02-01T08:00:00+00:00",
+        "last_full_at": "2026-02-27T08:00:00+00:00",
+    }
+    orders = {"name": "orders", "sync": sync, "progress": progress, "last_good_pass": good}
+    private = {
+        "name": "private",
+        "progress": {"engine": "native", "scope": "admitted", "documents_done": 7},
+    }
+    ended = {"engine": "native", "documents_done": 1204, "listing_ended_at": sync["last_full_at"]}
+    wiki = {"name": "wiki", "sync": sync, "progress": ended}
+    _answers(monkeypatch, 200, {"sources": [orders, private, wiki]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [
+        "SOURCE   ENGINE  FIRST COMPLETE             LAST COMPLETE              "
+        "PROGRESS                                  WRITTEN/H  LAST GOOD PASS",
+        "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "40 of ~120,000 documents, 2 pages so far  1,210      2026-03-01T12:00:00+00:00",
+        "private  native  —                          —                          "
+        "7 documents you can read                  —          —",
+        "wiki     native  2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "1,204 documents                           —          —",
+    ]
+    _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [cli._NO_PROGRESS]
+
+
+def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a reason's count leaves the row, a count that could not be read is not
+    named unknown, a source the answer gives no summary of reads other than dashes, or one
+    whose record only platform admins are shown reads as nothing missed."""
+    unread = {
+        "listing_id": "pass-1",
+        "at": "2026-12-01T09:30:00+00:00",
+        "counts": {"excluded": 3, "too_large": 1200},
+        "uncounted": ["acl_stale"],
+    }
+    clean = {"listing_id": "pass-2", "at": "2026-12-02T09:30:00+00:00", "counts": {}}
+    private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
+    sources = [
+        {"name": "design-docs", "unread": unread},
+        {"name": "orders", "unread": None},
+        {"name": "wiki", "unread": clean},
+        {"name": "shares", "unread": private},
+    ]
+    _answers(monkeypatch, 200, {"sources": sources})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--unread"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "SOURCE       LISTING                    NOT READ",
+        "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1200, acl_stale=unknown",
+        "orders       —                          —",
+        "wiki         2026-12-02T09:30:00+00:00  none",
+        "shares       —                          "
+        "platform admins only: every item of the source is private",
+    ]
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]

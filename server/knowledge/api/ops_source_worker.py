@@ -44,6 +44,9 @@ from server.knowledge.app.source_worker_turns import (
 from server.operations.base import Operation, Role
 
 # The answer carries the turn's claim: no diagnostic keeps the arguments or the answer.
+# The `namespace` beside a source's `name` only narrows the offers, and a transport may
+# fill it from the caller's session: the handler offers a turn only in a namespace the
+# caller writes, so the gate checks none.
 knowledge_source_worker_claim = Operation(
     name="knowledge.source.worker.claim",
     maturity="experimental",
@@ -53,6 +56,7 @@ knowledge_source_worker_claim = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     row_scoped=True,
+    skip_namespace_authz=True,
     retains_no_payload=True,
     # The answer stays out of every store, the idempotency cache's included.
     replays=False,

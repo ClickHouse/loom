@@ -394,6 +394,14 @@ operation.
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
+- `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
+  a namespace admin pastes links or stored addresses and reads, for each document they
+  name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
+  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
+  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
+  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
+  only and calls no upstream
+  ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
   `loom knowledge source remove --delete-documents --reason privacy`;
@@ -1324,14 +1332,21 @@ assigned source. Every other caller gets none of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
-- `access_missing`: documents the last turn could not store because their upload had no
-  usable list.
+- `access_missing`: documents the last turn did not store for want of a usable list,
+  because the worker read none, the server refused the one uploaded, or the worker found
+  the list older than the source's lag and sent nothing of the document (`acl_stale` in
+  its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists.
+
+A document not stored keeps the copy it had, with its earlier list, so it can be in both
+`access_missing` and `access_stale`: once that list passes the bound, the copy is
+withheld too. The worker ages a list on the same bound, so a row it found older than the
+lag that has a copy is in both counts at once.
 
 The source's row in the dashboard shows the non-zero counts, linking to the
 [`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
 are withheld. `loom knowledge source list` prints them on stderr as
-`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list`.
+`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no usable list`.
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
@@ -2951,6 +2966,116 @@ retirements (30 days):
   listing	gone from Google Drive	3	last 2026-12-01T09:30:00+00:00
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
 ```
+
+### Coverage: passes and backfill progress
+
+Every pass over a source leaves a record in `loom.knowledge_source_passes` when it ends:
+a native kind's turn, a worker subject's turn at its last commit, and a worker turn that
+ran past its bound without one, which the source's next claim records as `failed`. A
+record holds the pass's `engine` (`native`, `worker`, `mapped`, `table`, `push` or
+`crawl`), what started it (`schedule`, `request`, `full`, `hint` for a change notice a
+turn read early, `qualify` for a qualification turn), whether it ended its listing,
+its `status` (`ok`, `partial` for a listing that goes on in the next pass, `failed`, or
+`held` while governed state or the share guard holds it back), its start and end, and
+its documents listed, written, unchanged, retired, failed and withheld. A source whose
+copies live in a mirror records its counts under the mirror's name and only its codes
+and times under its own namespace. Records are written once every replica runs the
+build that adds the table, and kept 90 days; an erasure of the namespace deletes them.
+
+A source's sync state keeps its current listing beside them: when its first pass
+started, the pages and documents its passes read, the upstream's estimate of its
+documents when the reader gives one (a table reader counts the scope's rows as a
+listing from the table's start begins), and when it ended. A listing that takes many
+passes, as a backfill does, adds what each pass read past where the last one stopped: a
+worker's pages after its checkpoint, a Slack source's channel history as its walks read
+it a stretch further down, each channel's history once, as its newest walk counted it,
+even when a full sync or a due walk starts it again. What every pass lists again, a
+native kind's documents from its own stamp and a Slack source's recent days, counts
+once, as the most one pass listed. The first pass after a listing ended starts the next,
+and so does a worker pass that starts from no checkpoint, as one after the assignment
+changed. A Slack source's listing ends only once no walk of a channel it reads is open.
+A native pass that listed nothing and did not end `ok` leaves the listing as it was.
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `progress`:
+
+| Field                                        | What it holds                                                                                                                                                                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                   |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin; otherwise `admitted`, with every other figure null       |
+| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                  |
+| `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs counts as if it ended now                                                                               |
+| `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                |
+| `items_done`, `items_total`                  | A Slack source's channels its walks read and those a walk finished, none open since; a Notion source's listed pages and databases, and a Linear source's projects, and those its last pass read whole; null for any other kind |
+| `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                               |
+
+`last_good_pass` lists the source's newest pass of the last seven days that ended `ok`,
+one per engine, with its counts, to a caller shown the source's `sync`; where `progress`
+answers `admitted` it shows only the pass's codes and times, with every count 0.
+`sync.last_full_at` and `sync.first_full_at` say when a full listing last and first
+completed, for every source; a mirrored source answers them, as times, to every reader
+shown its `sync`. `knowledge.catalog` answers
+`progress` on each card under its `progress` field, with the card's own `engine` word,
+and for a mirrored source the documents the caller may read.
+`loom knowledge source list --progress` prints one row a source:
+
+```text
+SOURCE       ENGINE  FIRST COMPLETE             LAST COMPLETE              PROGRESS                                  WRITTEN/H  LAST GOOD PASS
+design-docs  native  2026-11-02T09:00:00+00:00  2026-12-01T09:30:00+00:00  1,204 documents                           12         2026-12-01T09:30:00+00:00
+orders       table   —                          —                          40 of ~120,000 documents, 2 pages so far  1,210      —
+```
+
+A listing that runs reads `so far`; one that ended keeps its count. An answer whose
+sources carry no `progress`, from a server that does not report it, makes the command say
+so on standard error. The dashboard shows the same words in the source list's Progress
+column and under Coverage in a source's details, with the rate after them as
+`· 1,210/h`, and when the first and the last complete listing ended. The metric
+`loom.source.pass_records` counts the records by `result`.
+
+#### What the last full listing did not read
+
+Each complete full listing of a source records what it saw and did not read, and why, and
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `unread` to an admin of
+the namespace; anyone else gets `null`. A delta pass changes nothing, so the record always
+describes the last complete full listing.
+
+| Reason           | What was not read                                                                                                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`       | An item a rule or the retention kept out, a Slack channel the follow item's patterns refuse, or a document a person erasure keeps out                                                          |
+| `not_member`     | A Slack channel the app is not in                                                                                                                                                              |
+| `shared_channel` | A Slack channel shared with another organisation                                                                                                                                               |
+| `pending_notice` | A followed Slack channel waiting for its notice                                                                                                                                                |
+| `over_cap`       | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                                                                                       |
+| `acl_stale`      | Documents a worker did not send because their access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` |
+| `too_large`      | Documents a worker did not send because they are over the size a copy may have                                                                                                                 |
+| `over_budget`    | Documents not imported because the model gateway refused the embedding call for the namespace's identity                                                                                       |
+
+`unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
+reason, `uncounted` for a reason whose count could not be read, and `items`: on list and
+inspect one line per person-erasure entry that kept documents out (`rule_id` `person`, the
+entry's id, its date and how many documents it held, never an address), and on inspect
+then a sample of the addresses, at most 500 a part, drawn evenly across the reasons.
+`truncated` says the sample leaves out an address the listing noted. A worker source
+records its counts only, with no address.
+
+A mirrored source's items and a private channel's are private entries: a platform admin
+sees them summed with the rest, and every other admin sees the answer as if the listing
+had noted none of them. For a source whose every item is private, such an admin gets
+`private_only: true` and no counts, never a record that reads as nothing missed. A Slack
+listing spans many turns, and its `excluded` counts only what the turn that ended it kept
+out; when that turn could not list every channel of the follow item, `excluded` is in
+`uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
+`degraded`. `loom knowledge source list --unread` prints one row a source:
+
+```text
+SOURCE       LISTING                    NOT READ
+design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
+orders       —                          —
+shares       —                          platform admins only: every item of the source is private
+```
+
+`loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
+of the sample under "Not read". The dashboard shows them under Coverage in a source's
+details, to an admin of the namespace. The metric `loom.source.unread_items` counts the
+items each record did not read, by `reason`.
 
 ### Change notifications
 

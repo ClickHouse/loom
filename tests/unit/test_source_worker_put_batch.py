@@ -22,7 +22,7 @@ from server.knowledge.api.models_source_worker import (
     BATCH_ENTRIES_MAX,
     KnowledgeSourceWorkerPutBatchInput,
 )
-from server.knowledge.app import extractors, ingest_lane, screening
+from server.knowledge.app import extractors, ingest_lane, screening, source_push_turns
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import sources as domain
@@ -242,6 +242,33 @@ def test_an_invalid_entry_ends_the_batch_without_repeating_its_payload(
     assert answer.results[1].error_code == "VALIDATION_FAILED"
     assert "page-2" not in answer.model_dump_json()
     assert lane.writes == 2  # the first entry's chunks and its row
+
+
+def test_a_derived_batch_reads_its_card_only_for_an_entry_that_declares_nothing(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch whose every entry declares what it came from reads the card's
+    `derived` flag, which cannot change what it stores, or when an entry of a derived
+    table source that declares nothing is not refused, ending the batch."""
+    src = world.assign(reader="table")
+    cards: list[str] = []
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        cards.append(source_id)
+        return True
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    claim = ops._claim(readers=["table"]).claim
+    declared = _batch(claim, _entry("page-1", labels=[]), _entry("page-2", labels=[]))
+    assert (_statuses(declared), cards) == (["stored", "stored"], [])
+    mixed = _batch(claim, _entry("page-3", labels=[]), _entry("page-4"), _entry("page-5"))
+    assert _statuses(mixed) == ["stored", "failed", "not_attempted"]
+    assert (mixed.results[1].error_code, mixed.results[1].reason) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+    )
+    assert cards == [src.source_id]
+    assert len(lane.copies(src.source_id)) == 3
 
 
 def test_the_cap_counts_each_new_copy_of_the_call(world: ops._World, lane: ops._Library) -> None:

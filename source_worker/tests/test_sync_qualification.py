@@ -19,14 +19,16 @@ import jsonschema
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, block, profile_document
 from loom_source_worker import sync, sync_main
+from loom_source_worker.conformance import criteria, harness
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.fixtures import Expect, FixtureSet, Manifest
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.loom_client import ClaimLost
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import SourceReader
+from loom_source_worker.sync_types import SourceReader, StepSpent
 from table_fakes import START_MS, Row, Table, secret
 from test_conformance_words import credentialed, credentialed_profile
 from turn_fakes import Loom, Pages
@@ -128,8 +130,9 @@ async def test_a_table_profile_qualifies_on_its_recording_and_then_its_table(
     assert report["spec_digest"] == profile.digest
     words = _words(report)
     assert (words["listing"], words["complete_enumeration"]) == (("proven", ""), ("proven", ""))
-    # The live listing read the table twice, two pages each, before the turn's own listing.
-    assert table.kinds()[:6] == ["readonly", "listing", "listing"] * 2
+    # The live listing read the table twice, two pages and the end count each, before the
+    # turn's own listing.
+    assert table.kinds()[:8] == ["readonly", "listing", "listing", "count"] * 2
     assert [put["document_id"] for put in loom.sent("put")] == ["doc-1", "doc-2", "doc-3"]
 
 
@@ -381,3 +384,42 @@ async def test_a_live_operation_run_on_the_upstream_waits_for_a_step_of_the_turn
     recorded = Recorded()
     assert await paced.run(paced.golden, upstream=recorded, deadline=0.0) is recorded
     assert steps == [None]
+
+
+class _Unpaced(_Counted):
+    """A live operation whose pace lets its call start only past its deadline."""
+
+    async def run(
+        self, params: Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Recorded | None:
+        raise StepSpent(1000.0)
+
+
+@pytest.mark.parametrize("in_a_turn", [True, False])
+async def test_a_live_operation_the_pace_leaves_no_time_fails_by_its_deadline(
+    in_a_turn: bool,
+) -> None:
+    """Fails when a live operation whose pace lets its call start only past its deadline
+    fails as an upstream timeout rather than by its deadline, as a live check whose
+    share has no step left does, in a turn and in the qualify command alike: the
+    upstream was not asked."""
+
+    async def step() -> None:
+        pass
+
+    subject = Subject(
+        spec_digest="a" * 64,
+        conformance=Conformance(words=("live_ops",)),
+        make_reader=_no_reader,
+        credential_mode="connected",
+        live_ops=(_Unpaced(),),
+    )
+    if in_a_turn:
+        subject = sync._Live(step).subject(subject)
+    manifest = Manifest(version=1, transport="mcp", expect=Expect(live_ops=("page_count",)))
+    bench = criteria.Bench(
+        subject, FixtureSet("ops", manifest, ()), asyncio.get_running_loop().time() + 30
+    )
+    live = criteria.CRITERIA["live_ops"].live
+    assert live is not None
+    assert await harness._checked(live, bench) == "deadline:page_count"

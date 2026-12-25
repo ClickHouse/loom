@@ -2884,6 +2884,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `derived_from_run` String DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX source_link_bloom source_link TYPE bloom_filter(0.01) GRANULARITY 4,
     CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
 )
 ENGINE = ReplacingMergeTree(version)
@@ -3946,7 +3947,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `examples` String DEFAULT '[]',
     `archived_on` Nullable(Date),
-    `preferred_sources` Array(String) DEFAULT []
+    `preferred_sources` Array(String) DEFAULT [],
+    `owner_webhook` String DEFAULT '',
+    `derived` Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
@@ -4043,6 +4046,42 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_source_passes
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_passes
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `home_namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `pass_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `engine` LowCardinality(String),
+    `trigger` LowCardinality(String),
+    `full` Bool DEFAULT false,
+    `complete` Bool DEFAULT false,
+    `status` LowCardinality(String),
+    `started_at` DateTime64(3, 'UTC'),
+    `ended_at` DateTime64(3, 'UTC'),
+    `listed` UInt64 DEFAULT 0,
+    `written` UInt64 DEFAULT 0,
+    `unchanged` UInt64 DEFAULT 0,
+    `retired` UInt64 DEFAULT 0,
+    `failed` UInt64 DEFAULT 0,
+    `withheld` UInt64 DEFAULT 0,
+    `total_estimate` Nullable(UInt64),
+    `fields_seen` Array(LowCardinality(String)) DEFAULT [],
+    `hint_first` UInt32 DEFAULT 0,
+    `poll_first` UInt32 DEFAULT 0
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, source_id, ended_at, pass_id)
+TTL toDateTime(ended_at) + toIntervalDay(90)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_source_push
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_push
 (
@@ -4129,6 +4168,31 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_stats
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id, kind, computed_at, item_key, access_digest)
 TTL toDateTime(computed_at) + toIntervalDay(7)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_unread
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_unread
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `home_namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `listing_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `reason` LowCardinality(String),
+    `rule_id` String DEFAULT '',
+    `address` String,
+    `item_key` String DEFAULT '',
+    `item_private` Bool DEFAULT false,
+    `seen_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_id, listing_id, reason, address)
+TTL toDateTime(seen_at) + toIntervalDay(30)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_sources

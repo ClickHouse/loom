@@ -14,6 +14,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceInput, Envelope, SourceState
+from server.knowledge.api.models_source_progress import KnowledgeSourceProgress
 from server.knowledge.domain.catalog_card import (
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
@@ -111,6 +112,12 @@ class SourceCardSummary(BaseModel):
     examples: list[CardExample] = Field(default_factory=list)
     # The source's archive; null when no archive date is set.
     lifecycle: CardLifecycle | None = None
+    # Of a table or push source: the id of the namespace's webhook that takes the source's
+    # erasure notices, '' for none; to a namespace admin only, null for anyone else.
+    owner_webhook: str | None = None
+    # Whether the source's documents are produced from Loom reads: each entry it stores
+    # declares what it came from (`labels` or `derived_from_run`).
+    derived: bool = False
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -429,6 +436,10 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
+    # How far the source's current listing has come, as the reader may see it
+    # (`knowledge.source.list` `progress`); null when `fields` leaves `progress` out or the
+    # sync state was not read.
+    progress: KnowledgeSourceProgress | None = None
 
 
 class KnowledgeCatalogInput(ReplyChars, AudienceInput):

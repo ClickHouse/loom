@@ -1820,6 +1820,10 @@ the user. `erasure.status` of a user's erasure answers only a flat org admin or
 platform admin whose token names the org, so a receiver's token cannot read the user
 id from it.
 
+A webhook may also name `source.erasure_notice`, which is no memory event: a table or push
+source's owner webhook takes it, and a registration without `events` leaves it out
+([owner webhook and derived documents](../../guides/document-worker-as-a-service.md#owner-webhook-and-derived-documents)).
+
 | Operation            | Role  | What it does                                                                                                                                                                                                                                                                             |
 | -------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `webhook.register`   | admin | Registers `url`, `secret_ref` and `events` (default all six); the same URL again replaces it. At most `LOOM_MEMORY_WEBHOOK_MAX_PER_NAMESPACE` per namespace (10 by default): two registrations of one new URL at the same moment can make two webhooks, one past the cap; remove either. |

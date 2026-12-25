@@ -150,7 +150,7 @@ class HttpCall(_Model):
                 raise ValueError("a placeholder is exactly one named value")
         if any(isinstance(part, str) and (not part or "/" in part) for part in self.path):
             raise ValueError("a fixed path part is one non-empty segment")
-        _named(self)  # refuses a placeholder the format does not name
+        named(self)  # refuses a placeholder the format does not name
         return self
 
 
@@ -160,7 +160,10 @@ class ToolCall(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
-def _named(call: ToolCall | HttpCall) -> set[str]:
+Call = ToolCall | HttpCall
+
+
+def named(call: Call) -> set[str]:
     """The placeholders a call names."""
     if isinstance(call, ToolCall):
         return _placeholders(call.arguments)
@@ -176,6 +179,15 @@ class _Bound(_Model):
     arguments: dict[str, Any] = Field(default_factory=dict)
     http: HttpCall | None = None
 
+    def call(self) -> Call:
+        """The call as a level, a follow-up and a live operation write it."""
+        if self.http is not None:
+            return self.http
+        assert self.tool is not None and self.definition_sha256 is not None  # checked by load
+        return ToolCall(
+            tool=self.tool, definition_sha256=self.definition_sha256, arguments=self.arguments
+        )
+
     def _call_placeholders(self) -> set[str]:
         """The placeholders the call names; refuses a call that is not one tool or one
         HTTP request."""
@@ -184,7 +196,7 @@ class _Bound(_Model):
         if self.http is not None:
             if self.definition_sha256 is not None or self.arguments:
                 raise ValueError("an HTTP call has no tool definition or arguments")
-            return _named(self.http)
+            return named(self.http)
         if self.definition_sha256 is None:
             raise ValueError("a tool is pinned by its definition_sha256")
         if PLACEHOLDER in self.arguments:
@@ -213,9 +225,14 @@ def _paged(
     items_path: tuple[str, ...] | str,
     next_cursor_path: PathSpec | None,
     pagination: Pagination | None,
+    *,
+    tool: bool,
 ) -> None:
-    """Refuse a listing call whose paging does not hold together."""
+    """Refuse a listing call whose paging does not hold together. A `tool` call's answer
+    has no header and names no page a request could ask, so it pages by itself."""
     style = pagination.style if pagination is not None else None
+    if tool and style in ("link_header", "next_url"):
+        raise ValueError("a listing that calls a tool pages by cursor, offset or page number")
     if ("cursor" in named) != (next_cursor_path is not None):
         raise ValueError("a paged listing has a cursor placeholder and a cursor path")
     if next_cursor_path is not None and items_path in ((), "$"):
@@ -247,10 +264,16 @@ class Level(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> Level:
-        named = _named(self.call)
-        if "parent" not in named or named - {"parent", "scope", *_PAGING}:
+        names = named(self.call)
+        if "parent" not in names or names - {"parent", "scope", *_PAGING}:
             raise ValueError("a level names its parent, and no document or time")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
+        _paged(
+            names,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=isinstance(self.call, ToolCall),
+        )
         return self
 
 
@@ -265,7 +288,7 @@ class FollowUp(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> FollowUp:
-        if _named(self.call) - {"document_id", "scope"}:
+        if named(self.call) - {"document_id", "scope"}:
             raise ValueError("a follow-up names the document and the scope only")
         return self
 
@@ -318,7 +341,7 @@ class LiveOp(_Model):
     @model_validator(mode="after")
     def _coherent(self) -> LiveOp:
         properties = self.parameters.get("properties")
-        if _named(self.call) or not isinstance(properties, dict):
+        if named(self.call) or not isinstance(properties, dict):
             raise ValueError("a live operation names the parameters its schema declares")
         params = {str(marked[PARAM]) for marked in _marked(self.call.model_dump(), PARAM)}
         if not params <= properties.keys():
@@ -458,7 +481,13 @@ class Listing(_Bound):
         named = self._call_placeholders()
         if named & {"document_id", "parent"}:
             raise ValueError("a listing names no document")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
+        _paged(
+            named,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=self.tool is not None,
+        )
         if ("since" in named) != self.changed_since:
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:
@@ -526,6 +555,16 @@ class Mapping(_Model):
         else:
             _profiled(self.fetch, self.fields)
         return self
+
+    def calls(self) -> Iterator[Call]:
+        """Every call the mapping makes: the fetch and its follow-ups, the listing and
+        its levels, and the live operations."""
+        yield self.fetch.call()
+        yield from (follow_up.call for follow_up in self.fetch.follow_ups)
+        if self.listing is not None:
+            yield self.listing.call()
+            yield from (level.call for level in self.listing.levels)
+        yield from (op.call for op in self.live_ops)
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:

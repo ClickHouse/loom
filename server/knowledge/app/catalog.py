@@ -53,6 +53,7 @@ from server.knowledge.app import (
     catalog_stats,
     conformance,
     mirrors,
+    source_passes,
     sync_health,
 )
 from server.knowledge.app import source_access as access
@@ -696,6 +697,21 @@ async def _namespace_cards(
         )
         card.rate = (rates or {}).get(src.source_id)
         out.cards.append(card)
+    if want.has("progress") and details is not None:
+        covered = await source_passes.coverage(
+            org,
+            namespace,
+            srcs,
+            held,
+            platform_admin=viewer.platform_admin,
+            op=OP,
+            sync_block_shown=(),  # a card carries no last good pass
+            admitted={card.name: card.documents for card in out.cards},
+        )
+        for card in out.cards:
+            # The card's own engine word: a card never says how a worker or a crawl reads
+            # its source.
+            card.progress = covered[card.name].progress.model_copy(update={"engine": card.engine})
     return out
 
 

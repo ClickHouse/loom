@@ -13006,6 +13006,61 @@ in ClickHouse as before.
      the migration that creates the tables, and the mixed-version gate does not check
      this rule.
 
+596. **Every ingestion pass leaves a record once every replica runs the table**
+     (`loom.knowledge_source_passes`, migration `397_knowledge_source_passes.sql`): N
+     writes one row per sync turn, and per worker turn that ends or lapses, only once
+     every live replica runs migration 397 (`source_passes.record`,
+     `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
+     table, so a row written beside it could outlive the namespace's erasure. Reads wait
+     for the same mark, so before it `knowledge.source.list` and
+     `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
+     `progress` and the catalogue's carry no rate. The listing progress lives in the
+     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
+     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
+     rewrites a state and never advances them, so while both builds run the progress
+     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
+     last turn N claimed. A Slack channel walk N-1 starts keeps the count of the walk
+     before it, which N's turns of that walk add to until the channel's next walk starts
+     on N. A native turn on N dates the end of a complete full listing in the sync
+     state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
+     source shows the last complete listing a turn on N ended, and none before one has.
+     N-1 rewrites a mirrored source's namespace row without `last_full_at` and
+     `first_full_at`, which N's next turn copies back from the mirror row. A source
+     worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
+     N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads
+     a commit without them, from an older worker, as pages and an estimate unknown and
+     the documents it listed as the ones it passed. A rollback leaves rows nothing
+     reads, which the table's 90-day TTL removes; erasing a namespace on N-1 leaves its
+     rows until then. `tests/unit/test_source_passes.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+597. **A full listing's unread sample is stored once every replica runs the table**
+     (`loom.knowledge_source_unread`, migration `410_knowledge_source_unread.sql`): N
+     records the summary of what a complete full listing did not read in the sync
+     state's `unread` at every such listing, and inserts its sample of addresses only
+     once every live replica runs migration 410 (`source_unread.flush`,
+     `machines.fleet_at_cached`), since N-1's namespace erasure has no statement for the
+     table. Before the mark inspect answers the summary's counts and keep-out lines with
+     no sampled row. N-1 copies the `unread` key it does not know when it rewrites a state
+     and never moves it, so while both builds run a source shows the last listing a turn
+     on N recorded; N-1 answers no `unread` field, and the dashboard then draws no Not
+     read section. A rollback leaves rows nothing reads, which the table's 30-day TTL
+     removes; erasing a namespace on N-1 leaves its rows until then.
+     `tests/unit/test_knowledge_source_sync.py` checks the gate. The mixed-version gate
+     does not check this rule: N-1 keeps the key because its turn and commit update the
+     state they read in place, and a complete full listing there comes only from a
+     worker source, whose listing writes no row on either build.
+
+598. **A link is checked from stored state, with an index both builds keep**
+     (`knowledge.source.locate`, migration `411_documents_source_link_index.sql`): the
+     migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
+     change N-1 neither reads nor writes around. Inserts and merges on either build write
+     it into every new part, and a part written before it is read whole by the link
+     lookup until a merge rewrites it. The op is new and writes nothing: N-1 answers it
+     404, which the dashboard shows as a server that does not check links yet, and the
+     command line prints as a refusal. Nothing waits for the fleet; the mixed-version
+     gate checks that N answers it and that N-1 answers it 404.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

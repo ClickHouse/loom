@@ -19,7 +19,12 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
-from server.knowledge.domain.sources import CUT_ABSENCE_CHECK, CUT_RATE_LIMITED, CUT_READER_BOUND
+from server.knowledge.domain.sources import (
+    CUT_ABSENCE_CHECK,
+    CUT_RATE_LIMITED,
+    CUT_READER_BOUND,
+    FIRST_FULL_KEY,
+)
 
 OK = "ok"
 IMPORTING = "importing"
@@ -69,6 +74,7 @@ _UNSENT = (
     "over_cap_moved",
     "over_budget",
     "access_missing",
+    "acl_stale",
     "withheld_n1",
     "profile_refused",
 )
@@ -236,13 +242,20 @@ def due(state: TurnState, *, version: int, interval: int, now: datetime) -> bool
     return due_at(state, version=version, interval=interval, now=now) <= now
 
 
-def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -> bool:
+def full(
+    state: TurnState, *, version: int, full_interval: int, now: datetime, periodic: bool = True
+) -> bool:
     """Whether the turn lists everything: the request asks for it, no full listing has
     completed within the full interval, or the registration changed since the last
-    turn."""
+    turn. Without `periodic`, for a source only its owner lists (a push source), only a
+    request that asks for it: a turn made full by age would read the owner's incremental
+    load as a whole listing."""
+    asked = bool(state.requested_at) and state.request_full
+    if not periodic:
+        return asked
     listed = parsed_time(state.last_full_at)
     return (
-        (bool(state.requested_at) and state.request_full)
+        asked
         or listed is None
         or now - listed >= timedelta(seconds=full_interval)
         or version != state.turn_version
@@ -338,7 +351,12 @@ def accepts_absent(state: TurnState, claimed_at: datetime) -> bool:
 
 
 def claimed_full(
-    state: TurnState, *, version: int, full_interval: int, claimed_at: datetime
+    state: TurnState,
+    *,
+    version: int,
+    full_interval: int,
+    claimed_at: datetime,
+    periodic: bool = True,
 ) -> bool:
     """Whether the turn claimed at `claimed_at` on row version `version` was answered
     `full`: `full` on the state as that claim saw it, where a request set since is not
@@ -348,7 +366,9 @@ def claimed_full(
         if own_request(state, claimed_at)
         else replace(state, requested_at="", request_full=False)
     )
-    return full(claimed, version=version, full_interval=full_interval, now=claimed_at)
+    return full(
+        claimed, version=version, full_interval=full_interval, now=claimed_at, periodic=periodic
+    )
 
 
 def fields_read(
@@ -419,9 +439,11 @@ def ended(
     absence_cut: bool = False,
     absence_checked: bool = False,
     absent_held: bool = False,
+    periodic: bool = True,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
-    turn was claimed at `claimed_at` on row version `version`, `absence_cut` says its
+    turn was claimed at `claimed_at` on row version `version` (`periodic`: whether its
+    source's turns are full by age, `full`), `absence_cut` says its
     time cut the absence check of its complete listing, `absence_checked` that every
     copy the listing did not name was judged, by an absence check that ran to its end or
     for a source whose listing names each document it holds, and `absent_held` that the
@@ -434,7 +456,11 @@ def ended(
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
-        state, version=version, full_interval=full_interval, claimed_at=claimed_at
+        state,
+        version=version,
+        full_interval=full_interval,
+        claimed_at=claimed_at,
+        periodic=periodic,
     )
     status, reason = outcome(error, listing)
     stamp = now.replace(microsecond=0).isoformat()
@@ -528,7 +554,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     request, the last turn's end, status and reason, which bound cut that turn short,
     when the source was last verified, the seconds between its verified turns
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
-    copies were last retired for their age, when a full listing last completed, the
+    copies were last retired for their age, when a full listing last and first completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
     names them, the counts its reader last reported, whether a changed profile is still
@@ -551,6 +577,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "verified_gap_seconds": gap_seconds(state, interval=interval),
         "copies_expired_at": state.copies_expired_at,
         "last_full_at": state.last_full_at,
+        FIRST_FULL_KEY: _text(detail.get(FIRST_FULL_KEY)),
         "absent_held": state.absent_held,
         "copies": state.copies if state.absent_held else 0,
         "next_due_at": ""

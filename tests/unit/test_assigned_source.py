@@ -373,6 +373,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "discover_org_wide",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
+    # A webhook id the namespace's registry must hold, stored on the card, and a bool.
+    "owner_webhook",
+    "derived",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

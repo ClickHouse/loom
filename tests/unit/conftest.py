@@ -708,18 +708,19 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
     rules, and a source's add, list, inspect and removal read or write its controls,
-    changes, rules, governance row and card (`server.knowledge.store.source_controls`,
-    `source_rules`, `source_governance`, `catalog`), a write and a turn read its card and
-    its card tags' state, and list and inspect read the namespace's documents retention
-    beside it. The unit fakes hold none of them: each read
-    finds no row and no namespace retention and each write is dropped, unless a test is
-    marked `source_controls` or patches the statement it runs. No `monkeypatch`, as
-    above."""
+    changes, rules, governance row, card and unread sample
+    (`server.knowledge.store.source_controls`, `source_rules`, `source_governance`,
+    `catalog`, `source_unread`), a write and a turn read its card and its card tags'
+    state, and list and inspect read the namespace's documents retention beside it. The
+    unit fakes hold none of them: each read finds no row and no namespace retention and
+    each write is dropped, unless a test is marked `source_controls` or patches the
+    statement it runs. No `monkeypatch`, as above."""
     from server.knowledge.app import source_controls as controls_app
     from server.knowledge.store import catalog as cards
     from server.knowledge.store import source_controls as controls
     from server.knowledge.store import source_governance as governance
     from server.knowledge.store import source_rules as rules
+    from server.knowledge.store import source_unread as unread
 
     async def _none(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -805,6 +806,11 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "write_card": _none,
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
+        },
+        unread: {
+            "insert": _none,
+            "read_listing": _no_rows,
+            "delete_namespaces": _none,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},
     }

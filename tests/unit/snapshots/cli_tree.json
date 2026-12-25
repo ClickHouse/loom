@@ -47188,11 +47188,21 @@
                 "org",
                 "server_url",
                 "token",
-                "profile"
+                "profile",
+                "progress",
+                "unread"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "progress",
+                "unread"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -47285,6 +47295,36 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--progress"
+               ],
+               "dest": "progress",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--unread"
+               ],
+               "dest": "unread",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of what each source's last complete full listing did not read, by reason, instead; an admin of the namespace is shown the counts",
+               "metavar": null
               }
              ]
             },
@@ -47586,6 +47626,179 @@
                "required": true,
                "help": "The source's name in the namespace",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "locate": {
+             "prog": "loom knowledge source locate",
+             "usage": null,
+             "description": "Print where Loom stands on links or stored addresses: each document an entry names, with its source, state, address, reason, rule and the person erasures that keep it out. Read from stored state, with no upstream call; a namespace admin may (knowledge.source.locate).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source_locate:_cmd_locate"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "entries"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "source",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "entries",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": "+",
+               "type": null,
+               "required": true,
+               "help": "A link or a document's stored address; up to 20, answered in order",
+               "metavar": "ENTRY"
+              },
+              {
+               "option_strings": [
+                "--source"
+               ],
+               "dest": "source",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Look only at this source of the namespace",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -49155,6 +49368,8 @@
                 "paused",
                 "access",
                 "permission_lag_bound_s",
+                "owner_webhook",
+                "derived",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -49296,7 +49511,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The reader the worker runs",
+               "help": "The reader the worker runs; push for a source the owner's own service sends (PushSession in the SDKs), with the push profile digest, --selection listed and the one --item '*'",
                "metavar": null
               },
               {
@@ -49454,6 +49669,39 @@
                "required": false,
                "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
                "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--owner-webhook"
+               ],
+               "dest": "owner_webhook",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: the webhook_id of a webhook of the namespace that takes source.erasure_notice, told when an erasure removes documents of the source; '' clears it. Left out, the source keeps its own",
+               "metavar": "WEBHOOK_ID"
+              },
+              {
+               "option_strings": [
+                "--derived"
+               ],
+               "dest": "derived",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "true",
+                "false"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: true when its documents are produced from Loom reads, so each declares labels or derived_from_run. Left out, the source keeps its own",
+               "metavar": null
               },
               {
                "option_strings": [
@@ -53471,6 +53719,7 @@
             "list": "loom knowledge source list",
             "inspect": "loom knowledge source inspect",
             "check": "loom knowledge source check",
+            "locate": "loom knowledge source locate",
             "add": "loom knowledge source add",
             "update": "loom knowledge source update",
             "rotate": "loom knowledge source rotate",
@@ -53509,6 +53758,11 @@
              "dest": "check",
              "help": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
              "metavar": "check"
+            },
+            {
+             "dest": "locate",
+             "help": "Print where Loom stands on links or stored addresses: each document an entry names, with its source, state, address, reason, rule and the person erasures that keep it out. Read from stored state, with no upstream call; a namespace admin may (knowledge.source.locate).",
+             "metavar": "locate"
             },
             {
              "dest": "add",

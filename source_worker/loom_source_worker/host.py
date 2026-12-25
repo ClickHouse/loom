@@ -19,9 +19,10 @@ from .host_backend import READER, CallTool, HostBackend, ListTools, guarded
 from .loom_client import ToolCallerLoom
 from .mapping import Mapping, digest, load
 from .mapping_budget import MappingRefused
-from .mapping_read import unsupported
+from .mapping_read import transport
 from .sync import SyncLimits, TurnReport, run_turn
 from .sync_types import ToolResult
+from .upstream_http import REQUEST_TIMEOUT_S
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +41,13 @@ MAX_MAPPINGS = 64
 class HostLimits:
     """`turns`: the turns one run starts at most. `documents_per_turn`: the uploads one
     turn sends at most. `request_bytes`: the longest request the host's channel
-    carries; None for a channel with no cap."""
+    carries; None for a channel with no cap. `call_timeout_s`: how long one tool call
+    of a turn lasts at most, the first with the tool listing it starts with."""
 
     turns: int = 8
     documents_per_turn: int = 40
     request_bytes: int | None = None
+    call_timeout_s: float = REQUEST_TIMEOUT_S
 
 
 @dataclass(frozen=True)
@@ -62,9 +65,9 @@ def load_mappings(directory: Path) -> dict[str, Mapping]:
     """The read mappings of `directory`, one a `*.json` file, by digest. A file that
     is no mapping raises `ValueError` naming the file (`MappingRefused`, with the file
     before its key path, for one over the complexity budget), and so do more mappings
-    than a claim names. A mapping that holds a feature this worker does not run is left
-    out with a warning: no claim names its digest, so its source waits for a worker
-    that runs it, as one with no worker does."""
+    than a claim names. A mapping with a call that is no tool call is left out with a
+    warning: the host's channel calls tools only, so no claim names its digest and its
+    source waits for a worker that runs it, as one with no worker does."""
     mappings: dict[str, Mapping] = {}
     for path in sorted(directory.glob("*.json")):
         try:
@@ -73,10 +76,8 @@ def load_mappings(directory: Path) -> dict[str, Mapping]:
             raise MappingRefused(e.rule, f"{path.name}:{e.where}") from None
         except ValueError as e:
             raise ValueError(f"mapping {path.name} is refused: {e}") from None
-        if missing := unsupported(mapping):
-            log.warning(
-                "mapping %s is left out: this worker does not run %s", path.name, ", ".join(missing)
-            )
+        if transport(mapping) != "tool":
+            log.warning("mapping %s is left out: this worker calls tools only", path.name)
             continue
         mappings[digest(mapping)] = mapping
     if len(mappings) > MAX_MAPPINGS:
@@ -112,6 +113,7 @@ async def run_once(
         mappings=mappings,
         allowed_refs=frozenset(allowed_refs) - {LOOM_REF},
         home_namespace=home_namespace,
+        call_timeout_s=limits.call_timeout_s,
     )
     most = limits.request_bytes
     sync_limits = SyncLimits(

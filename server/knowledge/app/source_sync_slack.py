@@ -82,6 +82,7 @@ from server.knowledge.app import (
     slack_sources,
     source_gate,
     source_revocation,
+    source_unread,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -95,6 +96,7 @@ from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_unread import channel_reason
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -582,6 +584,7 @@ async def _read_channels(t: _Turn) -> None:
 
     t.excluded = {e.source_uri for e in await source_exclusions.held(t.src)}
     await _probe_channels(t, await _resolve_follow(t))
+    _note_unread_channels(t)
     # Postgres first: a copy it no longer names is in ClickHouse by the read below.
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
@@ -595,6 +598,15 @@ async def _read_channels(t: _Turn) -> None:
     t.by_channel = _by_channel(t.stored)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
+
+
+def _note_unread_channels(t: _Turn) -> None:
+    """Each channel the turn holds an entry of and does not read, with its reason
+    (`channel_reason`), for its listing's unread record."""
+    for cid, entry in t.entries.items():
+        if reason := channel_reason(entry):
+            address = slack_domain.channel_prefix(t.auth.team_id, cid)
+            source_unread.note(reason, address, item_key=f"channel:{cid}")
 
 
 def _limited(result: sync.TurnResult) -> None:
@@ -856,7 +868,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     and reads only the channels already read that the listing shows (`still_read`). The
     channels whose copies are kept that a listing read misses are looked up either way
     (`_look_up_missing`), so one gone private or deleted starts its privacy removal on a
-    turn whose resolution fails too."""
+    turn whose resolution fails too. Each listed channel its patterns refuse is noted for
+    the listing's unread record; a listing that failed or was cut leaves some unknown, so
+    it notes `excluded` uncounted."""
     item = follow_item(t.src.items)
     if item is None:
         return None
@@ -868,11 +882,13 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     except slack.VendorError as e:
         log.warning("slack source %s/%s: follow listing failed: %s", *where, type(e).__name__)
         t.result.kind_state["follow_read"] = "failed"
+        source_unread.note_uncounted("excluded")
         return None
     if not complete:
         log.warning(
             "slack source %s/%s: follow listing past %d pages", *where, FOLLOW_CHANNEL_PAGES
         )
+        source_unread.note_uncounted("excluded")
     looked_up = await _look_up_missing(t, listed)
     claimed = await _claimed_by_older(t) if complete else None  # it logs its own failure
     digest = await _notice_sha256(t) if claimed is not None else ""
@@ -883,6 +899,15 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         slack_follow.Candidate(c.id, c.name, c.is_private, c.is_external, c.is_archived)
         for c in listed.values()
     ]
+    for c in listing:
+        if c.channel_id not in t.items and not slack_follow.matches(c.name, follow):
+            source_unread.note(
+                "excluded",
+                slack_domain.channel_prefix(t.auth.team_id, c.channel_id),
+                item_key=f"channel:{c.channel_id}",
+                rule_id="follow_exclude",
+                item_private=c.private,
+            )
     # Read after the lookups, so a failed resolution keeps the statuses they set.
     held = {cid: e for cid, e in t.entries.items() if e["follow"] in slack_domain.FOLLOW_STATES}
     res = slack_follow.resolve(
@@ -1255,10 +1280,14 @@ def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
 
 
 def _begin_walk(t: _Turn, cid: str, top: str) -> None:
-    """Start a channel's walk down from `top` (a ts); each of its given-up items gets one
-    more try."""
+    """Start a channel's walk down from `top` (a ts), counting its documents afresh; each
+    of its given-up items gets one more try."""
     t.entries[cid].update(
-        before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
+        before=top,
+        walk_top=top,
+        walk_started_at=slack_domain.iso_second(t.now),
+        walk_oldest="",
+        walk_documents="0",
     )
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
@@ -1359,7 +1388,7 @@ async def _live_below(t: _Turn, cid: str) -> str:
     cutoff = t.cutoff()
     if cutoff is None:
         return "done"
-    entry = t.entries[cid]
+    entry, counted = t.entries[cid], t.result.documents_seen
     for ts, copy in _threads_below(t, cid, entry["before"], cutoff):
         if _stop_now(t):
             return "stop"
@@ -1368,7 +1397,20 @@ async def _live_below(t: _Turn, cid: str) -> str:
         if why := await _check_thread(t, cid, ts, copy):
             return why
         entry["before"] = ts
+        counted = _walked(t, cid, counted)
     return "done"
+
+
+def _walked(t: _Turn, cid: str, counted: int) -> int:
+    """Count as walked, by the turn and by channel `cid`'s walk (`walk_documents`), what the
+    turn saw since its `documents_seen` read `counted`, once the walk's position moved below
+    it: no later turn of the walk reads it again, while the next walk lists a day this one
+    was cut inside whole. The count to go on from."""
+    walked = t.result.documents_seen - counted
+    t.result.documents_walked += walked
+    raw = t.entries[cid]["walk_documents"]
+    t.entries[cid]["walk_documents"] = str((int(raw) if raw.isdecimal() else 0) + walked)
+    return t.result.documents_seen
 
 
 def _threads_below(
@@ -1445,13 +1487,17 @@ class _Range:
     # Per day, the ts of the readable thread parents listed.
     parents: dict[date, set[str]] = field(default_factory=dict)
     committed: str = ""
-    # A walk's listing: each message, readable or not, may be the oldest Slack returned.
+    # A walk's listing: each message, readable or not, may be the oldest Slack returned,
+    # and the documents of each day it completes count as walked (`_walked`).
     walk: bool = False
     # What the turn learned of the channel's history, which each listed message adds to.
     window: _Window = field(init=False)
+    # The turn's `documents_seen` when the walk last completed a day.
+    counted: int = field(init=False)
 
     def __post_init__(self) -> None:
         self.window = _window(self.t, self.cid)
+        self.counted = self.t.result.documents_seen
 
     def cut(self, why: str) -> _Listed:
         return _Listed(False, why, self.committed)
@@ -1492,6 +1538,8 @@ class _Range:
             if why:
                 return why
             self.committed = slack_domain.ts_of(max(slack_domain.day_start(d), self.lo))
+            if self.walk:
+                self.counted = _walked(self.t, self.cid, self.counted)
             self.day = d - timedelta(days=1)
         return ""
 
@@ -3150,8 +3198,9 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
 
 
 def _changes_reflected(t: _Turn) -> str:
-    """The oldest finished walk's start of the readable channels; '' while one has none."""
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    """The oldest finished walk's start of the channels the walks read
+    (`slack_domain.walks_read`); '' while one has none."""
+    ok = [e for e in t.entries.values() if slack_domain.walks_read(e)]
     times = [(at, e["walked_at"]) for e in ok if (at := parse_iso_aware(e["walked_at"]))]
     if not ok or len(times) < len(ok):
         return ""

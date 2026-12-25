@@ -861,6 +861,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.live": ("sdk_method",),
+    "knowledge.source.locate": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "knowledge.source.parse_links": (
         "sdk_method",
         "dashboard",

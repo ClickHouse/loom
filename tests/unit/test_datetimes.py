@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from server.core.datetimes import parse_iso_aware, parse_iso_dt
+from server.core.datetimes import iso_seconds, parse_iso_aware, parse_iso_dt
 
 
 def test_date_only_becomes_midnight() -> None:
@@ -84,3 +84,9 @@ def test_an_aware_parse_converts_the_offset_and_refuses_a_naive_time() -> None:
     )
     assert parse_iso_aware("2024-03-01T12:30:45") is None
     assert parse_iso_aware(None) is None and parse_iso_aware("soon") is None
+
+
+def test_iso_seconds_reads_a_naive_time_as_utc_and_anything_else_as_empty() -> None:
+    assert iso_seconds(datetime(2026, 3, 1, 9, 30, 15, 999)) == "2026-03-01T09:30:15+00:00"
+    assert iso_seconds(datetime(2026, 3, 1, 9, 30, tzinfo=UTC)) == "2026-03-01T09:30:00+00:00"
+    assert iso_seconds(None) == iso_seconds("2026-03-01") == ""

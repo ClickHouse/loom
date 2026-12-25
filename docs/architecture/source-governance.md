@@ -914,6 +914,27 @@ of a quarter of a lane, about 32,000 requests a day, keeps about 13 such sources
 credential on schedule while a check runs and about 50 without one, so every stored
 transcript is asked about at least every 7 days.
 
+## Owner-managed copies
+
+A table or push source copies documents its owner keeps in a system of its own: the
+team's table, or the store the owner's service pushes from. Retention, an exclusion, a
+removal and an erasure remove Loom's copy and never the owner's. Such a source may name
+an owner webhook on its card (`knowledge.source.worker_assign` with `owner_webhook`): a
+webhook of the namespace that takes `source.erasure_notice`, the event that tells the
+owner an erasure removed documents of the source, so the owner erases its own copy. Its
+body names the source, its id, how many documents the erasure reached and the erasure,
+with `raw_copy: "owner_managed"`, and holds no document text, upstream id or person
+([the guide](../guides/document-worker-as-a-service.md#owner-webhook-and-derived-documents)).
+This build stores the webhook and defines the body; it sends no notice.
+
+The card's `derived` flag says the source's documents are produced from Loom reads: every
+document it stores declares the namespaces it came from (`labels`) or a run whose reads
+it derives from (`derived_from_run`), and one that declares neither is refused
+`derivation_required`. Both columns are written only once every live replica runs
+migration 377, which adds them; until then the assignment that sets either answers
+`OVERLOADED` with `reason: "rollout_incomplete"`, as does `webhook.register` of
+`source.erasure_notice`.
+
 ## Rolling upgrades and the fleet gate
 
 Migration 254 adds the three tables. A build a release behind reads neither and never

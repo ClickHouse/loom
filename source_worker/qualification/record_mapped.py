@@ -41,8 +41,10 @@ from typing import Any
 from urllib.parse import quote
 
 from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mapped import spacing_of
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
+from loom_source_worker.upstream_http import Spacing
 
 # The calls of a recording, each in its own file.
 CALLS = (
@@ -129,7 +131,7 @@ class Replay:
         }
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return list(self.tools)
 
     async def call_tool(
@@ -151,8 +153,8 @@ class _Tape:
         self._caller = caller
         self.calls: list[dict[str, Any]] = []
 
-    async def list_tools(self) -> list[ToolDefinition]:
-        return await self._caller.list_tools()
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        return await self._caller.list_tools(deadline=deadline)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -205,8 +207,9 @@ class Neutral:
 
 async def expected(mapping: Mapping, out: Path, scope: str, document: str) -> dict[str, Any]:
     """What the reader makes of the written recording, as `expected.json` holds it:
-    every listed document, and the fetched one with the hash of its text."""
-    reader = MappedReader(mapping, Replay(out), items=[], scope=scope)
+    every listed document, and the fetched one with the hash of its text. The recording
+    answers each call at once, so no call waits for the mapping's pace."""
+    reader = mcp_reader(mapping, Replay(out), items=[], scope=scope, spacing=Spacing())
     deadline = asyncio.get_running_loop().time() + _SECONDS
     documents: dict[str, dict[str, str]] = {}
     async for page in reader.list_since(None, full=True, deadline=deadline):
@@ -254,9 +257,11 @@ async def record(
     files: dict[str, dict[str, Any]] = {}
     deadline = asyncio.get_running_loop().time() + _SECONDS
     mapped = (mapping.fetch.tool, listing.tool)
-    tools = [tool for tool in await tape.list_tools() if tool.name in mapped]
+    tools = [tool for tool in await tape.list_tools(deadline=deadline) if tool.name in mapped]
 
-    reader = MappedReader(mapping, tape, items=[], scope=scope)
+    # One pace for both readers: they call one upstream.
+    pace = spacing_of(mapping)
+    reader = mcp_reader(mapping, tape, items=[], scope=scope, spacing=pace)
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     if len(tape.calls) != 2 or json.loads(pages[-1].checkpoint)["cursor"] is not None:
         raise SystemExit("the scope must list in exactly two pages")
@@ -271,7 +276,7 @@ async def record(
             raise SystemExit("the changed listing must fit one page")
         files["list_changed"] = tape.calls[2]
     before = len(tape.calls)
-    nothing = MappedReader(mapping, tape, items=[], scope=empty_scope)
+    nothing = mcp_reader(mapping, tape, items=[], scope=empty_scope, spacing=pace)
     if any([page.items async for page in nothing.list_since(None, full=True, deadline=deadline)]):
         raise SystemExit("the empty scope lists a document")
     files["list_empty"] = tape.calls[before]

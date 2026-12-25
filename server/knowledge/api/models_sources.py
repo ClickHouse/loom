@@ -36,6 +36,13 @@ from server.knowledge.api.models_catalog import (
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_source_progress import (
+    LAST_GOOD_DESCRIPTION,
+    PROGRESS_DESCRIPTION,
+    KnowledgeSourcePass,
+    KnowledgeSourceProgress,
+)
+from server.knowledge.api.models_source_unread import UNREAD_DESCRIPTION, KnowledgeSourceUnread
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_DOCUMENTS,
@@ -796,9 +803,14 @@ class KnowledgeSourceSync(BaseModel):
     )
     last_full_at: str = Field(
         default="",
-        description="Only for a source assigned to a worker subject: when a sync pass that "
-        "lists every document last completed its listing, ISO UTC; empty when none has, and "
-        "while such a listing has started and not completed.",
+        description="When a sync pass that lists every document last completed its listing, "
+        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
+        "such a listing has started and not completed.",
+    )
+    first_full_at: str = Field(
+        default="",
+        description="When the source's first complete listing ended, ISO UTC: set once and "
+        "never changed; empty until then.",
     )
     absent_held: int = Field(
         default=0,
@@ -1420,6 +1432,11 @@ class KnowledgeSourceEntry(BaseModel):
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
+    unread: KnowledgeSourceUnread | None = Field(default=None, description=UNREAD_DESCRIPTION)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
@@ -2328,6 +2345,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "an admin who owns it; absent otherwise.",
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
+    unread: KnowledgeSourceUnread | None = Field(default=None, description=UNREAD_DESCRIPTION)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="A chat source's newest five archive import jobs, newest first; namespace "
@@ -2619,7 +2641,11 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     remove and a new assignment (SOURCE_REPLACED), under another name or, once the
     removed source's copies are retired, the same one: until then the name answers
     SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
-    (SOURCE_WORKER_NAMESPACE_SHARED)."""
+    (SOURCE_WORKER_NAMESPACE_SHARED). A `push` source, whose documents the owner's own
+    service sends on the worker turn protocol (the SDKs' PushSession), is assigned with
+    the push contract's profile digest, selection `listed` and the one item `*`
+    (BAD_CONFIG names each field that differs); its turn is full only when the owner
+    asks for a full one."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -2691,6 +2717,21 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null: off for a new source, kept for a held one."
     )
+    owner_webhook: str | None = Field(
+        None,
+        max_length=64,
+        description="Of a `table` or `push` source: the webhook_id of a webhook of this "
+        "namespace that takes source.erasure_notice, told when an erasure removes documents of "
+        "the source so the owner erases its own copy; '' clears it, null keeps the source's. "
+        "Set only once every live process stores it (503 OVERLOADED `rollout_incomplete`).",
+    )
+    derived: bool | None = Field(
+        None,
+        description="Of a `table` or `push` source: its documents are produced from Loom "
+        "reads, so an entry that sends neither labels nor derived_from_run is refused; null "
+        "keeps the source's. Set only once every live process stores it (503 OVERLOADED "
+        "`rollout_incomplete`).",
+    )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -2713,7 +2754,8 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote a row; false when the assignment was already as sent.
+    # Whether this call wrote a row of the registry or of the source's card; false when
+    # the assignment was already as sent.
     changed: bool = False
     switch: AccessSwitch = Field(
         "",

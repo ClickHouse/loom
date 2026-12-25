@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   canReadAgain,
@@ -12,12 +13,32 @@ import {
   type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
-import { progressText } from "../../lib/sourceColumns";
+import { progressWords } from "../../lib/sourceColumns";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import {
+  ALL_READ,
+  NOT_COUNTED_YET,
+  PRIVATE_ONLY,
+  UNREAD_FAILED,
+  UNREAD_FAILED_NOTE,
+  allRead,
+  keptOutLine,
+  reasonWords,
+  unreadLines,
+} from "../../lib/sourceUnread";
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
+
+const CheckLinkDialog = lazy(() => import("../CheckLinkDialog").then((m) => ({ default: m.CheckLinkDialog })));
+
+/** The button that opens Check a link. */
+export const CHECK_A_LINK = "Check a link";
+
+/** When the source's first and its last complete listing ended, from its sync block. */
+export const FIRST_COMPLETE = "First complete listing";
+export const LAST_COMPLETE = "Last complete listing";
 
 /** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
  *  Slack's deletions and edits are reflected. */
@@ -119,11 +140,67 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
   );
 }
 
+/** What the source's last complete full listing did not read, from the inspect answer the
+ *  dialog read: counts by reason in words with each id after them, then the keep-out lines
+ *  and the sampled items; for a source whose every item is private, below platform admin,
+ *  that only platform admins are shown it. A server that does not count it sends no
+ *  `unread`, and the section is not drawn. */
+function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
+  const unread = detail.unread;
+  const failed = (detail.degraded ?? []).some((note) => note.includes(UNREAD_FAILED_NOTE));
+  const items = unread?.items ?? [];
+  const sampled = items.filter((i) => !i.entry_id);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Not read" level={4} />
+      {!unread ? (
+        <div className="space-y-0.5 text-sm text-text-muted">
+          <p>{NOT_COUNTED_YET}</p>
+          {failed && <p>{UNREAD_FAILED}</p>}
+        </div>
+      ) : unread.private_only ? (
+        <p className="text-sm text-text-muted">{PRIVATE_ONLY}</p>
+      ) : allRead(unread) ? (
+        <p className="text-sm text-text-muted">{ALL_READ}</p>
+      ) : (
+        <>
+          <MetaList>
+            {unreadLines(unread).map((line) => (
+              <MetaRow key={line.reason} label={line.words}>
+                {line.count === null ? "unknown" : fmtInt(line.count)}{" "}
+                <span className="font-mono text-xs text-text-muted">{line.reason}</span>
+              </MetaRow>
+            ))}
+          </MetaList>
+          <ul className="space-y-0.5 text-sm">
+            {items
+              .filter((i) => i.entry_id)
+              .map((i) => (
+                <li key={`kept:${i.entry_id}`}>{keptOutLine(i)}</li>
+              ))}
+            {sampled.map((i) => (
+              <li key={`${i.reason}:${i.address}`} className="break-words">
+                {reasonWords(i.reason)}
+                {i.rule_id && <span className="ml-1 font-mono text-xs text-text-muted">{i.rule_id}</span>}
+                <span className="ml-2 font-mono text-xs">{i.address}</span>
+              </li>
+            ))}
+          </ul>
+          {unread.truncated && (
+            <p className="text-xs text-text-muted">The sample leaves out some of the items not read.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /**
  * How much of a source Loom has read: its progress line for every reader, and for the
- * place's administrator the controls over what it reads (a Slack source's channels, and
- * those its follow item found that wait for their notice). Another reader is told how
- * many channels wait, never which.
+ * place's administrator what its last full listing did not read, **Check a link**, which
+ * says where Loom stands on pasted links across the place's sources, and the controls over
+ * what it reads (a Slack source's channels, and those its follow item found that wait for
+ * their notice). Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -145,11 +222,37 @@ export function Coverage({
   onWaitingChanged: () => void;
 }) {
   const controls = coverageControlsShown(caller) && detail.kind === "slack" && !hidden;
+  const notRead = coverageControlsShown(caller) && !hidden && "unread" in detail;
+  const checksLinks = coverageControlsShown(caller) && !hidden;
+  const [checking, setChecking] = useState(false);
   return (
     <div className="space-y-4">
       <MetaList>
-        <MetaRow label="Progress">{progressText(detail)}</MetaRow>
+        <MetaRow label="Progress">{progressWords(detail.progress)}</MetaRow>
+        {detail.sync.first_full_at && (
+          <MetaRow label={FIRST_COMPLETE}>
+            <ListTime time={detail.sync.first_full_at} />
+          </MetaRow>
+        )}
+        {detail.sync.last_full_at && (
+          <MetaRow label={LAST_COMPLETE}>
+            <ListTime time={detail.sync.last_full_at} />
+          </MetaRow>
+        )}
       </MetaList>
+      {notRead && <NotReadSection detail={detail} />}
+      {checksLinks && (
+        <div>
+          <Button type="secondary" htmlType="button" onClick={() => setChecking(true)}>
+            {CHECK_A_LINK}
+          </Button>
+        </div>
+      )}
+      {checksLinks && checking && (
+        <Suspense fallback={null}>
+          <CheckLinkDialog place={{ org, namespace }} onClose={() => setChecking(false)} />
+        </Suspense>
+      )}
       {controls ? (
         <>
           <WaitingChannels

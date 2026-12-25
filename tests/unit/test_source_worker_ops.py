@@ -43,7 +43,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -64,6 +64,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -448,6 +449,28 @@ def test_a_service_worker_claims_across_namespaces(world: _World) -> None:
     theirs = _claim(_service("sa:wiki-sync"))
     assert (theirs.source.namespace, theirs.source.name) == (DOCS, "theirs")
     assert _claim(_service("sa:wiki-sync")).status == "none"
+
+
+def test_a_claim_that_names_a_source_weighs_it_alone(world: _World) -> None:
+    """Fails when a claim that names a source, in any case, is handed another of the
+    caller's due sources or one of that name in another namespace, or when a claim that
+    names a source the caller holds none of takes a turn."""
+    world.assign("notes")
+    world.assign("maps")
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+    for named in ({"namespace": HOME, "name": "absent"}, {"namespace": DOCS, "name": "notes"}):
+        assert _claim(**named).status == "none"
+    # The name is read as knowledge.source.sync_now reads it.
+    named = _claim(namespace=HOME, name="Notes")
+    assert (named.status, named.source.namespace, named.source.name) == ("claimed", HOME, "notes")
+    # Its turn runs, and `maps`, due as well, is not offered in its place.
+    assert _claim(namespace=HOME, name="notes").status == "none"
+    assert _claim().source.name == "maps"
+    # A service worker names one of its sources across namespaces, by its namespace.
+    assert _claim(_service(), namespace=OPS, name="guide").status == "none"
+    theirs = _claim(_service(), namespace=DOCS, name="guide")
+    assert (theirs.source.namespace, theirs.source.name) == (DOCS, "guide")
 
 
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
@@ -1050,6 +1073,7 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "over_budget",
                 "absent",
                 "access_missing",
+                "acl_stale",
                 "withheld_n1",
                 "fields_dropped",
                 "redactions_domain",
@@ -1058,7 +1082,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "profile_refused",
             ),
             0,
-        ),
+        )
+        # A worker that counts no pages sends none.
+        | {"pages": None, "passed": None},
         "retired": 0,
         "absent_held": 0,
     }
@@ -1067,7 +1093,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
     # diagnostic keeps what a claim was answered with.
     claim_op = OPERATIONS_BY_NAME["knowledge.source.worker.claim"]
     assert claim_op.retains_no_payload and not claim_op.idempotent and not op.idempotent
-    # A claim names no namespace; a commit names one, which the transport gates first.
+    # A claim's namespace only narrows its offers beside a source's name, and the handler
+    # offers a turn only where the caller writes; a commit names one, which the transport
+    # gates first.
     assert (claim_op.row_scoped, op.row_scoped, op.audit, claim_op.audit) == (
         True,
         False,
@@ -1075,7 +1103,8 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         False,
     )
     assert "namespace" in op.input_model.model_fields
-    assert "namespace" not in claim_op.input_model.model_fields
+    assert claim_op.input_model.model_fields["namespace"].default == ""
+    assert claim_op.skip_namespace_authz and not op.skip_namespace_authz
     for model in (claim_op.input_model, op.input_model):
         assert model.model_config.get("hide_input_in_errors") is True
 
@@ -1120,21 +1149,50 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
     assert _commit(claim).status == "ok"
 
 
-def test_a_turn_ends_at_its_bound(world: _World) -> None:
-    """Fails when a commit lands after the turn's bound, or an unreadable lease row is
-    read as a held one."""
+def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a commit lands after the turn's bound, an unreadable lease row is read
+    as a held one, or the turn that lapsed leaves no failed pass with its counts and its
+    listing's estimate."""
+    recorded: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
     world.assign()
     claim = _claim().claim
     world.tick(BOUND)
-    assert _commit(claim, checkpoint="in time").status == "ok"  # the sentinel write
+    counts = {"listed": 3, "uploaded": 2, "unchanged": 1, "pages": 1, "passed": 3}
+    # The sentinel write.
+    assert _commit(claim, checkpoint="in time", counts=counts, total_estimate=9).status == "ok"
     writes = world.state_writes
     world.tick(1)
     _lost(claim, 2, checkpoint="late")
     _lost(claim, 3, done=True, listing="complete")
     assert world.state_writes == writes and world.detail()["checkpoint"] == "in time"
+    assert recorded == []
     # The source is claimable again, and the old claim stays lost beside the new turn.
     again = _claim()
     assert again.status == "claimed" and again.source.checkpoint == "in time"
+    # The claim folded the lapsed turn's counts into the source's listing, once.
+    lapsed = world.detail()
+    assert world.state_writes == writes + 1 and lapsed["listing"]["turn"] == lapsed["turn"]
+    listing = lapsed["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["ended_at"]) == (1, 3, "")
+    assert listing["total_estimate"] == 9
+    # And recorded its pass as failed, from its claim to the claim that found it.
+    [one] = recorded
+    assert (one.status, one.complete, one.trigger, one.pass_id) == (
+        "failed",
+        False,
+        "schedule",
+        lapsed["turn"],
+    )
+    assert (one.listed, one.written, one.unchanged, one.namespace) == (3, 2, 1, HOME)
+    assert one.total_estimate == 9
+    assert one.started_at.isoformat() == lapsed["turn_started_at"]
+    assert (one.ended_at - one.started_at).total_seconds() >= BOUND
+    writes = world.state_writes
     _lost(claim, 4)
 
     async def unreadable(lease_name: str) -> None:
@@ -1344,6 +1402,38 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
             _sync_now()
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == refusal
     assert world.state_writes == 1
+
+
+def test_a_full_request_over_a_waiting_plain_one_starts_a_full_turn(world: _World) -> None:
+    """Fails when a full sync request leaves a plain one that waits as it is, so the turn
+    it starts lists only what changed, or takes over the stamp of the plain request a
+    running turn started with, so that turn's commits read it as full."""
+    world.assign()
+    _done(_claim().claim)  # the first turn lists everything
+    world.tick(60)
+    _sync_now()
+    plain = world.detail()["requested_at"]
+    world.tick(60)
+    _sync_now(full=True)
+    asked = world.detail()
+    assert asked["full"] is True and asked["requested_at"] != plain
+    turn = _claim()
+    assert turn.source.full
+    _done(turn.claim)
+    # A plain request a running turn started with keeps its stamp, and the full one
+    # waits beside it until that turn ends.
+    world.tick(60)
+    _sync_now()
+    running = _claim()
+    assert not running.source.full
+    stamp = world.detail()["requested_at"]
+    world.tick(5)
+    _sync_now(full=True)
+    during = world.detail()
+    assert (during["requested_at"], during["full"], during["full_again"]) == (stamp, False, True)
+    _done(running.claim)
+    assert world.detail()["full"] is True
+    assert _claim().source.full
 
 
 def test_list_and_inspect_show_every_viewer_the_turns_state(
@@ -3532,20 +3622,21 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
 
 
 def test_a_derived_sources_upload_declares_what_it_came_from(
-    world: _World, library: _Library
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an upload of a source whose options say `derived` is stored without
-    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, or when
-    its audit row names the copy's address."""
-    src = world.assign()
-    assert src.worker_history is not None
-    options = json.dumps({"derived": True})
-    world.write(
-        dataclasses.replace(
-            src, worker_history=dataclasses.replace(src.worker_history, options_json=options)
-        )
-    )
-    claim = _claim().claim
+    """Fails when an upload of a table source whose card says `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, when its
+    audit row names the copy's address, or when the flag is read for an upload that
+    declares, which it cannot change, or for another reader."""
+    src = world.assign(reader="table")
+    cards: list[tuple[str, str, str]] = []
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        cards.append((namespace, key, source_id))
+        return True
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    claim = _claim(readers=["table"]).claim
     with pytest.raises(LoomServerError) as refused:
         _put(claim, _upload("page-1"))
     assert refused.value.status_code == 422
@@ -3558,6 +3649,12 @@ def test_a_derived_sources_upload_declares_what_it_came_from(
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
     assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+    assert cards == [(HOME, src.name, src.source_id)]
+    # A source of another reader keeps no such flag: its card is not read.
+    world.assign("maps")
+    claim = _claim().claim
+    assert _put(claim, {**_upload("page-1"), "name": "maps"}).status == "stored"
+    assert len(cards) == 1
 
 
 def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(
@@ -3647,3 +3744,126 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a worker turn's pages and documents are not added to the source's
+    listing once, the listing's estimate is lost between turns or missing from a pass's
+    record, a completed listing's documents differ from the estimate its pages named, the
+    pass leaves no record past the lease, or a commit from an older worker, without the
+    pages, the documents they named and the estimate, is not read as pages and estimate
+    unknown."""
+    recorded: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 3, "uploaded": 2, "unchanged": 1, "pages": 1, "passed": 3}
+    assert _commit(claim, counts=counts, total_estimate=7).status == "ok"
+    assert "listing" not in world.detail() and recorded == []
+    counts |= {"listed": 5, "uploaded": 4, "pages": 2, "passed": 5}
+    assert _done(claim, 2, counts=counts, listing="partial", checkpoint="row-5").status == "ok"
+    detail = world.detail()
+    listing = detail["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (2, 5, 7)
+    assert listing["ended_at"] == "" and listing["turn"] == detail["turn"]
+    [first] = recorded
+    assert (first.status, first.engine, first.trigger, first.full) == (
+        "partial",
+        "worker",
+        "schedule",
+        True,
+    )
+    assert (first.listed, first.written, first.unchanged, first.total_estimate) == (5, 4, 1, 7)
+    assert first.pass_id == detail["turn"] and first.namespace == first.home_namespace == HOME
+    # The next turn goes on with the listing and ends it, at the documents its pages named,
+    # the estimate; it sends none of its own, and its record carries the listing's.
+    again = _claim().claim
+    counts = {"listed": 2, "uploaded": 2, "pages": 1, "passed": 2}
+    assert _done(again, counts=counts).status == "ok"
+    listing = world.detail()["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 7, 7)
+    assert listing["ended_at"] != "" and listing["started_at"] == detail["listing"]["started_at"]
+    assert [r.status for r in recorded] == ["partial", "ok"]
+    assert recorded[1].total_estimate == 7
+    # An older worker counts no pages and sends no estimate: the next listing's pages and
+    # estimate are unknown, and the documents it listed stand for the ones its pages named.
+    world.tick(INTERVAL)
+    older = _claim().claim
+    counts = {"listed": 4, "uploaded": 1, "unchanged": 3}
+    assert _done(older, counts=counts, listing="partial").status == "ok"
+    listing = world.detail()["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (
+        None,
+        4,
+        None,
+    )
+    assert listing["ended_at"] == "" and recorded[2].total_estimate is None
+
+
+def test_the_commit_that_completes_a_full_listing_records_the_counts_it_did_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a worker's complete full listing leaves no record of what it did not read,
+    the record holds an address, a partial listing's commit replaces the last record, or
+    the metric counts a record other than once, for the commit that made it."""
+    counted: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        pass
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(turns.source_unread, "recorded", counted.append)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 9, "uploaded": 5, "too_large": 2, "over_budget": 1, "failed": 1}
+    assert _done(claim, counts=counts).status == "ok"
+    detail = world.detail()
+    recorded = detail["unread"]
+    assert recorded["listing_id"] == detail["turn"]
+    shown = {**recorded["shared"]["counts"], **recorded["private"]["counts"]}
+    assert shown == {"too_large": 2, "over_budget": 1}
+    assert recorded["shared"]["person"] == recorded["private"]["person"] == []
+    assert counted == [Summary.of(recorded)]
+    # A listing the worker could not finish leaves the last record as it was.
+    world.tick(INTERVAL)
+    again = _claim().claim
+    counts = {"listed": 3, "too_large": 7}
+    assert _done(again, counts=counts, listing="partial").status == "ok"
+    assert world.detail()["unread"] == recorded and len(counted) == 1
+
+
+def test_a_turn_claimed_with_no_checkpoint_starts_a_new_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that lists from the start, as one after the assignment changed,
+    adds its documents to the listing the last turn left going on, so the listing it
+    completes holds more documents than its estimate."""
+
+    async def record(records: list[Any]) -> None:
+        pass
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 6, "uploaded": 6, "pages": 2, "passed": 6}
+    done = _done(claim, counts=counts, listing="partial", checkpoint="row-6", total_estimate=10)
+    assert done.status == "ok" and world.detail()["listing"]["base_done"] == 6
+    world.assign()  # an edit: a new row version, whose turn lists from the start
+    again = _claim()
+    assert again.status == "claimed" and again.source.checkpoint == ""
+    counts = {"listed": 4, "uploaded": 4, "pages": 1, "passed": 4}
+    assert _commit(again.claim, counts=counts, checkpoint="row-4").status == "ok"
+    # From its first commit the turn runs on a listing of its own.
+    assert "listing" not in world.detail()
+    counts = {"listed": 10, "uploaded": 10, "pages": 3, "passed": 10}
+    assert _done(again.claim, 2, counts=counts, total_estimate=10).status == "ok"
+    detail = world.detail()
+    listing = detail["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 10, 10)
+    assert listing["ended_at"] != "" and listing["started_at"] == detail["turn_started_at"]
