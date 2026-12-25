@@ -198,9 +198,11 @@ def test_a_real_agent_posts_memory_search() -> None:
     assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
 
 
-def test_update_context_is_an_automatic_read_and_a_query_is_not() -> None:
+def test_update_context_is_an_automatic_read_and_a_query_is_not(tmp_path: Path) -> None:
     """Context assembly sends the client's per-item setting and the automatic mark; a
-    direct query is the caller's own read and sends neither."""
+    direct query is the caller's own read and sends neither, unless its caller owns
+    automatic work."""
+    family = SessionProtection.create(base=tmp_path / "family")
     sent: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -224,13 +226,16 @@ def test_update_context_is_an_automatic_read_and_a_query_is_not() -> None:
         await context.add_message(UserMessage(content="seat", source="user"))
         await memory.update_context(context)
         await memory.query("seat")
+        with family.automatic():
+            await memory.query("seat")
         await agent.close()
 
     asyncio.run(run())
-    automatic, deliberate = sent
+    automatic, deliberate, owned = sent
     body = json.loads(automatic.content)
     assert (automatic.headers["X-Loom-Read"], body["include_per_item"]) == ("automatic", True)
     assert "X-Loom-Read" not in deliberate.headers
+    assert owned.headers["X-Loom-Read"] == "automatic" and json.loads(owned.content) == body
     # The same search either way, but for the client's per-item setting.
     assert {k: v for k, v in body.items() if k != "include_per_item"} == json.loads(
         deliberate.content

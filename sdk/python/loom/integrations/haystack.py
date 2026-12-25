@@ -69,7 +69,7 @@ class LoomDocumentStore:
         base_url: str | None = None,
         api_key: Secret | None = None,
         store: str = "default",
-        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT,
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         if not org or not namespace or not agent or not store:
             raise ValueError("org, namespace, agent and store must not be empty")

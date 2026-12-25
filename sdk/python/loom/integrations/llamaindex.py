@@ -50,7 +50,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import STALE_FIELDS, stale_signal
-from loom.knowledge import search_body, search_hits, typed_hits_only
+from loom.knowledge import search_body, search_hits
 from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
@@ -76,7 +76,7 @@ class LoomRetriever(BaseRetriever):
     needs a ``loom.SyncAgent``; ``aretrieve`` takes a ``loom.Agent`` or a
     ``SyncAgent``. ``search_kwargs`` are further keyword arguments of
     ``KnowledgeClient.search``; ``fields`` and a ``format`` other than ``objects``
-    raise ValueError when the retriever is built.
+    raise ValueError before a search is sent.
 
     Every search is a read the client makes on its own (``Agent.automatic_read``),
     also when the retriever is handed to the model as a tool: per-item documents
@@ -108,8 +108,6 @@ class LoomRetriever(BaseRetriever):
             self._search_kwargs["uri_prefix"] = list(uri_prefix)
         # Always sent: the server's own default is `all_mine`.
         self._search_kwargs["namespace_scope"] = namespace_scope
-        # The hits are parsed as `SearchHit`s: a projection or a table is refused here.
-        typed_hits_only(self._search_kwargs)
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
         if not isinstance(self._agent, SyncAgent):

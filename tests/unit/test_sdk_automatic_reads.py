@@ -390,6 +390,17 @@ def test_a_knowledge_reader_body_is_what_the_typed_search_sends() -> None:
     )
 
 
+@pytest.mark.parametrize("shaping", [{"fields": ["content"]}, {"format": "columns"}])
+def test_a_knowledge_reader_body_refuses_a_shape_its_hits_cannot_hold(
+    shaping: dict[str, Any],
+) -> None:
+    """Built on each search, so a reader's `search_kwargs` set after it was built are
+    checked too."""
+    with pytest.raises(ValueError, match="SearchHit cannot hold"):
+        search_body("refunds", **shaping)
+    assert search_body("refunds", format="objects")["format"] == "objects"
+
+
 @pytest.mark.parametrize(
     ("field", "value"), [("cursor", "c-2"), ("match", "all"), ("contains", "E42")]
 )

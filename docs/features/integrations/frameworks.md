@@ -191,18 +191,18 @@ an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(.
 Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
 `automatic_per_item` itself and keeps it in `to_dict`.
 
-| Adapter                           | Reads it makes on its own                                                                                  |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                     |
-| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                  |
-| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)                      |
-| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                     |
-| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                  |
-| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read                       |
-| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                       |
-| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                                    |
-| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`searchMemory` in TypeScript; `memory.search`, then `knowledge.search`) |
-| Pipecat                           | the recall processor (`memory.search`)                                                                     |
+| Adapter                           | Reads it makes on its own                                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                                                         |
+| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)                                                             |
+| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                                                         |
+| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read unless its caller owns automatic work (`family.automatic()`) |
+| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                                                              |
+| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                                                                           |
+| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`searchMemory` in TypeScript; `memory.search`, then `knowledge.search`)                                        |
+| Pipecat                           | the recall processor (`memory.search`)                                                                                                            |
 
 A retriever handed to the model as a tool, such as through LangChain's
 `create_retriever_tool` or DSPy's `as_tool()`, keeps the mark: it still reads as the
@@ -861,12 +861,12 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     result = await assistant.run(task="Which seat should I book?")
 ```
 
-| AutoGen          | Loom                                                                                                                                                                                                                                                                        |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                   |
-| `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one |
-| `update_context` | once per turn, before the agent's first model call: the search `query` makes, as an [automatic read](#per-item-content-in-automatic-reads), with the latest user message (its text parts when multimodal), the matches added as one system message                          |
-| `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                              |
+| AutoGen          | Loom                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                                                                                                           |
+| `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one; inside `family.automatic()`, an [automatic read](#per-item-content-in-automatic-reads) |
+| `update_context` | once per turn, before the agent's first model call: the search `query` makes, as an [automatic read](#per-item-content-in-automatic-reads), with the latest user message (its text parts when multimodal), the matches added as one system message                                                                                                                  |
+| `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                                                                                                                      |
 
 | `LoomMemory` argument | Default   | Effect                                                                                    |
 | --------------------- | --------- | ----------------------------------------------------------------------------------------- |

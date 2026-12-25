@@ -183,7 +183,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
     )
 
 
-def typed_hits_only(extra: Mapping[str, Any]) -> None:
+def _typed_hits_only(extra: Mapping[str, Any]) -> None:
     """Raise ValueError, before anything is sent, when `extra` asks the server to shape
     the hits into a form `SearchHit` cannot hold: a projection (`fields`), which leaves out
     the fields it requires, or a table (a `format` other than `objects`), which sends no
@@ -404,7 +404,9 @@ def search_body(
 ) -> dict[str, Any]:
     """The `knowledge.search` body `KnowledgeClient.search` sends for these arguments, less
     the scope, which `Agent.automatic_read` fills in when a framework adapter's knowledge
-    reader sends it. `extra` rides as it is."""
+    reader sends it. `extra` rides as it is; raise ValueError for `fields` or a `format`
+    other than `objects` in it, which the answer's `SearchHit`s cannot hold."""
+    _typed_hits_only(extra)
     payload: dict[str, Any] = {"query": query, "tags": tags or [], "top_k": top_k}
     if since_seconds is not None:
         payload["since_seconds"] = since_seconds
@@ -1612,7 +1614,6 @@ class KnowledgeClient:
         the hits served as last synced are in `coverage["recheck_unavailable"]`. Raise
         ValueError, before anything is sent, for `fields` or a `format` other than
         `objects` in `**extra`, as `search` does."""
-        typed_hits_only(extra)
         payload = {
             **self._scope(),
             **search_body(

@@ -70,8 +70,8 @@ class LoomMemory(Memory):
     Context assembly is automatic; direct ``query`` and ``add`` stay explicit
     unless their caller owns automatic work. Native user and session ids do not
     select protection. ``update_context`` sends its search as a read the client
-    makes on its own (``Agent.automatic_read``); a direct ``query`` is sent as the
-    caller's own read.
+    makes on its own (``Agent.automatic_read``), and so does a direct ``query`` whose
+    caller owns automatic work; any other ``query`` is sent as the caller's own read.
     """
 
     def __init__(
@@ -119,10 +119,14 @@ class LoomMemory(Memory):
         **kwargs: Any,
     ) -> MemoryQueryResult:
         """The memories that match ``query``: a read its caller asked for, sent as a
-        plain ``call``. ``update_context`` sends the same search as the client's own read."""
-        scope = self._protection.automatic if automatic_roots() else self._protection.observing
+        plain ``call``, unless the caller owns automatic work, which makes it the
+        client's own read, as ``update_context``'s search is."""
+        automatic = bool(automatic_roots())
+        scope = self._protection.automatic if automatic else self._protection.observing
         with scope(self._agent.transport.session_protection):
             text = query if isinstance(query, str) else _text(query)
+            if automatic:
+                return await self._automatic_query(text, kwargs.get("top_k"))
             if not text.strip():
                 return MemoryQueryResult(results=[])
             top_k = self._window(kwargs.get("top_k"))
@@ -149,10 +153,10 @@ class LoomMemory(Memory):
                 )
             return UpdateContextResult(memories=memories)
 
-    async def _automatic_query(self, text: str) -> MemoryQueryResult:
+    async def _automatic_query(self, text: str, top_k: Any = None) -> MemoryQueryResult:
         if not text.strip():
             return MemoryQueryResult(results=[])
-        top_k = self._window()
+        top_k = self._window(top_k)
         answer = await self._agent.automatic_read(
             "memory.search", self._body(text, top_k), user_id=self._user_id
         )

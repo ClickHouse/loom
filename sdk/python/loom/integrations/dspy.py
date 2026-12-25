@@ -48,7 +48,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import search_body, search_hits, typed_hits_only
+from loom.knowledge import search_body, search_hits
 from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
@@ -164,7 +164,7 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     ``similarity``, ``section``, ``namespace``, ``tags`` and, when the hit carries them,
     ``code_state``, ``stale_note`` and ``use_guidance``. ``search_kwargs`` are further
     keyword arguments of ``KnowledgeClient.search``; ``fields`` and a ``format`` other than
-    ``objects`` raise ValueError when the retriever is built.
+    ``objects`` raise ValueError before a search is sent.
     """
 
     op = "knowledge.search"
@@ -190,8 +190,6 @@ class LoomKnowledgeRetriever(_LoomRetriever):
         self.uri_prefix = list(uri_prefix) if uri_prefix else None
         self.namespace_scope = namespace_scope
         self.search_kwargs = dict(search_kwargs or {})
-        # The hits are parsed as `SearchHit`s: a projection or a table is refused here.
-        typed_hits_only(self.search_kwargs)
 
     def _body(self, query: str, k: int) -> dict[str, Any]:
         kwargs: dict[str, Any] = {**self.search_kwargs, "top_k": k}

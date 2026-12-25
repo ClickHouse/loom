@@ -438,7 +438,8 @@ def test_the_retriever_posts_knowledge_search_through_the_sdk() -> None:
 
 def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
     """A datetime is sent as its ISO text and `order="recent"` with its search mode; an
-    answer that did not filter by `match` raises; a projection is refused when built."""
+    answer that did not filter by `match` raises; a projection raises before anything is
+    sent."""
     since = datetime(2026, 1, 2, tzinfo=UTC)
     wire = _Wire({"results": []})
     kwargs = {"since": since, "order": "recent", "match": "all"}
@@ -454,8 +455,10 @@ def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
     )
     with pytest.raises(LoomError, match="does not filter knowledge.search by match"):
         asyncio.run(unfiltered.aretrieve("refunds"))
+    projected = LoomRetriever(_real_agent(wire), search_kwargs={"fields": ["content"]})
     with pytest.raises(ValueError, match="SearchHit cannot hold"):
-        LoomRetriever(_real_agent(wire), search_kwargs={"fields": ["content"]})
+        asyncio.run(projected.aretrieve("refunds"))
+    assert len(wire.sent) == 1
 
 
 def test_the_block_posts_memory_search_and_extraction_through_the_sdk() -> None:

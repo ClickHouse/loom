@@ -719,7 +719,7 @@ class Transport:
         key_source: str = "api_key",
         audience: str = "",
         require_write_labels: bool = False,
-        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT,
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         # Refused when built, not on the first call. `key_source` names where `api_key`
         # came from (`Credential.source`) in a refusal of it.
