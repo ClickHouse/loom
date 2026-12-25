@@ -451,8 +451,9 @@ What a client gets with and without a plugin is in
   no audience: its `audience` is not looked up and does not address the call, so the gate
   refuses it on the namespace it names or the one filled in, in the words of a namespace
   that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
-  audience. `loom_erasure_speaker_preview` and `loom_erasure_export` are refused
-  `reason: grants_only` by name instead.
+  audience. `loom_erasure_export` is refused `reason: grants_only` by name instead. MCP
+  serves no person preview to any caller: it refuses `erasure.speaker_preview` as a hidden
+  op (`OP_NOT_ON_MCP`).
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
@@ -1106,7 +1107,7 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
 | `readonly`, `standard` | 47 | 58,664 | 58.7 | 14,666 |
 | `assistant`, `standard` | 37 | 67,707 | 67.7 | 16,926 |
-| `all`, `standard` | 80 | 124,699 | 124.7 | 31,174 |
+| `all`, `standard` | 80 | 124,823 | 124.8 | 31,205 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,408 | 30.4 | 7,602 |
 | `coding+context`, `standard` | 26 | 51,829 | 51.8 | 12,957 |
@@ -1124,12 +1125,12 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 534,731 | 534.7 | 133,682 |
+| `all`, `full` | 80 | 534,855 | 534.9 | 133,713 |
 | `coding+tracker`, `standard` | 34 | 53,683 | 53.7 | 13,420 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 147,571 | 147.6 | 36,892 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 147,695 | 147.7 | 36,923 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,536 | 81.5 | 20,384 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 148,606 | 148.6 | 37,151 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 148,730 | 148.7 | 37,182 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
 

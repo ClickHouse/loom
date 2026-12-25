@@ -7949,8 +7949,9 @@ in ClickHouse as before.
      `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
      same call succeeds once it reaches an N replica. It ignores `report_id` on
      `erasure.request` and names it in `ignored_args`: the erasure runs, the request
-     stays as it was, and an admin records the erasure on it with **Done by a speaker
-     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     stays as it was, and an admin records the erasure on it with **Done by an erasure
+     of their words and items in NAMESPACE…** or
+     `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
      N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
      `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
      500 on a list or a read that holds a removal request, and its next write of one
@@ -19032,9 +19033,12 @@ in ClickHouse as before.
      `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-794. **The byte step of a user's erasure keeps each original that an open ingestion job
-     of another writer names as its file, its transcript or its artifact**
-     (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
+794. **The byte step of a user's erasure, the originals sweep, a document purge's
+     originals step and the move of originals to the bucket keep each original that an
+     open ingestion job names as its file, its transcript or its artifact: the byte step
+     for a job of another writer, the other three for any job of the namespace**
+     (`steps_memory.erase_blobs_by_user`, `ingestions.HELD_SQL`,
+     `pg_documents.owed_originals`; no migration, no stored form, no step name).
      N's byte step, in a user's erasure and in a user's release runner under its filter,
      reads for each open ingestion job of another writer in the org the file it was
      uploaded with, the transcript it reads and the artifact it stored: under the
@@ -19043,12 +19047,18 @@ in ClickHouse as before.
      such a job names in its namespace is in no batch: its objects, its catalog rows and
      its bytes rows stay. The user's upload record of it goes in an erasure with no hold,
      as every upload record of the user's does, and under a filter where the filter takes
-     it. A server of N-1 reads the file alone. Both builds read columns and JSON keys both
-     write, and a job row with no transcript or artifact key names none of that kind. A
-     rollback needs no step of its own.
+     it. N's sweep, purge and move read the same three for each open ingestion job of the
+     namespace: under the ClickHouse authority in `HELD_SQL`, under the Postgres
+     authority in the one statement of `pg_documents.owed_originals`. A server of N-1
+     reads fewer of the three, the file alone or the file and the transcript. Both builds
+     read columns and JSON keys both write, and a job row with no transcript or artifact
+     key names none of that kind. A rollback needs no step of its own.
      `tests/unit/test_legal_holds_local_ch.py`,
      `tests/unit/test_document_object_store.py`,
+     `tests/unit/test_media_lane.py`,
+     `tests/unit/test_purge_keeps_held_originals.py`,
      `tests/integration/test_knowledge_pg_jobs.py`,
+     `tests/integration/test_knowledge_job_leases_pg.py`,
      `tests/integration/test_document_catalog_pg.py` and
      `tests/integration/test_erasure_user_originals_shared.py` check N's side; the
      mixed-version gate does not check this rule.
@@ -19780,14 +19790,122 @@ in ClickHouse as before.
      namespace the ask's search reads (the addressed one, or the `all_mine` fan-out), read
      alone as the search reads it: the namespaces read beside the addressed one while every
      reader of each reads the same rows, else each scope whole. N stores no answer whose
-      window holds a row of a namespace the key does not read, or a labelled row those
-      scopes leave out. N-1 hashes no label scope, so no shape of N equals one of N-1's: N
-      matches no precedent N-1 stored, and N-1 none N stored. During the upgrade N-1 serves
-      its own precedents to its own readers without the label scope, so a deployment with
-      `memory_ask_precedents` on turns it off until every replica runs N. N-1's precedents
-      expire with the table's 30-day TTL. A rollback needs no step.
-      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
-      does not check this rule.
+     window holds a row of a namespace the key does not read, or a labelled row those
+     scopes leave out. N-1 hashes no label scope, so no shape of N equals one of N-1's: N
+     matches no precedent N-1 stored, and N-1 none N stored. During the upgrade N-1 serves
+     its own precedents to its own readers without the label scope, so a deployment with
+     `memory_ask_precedents` on turns it off until every replica runs N. N-1's precedents
+     expire with the table's 30-day TTL. A rollback needs no step.
+     `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+822. **A removal request reaches a page, and its document action records what its item
+     is, with no gate** (no migration; a key of the stored `resolution_action`). N's
+     `knowledge.reports.request_removal` files a request about a page whose turn map names
+     who wrote its blocks, which N-1 refuses 422 `not_discussion`: the same call succeeds
+     once it reaches an N replica, and N-1 lists, resolves and settles the stored request
+     as any other about a document. N's `knowledge.reports.update` stores `discussion`
+     (`meeting`, `chat` or `page`, from the item's newest stored row) beside `address` in
+     the JSON of an `excluded`, `deleted_for_good` or `rule_added` action, and N's
+     `knowledge.reports.list` and `knowledge.reports.get` name a purged item's
+     `target_discussion` from it. N-1 reads a stored action by its own keys and ignores
+     this one; its writes of the request keep the action's text whole or clear it, as
+     they do any action. An action N-1 recorded holds no `discussion`, so N names its item
+     from the document's newest stored row alone, `''` once that is purged. A rollback
+     needs no step: a request filed about a page stays readable and resolvable.
+     `tests/unit/test_knowledge_reports.py`, `tests/unit/test_removal_requests.py` and
+     `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+823. **A chunk or summary hit names the class of the text it repeats** (no migration).
+     N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
+     `memory.ask` injects name the copied class of the memory each chunk was cut from,
+     the strictest of that key's live rows, and of the chunk's own trace (an OKF import's
+     `okf:<file>`, the `okf:import` source `memory.import_evidence` stores on a chunk
+     sent with none, and the `okf-import` source some stored chunks carry read as
+     `imported`), and `imported` for a chunk no live row of its memory stands behind, a
+     raw-turn chunk that names no memory included (`provenance.chunk_class`); N's
+     `memory.get` of a `chunk:` key names the strictest class of the chunks it stitches.
+     N's session digest hits name the strictest class of the memories they repeat, its
+     entity summary hits name `imported`, and its current-state observation hit names the
+     copied class of the row it repeats, on the wire hit too. Under shared scope a fact
+     hit a copied set chunk's passage lifts in the fold takes the stricter class of the
+     two, and a set chunk made its key's hit names the chunk's class and carries its
+     probation flag, `imported` for a chunk of Loom's own text as rule 817 names it, and
+     `external` for one whose key's copied rows are all `external`, which rule 817 names
+     `imported`; under private scope the chunk is the row's own current value, so the row
+     keeps its class, and a set chunk made its row's hit names that row's class and
+     attestation, as rule 817 has it.
+     N-1 names `""` on those chunk, summary and observation hits and keeps the fact's
+     class on a lifted one. So over MCP, in the text block and in `structuredContent` for
+     a client whose model reads it, N fences a copied chunk's excerpt, a copied passage
+     and those hits' excerpts, which N-1 serves unfenced. On every transport N's
+     `memory.search` with `render="reader"` fences them in `reader_block` and its
+     `reader_instructions` carry the sentence that says what the markers mean, and N's
+     `context.pack` fences the section that prints them in `rendered`, sets that
+     section's `section_meta.<section>.copied` and counts the markers in its budget
+     (`fence_room`), so a pack near its budget can keep fewer lines on N; N-1 does none
+     of these for them. Over HTTP the other fields serve the text as stored on both
+     builds. While both builds serve, the same call reads that text fenced from N and
+     unfenced from N-1. N's reply budget counts the markers, so a reply near its budget
+     can be cut sooner on N.
+     A chunk, session digest or observation hit that `memory.ask`'s search retrieves
+     meets its probation (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`) on N: N holds it
+     out of the synthesis pool, as it holds an unattested `external` row, when a live
+     `external` row at the key of the memory the chunk was cut from does not attest its
+     content (an `external` memory a digest repeats, the row an observation repeats),
+     whatever class the hit names, `imported` included; a row of another class counts for
+     none. Under shared scope N holds a fact hit that shows a lifted copied passage when
+     the chunk's key or the fact's own row holds such a row, where N-1 holds it by the
+     fact's own class and attestation. N also holds a set chunk made its key's hit when
+     the chunk's key holds such a row; N-1 never holds that hit, which it names `""`
+     (`imported` under rule 817) whatever the key's rows. Probation runs once, on the
+     search's hits: the chunks `memory.ask` injects by identifier or mention date and the
+     hits of its later legs skip it on both builds. N-1 names no class on those hits and
+     answers from them. So while both builds serve, an answer built on an unattested
+     `external` memory's chunks, digest or observation can differ between replicas.
+     N's `memory.ask` reads the `""` of a chunk, session digest, entity summary or
+     observation hit as Loom's own text when it names its answer's class
+     (`answer_class`), and their copied class as named: an answer built on chunks of
+     Loom's own text names `""` on N and `imported` on N-1, so N serves it unfenced where
+     N-1 fences it, and an answer whose copied chunks are all `external` names `external`
+     on N and `imported` on N-1, fenced on both. A memory's rows are read under any
+     identity of the namespace at its key: a chunk row carries its own session (a
+     `memory.set` chunk sits under `memory.set:<key>`), not its memory's identity, so the
+     read cannot be keyed by the writer. Another writer's copied row at the key makes the
+     caller's own chunk copied on N, and its unattested `external` row holds that chunk
+     out of `memory.ask` too. A memory write that declares no class and whose
+     `source_trace` is exactly `okf-import` stores `imported` on N and the op's default
+     on N-1, a downgrade its writer could declare on either build; both builds read the
+     stored class as stored. The same reading names a chunk whose `source_url` is exactly
+     `okf-import` `imported` in N's `memory.export_evidence`
+     (`okf_evidence.evidence_class`) whatever memories it is linked to, where N-1 names
+     `""` on one linked to memories of Loom's own alone, so `loom export` writes
+     `imported` in that chunk's `loom:` block from N and `""` from N-1; the
+     `loom export --own` of this release leaves such a chunk home, and an earlier CLI
+     writes it.
+     N reads the classes and attestation from columns both builds' schema holds:
+     `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
+     and `source_class` and `verified` of `loom.memory_embeddings`. Only the chunk leg of
+     `memory.search` reads its chunks' parent rows elsewhere under the Postgres
+     authority: from the heads `pg_memory.parent_heads` reads, where on ClickHouse it
+     reads them in the date join it already runs. The observation leg's statement and the
+     read of a set chunk's row (`pool._set_chunk_rows`) read `loom.memory_embeddings`
+     under both authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:`
+     key read only the parents' classes, from `loom.memory_embeddings` under both
+     authorities, in one keyed read over the chunks they took
+     (`lookups.with_parent_classes`). A digest's attestation comes from the source heads
+     its text is already checked against. N stores nothing, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_set_chunk_rows_sql.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
+     `tests/unit/test_chunk_hits_resolve_to_parent.py`,
+     `tests/unit/test_identifier_injection_reads.py`,
+     `tests/unit/test_summary_sources.py`,
+     `tests/unit/test_current_state_observation.py`,
+     `tests/unit/test_fold_set_chunks.py`,
+     `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
+     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

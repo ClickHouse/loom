@@ -136,6 +136,27 @@ async def test_an_injected_labelled_row_is_recorded_where_it_is_stored(monkeypat
     assert all(h.model_dump()["namespace"] != shadow for h in hits)
 
 
+def test_a_window_hit_that_cannot_be_read_leaves_the_runs_record_unknown() -> None:
+    """A hit of the model's window whose row cannot be read marks the run's record unknown
+    (`Served.unknown`), on which the record refuses a bot that can write, and the note
+    raises nothing: the answer is whole. Fails when the note lets the error through, or
+    passes over the hit so that the record reads as if the whole window were noted."""
+    from server.memory.app.read_receipts import note_window
+
+    class _Unreadable:
+        @property
+        def parent_memory_key(self) -> str:
+            raise RuntimeError("the hit holds no row")
+
+    read = SimpleNamespace(memory_key="k1", parent_memory_key="", namespace="n")
+    with request_work.collect_served() as served:
+        note_window("n", [read])
+    assert not served.unknown and served.namespaces == {"n"}
+    with request_work.collect_served() as served:
+        note_window("n", [read, _Unreadable()])
+    assert served.unknown
+
+
 _SET_7 = (7, ("finance#0:default_label",), ())
 
 

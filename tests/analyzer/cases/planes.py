@@ -1683,14 +1683,18 @@ async def _category_removal(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
-    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
-    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
+    """namespace.register applied: the filled drive stops before the inbox checks, at its
+    `dry_run` preview or, with a label field, at the fleet check (`machines.require_fleet`),
+    which the stub's empty heartbeat read refuses. This input sends no opt-out list (each
+    dummy fails its length check) and no label field, so the drive reaches the inbox
+    ownership read and ends at its refusal: the stub holds none."""
     from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.api.models_labels import LABEL_FIELDS
     from server.identity.app.namespace import handle_namespace_register
 
     filled = make_input(NamespaceRegisterInput, filled=True)
-    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
+    unlabelled = dict.fromkeys(LABEL_FIELDS)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False, **unlabelled}))
 
 
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:

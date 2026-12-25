@@ -77,6 +77,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to and the caller's own `session` sagas there, and the `speaker` sagas of namespaces it administers. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
+| `user_erasure_sentence` | `str \| None` | What a user erasure (`scope_type` `user_id`) erases, which no person erasure does: the words a person reads before asking for one, the same bytes as a person receipt's. |
 
 ## `erasure.request`
 
@@ -123,7 +124,7 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 
 Preview one person's words and items across the sources of one or more namespaces: the meeting, chat and issue documents and turns that match, each upstream id matched with the step that found it, a…
 
-`POST /v1/erasure.speaker_preview` · MCP `loom_erasure_speaker_preview` · role `writer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/erasure.speaker_preview` · not served over MCP · role `writer` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -244,6 +245,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `reached_namespaces` | `list[str] \| None` | A `speaker` erasure's namespaces reached (None for other scopes): those its scope names, and each other one in your view where it erased or scrubbed a decision or derived row. |
 | `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
+| `user_erasure_sentence` | `str \| None` | A `speaker` erasure's words for what a user erasure erases, which no person erasure does: the same bytes on every person receipt and export, and on `erasure.list`. |
 
 ## `erasure.suppressions_list`
 

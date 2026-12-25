@@ -794,6 +794,51 @@ Ask AI shows "I stopped early; not checked: …" under the answer.
 `loom.assistant.wrap_ups` counts wrap-ups by trigger
 ([telemetry](../features/observability/telemetry.md)).
 
+### Read times
+
+A tool message holds the call's result without the time its read took
+(`server/assistant/domain/timings.py`, `untimed`). It leaves out:
+
+- at any depth: a memory search's `fallback_elapsed_ms`, and `retrieval_work`, the work
+  ledger of a memory or code search (the wall time of each stage and, for a memory search,
+  an event-loop lag sample);
+- from each coverage leg: `ms` and `tier` (`cold` once one of the leg's vector statements
+  took `LOOM_VECTOR_COLD_READ_MS`);
+- from each `doc_sets` entry: `resolve_ms`;
+- nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
+  `properties`), whatever its keys are named.
+
+A key of the same name elsewhere in a result, such as a live row's `ms` column or a
+`code.symbol` definition's `tier`, stays. The values left out change from one call to the
+next, more so under load, and no answer is written from them. So the offline `fake` route
+counts the same input for two answers whose reads found the same. The other values that
+can differ between two such answers (the answer's fence nonce, a call's request or trace
+run id, and the versions and times of rows written at different moments) have a fixed
+width. The exception is a row time that falls on a whole second, which is written without
+its fraction. The current time that ends the question's message stays, to the second, for
+the model to read dates against.
+
+`retrieval_work` is left out whole, not only its timing keys: its other values are
+per-stage counts (`shared_definitions_withheld` among them) and flags, which the other MCP
+clients' trimmed results also drop. A failed code search leg still reaches the result as
+`partial`, `partial_reason` and `note`.
+
+What a slow read did differently is still sent where the result records it outside the
+ledger, because it changes what the read found: a leg that ran out of time or timed out, a
+reranker that timed out, a `quality` memory search whose fallback cascade spent its wall
+budget (`fallback_budget_exhausted`). One such cut is recorded only in the ledger and goes
+with it: a code search's literal lookup stopped at its time bound (`literal_read_cut`),
+which the search answers as a literal too common to name a definition.
+
+Three size bounds still measure a result with its read times, so a result near one of them
+can be cut otherwise when its read is slow: the reply fit (`reply_chars`), which can cut a
+reply at another hit; the bound on one tool result, which can end the answer with
+`result_bound`; and the coverage block's summary view, cut until it fits
+`SUMMARY_VIEW_MAX_CHARS` (`server/core/read_envelope.py`), which can leave each leg only
+its name, state, reason and reranker. The assistant offers no `coverage` argument, so
+every search it plans reads the summary view. The receipt keeps the whole result, and the
+answer's coverage reports each leg's time.
+
 ### Recoverable results
 
 A tool call refused for its own arguments comes back to the model as the call's result,
@@ -1934,6 +1979,7 @@ statements run on the serving compute until it is replaced, since it does not re
 - `server/assistant/domain/searched.py`, `app/ledger_facts.py`: what an answer
   searched, its coverage and its ledger facts.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
+- `server/assistant/domain/timings.py`: a tool result without the time its read took.
 - `server/assistant/app/prompt_cache.py`: the cached prefix's digest and the gate that
   lets one answer write it.
 - `server/assistant/app/catalogue.py`, `server/assistant/domain/corpus_context.py`: the

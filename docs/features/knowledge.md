@@ -9202,7 +9202,9 @@ upload of the same bytes may be about to name it. A re-upload that fails after s
 its bytes keeps the document's current download: no write deletes the original a
 document names. Under the Postgres authority the sweep keeps an original a committed
 write names while its live document row is still owed to ClickHouse, parked included,
-and a user's erasure keeps one that another user's such commit names.
+and a user's erasure keeps one that another user's such commit names. Under either
+authority the sweep keeps an original that an open ingestion job names: the file it was
+uploaded with, the transcript it reads and the artifact it stored.
 
 With a bucket, the min age must outlast a write from the start of its upload to its row
 landing, since the store may date an object from the start of its upload. The settings
@@ -10585,16 +10587,18 @@ The reporter, the read checks, the states and their erasure are in
 reports, facts or documents records the investigation as a
 [correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
-### Asking to remove a meeting, a thread or your words
+### Asking to remove a meeting, a thread, a page or your words
 
-A person who reads a meeting transcript, a chat thread or a decision mined from one asks
-the namespace's admins to remove it with `knowledge.reports.request_removal`, which takes
-the viewer role: `remove_what` `item` keeps the meeting or thread out of Loom, and
-`my_words` removes the requester's words from it. The target is the item's address, a
-Slack or Drive link to it, or a decision's memory id, read as the caller reads it; one
-they cannot read answers as not found. The request is a report of kind `remove`, and it
-reaches the admins with the requester's name and verified email. Asking again returns
-the same request, and a declined one opens again with the new note.
+A person who reads a meeting transcript, a chat, issue, change request or email thread,
+a page whose turn map names who wrote its blocks, or a decision mined from a meeting or a
+chat asks the namespace's admins to remove it with `knowledge.reports.request_removal`,
+which takes the viewer role: `remove_what` `item` keeps the meeting, thread or page out of
+Loom, and `my_words` removes the requester's words from it. Those are the documents a
+person erasure acts on. The target is the item's address, a Slack or Drive link to it, or
+a decision's memory id, read as the caller reads it; one they cannot read answers as not
+found. The request is a report of kind `remove`, and it reaches the admins with the
+requester's name and verified email. Asking again returns the same request, and a
+declined one opens again with the new note.
 
 An admin resolves it with what was done, sent as `resolution_action` on
 `knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's
@@ -10602,7 +10606,9 @@ id) or `speaker_erasure` (with the erasure's id), or declines it with a reason t
 requester reads. A request reads `taken` until what was done has finished: the item is
 removed, or the erasure completes with nothing waiting on a legal hold. A speaker erasure
 started with `report_id` takes the request until it finishes. The requester reads what
-was done in **Reports you filed**, and never reads why it waits
+was done in **Reports you filed** and with `loom reports show`, and never reads why it
+waits; the line of a request a speaker erasure resolved ends with what happens to the
+copies a legal hold keeps
 ([removal requests](../architecture/knowledge-reports.md#removal-requests)).
 
 From a terminal, `loom reports request-removal --namespace <ns> --document <address or
@@ -10611,7 +10617,7 @@ admins), `loom reports resolve <id> --namespace <ns> --removal rule_added --remo
 r_12` records what was done, `loom reports dismiss <id> --namespace <ns> --reason ...` on
 a removal request declines it, and `loom erasure speaker erase --report <id>` starts a
 speaker erasure that answers one. In the dashboard, **Ask to remove…** sits in the
-Documents page's preview of the namespace's own copy of a meeting or a thread, in the row menu
+Documents page's preview of the namespace's own copy of a meeting, a thread or a page, in the row menu
 of a transcript of one of the namespace's recording sources and of a Slack thread, and in
 a decision's **More** menu.
 

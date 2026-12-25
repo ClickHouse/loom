@@ -9104,13 +9104,14 @@ type ErasureListInput struct {
 
 // ErasureListOutput is the response from erasure.list.
 type ErasureListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []ErasureListRow   `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
-	Truncated   *bool              `json:"truncated,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Rows                []ErasureListRow   `json:"rows"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated           *bool              `json:"truncated,omitempty"`
+	UserErasureSentence Optional[string]   `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureListRow is a model used by Loom operations.
@@ -9303,6 +9304,7 @@ type ErasureStatusOutput struct {
 	ReachedNamespaces             Optional[[]string]               `json:"reached_namespaces,omitempty"`
 	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
 	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
+	UserErasureSentence           Optional[string]                 `json:"user_erasure_sentence,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -13055,6 +13057,7 @@ type KnowledgeReport struct {
 	UpdatedAt         string                         `json:"updated_at"`
 	RemoveWhat        *string                        `json:"remove_what,omitempty"`
 	ResolutionAction  Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
+	TargetDiscussion  *string                        `json:"target_discussion,omitempty"`
 }
 
 // KnowledgeReportDetail is a model used by Loom operations.
@@ -13073,6 +13076,7 @@ type KnowledgeReportDetail struct {
 	UpdatedAt           string                                `json:"updated_at"`
 	RemoveWhat          *string                               `json:"remove_what,omitempty"`
 	ResolutionAction    Optional[ResolutionActionWire]        `json:"resolution_action,omitempty"`
+	TargetDiscussion    *string                               `json:"target_discussion,omitempty"`
 	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
 	Problem             string                                `json:"problem"`
 	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`

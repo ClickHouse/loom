@@ -20,12 +20,16 @@ LABEL_FIELDS: Final = (
     "declassify_review",
 )
 # The most namespaces a default label names, and the most bots a working namespace works for.
+# not a setting: the request schema's bound on `default_label` and `working_for`
 LABEL_NAMES_MAX: Final = 16
 # The most admins losing a namespace's administration a dry run names.
+# not a setting: the dry run's wire bound on `admins_losing`
 ADMINS_NAMED_MAX: Final = 20
 # The most grant holders a dry run judges one by one, each a read of what that person reads.
+# not a setting: `persons_judged`'s wire description states it
 PERSONS_JUDGED_MAX: Final = 200
 # The longest bot name `working_for` takes.
+# not a setting: the request schema's bound on a bot name
 BOT_NAME_MAX: Final = 64
 
 LabelNamespaceName = Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]

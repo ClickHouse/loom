@@ -2,11 +2,12 @@
 statements answer over the same rows: `include_usage`'s rows (`pg_memory.usage_rows`
 beside `payload._usage_rows_sql`), the set-chunk values (`pg_memory.heads_by_keys` beside
 `pool._row_values`' statement) and the chunk leg's parents (`pg_memory.parent_heads`
-beside the leg's `NOT IN loom.memory FINAL` and its parent dates). The rows are written to
-the test ClickHouse and to a Postgres database of the test's own: a key's session copies,
-another user's copy and a deleted head, read by a whole-namespace and a scoped reader; a
-memory.set chunk and a chunk of a key held in other sessions. Each head is stored as a
-commit stores it, without the fields at their default (`pg_memory.sparse_row`)."""
+beside the leg's `NOT IN loom.memory FINAL` and its parent dates, classes and probation
+flag). The rows are written to the test ClickHouse and to a Postgres database of the
+test's own: a key's session copies, another user's copy and a deleted head, read by a
+whole-namespace and a scoped reader; a memory.set chunk and a chunk of a key held in other
+sessions, under their classes and attestations. Each head is stored as a commit stores it,
+without the fields at their default (`pg_memory.sparse_row`)."""
 
 from __future__ import annotations
 
@@ -23,7 +24,16 @@ from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.integration._stored_memory import seal_as_boot
-from tests.unit.test_chunk_leg_pg_heads import _CHUNKS, _PARENTS, _SERVED, _user
+from tests.unit.test_chunk_leg_pg_heads import (
+    _ATTESTED,
+    _CHUNKS,
+    _PARENTS,
+    _SERVED,
+    _SERVED_CLASSES,
+    _SERVED_HELD,
+    _class,
+    _user,
+)
 from tests.unit.test_memory_search_service import _q
 
 pytestmark = pytest.mark.asyncio
@@ -45,8 +55,13 @@ _COLUMNS = [
     "tombstoned_at",
     "temporal_anchor",
     "valid_at",
+    "source_class",
+    "verified_by",
+    "verified_sha256",
 ]
 _DATES = ("tombstoned_at", "temporal_anchor", "valid_at")
+# The content hash every row stores, which an attestation binds by naming it.
+_SHA = "c" * 64
 
 
 @pytest.fixture
@@ -72,7 +87,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, An
 
 
 async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
-    """Each row as its `loom.memory` row and as its key's Postgres head, sealed."""
+    """Each row as its `loom.memory` row and as its key's Postgres head, sealed, its
+    content hash `_SHA`."""
     full = [
         {
             "org": org,
@@ -88,11 +104,18 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
             "tombstoned_at": None,
             "temporal_anchor": None,
             "valid_at": None,
+            "source_class": "asserted",
+            "verified_by": "",
+            "verified_sha256": "",
             **r,
         }
         for r in rows
     ]
-    ch_client.insert("loom.memory", [[r[c] for c in _COLUMNS] for r in full], column_names=_COLUMNS)
+    ch_client.insert(
+        "loom.memory",
+        [[r[c] for c in _COLUMNS] + [_SHA] for r in full],
+        column_names=[*_COLUMNS, "content_sha256"],
+    )
     for version, r in enumerate(full, start=1):
         stored = {c: r[c] for c in _COLUMNS[6:]} | {"memory_id": str(r["memory_id"])}
         stored |= {c: r[c].isoformat() for c in _DATES if r[c] is not None}
@@ -100,9 +123,10 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
         await conn.execute(
             "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_id, version, seq, content_sha256, row) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, '', $9)",
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10)",
             *(r[c] for c in _COLUMNS[:7]),
             version,
+            _SHA,
             stored | {"version": 1},
         )
     await seal_as_boot(conn)
@@ -218,6 +242,9 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     def when(text: str | None) -> datetime | None:
         return datetime.fromisoformat(text) if text else None
 
+    def attested(session: str, key: str) -> bool:
+        return (session, key) in _ATTESTED
+
     parents = [
         {
             "agent": "bot",
@@ -228,6 +255,12 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             "tombstoned_at": _DELETED if deleted else None,
             "temporal_anchor": when(anchor),
             "valid_at": when(valid),
+            "source_class": _class(session, key),
+            **(
+                {"verified_by": "checker", "verified_sha256": _SHA}
+                if attested(session, key)
+                else {}
+            ),
         }
         for session, key, status, deleted, anchor, valid in _PARENTS
     ]
@@ -237,7 +270,8 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         [
             [org, "n", p["agent"], p["user_id"], p["session_id"], p["memory_key"], "semantic"]
             + ["private", "v", _vector(0.1), _vector(0.1), "m", 3072, p["status"]]
-            + [p["tombstoned_at"], p["temporal_anchor"], p["valid_at"]]
+            + [p["tombstoned_at"], p["temporal_anchor"], p["valid_at"], p["source_class"]]
+            + [int(attested(p["session_id"], p["memory_key"]))]
             for p in parents
         ],
         column_names=[
@@ -251,6 +285,8 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             "embedding_dim",
             "status",
             *_DATES,
+            "source_class",
+            "verified",
         ],
     )
     ch_client.insert(
@@ -300,11 +336,24 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         top_k=2,
     )
 
-    async def served() -> list[tuple[str, str, str]]:
+    async def served() -> list[tuple[str, str, str, str, bool | None]]:
         hits = await _search_memory_chunks(ch, q, {"q": query})
-        return [(h.memory_key, h.temporal_anchor, h.valid_at) for h in hits]
+        return [
+            (
+                h.memory_key,
+                h.temporal_anchor,
+                h.valid_at,
+                h.source_class,
+                h.repeats_unattested_external,
+            )
+            for h in hits
+        ]
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     on_clickhouse = await served()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert await served() == on_clickhouse == _SERVED
+    assert await served() == on_clickhouse
+    assert on_clickhouse == [
+        (*dated, cls, held)
+        for dated, cls, held in zip(_SERVED, _SERVED_CLASSES, _SERVED_HELD, strict=True)
+    ]
