@@ -71,6 +71,24 @@ async def stored_rows(
     return {str(r["source_uri"]): r for r in _texts(rows)}
 
 
+async def done_addresses(
+    org: str, erasure_id: str, scope_types: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """namespace -> the addresses, in order, of the erasure's rows of `scope_types` whose
+    release ran (`done`)."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND scope_type IN {types:Array(String)} "
+            "AND state = 'done' ORDER BY namespace, source_uri",
+            {"org": org, "eid": erasure_id, "types": list(scope_types)},
+        )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["namespace"]), []).append(str(r["source_uri"]))
+    return out
+
+
 async def waiting_addresses(
     org: str,
     erasure_id: str,

@@ -18744,6 +18744,7 @@ class RestingDocumentOut(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
 
 
 class DecisionPrBlockInput(TypedDict, total=False):
@@ -19920,6 +19921,11 @@ class ErasureSpeakerPreviewInput(TypedDict, total=False):
     selection: NotRequired[dict[str, dict[str, list[str]]]]
     earlier: NotRequired[dict[str, dict[str, list[str]]]]
     earlier_revisions: NotRequired[dict[str, dict[str, int]]]
+    preview_id: NotRequired[Optional[str]]
+    added_rows: NotRequired[list["AddedRowsPage"]]
+    added_cursor: NotRequired[Optional[str]]
+    from_erasure: NotRequired[Optional[str]]
+    carried_cursor: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -19933,6 +19939,14 @@ class SpeakerIdentifiersInput(TypedDict, total=False):
     left_out_slack_user_ids: NotRequired[list[str]]
 
 
+class AddedRowsPage(TypedDict, total=False):
+    "One page of the rows the identifier search found: the documents of one namespace,"
+
+    namespace: NotRequired[Optional[str]]
+    documents: NotRequired[list[str]]
+    memories: NotRequired[list[str]]
+
+
 class ErasureSpeakerPreviewBody(TypedDict, total=False):
     "Preview one person's words and items across the sources of one or more namespaces:"
 
@@ -19944,6 +19958,11 @@ class ErasureSpeakerPreviewBody(TypedDict, total=False):
     selection: NotRequired[dict[str, dict[str, list[str]]]]
     earlier: NotRequired[dict[str, dict[str, list[str]]]]
     earlier_revisions: NotRequired[dict[str, dict[str, int]]]
+    preview_id: NotRequired[Optional[str]]
+    added_rows: NotRequired[list["AddedRowsPage"]]
+    added_cursor: NotRequired[Optional[str]]
+    from_erasure: NotRequired[Optional[str]]
+    carried_cursor: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -19962,6 +19981,15 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     outside_rows: NotRequired[list["SpeakerOutsideRow"]]
     outside_rows_more: NotRequired[int]
     outside_line: NotRequired[str]
+    continued: NotRequired[bool]
+    added_rows: NotRequired[list["SpeakerAddedRow"]]
+    added_rows_total: NotRequired[int]
+    added_next: NotRequired[Optional["NextCall"]]
+    added_unrecorded: NotRequired[list["SpeakerAddedUnrecorded"]]
+    added_left_out: NotRequired[list[str]]
+    carried_next: NotRequired[Optional["NextCall"]]
+    not_searched_line: NotRequired[str]
+    follow_up_line: NotRequired[str]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -20127,6 +20155,49 @@ class SpeakerOutsideRow(TypedDict, total=False):
     basis: Required[Literal["quotes", "names"]]
 
 
+class SpeakerAddedRow(TypedDict, total=False):
+    "A row the requester added from the identifier search, as the preview record keeps"
+
+    namespace: Required[str]
+    key: Required[str]
+    kind: Required[Literal["document", "memory"]]
+    label: Required[
+        Literal[
+            "covered_by_selection",
+            "matched_item",
+            "matched_name_only",
+            "not_erased_outside",
+            "head_kept",
+            "erased_whole",
+        ]
+    ]
+    words: Required[str]
+    erases: NotRequired[bool]
+    synced: NotRequired[bool]
+    held: NotRequired[bool]
+    repo_file: NotRequired[bool]
+    not_searched: NotRequired[bool]
+    lines: NotRequired[list["SpeakerAddedLine"]]
+    lines_gone: NotRequired[int]
+    gone_line: NotRequired[str]
+    value_withheld: NotRequired[bool]
+
+
+class SpeakerAddedLine(TypedDict, total=False):
+    line: Required[int]
+    text: Required[str]
+    kind: Required[Literal["identifier", "display_name", "name"]]
+
+
+class SpeakerAddedUnrecorded(TypedDict, total=False):
+    "A key this call did not add: one you cannot read or that does not exist (one"
+
+    namespace: NotRequired[str]
+    key: Required[str]
+    reason: Required[Literal["missing", "no_match"]]
+    words: Required[str]
+
+
 class ErasureStatusInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20194,6 +20265,11 @@ class ErasureStatusOutput(TypedDict, total=False):
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
+    added_rows: NotRequired[Optional[list["AddedOutcome"]]]
+    added_rows_total: NotRequired[Optional[int]]
+    added_erased: NotRequired[Optional[dict[str, int]]]
+    added_namespaces: NotRequired[Optional[list[str]]]
+    added_namespaces_label: NotRequired[Optional[str]]
     held_sentence: NotRequired[Optional[str]]
     derived_line: NotRequired[Optional[str]]
     reached_namespaces: NotRequired[Optional[list[str]]]
@@ -20226,6 +20302,18 @@ class SpeakerReceiptMirror(TypedDict, total=False):
 class HeldDerived(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
+
+
+class AddedOutcome(TypedDict, total=False):
+    namespace: Required[str]
+    key: Required[str]
+    kind: Required[str]
+    label: Required[str]
+    outcome: Required[str]
+    words: Required[str]
+    repo_file: NotRequired[bool]
+    follow_up: NotRequired[str]
+    source: NotRequired[str]
 
 
 class ErasureSuppressionsListInput(TypedDict, total=False):
@@ -32272,6 +32360,7 @@ class MemorySetPeer(TypedDict, total=False):
     excerpt: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     similarity: NotRequired[float]
+    source_class: NotRequired[str]
 
 
 class OntologyNote(TypedDict, total=False):
@@ -32989,6 +33078,7 @@ class BacklinkEdge(TypedDict, total=False):
 class BacklinkRelated(TypedDict, total=False):
     memory_key: Required[str]
     shared_entities: NotRequired[list[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryBriefInput(TypedDict, total=False):
@@ -34591,6 +34681,7 @@ class DigestRow(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     created_at: NotRequired[Optional[str]]
     version: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class MemoryEvidenceInput(TypedDict, total=False):
@@ -36117,6 +36208,7 @@ class MemoryLineageOutput(TypedDict, total=False):
     rationale: NotRequired[str]
     source_trace: NotRequired[str]
     source_resource_id: NotRequired[str]
+    source_class: NotRequired[str]
     mechanism: NotRequired[Literal["auto", "review", "import", "unknown"]]
     supporters: NotRequired[list["LineageSupporter"]]
     candidate: NotRequired[Optional["LineageCandidate"]]
@@ -36675,6 +36767,7 @@ class OutlineSession(TypedDict, total=False):
     headline: NotRequired[str]
     key_facts: NotRequired[int]
     rows: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class OutlineHub(TypedDict, total=False):
@@ -37592,6 +37685,7 @@ class MemoryRelatedOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     results: Required[list["MemoryRelatedHit"]]
     source_entities: Required[list[str]]
+    source_class: NotRequired[str]
     reason: NotRequired[str]
     identity: NotRequired[Optional[list["IdentityEntry"]]]
 
@@ -37605,6 +37699,7 @@ class MemoryRelatedHit(TypedDict, total=False):
     content_excerpt: Required[str]
     overlap_count: Required[int]
     shared_entities: Required[list[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryResolveOrphanDuplicatesInput(TypedDict, total=False):
@@ -38204,6 +38299,7 @@ class SearchTraceHit(TypedDict, total=False):
     rank: Required[int]
     source: NotRequired[str]
     parent_memory_key: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemorySearchTraceLogInput(TypedDict, total=False):
@@ -38250,6 +38346,7 @@ class SearchTraceLogRow(TypedDict, total=False):
     ts: Required[str]  # date-time as ISO-8601 text
     agent: Required[str]
     query: Required[str]
+    source_class: NotRequired[str]
     returned_keys: Required[list[str]]
     returned_scores: Required[list[float]]
     top_k: Required[int]
@@ -38812,6 +38909,7 @@ class MemoryTimelineEntry(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     created_at: Required[str]  # date-time as ISO-8601 text
     namespace: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryTouchInput(TypedDict, total=False):

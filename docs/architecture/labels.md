@@ -19,8 +19,11 @@ that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store (`cr
 names are: no request, token, grant or registration may name one
 (`naming.RESERVED_REFUSED`), and the default namespace setting refuses one. The gate
 refuses a request that names one with that refusal before any grant is read, and an
-org-wide read or export leaves shadows out (`naming.reserved_name_sql`). A model endpoint
-treats a shadow as restricted, whatever the directory says
+org-wide read or export leaves shadows out (`naming.reserved_name_sql`). An instance
+export, which carries no label, refuses a namespace whose shadow holds a live memory or
+document, or a deletion refusal, instead
+([every rewrite carries them](#every-rewrite-carries-them)). A model endpoint treats a
+shadow as restricted, whatever the directory says
 (`server/llm/endpoint_posture.py`).
 
 A shadow sorts apart from its target by its namespace, so no label column joins a sort key
@@ -53,6 +56,50 @@ a document read through it, among others. `tests/unit/test_label_table_census.py
 for a content table in none of the three, and for a labelled table whose columns
 `schemas/schema.sql` lacks.
 
+`memory.copy_to`, `memory.cross_promote`, a copy rule's run and `memory.move_to_team` copy
+no labelled row out of its namespace. The copy would be stored in the destination itself,
+whose reads check no label set, so every reader there would be served it. A removal the row
+carries was judged for the readers of the row's namespace, and can be wrong for the
+destination from its first read: an `everyone` removal says that every reader of the row's
+namespace reads the removed one, which the readers of a public destination need not. The
+destination's summary lists none of the row's removals either, so none of them would lapse
+there. `label_scope.copy_widens` decides, and `refuse_labelled_copy` in
+`server/memory/domain/labels.py` refuses with 422 `LABELLED_COPY_REFUSED` before anything is
+written: a row stored in a shadow, one that holds a label set or entries, and one that
+carries a removal, unless the copy stays in the row's own namespace, whose summary tests
+its removals. A removal of the destination itself is refused too. No reader of the
+destination needs it, but a row that carries it is labelled, so the destination's
+`namespace.snapshot` (`labels_not_in_release`) and an instance export that selects it would
+refuse from then on. Moving a private note that carries its team's removal into that team
+therefore answers 422.
+
+A copy rule's evaluation reports such a row `refused`, reason `labelled`, before the bound of
+undecided proposals counts the new matches, so labelled rows take none of its slots. Its
+candidates are the source's own rows, read in the call's label scope: a row whose removal
+lapsed for the caller is no candidate, as for a missing row, so a preview never names it. A
+row of the source's shadow is never one, since a rule never copies it, so an owner's run and
+the worker's scheduled run, which has no caller and reads no shadow, count the same rows
+toward the bound of 1,000 candidates. A run's write reads its source again and refuses it as the other paths do,
+so a row found labelled only then is `refused`, reason `labelled_copy_refused`; a read that
+finds another row under the key than the one evaluated, such as a newer row of the shadow at
+the same identity, is `refused`, reason `changed`.
+`memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
+served, where its read of the home alone would answer it as missing; one the caller is not
+served answers as missing. A row whose only label column is `derived_from_run` is copied
+with that column cleared, since no read checks it, so the destination's snapshot takes the
+copy.
+
+`knowledge.move` copies a document's row, chunks and tables with every column
+(`build_document_row`, `chunks.copy_revision`), so it moves no labelled document either. A
+document that holds a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, which names every such document of the call (`labelled`), before
+anything moves (`_refuse_labelled` in `server/knowledge/app/move.py`). A removal of the
+destination refuses too, as on a memory copy: on a document's copy it would leave the
+document out of the destination's pushed and repository sets, answer its tables as missing
+to a source profile's dictionaries and refuse the destination's export. The move reads only
+the namespace it names, never its derived shadow, so a document stored there answers
+`not_found`. A moved document keeps `derived_from_run`, which no read checks.
+
 Under the Postgres memory authority, the `row` of `memory_current` and of
 `knowledge_heads` holds the fields in its `jsonb`, and `working_memory` holds them as
 columns. A Postgres `knowledge_reports` head holds none: an update there leaves the
@@ -72,16 +119,26 @@ takes the label of the document it replaces, which is in the same org and namesp
 build that knows the columns therefore keeps a label a later build wrote through its own
 appends, replacements and deletes.
 
-The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
-memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
-(`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
-back without its label. An instance export refuses the same way for a memory or a document
-that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
-carries no label either. Nor does it carry label settings: an export that selects a
-namespace whose settings differ from the defaults refuses before it writes anything
-(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
-default label to every reader. The head-state hash leaves the columns out, so it reads the
-same on builds with and without them.
+The memory snapshot carries no label. `namespace.snapshot` refuses with 409
+`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing when the
+namespace, or its shadow where the caller may read a row, holds a memory with a label, a
+removal or a cited run (`derived_from_run`), under either memory authority, so no restore
+writes such a row back without its label.
+
+The instance export's bundle carries no label either, and the export reads each namespace
+it carries by name. It would leave the namespace's shadow behind: the labelled writes
+stored in it, and the deletion refusals that `memory.delete` or an erasure records under
+its name for such a memory, which keep a deleted value from being written to it again.
+So when the shadow of a namespace whose content the export carries holds a live memory
+or document, or such a refusal, the export refuses before it writes anything and names
+each such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres
+tables under the Postgres memory authority). A memory or a document of the namespace
+itself that carries a label, a removal or a cited run refuses it too
+(`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
+carry label settings: an export that selects a namespace whose settings differ from the
+defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
+the target would serve a namespace with a default label to every reader. The head-state
+hash leaves the columns out, so it reads the same on builds with and without them.
 
 ## Label state
 
@@ -179,13 +236,13 @@ for one namespace, `namespace IN [...]` for several, every name but the reserved
 an org-wide read), so a read in an org with no removal entry tests no label column, and a
 read that selects the label columns only to test them selects none
 (`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
-column and tests none: a namespace snapshot copies each row whole, so a restore keeps a
-hidden row hidden; the report queue reads every column of a report but its search
-reference; and a keyed read selects the row it then judges with `admits`. One read selects
-a label column to decide what it derives: the rows a hypothesis's status is derived from
-(`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
-experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so
-the status is the same whoever reads it.
+column: a namespace snapshot selects them so that `snapshot_fields` refuses a row that
+carries one, which its payload cannot hold; the report queue reads every column of a
+report but its search reference; and a keyed read selects the row it then judges with
+`admits`. One read selects a label column to decide what it derives: the rows a
+hypothesis's status is derived from (`reads.kind_heads`, `kind_heads_for_write`) carry
+their `reach_removed`, since whether an experiment counts for a row compares the entries
+both carry (`record_kinds.assesses`), so the status is the same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache

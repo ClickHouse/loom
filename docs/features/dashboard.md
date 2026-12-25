@@ -1198,6 +1198,10 @@ session, branch or person applies everywhere there. When another memory of the t
 note's key, nothing moves and the dialog shows both texts: give the note a new key with
 **Rename**, or choose **Open the team's memory**. A memory with the same text holds the key
 too when it applies to another repository, session, branch or person, or no search returns it.
+A note written from reads of other namespaces, or one that carries a removal, a removal of
+the team itself included, does not move, and the dialog says why (422
+`LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)): the team would serve
+it to everyone who reads there.
 
 ### A repository's trunk
 
@@ -1627,7 +1631,9 @@ dashboard, the assistant or a command that shows a skill; it is shown and never 
 as a fetch. For an administrator of the namespace the tab adds **Who fetched**: each
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
-The tab says "fetched" throughout: Loom does not know whether a session followed the text.
+A look is listed there with the fetches, and its line says "looked at" where a fetch's
+says "fetched". Of a fetch the tab says "fetched" and no more: Loom does not know whether
+a session followed the text.
 The tab's window buttons, a group named **Time window**, count the fetches of the last 7,
 30 or 90 days, 30 as the tab opens.
 Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each
@@ -3057,7 +3063,9 @@ selected** count the ones ticked. Accept sends the draft's own
 `namespace.register_ontology` write, one draft at a time, and then shows "customer:
 Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes,
 keeps each draft it has still to send out of the selection with its buttons locked, and
-names each draft that failed. Reject shows "customer: Rejected" at once and raises a notice
+names each draft that failed. An accept or a reject of a name the namespace stored after
+the drafts were read is refused: the draft shows who changed it and when, and **Refresh
+drafts**. Reject shows "customer: Rejected" at once and raises a notice
 with **Undo**, which has no clock: the rejects are held while it shows, and Undo sends
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card

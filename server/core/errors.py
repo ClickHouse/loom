@@ -1218,8 +1218,8 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
-    `namespace.snapshot` answers it for a namespace holding a memory with a label or a
-    removal, which a snapshot from this release does not carry (`reason:
+    `namespace.snapshot` answers it for a namespace holding a memory with a label, a
+    removal or a cited run, which a snapshot from this release does not carry (`reason:
     "labels_not_in_release"`): take the snapshot on a later release.
     `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
     `preview_sha256` that no longer matches what the change lets run (`reason:
@@ -1525,6 +1525,20 @@ class DefinitionPromotionRefusedError(LoomServerError):
     a `definition/` key."""
 
     code = "DEFINITION_PROMOTION_REFUSED"
+    status_code = 422
+
+
+class LabelledCopyRefusedError(LoomServerError):
+    """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
+    `memory.cross_promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`):
+    one written from reads of other namespaces, served only to a reader of all of them, or
+    one that carries a removal. The copy would be stored in the destination itself, where
+    no read checks a label, and be served to every reader there; a removal of the
+    destination itself would stop the destination's snapshot and export. A copy into the
+    row's own namespace keeps its removals. `knowledge.move`'s refusal names every such
+    document of the call (`labelled`, `labelled_count`)."""
+
+    code = "LABELLED_COPY_REFUSED"
     status_code = 422
 
 
@@ -2319,6 +2333,10 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
+    a grant that decides whether the caller may read or erase a row added from the
+    identifier search that the erasure changes could not be read: nothing was stored;
+    resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
