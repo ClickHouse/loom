@@ -850,8 +850,8 @@ def _register_process_gauges(meter: Any) -> None:
 
 def _register_config_changed_gauge(meter: Any) -> None:
     """When the deployment last changed what answers: LoomAnswerQualityShift reads a rise in
-    unsupported or refused answers only within a day of it. Both inputs are in memory; no
-    store is touched."""
+    answers that are unsupported or failed a citation or name check only within a day of
+    it. Both inputs are in memory; no store is touched."""
 
     def _config_changed_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation

@@ -2109,8 +2109,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         description="Finished assistant answers whose feedback record was not written",
         unit="1",
     )
-    # Every answer whose checks ran, the quality trail's share of unsupported or refused
-    # answers that LoomAnswerQualityShift compares across a build or settings change.
+    # Every answer whose checks ran: the share that is unsupported or failed a citation or
+    # name check is what LoomAnswerQualityShift compares across a build or settings change.
     _answer_support = meter.create_counter(
         name="loom.answer.support",
         description=(

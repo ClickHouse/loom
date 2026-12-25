@@ -59,7 +59,7 @@ tests:
       - eval_time: 12200m
         alertname: LoomAnswerQualityShift
         exp_alerts: []
-  - name: refused citations rise within a day of a build change
+  - name: failed citation checks rise within a day of a build change
     interval: 10m
     input_series:
       - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",citation_refused="false",abstain="false"}

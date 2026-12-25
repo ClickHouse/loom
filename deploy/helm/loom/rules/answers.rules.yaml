@@ -2,8 +2,8 @@
 # grade, whether a citation or a name failed its check (citation_refused), and whether it
 # abstained. loom.config.changed_at_seconds is the later of this build's first start among
 # the live processes and the newest live-settings override. Within a day of such a change,
-# the 24-hour share of unsupported or refused answers is compared with its share over the
-# 7 days before; with no such answer in those 7 days the bar is 0.
+# the 24-hour share of answers that are unsupported or failed a check is compared with its
+# share over the 7 days before; with no such answer in those 7 days the bar is 0.
 groups:
   - name: loom-answers
     rules:
