@@ -1808,7 +1808,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 # the factory's line, where the call begins
                 factory = _factory_type_ref_span(factory_lines, occ.range, factory_ends)
                 if factory is not None:
-                    factory_refs.append((factory[0] + 1, factory[1], qname))
+                    factory_refs.append((factory[0] + 1, factory[1] - 1, qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
             all_defs.append((line, _col_of(occ.range)))
             if occ.symbol in seen_defs:

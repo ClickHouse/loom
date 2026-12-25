@@ -86,11 +86,16 @@ class CppSites:
             # Taking the address of a factory constructs nothing.
             while node.parent and node.type not in {
                 "template_function",
+                "template_method",
                 "call_expression",
                 "function_definition",
             }:
                 node = node.parent
-            if node.type != "template_function" or _function_value(node):
+            if node.type not in {"template_function", "template_method"}:
+                return None
+            name = node.child_by_field_name("name")
+            tag = name is not None and name.text in {b"in_place_type", b"in_place_type_t"}
+            if not tag and _function_value(node):
                 return None
         elif not constructor and _function_value(node):
             return None
@@ -115,6 +120,9 @@ class CppSites:
 
 def _function_value(node: Node) -> bool:
     """Recognize direct references to function values without losing implicit calls."""
+    if not node.is_named:
+        # Operator overloads use the punctuation's source position.
+        return False
     while node.parent and node.parent.type in {
         "qualified_identifier",
         "field_expression",
@@ -125,12 +133,14 @@ def _function_value(node: Node) -> bool:
     parent = node.parent
     if not parent:
         return False
+    if parent.type == "assignment_expression":
+        # A compiler hit on the operator itself calls its overload.
+        return node == parent.child_by_field_name("right")
     if parent.type == "pointer_expression" and parent.children[0].type == "&":
         return True
     return parent.type in {
         "argument_list",
         "initializer_list",
         "init_declarator",
-        "assignment_expression",
         "return_statement",
     }

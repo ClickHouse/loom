@@ -132,3 +132,38 @@ def test_cpp_misaligned_reference_marks_file_stale(tmp_path: Path) -> None:
     )
     assert result["skipped_files"] == ["a.cpp"]
     assert result["files"] == []
+
+
+@pytest.mark.parametrize(
+    "src,token",
+    [
+        ("v.emplace<Widget>(1);", "Widget"),
+        ("std::any p(std::in_place_type<Widget>,1);", "Widget"),
+        ("auto p=std::make_shared\n<Widget>(1);", "make_shared"),
+    ],
+)
+def test_compiler_factory_shapes(src: str, token: str) -> None:
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    text = "void save(){" + src + "}"
+    col = text.index(token) + len(token) - 1
+    sites = CppSites(text.splitlines(), 0, [(1, 5, "save", "")])
+    assert sites.caller(1, col, factory=True) == ("save", "")
+
+
+def test_assignment_overload_is_a_call() -> None:
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    text = "void assign(){ Obj lhs,rhs; lhs = rhs; }"
+    sites = CppSites([text], 0, [(1, 5, "assign", "")])
+    assert sites.caller(1, text.index("=")) == ("assign", "")
+    assert sites.caller(1, text.rindex("rhs")) is None
+
+
+@pytest.mark.parametrize("site", ["z()", "&z"])
+def test_overloaded_punctuation_is_not_a_value(site: str) -> None:
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    text = f"void invoke(){{ Fun z; {site}; }}"
+    sites = CppSites([text], 0, [(1, 5, "invoke", "")])
+    assert sites.caller(1, text.index(site) + int(site == "z()")) == ("invoke", "")
