@@ -2173,25 +2173,31 @@ def _said(
 
 
 class _Said(NamedTuple):
-    """A quote as the document's own words, and the turn it was said in."""
+    """The turn a quote was said in as the document's own words, the quote's character
+    range in them, and the quote located: a check reads the quote's verb in the whole
+    sentence around it, so a condition or a question the quote leaves out still counts."""
 
     text: str
+    span: tuple[int, int]
     quote: Quote
 
 
 def _turn_quote(quote: str, loc: Located | None) -> _Said | None:
-    """`quote` as the document's own words and the turn it was said in; None when it is
-    not found in the document's text, runs past its turn into the next, or its turn names
-    no speaker."""
+    """The turn `quote` was said in, and where in it; None when the quote is not found in
+    the document's text, runs past its turn into the next, or its turn names no
+    speaker."""
     if not quote or loc is None or loc.turn_map is None:
         return None
     (q,) = locate_quotes([quote], loc.doc_text, loc.turn_map)
     if q.char_start is None or q.char_end is None or not q.speaker:
         return None
-    if len(loc.turn_map.overlapping(q.char_start, q.char_end)) != 1:
+    turns = loc.turn_map.overlapping(q.char_start, q.char_end)
+    if len(turns) != 1:
         # Two speakers' words: an `I` in them names neither for certain.
         return None
-    return _Said(loc.doc_text[q.char_start : q.char_end], q)
+    start, end = turns[0].char_start, turns[0].char_end
+    span = (q.char_start - start, min(q.char_end, end) - start)
+    return _Said(loc.doc_text[start:end], span, q)
 
 
 def _agreed(quoted: str, proposed: str, speaker: str) -> PersonRef | None:
@@ -2219,37 +2225,49 @@ def _deployment_zone() -> tzinfo:
     return UTC if name == "UTC" else ZoneInfo(name)
 
 
-def _stated_due(cand: dx.Candidate, loc: Located | None) -> tuple[date | None, str]:
+def _stated_due(cand: dx.Candidate, loc: Located | None, owned: _Said) -> tuple[date | None, str]:
     """The due date a candidate's quote states, and its words as quoted: only where the
-    words are in a located quote of a known speaker, in a sentence that states them plainly
-    (`attribution.plain_statement`: "If the test passes, I'll ship it Friday" and "Can we
-    have it by Friday?" state none), and name a date (`attribution.resolve_due`), read on
-    the day the quote was said in the deployment's time zone; (None, '') otherwise."""
+    words are in a located quote said in the turn `owned`, the owner's commitment, in a
+    sentence that states them plainly (`attribution.plain_statement`: "If the test passes,
+    I'll ship it Friday" and "Can we have it by Friday?" state none), and name a date
+    (`attribution.resolve_due`), read on the day the quote was said in the deployment's
+    time zone; (None, '') otherwise."""
     said = _turn_quote(cand.due_evidence, loc) if cand.due_text else None
-    span = dx.quote_range(cand.due_text, said.text) if said else None
-    if said is None or span is None or not attribution.plain_statement(said.text, span[0]):
+    if said is None or said.quote.turn_id != owned.quote.turn_id:
         return None, ""
-    words = said.text[span[0] : span[1]]
+    start, end = said.span
+    found = dx.quote_range(cand.due_text, said.text[start:end])
+    if found is None or not attribution.plain_statement(said.text, start + found[0]):
+        return None, ""
+    words = said.text[start + found[0] : start + found[1]]
     when = said.quote.said_at or (loc.item_time if loc else None)
     due = attribution.resolve_due(words, when, _deployment_zone())
     return (due, words) if due else (None, "")
 
 
+def _named(
+    proposed: str, said: _Said | None, check: Callable[[str, str, tuple[int, int]], str | None]
+) -> PersonRef | None:
+    """The person the model `proposed` when `check` reads them in the turn of the quote
+    `said`, at the quote's verb, `I` reading as its speaker; None otherwise."""
+    if said is None:
+        return None
+    who = check(said.text, said.quote.speaker, said.span)
+    return _agreed(who, proposed, said.quote.speaker) if who else None
+
+
 def _stated_people(cand: dx.Candidate, loc: Located | None) -> People:
     """The people a conversation's candidate states, each `stated`: a decision maker or an
     owner only where its quote is in the document's text, said in one turn whose speaker
-    is known, and the quote attributes the decision to (`attribution.explicit_maker`), or
-    commits (`attribution.commitment`), the person the model named, `I` reading as the
-    speaker; a due date only beside such an owner, as the date that owner committed to
-    (`_stated_due`). The model proposes; the quote decides."""
-    maker = owner = None
-    if cand.decision_maker and (said := _turn_quote(cand.maker_evidence, loc)):
-        who = attribution.explicit_maker(said.text, said.quote.speaker)
-        maker = _agreed(who, cand.decision_maker, said.quote.speaker) if who else None
-    if cand.owner and (said := _turn_quote(cand.owner_evidence, loc)):
-        who = attribution.commitment(said.text, said.quote.speaker)
-        owner = _agreed(who, cand.owner, said.quote.speaker) if who else None
-    due, due_text = _stated_due(cand, loc) if owner else (None, "")
+    is known, and the quote's sentence attributes the decision to
+    (`attribution.explicit_maker`), or commits (`attribution.commitment`), the person the
+    model named; a due date only beside such an owner, said in the owner's turn, as the
+    date that owner committed to (`_stated_due`). The model proposes; the quote decides."""
+    decided = _turn_quote(cand.maker_evidence, loc) if cand.decision_maker else None
+    owned = _turn_quote(cand.owner_evidence, loc) if cand.owner else None
+    maker = _named(cand.decision_maker, decided, attribution.explicit_maker)
+    owner = _named(cand.owner, owned, attribution.commitment)
+    due, due_text = _stated_due(cand, loc, owned) if owner and owned else (None, "")
     return People(
         decision_maker=maker,
         decision_maker_basis="stated" if maker else None,

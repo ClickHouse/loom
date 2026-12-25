@@ -271,14 +271,14 @@ async def test_mining_reads_the_stored_list_else_the_defaults(
 
     read: list[tuple[str, ...]] = []
 
-    async def lifecycle_rows(
-        org: str, namespaces: list[str], *, also: tuple[str, ...] = ()
+    async def registry_columns(
+        org: str, namespaces: list[str], columns: tuple[str, ...]
     ) -> dict[str, dict[str, Any]]:
-        read.append(also)
+        read.append(columns)
         stored = {"plans": {"decision_categories": ["billing"]}}
         return {ns: stored[ns] for ns in namespaces if ns in stored}
 
-    monkeypatch.setattr(namespaces_repo, "lifecycle_rows", lifecycle_rows)
+    monkeypatch.setattr(namespaces_repo, "registry_columns", registry_columns)
     assert await categories_app.of("acme", "plans") == ("billing",)
     assert await categories_app.of("acme", "unregistered") == DEFAULT_CATEGORIES
     # The registry read names the list's column, not the whole row.
@@ -330,6 +330,16 @@ _LINES = (
         "Priya Rao",
         "I will not ship the refund form by Friday.",
         datetime(2026, 11, 4, 9, 6, tzinfo=UTC),
+    ),
+    _Line(
+        "Ben Okafor",
+        "If the load test passes, Dana decided to ship the refund form.",
+        datetime(2026, 11, 4, 9, 7, tzinfo=UTC),
+    ),
+    _Line(
+        "Ben Okafor",
+        "So Priya will take the cutover?",
+        datetime(2026, 11, 4, 9, 8, tzinfo=UTC),
     ),
 )
 _CONDITIONAL = "If the load test passes, I'll ship the refund form Friday"
@@ -416,6 +426,15 @@ def test_quoted_people_are_stated() -> None:
             "due_text": "Friday",
             "due_evidence": _CONDITIONAL,
         },
+        # A condition or a question the quote leaves out of its sentence still counts.
+        {
+            "owner": "Quinn Ito",
+            "owner_evidence": "I'll ship the refund form Friday",
+            "due_text": "Friday",
+            "due_evidence": "I'll ship the refund form Friday",
+        },
+        {"decision_maker": "Dana", "maker_evidence": "Dana decided to ship the refund form"},
+        {"owner": "Priya", "owner_evidence": "So Priya will take the cutover"},
         # A due date is the date an owner committed to: none with no stated owner.
         {"due_text": "by Friday", "due_evidence": "I will update the refund form by Friday"},
     ],
@@ -424,25 +443,65 @@ def test_an_unlocated_or_unstated_person_is_dropped(people: dict[str, str]) -> N
     assert de._stated_people(_cand(**people), _located()) == People()
 
 
+_COMMITTED = "I will update the refund form"
+_OWNED = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
+
+
 @pytest.mark.parametrize(
-    "due_evidence",
+    ("said", "due_evidence"),
     [
-        _CONDITIONAL,
-        "Can we have the refund form by Friday?",
-        "I will not ship the refund form by Friday",
+        (f"{_COMMITTED}. If the load test passes, it ships Friday.", "it ships Friday"),
+        (f"{_COMMITTED}. Can we have it by Friday?", "Can we have it by Friday"),
+        (f"{_COMMITTED}. I won't have it by Friday.", "have it by Friday"),
     ],
 )
-def test_a_due_date_said_in_no_plain_statement_is_dropped(due_evidence: str) -> None:
-    """Fails when a conditional, questioned or negated quote sets a stated due date beside
-    the owner another quote commits."""
+def test_a_due_date_said_in_no_plain_statement_is_dropped(said: str, due_evidence: str) -> None:
+    """Fails when a conditional, questioned or negated sentence of the owner's turn sets a
+    stated due date, its condition, question mark or negation left out of the quote."""
+    loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
+    cand = _cand(
+        owner="Quinn Ito", owner_evidence=_COMMITTED, due_text="Friday", due_evidence=due_evidence
+    )
+    assert de._stated_people(cand, loc) == _OWNED
+
+
+def test_a_due_date_is_said_in_the_owner_s_turn() -> None:
+    """Fails when a date another speaker asks for, or one the owner states in another
+    turn, is stored as the date the owner committed to."""
+    lines = (
+        _Line("Quinn Ito", f"{_COMMITTED}.", _LINES[0].said_at),
+        _Line("Ben Okafor", "We need the refund form by Friday.", _LINES[1].said_at),
+        _Line("Quinn Ito", "The refund form ships by Friday.", _LINES[2].said_at),
+        _Line("Quinn Ito", f"{_COMMITTED}. It ships by Friday.", _LINES[3].said_at),
+    )
+    loc = _located(lines=lines)
+    for due_evidence in ("We need the refund form by Friday", "The refund form ships by Friday"):
+        cand = _cand(
+            owner="Quinn Ito",
+            owner_evidence=_COMMITTED,
+            due_text="by Friday",
+            due_evidence=due_evidence,
+        )
+        assert de._stated_people(cand, loc) == _OWNED, due_evidence
+    # The owner quote located in its last turn, the due date's own.
     cand = _cand(
         owner="Quinn Ito",
-        owner_evidence="I will update the refund form by Friday",
-        due_text="Friday",
-        due_evidence=due_evidence,
+        owner_evidence=f"{_COMMITTED}. It ships",
+        due_text="by Friday",
+        due_evidence="It ships by Friday",
     )
-    owned = People(owner=PersonRef("Quinn Ito"), owner_basis="stated")
-    assert de._stated_people(cand, _located()) == owned
+    assert de._stated_people(cand, loc).due == date(2026, 11, 6)
+
+
+def test_the_quote_s_own_verb_and_due_date_are_read_in_their_sentence() -> None:
+    """Fails when the owner check takes another clause's commitment for the quote's, so
+    the speaker's own commitment is dropped."""
+    said = "Sam will review it and I'll ship the refund form by Friday."
+    loc = _located(lines=(_Line("Quinn Ito", said, _LINES[1].said_at),))
+    quote = "I'll ship the refund form by Friday"
+    cand = _cand(owner="Quinn Ito", owner_evidence=quote, due_text="by Friday", due_evidence=quote)
+    people = de._stated_people(cand, loc)
+    assert (people.owner, people.due) == (PersonRef("Quinn Ito"), date(2026, 11, 6))
 
 
 def test_a_due_date_is_read_in_the_deployment_s_time_zone(

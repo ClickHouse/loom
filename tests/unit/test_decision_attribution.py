@@ -90,6 +90,13 @@ def test_i_is_the_speaker(quote: str) -> None:
         "Both Dana and Sam signed off",
         "Dana and I decided to ship on Monday",
         "Dana, Sam & Lee approved the plan",
+        # A belief or a guess about who decided says no one did.
+        "I think Dana approved it",
+        "I guess Dana made the call",
+        "I believe Priya signed off on it",
+        "I suppose Dana decided already",
+        "I thought Dana approved the rollout",
+        "We assumed Dana decided",
     ],
 )
 def test_no_attribution(quote: str) -> None:
@@ -110,6 +117,7 @@ def test_no_attribution(quote: str) -> None:
         ("Maybe it slips. I'll take the cutover.", "Quinn", "Quinn"),
         ("We reviewed it and Dana will update the dashboards", "Quinn", "Dana"),
         ("the cleanup is assigned to Priya and due Friday", "Quinn", "Priya"),
+        ("the cleanup is assigned to Priya, due Friday", "Quinn", "Priya"),
     ],
 )
 def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> None:
@@ -143,12 +151,69 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "Dana and I will take the cutover",
         "the cleanup is assigned to Priya and Lee",
         "the cleanup is assigned to me and Priya",
+        "the cleanup is assigned to Dana, Sam and Lee",
+        "the cleanup is assigned to me, Sam and Lee",
+        "Dana and I'll take the cutover",
+        # A belief or a guess about who will carry it out commits no one.
+        "I think I'll take the cutover",
+        "I guess Dana will own it",
+        "I suppose Dana owns the rollout",
+        "I believe I will ship it Friday",
+        "I assume Dana will take it",
+        "I expect Dana will take the cutover",
         # An abbreviation's dot ends no sentence, so the condition before it still counts.
         "If it holds, e.g. after the soak, Dana will ship it",
     ],
 )
 def test_no_commitment(quote: str) -> None:
     assert commitment(quote, "Quinn") is None
+
+
+def _within(text: str, quote: str) -> tuple[int, int]:
+    """The character range of `quote` in `text`."""
+    start = text.index(quote)
+    return start, start + len(quote)
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        ("If the load test passes, Dana decided to ship it.", "Dana decided to ship it"),
+        ("So Dana made the call on the retries?", "Dana made the call on the retries"),
+        ("I think we went with Dana's call on the schema.", "we went with Dana's call"),
+    ],
+)
+def test_an_attribution_is_read_in_the_whole_sentence_of_its_quote(text: str, quote: str) -> None:
+    """Fails when a condition, a question or a hedge the quote leaves out of its sentence
+    goes unread."""
+    assert explicit_maker(quote, "Ben") == "Dana"
+    assert explicit_maker(text, "Ben", _within(text, quote)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        ("If the load test passes, I'll ship the refund form Friday.", "I'll ship the refund form"),
+        ("So Dana will take the cutover?", "So Dana will take the cutover"),
+        ("Dana will take the cutover, I guess.", "Dana will take the cutover"),
+        ("Dana will take the cutover, unless Lee objects.", "Dana will take the cutover"),
+    ],
+)
+def test_a_commitment_is_read_in_the_whole_sentence_of_its_quote(text: str, quote: str) -> None:
+    assert commitment(quote, "Quinn") is not None
+    assert commitment(text, "Quinn", _within(text, quote)) is None
+
+
+def test_only_the_quote_s_own_verb_counts() -> None:
+    """Fails when a check takes another clause's verb of the sentence for the quote's."""
+    text = "Sam will review it and I'll ship the form Friday."
+    assert commitment(text, "Quinn") == "Sam"
+    assert commitment(text, "Quinn", _within(text, "I'll ship the form Friday")) == "Quinn"
+    text = "Sam decided on the budget and Dana approved the rollout."
+    assert explicit_maker(text, "Ben") == "Sam"
+    assert explicit_maker(text, "Ben", _within(text, "Dana approved the rollout")) == "Dana"
+    text = "Maybe it slips. I'll take the cutover."
+    assert commitment(text, "Quinn", _within(text, "Maybe it slips")) is None
 
 
 # Statements that commit no one: suggestions, questions, hopes, plans of a group, negations,

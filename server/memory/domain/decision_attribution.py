@@ -1,24 +1,26 @@
 """Whether a quoted statement says who made a decision, who committed to carry it out, and
 which date it is due: the checks a mined decision's people fields pass before they are
-stored. The model proposes a person and a quote; these read the quote's own words and
-decide. A statement in the first person names its speaker. Pure: no I/O.
+stored. The model proposes a person and a quote; these read the verb the quote holds in
+the whole sentence that holds it, so a condition or a question the quote leaves out still
+counts. A statement in the first person names its speaker. Pure: no I/O.
 
 A decision maker is the subject of an attribution: "<P> decided", "<P> made the call",
 "<P> signed off", "<P> approved", "we agreed with <P>'s call", or "I decided" said by P.
 An owner is the subject of a commitment: "I will", "I'll", "<P> will", "<P> owns",
 "assigned to <P>". A person is named by one to NAME_WORDS capitalised words; a pronoun,
-a group word ("we", "someone"), people joined as a group ("Dana and Sam") or a questioned
-sentence names no one, nor does a sentence hedged, conditional or negated before its verb
-("Maybe Dana decided", "did not agree with <P>'s call"), or for a commitment anywhere in
-it, in any of its clauses ("If the test passes, I'll ship it", "is not assigned to <P>",
-"will, however, not take it"). What was decided may itself be hedged or negated: "Dana
-decided we should wait" names Dana.
+a group word ("we", "someone"), people joined as a group ("Dana and Sam", "Dana, Sam and
+Lee") or a questioned sentence names no one, nor does a sentence hedged, conditional or
+negated before its verb ("Maybe Dana decided", "I think Dana approved it", "did not agree
+with <P>'s call"), or for a commitment anywhere in it, in any of its clauses ("If the test
+passes, I'll ship it", "is not assigned to <P>", "will, however, not take it"). What was
+decided may itself be hedged or negated: "Dana decided we should wait" names Dana.
 """
 
 from __future__ import annotations
 
 import calendar
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from itertools import pairwise
@@ -64,6 +66,9 @@ _HEDGES: Final = frozenset(
         *("if", "unless", "whether", "maybe", "perhaps", "probably", "possibly", "might"),
         *("should", "could", "would", "someone", "somebody", "anyone", "try", "trying"),
         *("hopefully", "hope", "likely", "i'd", "i’d"),
+        # A belief or a guess about what happened or will: "I think Dana approved it".
+        *("think", "thinks", "thought", "guess", "guessed", "suppose", "supposed"),
+        *("believe", "believes", "believed", "assume", "assumed", "expect", "expected"),
     }
 )
 # Words that negate a clause, beside "no longer" and any "n't" contraction (`_negated`).
@@ -86,6 +91,17 @@ ASSIGNEE_LINE: Final = "Assignee: "
 
 def _tokens(text: str) -> list[str]:
     return _TOKEN.findall(text)
+
+
+def _quoted_words(text: str, quoted: tuple[int, int] | None) -> tuple[list[str], range]:
+    """The words of `text`, and the indices of those that start inside its character range
+    `quoted` (every one for None)."""
+    found = list(_TOKEN.finditer(text))
+    words = [m.group() for m in found]
+    if quoted is None:
+        return words, range(len(words))
+    starts = [m.start() for m in found]
+    return words, range(bisect_left(starts, quoted[0]), bisect_left(starts, quoted[1]))
 
 
 def _capitalised(word: str) -> bool:
@@ -170,15 +186,25 @@ def _subject_before(words: Sequence[str], verb: int, speaker: str) -> tuple[str,
     return ("", False) if _joined(words, i, -1) else (_name(words[i + 1 : end]), False)
 
 
+def _listed_after(words: Sequence[str], at: int) -> bool:
+    """Whether word `at`, just after a subject, joins it to another person: a joiner
+    (`_joined`), or a list's comma before a capitalised word or a joiner ("Dana, Sam and
+    Lee", "me, and Lee")."""
+    if at < len(words) and words[at] == ",":
+        following = words[at + 1] if at + 1 < len(words) else ""
+        return _capitalised(following) or following.casefold() in _JOINERS
+    return _joined(words, at, 1)
+
+
 def _subject_after(words: Sequence[str], at: int, speaker: str) -> str:
     """The person the words from word `at` on name: the speaker for `me`, else up to
     NAME_WORDS capitalised words; '' for none, or for people joined as a group."""
     if at < len(words) and words[at].casefold() == "me":
-        return "" if _joined(words, at + 1, 1) else speaker
+        return "" if _listed_after(words, at + 1) else speaker
     end = at
     while end < len(words) and end - at < NAME_WORDS and _capitalised(words[end]):
         end += 1
-    return "" if _joined(words, end, 1) else _name(words[at:end])
+    return "" if _listed_after(words, end) else _name(words[at:end])
 
 
 def _runs(words: Sequence[str], run: Sequence[str]) -> list[int]:
@@ -196,13 +222,13 @@ def _possessor(word: str) -> str:
     return ""
 
 
-def _call_of(words: Sequence[str]) -> str:
-    """The person of "<agreed|went|go> with <P>'s call" or "... with <P>'s final call";
-    '' for none."""
+def _call_of(words: Sequence[str], quoted: range) -> str:
+    """The person of "<agreed|went|go> with <P>'s call" or "... with <P>'s final call",
+    its "call" among the `quoted` words; '' for none."""
     for at in _runs(words, ("call",)):
         p = at - 2 if at >= 2 and words[at - 1].casefold() == "final" else at - 1
         owner = _possessor(words[p]) if p >= 0 else ""
-        if not owner or not _plain(words, at):
+        if at not in quoted or not owner or not _plain(words, at):
             continue
         i = p - 1
         while i >= 0 and p - i < NAME_WORDS and _capitalised(words[i]):
@@ -215,32 +241,37 @@ def _call_of(words: Sequence[str]) -> str:
     return ""
 
 
-def explicit_maker(quote: str, speaker: str) -> str | None:
-    """Who `quote` says made the decision: the subject of an attribution verb, the
-    speaker for one in the first person, or the person whose call was agreed with; None
-    when it names no one person, or says so only in a questioned sentence or one hedged,
-    conditional or negated before its verb. A hedge or a negation after the verb is what
-    was decided, and leaves the attribution ("Dana decided we should not ship")."""
-    words = _tokens(quote)
+def explicit_maker(text: str, speaker: str, quoted: tuple[int, int] | None = None) -> str | None:
+    """Who `text` says made the decision, at an attribution verb inside its character
+    range `quoted` (anywhere for None): the verb's subject, the speaker for one in the
+    first person, or the person whose call was agreed with; None when it names no one
+    person, or says so only in a questioned sentence or one hedged, conditional or negated
+    before its verb, the words outside `quoted` included. A hedge or a negation after the
+    verb is what was decided, and leaves the attribution ("Dana decided we should not
+    ship")."""
+    words, inside = _quoted_words(text, quoted)
     for verb in _MAKER_VERBS:
         for at in _runs(words, verb):
+            if at not in inside:
+                continue
             who, _first = _subject_before(words, at, speaker)
             if who and _plain(words, at):
                 return who
-    return _call_of(words) or None
+    return _call_of(words, inside) or None
 
 
-def commitment(quote: str, speaker: str) -> str | None:
-    """Who `quote` commits to carry the decision out: "I will", "I'll" and "I own" name
-    the speaker, "<P> will" and "<P> owns" name P, "assigned to <P>" (or "to me") names
-    P; None for a hedged, conditional or questioned commitment, one with a negation
-    anywhere in its sentence, a group word or no one."""
-    words = _tokens(quote)
-    for at, word in enumerate(words):
-        folded = word.casefold()
+def commitment(text: str, speaker: str, quoted: tuple[int, int] | None = None) -> str | None:
+    """Who `text` commits to carry the decision out, at a commitment inside its character
+    range `quoted` (anywhere for None): "I will", "I'll" and "I own" name the speaker,
+    "<P> will" and "<P> owns" name P, "assigned to <P>" (or "to me") names P; None for a
+    hedged, conditional or questioned commitment, one with a negation anywhere in its
+    sentence, the words outside `quoted` included, a group word or no one."""
+    words, inside = _quoted_words(text, quoted)
+    for at in inside:
+        folded = words[at].casefold()
         who = ""
         if folded in _FIRST_PERSON_WILL:
-            who = speaker
+            who = "" if _joined(words, at - 1, -1) else speaker
         elif folded in ("will", "owns", "own"):
             who, first = _subject_before(words, at, speaker)
             if folded == "own" and not first:

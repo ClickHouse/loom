@@ -356,9 +356,11 @@ operation.
   while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
-  Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
-  through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
-  and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
+  Governance (attribution opt-out, decision categories) tabs;
+  `loom call collection.settings_set`; over MCP, through `loom_op`. It sets a collection's
+  archive ([archived sources](#archived-sources)), its
+  [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out) and its
+  [decision categories](#a-conversations-decisions).
 - `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
   in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
   `loom call person.alias_add` ([a person's email aliases](#a-persons-email-aliases)).
@@ -4924,29 +4926,33 @@ loom call collection.settings_set org=acme namespace=col-plans decision_categori
 A decision mined from a conversation names a person only where a quote says so. The
 model proposes a decision maker, an owner and a due date, each with the quote that states
 it; Loom stores one only when that quote is found in the conversation's text within one
-turn, that turn names a speaker, and the quote's own words say it, `I` reading as the
-speaker. People joined as a group ("Dana and Sam decided", "Dana and I will") name no one
-person:
+turn, that turn names a speaker, and the verb the quote holds says it, `I` reading as the
+speaker. That verb is read in the whole sentence that holds it, so a condition or a
+question the quote leaves out still counts: quoting "I'll ship it Friday" from "If the
+load test passes, I'll ship it Friday." commits no one. People joined as a group ("Dana
+and Sam decided", "Dana and I will", "assigned to Dana, Sam and Lee") name no one person:
 
 - **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
   agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
   proposed the decision is not its maker. A questioned sentence names no one, nor does
-  one hedged, conditional or negated before its verb ("Maybe P decided", "we did not
-  agree with P's call", "I don't think P approved it"). What was decided may itself be
-  hedged or negated: "P decided we should not ship" names P.
+  one hedged, conditional or negated before its verb ("Maybe P decided", "I think P
+  approved it", "we did not agree with P's call", "I don't think P approved it"). What
+  was decided may itself be hedged or negated: "P decided we should not ship" names P.
 - **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
-  hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd",
-  "someone", "I will not", "is not assigned to P", "P will no longer own it", "Will Dana
-  take it?") commits no one, nor does a group ("we", "the team"). The whole sentence
-  counts, each of its clauses: "If the load test passes, I'll ship it" commits no one.
-- **Due date**: the date the owner committed to, so only beside an owner a quote states.
-  Its quote's sentence must state it as plainly as a commitment ("Can we have it by
-  Friday?" and "I won't have it by Friday" set none), and its words, less a leading "by"
-  or "on" and "the" or "this", must be one of: an ISO date, a day name (the next such day
-  after the day the quote was said), `today`, `tomorrow`, `end of week` (its Friday),
-  `next week` (its Monday) or `end of month`, read on the day the quote was said in
-  `LOOM_DEPLOYMENT_TIME_ZONE` (default UTC). Other wording ("by the end of next week",
-  "Friday after next") sets no due date; the quoted words are kept in `due_text`.
+  hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd", "I
+  guess", "someone", "I will not", "is not assigned to P", "P will no longer own it",
+  "Will Dana take it?") commits no one, nor does a group ("we", "the team"). The whole
+  sentence counts, each of its clauses: "If the load test passes, I'll ship it" commits
+  no one.
+- **Due date**: the date the owner committed to, so only beside an owner a quote states,
+  and only from a quote said in the same turn as the owner's: a date another speaker asks
+  for is no one's commitment. Its sentence must state it as plainly as a commitment ("Can
+  we have it by Friday?" and "I won't have it by Friday" set none), and its words, less a
+  leading "by" or "on" and "the" or "this", must be one of: an ISO date, a day name (the
+  next such day after the day the quote was said), `today`, `tomorrow`, `end of week`
+  (its Friday), `next week` (its Monday) or `end of month`, read on the day the quote was
+  said in `LOOM_DEPLOYMENT_TIME_ZONE` (default UTC). Other wording ("by the end of next
+  week", "Friday after next") sets no due date; the quoted words are kept in `due_text`.
 
 Each is stored with basis `stated`, the person by the name the quote gives, less any
 capitalised words before the name the model proposed ("Ultimately Dana decided" stores
