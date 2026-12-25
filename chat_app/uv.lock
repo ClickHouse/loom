@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -425,6 +425,8 @@ requires-dist = [
     { name = "pydantic-ai-slim", marker = "extra == 'pydantic-ai'", specifier = ">=2.68,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'aws'", specifier = ">=2.8" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'machine'", specifier = ">=2.8" },
+    { name = "tree-sitter", marker = "extra == 'scip'", specifier = ">=0.25" },
+    { name = "tree-sitter-cpp", marker = "extra == 'scip'", specifier = ">=0.23" },
 ]
 provides-extras = ["agno", "haystack", "machine", "aws", "compliance", "langchain", "llamaindex", "openai-agents", "crewai", "autogen", "pydantic-ai", "ag2", "agent-framework", "claude-memory", "google-adk", "pipecat", "dspy", "scip"]
 
