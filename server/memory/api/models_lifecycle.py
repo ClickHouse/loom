@@ -550,7 +550,9 @@ class MemoryProvenanceOutput(AudienceEcho):
     # Stored at write time: who wrote the live version and
     # asserted | extracted | observed | derived | imported | external.
     actor: str = ""
-    # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
+    # The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a
+    # row that stores none or one this build does not know (`provenance.fenced_class`), so
+    # over MCP its trace and the words for it are fenced as copied; see `actor` above.
     source_class: str = ""
     # The origin in words: Loom's for a trace convention it knows, else the trace as
     # its writer wrote it (`_source_label`).

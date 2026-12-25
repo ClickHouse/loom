@@ -127,8 +127,8 @@ module ClickHouse
       # declaration without a store each raise ArgumentError.
       #
       # +require_write_labels+ true (nil reads ClickHouse::Loom.configure's value, false by
-      # default) sends an op that stores content (Generated::STORES_CONTENT: memory.set,
-      # memory.pin, knowledge.upsert) only once ops.capabilities reads write_labels
+      # default) sends an op that stores content (Generated::STORES_CONTENT, the writes
+      # that compute a label) only once ops.capabilities reads write_labels
       # "enforced". Until then such a call raises NotAppliedError (fields ["write_labels"],
       # stored false) and sends nothing. "enforced" is kept for the client's life and
       # "pending" for WRITE_LABELS_PENDING_S seconds.

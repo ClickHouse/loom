@@ -495,8 +495,12 @@ by hand.
 
 `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes compute each
 write's label once, in the op's wire handler, before any lock or retry
-(`server/memory/app/labels.py`, with the pure rules in `server/memory/domain/labels.py`).
-Internal callers of the memory and knowledge write paths compute none.
+(`server/memory/app/labels.py`, with the pure rules in `server/memory/domain/labels.py`);
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` compute one per entry ([each
+entry of a bulk write](#each-entry-of-a-bulk-write)), and an ingest op one per item it
+stores ([ingest writes](#ingest-writes)). Internal callers of the same write paths compute
+none. Which ops, workers and statements store content, and how each labels it, is held by
+the [derivation census](#derivation-census).
 
 ### Writer rules
 
@@ -641,7 +645,176 @@ A write whose label is empty is stored in its target, with the label's removals 
 `label_checked`, the declaration (`external` for content from outside Loom, `complete` for
 one built from its declarations alone) and the cited run, with `token_run_excluded`,
 `excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
-write sent (`@me` read as the namespace) when there are any, never content.
+write sent (`@me` read as the namespace) when there are any, never content. `loom doctor
+--rollback-to` reads the
+writer rule of these rows, those of the bulk ops and of source uploads included, to find
+the bots that wrote.
+
+### Each entry of a bulk write
+
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` take `derived_from`,
+`derived_from_run`, `labels` and `derived_from_complete` on each entry, and compute every
+entry's label before anything is written (`bulk_labels.write_labelled`,
+`writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
+`labels.one_call`, the request run's record, the token run's, a cited run's, each
+`derived_from` item and whether the target labels people's writes are each read once, and
+each entry adds the items it cites and its declarations. Each entry's label also keeps the
+label of the version it replaces when the writer is served that version: a memory key's
+versions under the target and its shadow are read for every key at once
+(`labels.key_pairs`), a document's for every address at once
+(`source_claims.served_documents`), each with its version and label columns alone.
+`LOOM_WRITE_LABEL_MAX_NAMESPACES` bounds each entry's label. There is no call-level
+declaration: each entry sends its own.
+
+- **Refused alone.** An entry whose label a write of it alone would refuse is answered
+  with that refusal's reason and is not written; the other entries are. `memory.bulk_set`
+  answers it as the entry's `conflict_verdict` with `version: 0` and the refusal's text
+  in `next`, `memory.import` as a `refused` result with the reason and that text in
+  `message`, and `knowledge.bulk_add` as a `refused` outcome with the code, reason and
+  message. Over MCP that text and message, and those of a refused write alone (below),
+  are the refusal's MCP text. A record or label state that cannot be read refuses the
+  whole call 503 `derivation_pending` before any entry is written.
+- **Written apart.** An entry whose label names no namespace and drops none, over a key
+  with no version in the shadow and none hidden from the writer, is written with the rest
+  by the batch path, which reads a key's versions with no label scope. Any other entry,
+  and every entry of its key, is written alone, as a single write stores a labelled one:
+  its label stored first, then the row in the target's shadow (or the target, for a label
+  that only drops namespaces), over the one current version of its key, with the same
+  checks. The batch path has no shadow, so this keeps one way of storing a labelled row.
+  The entries of one key are written one after another in request order, and four keys
+  at once (`labels.ALONE_AT_ONCE`), once the batch has stored its entries: an entry's
+  checks see what the batch stored and what the call's writes alone of other keys stored
+  before it, in no fixed order across keys. Each such entry costs a single write, so a
+  call writes the first 200 of them, and answers each one past them, and every later
+  entry of its key, `labelled_entries_over_limit` on its own result, which another call
+  writes.
+  The bound is the most sets the Python SDK coalesces into one `memory.bulk_set`, so no
+  coalesced burst meets it, and `memory.import` takes no more entries than that. A memory
+  entry written alone stores no extraction-only field (`topics`, `concepts`, `derived`,
+  `question_topic`, `temporal_anchor`, `temporal_confidence`), and runs neither of the
+  call's `contextualize` and value-update detection (`detect_updates`, or
+  `LOOM_MEMORY_EXTRACT_VALUE_UPDATES` when the call leaves it unset): its result's `next`
+  names each field it sent and each option the batch would have run. It is answered as
+  the batch answers an entry: a merge with `version: 0` and no `memory_id`, a dry run
+  with a version above 0, a dry run over a pinned key or a pinned peer as the refusal of
+  the write (below), and a merge on a call that reinforces nothing (`memory.import`)
+  reinforces no row.
+- **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a code
+  the batch answers per entry as the batch answers it, listed where the batch lists it
+  (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
+  `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other on `memory.bulk_set`
+  as `write_refused` with the code in `next`, on `memory.import` as a `refused` result
+  with reason `write_refused` and the code in `message`, and on `knowledge.bulk_add` as a
+  `refused` outcome with its code and message. An entry body the single write rejects
+  answers the same way, naming the field. A stored entry is listed as the batch lists its
+  verdict (`proposed`, `merged`, `duplicates`, `conflicted`, `retyped`), the list then in
+  request order, each key placed by its first entry in the request; `knowledge.bulk_add`
+  lists every `skipped_checks_required` entry in request order. A 5xx fails the call once the batch
+  and every other key's writes alone have ended, the later entries of its key unwritten;
+  a retry with the same entries restates them.
+- **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
+  the entry stored no row, and each op answers `labels_applied`, how many entries sent
+  `labels` and had their label computed from them (an entry then refused for its write or
+  past the bound included; on `memory.import`, the first entry of each text alone, and on
+  its dry run too), which `APPLIED_FIELDS` names as the proof of each entry's `labels`,
+  `derived_from_run` and `derived_from_complete`, and of a memory entry's `derived_from`:
+  a server a release behind drops them unnamed and answers none. `knowledge.bulk_add`'s `sources_linked`,
+  `replaces_linked` and `unchanged` count the entries written alone too.
+- **Audited.** An entry written alone leaves the audit row its single write leaves, under
+  the call's op (`memory.bulk_set`, `memory.import`, `knowledge.bulk_add`).
+  `memory.bulk_set`'s one row for the batch (`memory.import`'s batch is written through
+  it) names the call's writer rule and kind and a public client's bot, the token run's
+  `token_run_excluded` once when every stored entry has the same, and, by key, the other
+  label fields of each stored entry whose label it declared, was stored unchecked or
+  cites a run or items (`labels.bulk_audit_fields`). `knowledge.bulk_add`'s batch leaves
+  one row too, with the addresses and revisions of the documents it stored or held as
+  drafts and the same label fields by address.
+- **Coalesced sets.** The Python SDK sends a burst of `memory.set` calls as one
+  `memory.bulk_set`. A coalesced set whose entry wrote nothing under a verdict the SDK
+  neither raises nor answers from the row (a refusal for its label, `write_refused`,
+  `labelled_entries_over_limit`) goes out again as a `memory.set` of its own, in order,
+  and its caller gets that answer. A Python SDK a release behind reads such a row as a
+  write that changed nothing, with no error, so a bot whose sets may be refused for their
+  label or by their write alone needs this release's SDK, or `coalesce_sets=False`, to
+  see those refusals.
+- **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
+  entry that declares nothing after its runs read nothing is stored with
+  `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.
+
+An import's re-run compares each key with the version the writer is served under the
+target and its shadow, so an entry an earlier run stored apart is left as it is, and no
+entry is skipped against a version the writer may not read.
+
+### Ingest writes
+
+An op marked `ingest` stores content an upstream carries in:
+`knowledge.source.worker.put` stores a source's copies. An item that sends `labels` or
+`derived_from_run` is labelled from them, as any write is; one that sends neither
+declares an implicit `labels: []` (`Declared.implicit_empty`). The implicit declaration
+stands only when neither the request run nor the token run recorded a read; otherwise
+those reads label the item. When it stands, the label's declaration is `implicit`, which
+`loom.write.label_declared_empty{declaration="implicit"}` counts once the copy is stored.
+An upload is labelled only where its copy is about to be written, so one answered
+`unchanged` or `over_cap` reads no run record, and one whose write is then refused
+(`over_budget`, a required suite) counts no declaration. Whether a mirror's upload stores
+a copy depends on the copy the mirror holds, so its count is private work, which the
+mirror's scope keeps from every public metric to the end of the request. The token run's
+record is read for each copy written, never kept across uploads: a read recorded between
+two uploads labels the later one.
+
+A source whose stored options say `derived: true` carries content built from Loom reads:
+its items take no implicit declaration, and one that sends neither `labels` nor
+`derived_from_run` is refused 422 `VALIDATION_FAILED`, reason `derivation_required`,
+`cause: derived_source` (`labels.source_entry_declaration`); the turn goes on. No
+registration op sets the option yet. A copy is labelled from its upload alone, never
+unioned with the copy it replaces, since it holds the upstream's text. A copy is stored,
+listed, counted and retired in the source's home alone, so a copy whose label names a
+namespace is refused: 422 `label_too_wide` with `cause: source_copy` and `limit: 0` on a
+namespace source, and on a mirror, whose copies are read through their own access lists,
+422 `derived_from_mirror` for a label that names or drops a namespace. Each stored copy
+leaves one audit row with the label's fields, the implicit declaration's included, and
+the sha256 of the copy's address, never the address.
+
+## Derivation census
+
+`tests/unit/test_label_derivation_census.py` holds every path content takes into a
+labelled or dependent table (`label_scope.LABELLED_TABLES`, `DEPENDENT_TABLES`) to an
+account of its label:
+
+- **Statements.** Each function under `server/` that inserts into such a table is listed
+  with what labels its rows: one op, one worker, a rewrite or copy that carries the label
+  columns of the rows it replaces, or a table's one insert that stores the label columns
+  its callers computed. A statement is a `.insert(<table>, ...)` call or an
+  `INSERT INTO <table>` literal, its table read from a string, a module's constant or one
+  imported from another server module (`tests/unit/_insert_sites.py`, which the chunk
+  insert census shares). A client insert whose table is passed in a variable is listed in
+  `_insert_sites.UNRESOLVED` with the tables it may write, and an unlisted one fails.
+- **Ops.** An op that writes and may take content is marked `stores_content` (it computes
+  a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
+  (it takes `labels`), or is listed with why: it stores no row of such a table, it
+  rewrites or tombstones rows it read with their label columns, or it stores content
+  without a computed label yet. An op may take content when its input has a field a tag
+  or name rule calls content (`content_fields`), a string field no rule classifies
+  (`unclassified`: input models need not classify their fields, so a text field under any
+  other name counts), or when a hook sends it session text (`session_content`). An op
+  that takes no content and stores rows built from rows it read (a copy, a merge, a
+  promotion) is listed in `DERIVES` with whether its rows carry their sources' labels or
+  are stored unlabelled; no check finds such an op, so the list is kept by review. An op
+  sets at most one mark, and every marked op has an integration case
+  (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
+  each item through `labels.source_entry_declaration`.
+- **Workers.** Each row of the worker registry has one row in
+  `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
+  the label columns of what it rewrites (`carries`), reads no shadow so writes no
+  content a label names (`skips_shadow`), labels what it derives with the union of its
+  inputs' (`union`), stores what an upstream carries in under the implicit declaration
+  (`ingest`), or stores content with no label computed yet, as the op it replays does
+  (`unlabelled`). A `skips_shadow` worker still reads the namespace's rows that carry
+  removals (`reach_removed`), which are stored in the target, and does not carry those
+  removals into what it writes: a reader a removal hides a row from can be served what
+  such a worker derived from it.
+
+A new op, worker or insert fails the census until it is classified.
 
 ## Storing a labelled write
 
@@ -1098,9 +1271,10 @@ client built with `require_write_labels` sends an op the registry marks `stores_
 only once it reads `enforced`, from the `STORES_CONTENT` table each SDK generates; before,
 the call fails with the SDK's not-applied error, naming `write_labels` with nothing stored
 ([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin`,
-`knowledge.upsert` and the working-memory writes, are the writes that compute a label:
-every other write of content, such as `knowledge.add`, `memory.bulk_set`, `memory.update`
-and `memory.update_by_id`, is stored unlabelled whatever the option. A build at the
+`knowledge.upsert`, the working-memory writes and the bulk writes (`memory.bulk_set`,
+`memory.import`, `knowledge.bulk_add`), are the writes that compute a label: every other
+write of content, such as `knowledge.add`, `memory.update` and `memory.update_by_id`, is
+stored unlabelled whatever the option. A build at the
 label-write migration (`label_scope.WRITE_LABELS_MIGRATION`) labels the other writes, but
 names the label fields of a working-memory write in `ignored_args` and stores the block
 unlabelled, a block sent with no label field included, so while such a build serves this
@@ -1110,7 +1284,13 @@ an upgrade from that build, a client whose first read reaches one of its replica
 working-memory writes from then on, and one that lands on such a replica is stored
 unlabelled. Finish the upgrade before relying on `require_write_labels` for
 working-memory writes, or send a label field, which such a replica names in
-`ignored_args`, so the SDK raises its not-applied error with the block stored.
+`ignored_args`, so the SDK raises its not-applied error with the block stored. A build at
+the working-memory gate that computes no label for a bulk write's entries answers
+`"enforced"` as well, and so does this build beside it: during an upgrade from such a
+build, a bulk write that lands on one of its replicas stores its entries unlabelled.
+Finish the upgrade before relying on `require_write_labels` for bulk writes, or send a
+label field on each entry, which such a replica drops and answers no `labels_applied`
+for, so the SDK raises its not-applied error with the entries stored.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

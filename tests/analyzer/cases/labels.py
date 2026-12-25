@@ -66,6 +66,7 @@ _BASES = (
     "review_queue",
     "undecided_pr_decisions",
     "deep_evidence",
+    "source_bodies",
 )
 
 

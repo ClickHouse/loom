@@ -9530,6 +9530,10 @@ and before `not_found` when no row is left. A removal a legal hold deferred answ
 nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
+Under the Postgres authority a delete that a restore of ClickHouse older than the restore
+horizon brought back has no text left in either store, so it answers `not_restorable`
+([backups](../operations/backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
+
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger
 (`loom.erasure_requests`) before and after it writes, so it never brings back what an

@@ -123,6 +123,9 @@ class SealedTable:
     seal: Callable[[Any, bytes], Any]
     # The columns `key_ref` reads beside the key.
     extra: tuple[str, ...] = ()
+    # The SQL test, over `t.<column>`, of a stored value the boot takes as plain (empty: any
+    # value that is not a JSON object holding `enc`).
+    plain: str = ""
     # How an update stores the sealed value `s.sealed` (empty: `column = s.sealed`).
     write: str = ""
     # The key of each of the refs given, made where missing, in the caller's transaction

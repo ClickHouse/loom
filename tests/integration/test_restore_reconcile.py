@@ -916,11 +916,15 @@ async def _protected_with_an_owed_row(
     api.add(owed)
     await _protect(org, ns, user, [plain, owed], monkeypatch)
     await stores.connect()  # `_protect` left this process's stores closed
+    # The head holds no text: the row is the head's, with the text its publication kept.
     await pg.execute(
         "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
         "user_id, row, targets, lease_until, fenced_until) "
-        "SELECT org, namespace, source_uri, version, user_id, row, 1, 'infinity', now() "
-        "FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = $3 "
+        "SELECT h.org, h.namespace, h.source_uri, h.version, h.user_id, c.row || h.row, 1, "
+        "'infinity', now() FROM loom.knowledge_heads h JOIN LATERAL (SELECT c.row "
+        "FROM loom.knowledge_published c WHERE (c.org, c.namespace, c.source_uri, c.version) "
+        "= (h.org, h.namespace, h.source_uri, h.version) ORDER BY c.published_at DESC LIMIT 1) "
+        "c ON true WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
         "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET row = EXCLUDED.row, "
         "settled = false, attempts = 0, lease_until = 'infinity', fenced_until = now()",
         org,

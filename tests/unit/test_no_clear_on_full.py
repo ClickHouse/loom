@@ -281,6 +281,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/pg_pipeline.py::_database": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_journal": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_lane_checks": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_published": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_readings": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_stats_reads": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_sweep_backlogs": _CODE_KEYED,
