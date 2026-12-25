@@ -212,10 +212,11 @@ async def test_an_advisory_section_that_finishes_while_the_others_run_is_served(
     monkeypatch: pytest.MonkeyPatch, deadline_ms: int
 ) -> None:
     legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    loop = asyncio.get_running_loop()
     for released in advice.release.values():
-        released.set()
+        loop.call_later(0.01, released.set)
     legs.release["procedures"].set()
-    asyncio.get_running_loop().call_later(0.05, legs.release["memories"].set)
+    loop.call_later(0.05, legs.release["memories"].set)
 
     out = await handle_context_pack(_advised(deadline_ms=deadline_ms))
 

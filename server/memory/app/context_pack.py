@@ -417,7 +417,7 @@ class _PackState:
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
     # The advisory sections still running when the others had finished (`_ADVISORY`).
-    unready: list[str] = field(default_factory=list)
+    not_ready: list[str] = field(default_factory=list)
     # The read behind `taken_up_others`, started by the first section that asks.
     taken_up: asyncio.Future[list[str]] | None = None
     # Whether the memories section's search is sent `namespace_scope: taken_up`.
@@ -3035,7 +3035,7 @@ async def _gather_sections(
         if "memories" in st.cut and st.asked_taken_up:
             st.cut.append("taken_up_memories")
     else:
-        st.unready.extend(stopped)
+        st.not_ready.extend(stopped)
     # A section that counts what the request's per-item scope leaves out and did not finish
     # leaves the count partial, which would read as exact: the pack answers none.
     if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
@@ -3107,7 +3107,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         item_discussion={name: list(items) for name, items in prefix.item_discussion.items()},
         cut=list(prefix.cut),
-        unready=list(prefix.unready),
+        not_ready=list(prefix.not_ready),
         scoped_ended=prefix.scoped_ended,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
@@ -3430,7 +3430,7 @@ def _pack_leg(st: _PackState, name: str) -> LegCoverage:
         return LegCoverage(leg=name, state="skipped", reason=reason)
     if name in st.cut:
         return LegCoverage(leg=name, state="cut_off", reason="deadline")
-    if name in st.unready:
+    if name in st.not_ready:
         return LegCoverage(leg=name, state="cut_off", reason="not_ready")
     if name in st.failed:
         return LegCoverage(leg=name, state="unavailable", reason=st.failed[name])
