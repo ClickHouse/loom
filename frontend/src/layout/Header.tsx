@@ -5,6 +5,7 @@ import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { useStore } from "../lib/state";
+import { optionalLazy } from "../lib/optionalLazy";
 import { isAuthDisabled, isProxyMode, signOut } from "../api";
 import { toast } from "../components/Toast";
 import { NamespacePicker as RichNamespacePicker } from "../components/NamespacePicker";
@@ -13,6 +14,10 @@ import { NamespacePicker as RichNamespacePicker } from "../components/NamespaceP
 // chunk, evaluated on every page's boot (the dialogs are also mounted only while open).
 // They load when first opened; the search body is fetched on idle after first paint, or
 // on the first focus.
+const RequestAlerts = optionalLazy(
+  () => import("../components/RequestAlerts"),
+  (m) => m.RequestAlerts,
+);
 const AddMemoryDialog = lazy(() => import("../flows/AddMemoryDialog").then((m) => ({ default: m.AddMemoryDialog })));
 const AddDocumentDialog = lazy(() =>
   import("../flows/AddDocumentDialog").then((m) => ({ default: m.AddDocumentDialog })),
@@ -22,7 +27,7 @@ const HeaderSearch = lazy(() => loadHeaderSearch().then((m) => ({ default: m.Hea
 import { PendingApprovalsBell } from "../components/PendingApprovalsBell";
 import { TaskInboxBell } from "../components/TaskInboxBell";
 import { IconButton } from "../components/IconButton";
-import { Unavailable } from "../components/ui";
+import { Unavailable } from "../components/ui/Unavailable";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
 import { adminRoleLabel } from "../lib/role";
@@ -205,6 +210,11 @@ export function Header() {
         {/* Pending-approvals bell: surfaces grant requests on
             namespaces the user is admin of. Counts updated every 30s. */}
         <PendingApprovalsBell />
+        {adminRole && whoami && !opened && identity?.org && (
+          <Suspense fallback={null}>
+            <RequestAlerts whoami={whoami} org={identity.org} />
+          </Suspense>
+        )}
         {/* Task inbox bell: review items and blocked tasks in
             this namespace's inboxes. One task.counts call per two minutes. */}
         <TaskInboxBell />

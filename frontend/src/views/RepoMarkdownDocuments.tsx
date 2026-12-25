@@ -24,6 +24,11 @@
  * how many directories become `path:` facets. The card says while a collection takes no
  * documents, and while documents still leave a collection the option no longer names: the
  * repository can be removed only once they are gone.
+ *
+ * A maintainer also opens the document set's Description and tags, read then from its
+ * catalogue card where the documents go, and saves a change of them with the option; a
+ * refusal of the card lint lists its findings, and the save's advice is shown. A set the
+ * catalogue does not list yet, and a read that left the cards unread, offer no field.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -35,18 +40,25 @@ import {
   listCollections,
   setCodeRepoDocuments,
   type CodeRepoAnchorOptions,
+  type CodeRepoCardFields,
   type CodeRepoDocuments,
   type CodeRepoPlacement,
   type CollectionEntry,
 } from "../api";
+import { readRepositorySetCard, type CardLintFinding, type SourceCardSummary } from "../api/catalog";
+import { CardFindings } from "../components/CardFindings";
 import { confirmAction } from "../components/ConfirmDialog";
+import { ReadFailure } from "../components/ReadFailure";
 import { enableEffects, turnOnDocuments } from "../components/docs/turnOnDocuments";
 import { toast } from "../components/Toast";
-import { Alert, fieldError } from "../components/ui";
+import { Alert, Loading, described, fieldError } from "../components/ui";
 import { needsMaintainer } from "../lib/callReason";
+import { cardRefusal, savedWithAdvice } from "../lib/cardEdit";
+import { CARD_FIELD_LABELS, DESCRIPTION_MAX, TAGS_MAX, tagProblem } from "../lib/catalogCard";
+import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { humanizeError } from "../lib/errorWords";
-import { fmtInt } from "../lib/format";
+import { commaEntries, fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
 import { docsText } from "../lib/docsText";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
@@ -68,6 +80,11 @@ const LEAVING = "Leaving a collection: the next ingest pass removes the document
 const LEAVING_OFF = " Then the repository can be removed.";
 const UNAVAILABLE =
   "The collection takes no documents now (deleted, inactive or a person's own): the ingest pass writes and removes none until it is back, or another target is saved.";
+export const SET_CARD_OPEN = "Description and tags…";
+// The catalogue lists a document set, and serves its stored card, once its documents are
+// counted: until then the form offers no field, so a save cannot replace a card it did not show.
+export const SET_CARD_UNLISTED =
+  "The document set is not listed yet: its description and tags can be edited once its documents are counted.";
 // The words each field's control shows, for a save an older server ignored.
 const FIELD_LABELS = {
   auto_anchors: docsText("ui.settings.auto_anchors"),
@@ -78,6 +95,8 @@ const FIELD_LABELS = {
   link_extension: "Link extension",
   link_index_names: "Index names",
   path_tag_segments: "Path facets",
+  description: CARD_FIELD_LABELS.description,
+  tags: CARD_FIELD_LABELS.tags,
 };
 // The key of the form that holds each field the server may not serve.
 const FIELD_KEYS = {
@@ -106,6 +125,42 @@ interface Option {
   extension: string;
   index: string;
   segments: string;
+}
+
+/** The document set's card as the form holds it: the tags comma separated. */
+interface SetCardText {
+  description: string;
+  tags: string;
+}
+
+/** The document set's card fields: read when the maintainer opens them, then edited. A set
+ *  the catalogue does not list (`unlisted`) has no stored card to show, and so no field. */
+type SetCard =
+  | { kind: "reading" }
+  | { kind: "failed"; error: unknown }
+  | { kind: "unlisted" }
+  | { kind: "ready"; stored: SetCardText; draft: SetCardText };
+
+const cardTextOf = (card: Pick<SourceCardSummary, "description" | "tags">): SetCardText => ({
+  description: card.description ?? "",
+  tags: card.tags.join(", "),
+});
+
+/** The card fields to send: each only when it differs from the stored one. */
+function cardFieldsOf(card: SetCard | null): CodeRepoCardFields {
+  if (card?.kind !== "ready") return {};
+  const tags = commaEntries(card.draft.tags);
+  return {
+    ...(card.draft.description !== card.stored.description && { description: card.draft.description }),
+    ...(tags.join(", ") !== commaEntries(card.stored.tags).join(", ") && { tags }),
+  };
+}
+
+/** Why the typed tags are not ones the card stores; "" when they are. */
+function tagsProblem(typed: string): string {
+  const tags = commaEntries(typed);
+  if (tags.length > TAGS_MAX) return `At most ${TAGS_MAX} tags.`;
+  return tags.map(tagProblem).find(Boolean) ?? "";
 }
 
 /** The option as the op stores it. */
@@ -230,6 +285,67 @@ function PassLine({ entry, trunk }: { entry: CodeRepoDocuments; trunk: string })
   );
 }
 
+/** The document set's Description and tags: a button that reads them, then the fields. */
+function SetCardFields({
+  id,
+  card,
+  tagsIssue,
+  disabled,
+  onOpen,
+  onEdit,
+}: {
+  id: string;
+  card: SetCard | null;
+  tagsIssue: string;
+  disabled: boolean;
+  onOpen: () => void;
+  onEdit: (patch: Partial<SetCardText>) => void;
+}) {
+  if (card === null)
+    return (
+      <Button type="secondary" htmlType="button" disabled={disabled} onClick={onOpen}>
+        {SET_CARD_OPEN}
+      </Button>
+    );
+  if (card.kind === "reading") return <Loading label="Loading the document set's card" />;
+  if (card.kind === "failed")
+    return <ReadFailure lead="The document set's card could not be read." error={card.error} />;
+  if (card.kind === "unlisted") return <p className="text-xs text-text-muted">{SET_CARD_UNLISTED}</p>;
+  return (
+    <>
+      <div>
+        <TextAreaField
+          id={`${id}-description`}
+          label="Description"
+          rows={3}
+          maxLength={DESCRIPTION_MAX}
+          value={card.draft.description}
+          onChange={(description) => onEdit({ description })}
+          disabled={disabled}
+          aria-describedby={`${id}-description-help`}
+        />
+        <p id={`${id}-description-help`} className="mt-1 text-xs text-text-muted">
+          {`What the documents hold, what their dates mean and where they stop. ${card.draft.description.length} / ${DESCRIPTION_MAX}`}
+        </p>
+      </div>
+      <div>
+        <TextField
+          id={`${id}-tags`}
+          label="Tags"
+          value={card.draft.tags}
+          onChange={(tags) => onEdit({ tags })}
+          disabled={disabled}
+          placeholder="team:docs"
+          {...described(`${id}-tags-help`, fieldError(`${id}-tags-error`, tagsIssue))}
+        />
+        <p id={`${id}-tags-help`} className="mt-1 text-xs text-text-muted">
+          {`Comma-separated, at most ${TAGS_MAX}, each prefix:value.`}
+        </p>
+      </div>
+    </>
+  );
+}
+
 export function RepoMarkdownDocuments({
   org,
   namespace,
@@ -265,6 +381,27 @@ export function RepoMarkdownDocuments({
   // A save an older server answered without an anchor field: that field stays as edited.
   const [unapplied, setUnapplied] = useState("");
   const [absent, setAbsent] = useState(false);
+  // A refusal's card lint findings, and a stored save's advice on the card.
+  const [refused, setRefused] = useState<CardLintFinding[]>([]);
+  const [advice, setAdvice] = useState<CardLintFinding[]>([]);
+  // The document set's card, read where its documents go once its fields are opened, so
+  // the page's load reads nothing more; null while closed.
+  const [card, setCard] = useState<SetCard | null>(null);
+  const cardHome = saved.collection || namespace;
+  const cardTag = entry.repo_id ? `repo:${entry.repo_id}` : "";
+  useAbortableEffect(
+    async (signal, live) => {
+      if (card?.kind !== "reading") return;
+      try {
+        const read = await readRepositorySetCard({ org, namespace: cardHome }, cardTag, { signal });
+        const text = read && cardTextOf(read);
+        if (live()) setCard(text ? { kind: "ready", stored: text, draft: text } : { kind: "unlisted" });
+      } catch (error) {
+        if (live()) setCard({ kind: "failed", error });
+      }
+    },
+    [card?.kind, org, cardHome, cardTag],
+  );
   const id = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   // The op stored the option: read after the commit that clears `saving`, which is the one
@@ -324,8 +461,12 @@ export function RepoMarkdownDocuments({
   const anchors = saved.auto_anchors !== null;
   const placed = saved.collection !== null;
   const problem = placementProblem(draft);
-  const invalid = placed && (problem.extension !== "" || problem.index !== "" || problem.segments !== "");
+  const cardFields = cardFieldsOf(card);
+  const tagsIssue = card?.kind === "ready" ? tagsProblem(card.draft.tags) : "";
+  const invalid =
+    (placed && (problem.extension !== "" || problem.index !== "" || problem.segments !== "")) || tagsIssue !== "";
   const dirty =
+    Object.keys(cardFields).length > 0 ||
     draft.enabled !== saved.enabled ||
     paths.join("\n") !== saved.paths ||
     link !== saved.link_template ||
@@ -380,38 +521,54 @@ export function RepoMarkdownDocuments({
           link_template: link,
           ...anchor,
           ...placement,
+          ...cardFields,
         }),
-      [...Object.keys(anchor), ...Object.keys(placement)],
+      [...Object.keys(anchor), ...Object.keys(placement), ...Object.keys(cardFields)],
     );
   };
 
   // Writes the option and takes the answer as stored; null from a turn-on the person
-  // cancelled. An answer that names a field of `sent` (the anchor fields the write carried)
-  // as ignored is no success: the server stored the other fields, which the form and the
-  // card take, and kept the ignored ones as they were, which the form keeps as edited, so
-  // Save sends them again. The form says what was not applied, and no toast says saved.
+  // cancelled. An answer that names a field of `sent` (the anchor and card fields the write
+  // carried) as ignored is no success: the server stored the other fields, which the form
+  // and the card take, and kept the ignored ones as they were, which the form keeps as
+  // edited, so Save sends them again. The form says what was not applied, and no toast
+  // says saved.
   const store = async (
-    write: () => Promise<(StoredOption & { ignored_args?: string[] }) | null>,
+    write: () => Promise<(StoredOption & { ignored_args?: string[]; card?: SourceCardSummary | null }) | null>,
     sent: readonly string[] = [],
   ) => {
     setSaving(true);
     setError("");
     setUnapplied("");
+    setRefused([]);
+    setAdvice([]);
     try {
       const out = await write();
       if (!out) return;
       justStored.current = true;
-      const missed = notApplied(out, sent) as (keyof typeof FIELD_KEYS)[];
-      const stored: StoredOption = Object.assign(storedOf(out), Object.fromEntries(missed.map((f) => [f, entry[f]])));
+      const missed = notApplied(out, sent);
+      const optionMissed = missed.filter((f): f is keyof typeof FIELD_KEYS => f in FIELD_KEYS);
+      const stored: StoredOption = Object.assign(
+        storedOf(out),
+        Object.fromEntries(optionMissed.map((f) => [f, entry[f]])),
+      );
       const next = optionOf(stored);
-      const edited = Object.fromEntries(missed.map((f) => [FIELD_KEYS[f], draft[FIELD_KEYS[f]]]));
+      const edited = Object.fromEntries(optionMissed.map((f) => [FIELD_KEYS[f], draft[FIELD_KEYS[f]]]));
       setSaved(next);
       setDraft({ ...next, ...edited });
+      // The card as the answer stores it; a field the server ignored stays as edited.
+      setCard((c) => {
+        if (c?.kind !== "ready" || !out.card) return c;
+        const now = cardTextOf(out.card);
+        const keep = (f: keyof SetCardText) => (missed.includes(f) ? c.draft[f] : now[f]);
+        return { ...c, stored: now, draft: { description: keep("description"), tags: keep("tags") } };
+      });
       onSaved(stored);
       if (missed.length) {
         setUnapplied(notAppliedLine(missed, { labels: FIELD_LABELS }));
         return;
       }
+      setAdvice((out.card?.card_lint ?? []).filter((f) => f.action === "advise"));
       toast(
         next.enabled
           ? `The next ingest pass of ${repo} brings its Markdown files over as documents`
@@ -419,8 +576,10 @@ export function RepoMarkdownDocuments({
         "ok",
       );
     } catch (e) {
+      const refusal = cardRefusal(e);
       if (isOpAbsent(e)) setAbsent(true);
-      else setError(humanizeError(e));
+      else setError(refusal ? refusal.message : humanizeError(e));
+      setRefused(refusal?.findings ?? []);
     } finally {
       setSaving(false);
     }
@@ -556,6 +715,16 @@ export function RepoMarkdownDocuments({
               </p>
             </>
           )}
+          {cardTag && (
+            <SetCardFields
+              id={id}
+              card={card}
+              tagsIssue={tagsIssue}
+              disabled={off}
+              onOpen={() => setCard({ kind: "reading" })}
+              onEdit={(patch) => setCard((c) => (c?.kind === "ready" ? { ...c, draft: { ...c.draft, ...patch } } : c))}
+            />
+          )}
         </div>
       )}
       {!editable && saved.enabled && entry.collection && (
@@ -635,6 +804,13 @@ export function RepoMarkdownDocuments({
       {effects && !editable && <p className="text-xs text-text-muted">{docsText("ui.repo.ask_admin", { repo })}</p>}
       {unapplied && <Alert role="status" state="warning" size="small" text={unapplied} />}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
+      {refused.length > 0 && <CardFindings findings={refused} label="Refusing findings" />}
+      {advice.length > 0 && (
+        <div className="space-y-1" role="status">
+          <p className="text-sm">{savedWithAdvice(advice.length)}</p>
+          <CardFindings findings={advice} label="Advisory findings" />
+        </div>
+      )}
       {editable && (
         <div className="flex flex-wrap items-center gap-2">
           {effects && (

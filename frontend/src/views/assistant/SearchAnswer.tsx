@@ -11,7 +11,7 @@ import { useStore } from "../../lib/state";
 import { citationKey, citationNumbers, inline, numberedCitations, parseBlocks } from "./AnswerText";
 import { Sources } from "./Sources";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
-import { OTHER_TAB, adoptOwner, ask, latestStep, ownerOf, startIn, useChat } from "./chatStore";
+import { OTHER_TAB, adoptOwner, ask, latestStep, ownerOf, readSteps, startIn, useChat } from "./chatStore";
 import { pageContext } from "./pageContext";
 
 /**
@@ -128,6 +128,7 @@ export function SearchAnswer({
     const listed = turn.state === "done" && checking !== turn.id;
     const rows = new Set(listed ? (turn.citations ?? []).map((c) => citationKey(c.text)) : []);
     const step = latestStep(turn);
+    const read = readSteps(turn).length;
     body = (
       <>
         {text && (
@@ -151,14 +152,16 @@ export function SearchAnswer({
             support={turn.support}
             checkLost={turn.checkLost}
             unknownNames={turn.unknownNames ?? []}
+            scope={turn.scope}
+            coverage={turn.coverage}
             answer={at + 1}
             numbers={numbers}
             idPrefix={rowPrefix}
             namespace={about}
           />
         )}
-        {turn.state === "done" && (turn.steps?.length ?? 0) > 0 && (
-          <p className="text-xs text-text-muted">{`What it read (${turn.steps?.length}${turn.stepsCut ? "+" : ""})`}</p>
+        {turn.state === "done" && read > 0 && (
+          <p className="text-xs text-text-muted">{`What it read (${read}${turn.stepsCut ? "+" : ""})`}</p>
         )}
         {turn.state === "stopped" && <p className="text-xs text-text-muted">Stopped.</p>}
         {turn.error && <Alert role="alert" state="danger" size="small" text={turn.error} />}

@@ -11,6 +11,8 @@ import {
   type KnowledgeSource,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
+import { contractMode } from "./sourceContract";
+import { derivationProgress } from "./sourceDerivation";
 
 export type SourceColumnKey = "name" | "kind" | "state" | "mode" | "progress" | "who_reads" | "last_success" | "rate";
 
@@ -28,9 +30,10 @@ export interface SourceColumn {
 
 const ABSENT = "—";
 
-/** How far a source's import has come, in the server's words; "—" while it sends none. */
-export function progressText(s: Pick<KnowledgeSource, "progress">): string {
-  return s.progress?.summary || ABSENT;
+/** How far a source's import has come, in the server's words; while it sends none, how far
+ *  a running backfill of its profile has come (`Re-deriving 1,200 / 5,000`), else "—". */
+export function progressText(s: Pick<KnowledgeSource, "progress" | "derivation">): string {
+  return s.progress?.summary || derivationProgress(s.derivation) || ABSENT;
 }
 
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
@@ -53,8 +56,8 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
       label: "State",
       text: stateShown ? syncBadge(s.sync, s.credential_mode, s.max_documents, withheld).text : ABSENT,
     },
-    // How a source worker's registration reads ("read live") until the server sends a mode.
-    { key: "mode", label: "Mode", text: s.mode || workerModeWords(s) || ABSENT },
+    // How a source worker's registration reads ("read live"), else its contract's mode.
+    { key: "mode", label: "Mode", text: workerModeWords(s) || contractMode(s.contract) || ABSENT },
     { key: "progress", label: "Progress", text: progressText(s) },
     { key: "who_reads", label: "Who reads", text: readerPolicyShort(s.access_rule) },
     successText

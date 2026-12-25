@@ -125,7 +125,12 @@ describe("pinMemory", () => {
 
   // memory.pin answers 422 for a trace the server writes itself.
   it("leaves out a source_trace the server reserves", async () => {
-    for (const trace of ["correction:cor-0123456789abcdef0123-01:price", "copy_rule:r1@3", "memory.delete_version:7"]) {
+    for (const trace of [
+      "correction:cor-0123456789abcdef0123-01:price",
+      "copy_rule:r1@3",
+      "memory.delete_version:7",
+      "memory.withdraw_version:7",
+    ]) {
       expect(await pinBody({ ...row, source_trace: trace })).not.toHaveProperty("source_trace");
     }
     expect((await pinBody({ ...row, source_trace: "corrections:t1" })).source_trace).toBe("corrections:t1");

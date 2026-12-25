@@ -3,9 +3,10 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../../components/IconButton";
-import { DirectionIcon, directionWord } from "./Direction";
+import { DirectionIcon, edgeText } from "./Direction";
 import {
   edgeSource,
+  readFromText,
   relationLabel,
   shorten,
   viaText,
@@ -192,9 +193,7 @@ export function Outline({
           const parent = n.parent;
           const isSeed = n.entity === model.seed;
           const typedEdge = typed && !!n.via_relation;
-          const relation = typedEdge
-            ? `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)})`
-            : `co-mentioned ${n.via_co_occur}×`;
+          const relation = edgeText(n, typed);
           // A closure node names the chain of facts behind it in place of the edge.
           const via = model.closure && n.chain ? `via: ${viaText(n, model.closure)}` : null;
           return (
@@ -254,6 +253,7 @@ export function Outline({
                         <>
                           <DirectionIcon direction={n.via_direction} />
                           {relationLabel(n.via_relation)}
+                          {n.via_inverse && n.read_from && ` (${readFromText(n.read_from)})`}
                         </>
                       ) : (
                         relation

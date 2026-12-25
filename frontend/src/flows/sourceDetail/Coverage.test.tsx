@@ -1,0 +1,245 @@
+import { describe, expect, it } from "vitest";
+import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
+import { axeViolations } from "../../test/axe";
+import { cleanup, render, screen, within } from "../../test/rtl";
+import { Coverage } from "./Coverage";
+
+const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
+
+const DETAIL: KnowledgeSourceDetail = {
+  name: "tickets",
+  kind: "gdrive",
+  credential_mode: "shared",
+  access: "namespace",
+  config: {},
+  created_by: "ada",
+  created_at: "",
+  sync: {
+    requested_at: "",
+    last_synced_at: "2026-03-01T12:30:00+00:00",
+    status: "ok",
+    documents_seen: 4,
+    changed: 4,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+    links_written: 3,
+    links_retracted: 1,
+    links_invalid: 1,
+    links_capped: 4,
+    links_refused: { self_link: 1, relation_unknown: 2 },
+  },
+  documents: [],
+};
+
+const CHANNELS = {
+  busy: null,
+  expired: false,
+  headingId: "channels",
+  rowRef: () => {},
+  onReadAgain: () => {},
+  onRemove: () => {},
+};
+
+function show(detail: KnowledgeSourceDetail, caller: SourceCaller, hidden = false) {
+  return render(
+    <Coverage
+      org="acme"
+      namespace="docs"
+      detail={detail}
+      caller={caller}
+      hidden={hidden}
+      channels={CHANNELS}
+      onWaitingChanged={() => {}}
+    />,
+  );
+}
+
+const linksBlock = () => screen.queryByRole("heading", { name: /^Links, last pass/ })?.closest("section") ?? null;
+
+describe("Coverage: links of the last pass", () => {
+  // Fails when an administrator cannot read what the last pass did to the links, or a
+  // refusal reason is only reachable on hover.
+  it("an administrator sees the counts and one line per refusal reason", async () => {
+    const { container } = show(DETAIL, ADMIN);
+    const block = linksBlock();
+    expect(block).not.toBeNull();
+    const section = within(block as HTMLElement);
+    expect(section.getByRole("heading", { name: /^Links, last pass \(.+\)$/ })).toBeInTheDocument();
+    const terms = section.getAllByRole("term").map((t) => t.textContent);
+    const values = section.getAllByRole("definition").map((d) => d.textContent);
+    expect(Object.fromEntries(terms.map((t, i) => [t, values[i]]))).toEqual({
+      Written: "3",
+      Retracted: "1",
+      Invalid: "1",
+      Capped: "4",
+      Refused: "3",
+    });
+    const reasons = section.getByRole("list", { name: "Links refused, by reason" });
+    expect(
+      within(reasons)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["relation_unknown 2", "self_link 1"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader of the place is shown counts the dashboard keeps for its
+  // administrators.
+  it("a reader sees the progress line and no links block", () => {
+    show(DETAIL, READER);
+    expect(screen.getByText("Progress")).toBeInTheDocument();
+    expect(linksBlock()).toBeNull();
+  });
+
+  // Fails when an answer without the counts (an older server's) renders an empty block,
+  // or a source whose details are withheld shows one.
+  it("an answer without the counts, or a withheld source, shows no block", () => {
+    const older = { ...DETAIL.sync };
+    for (const name of ["links_written", "links_retracted", "links_invalid", "links_capped", "links_refused"] as const)
+      delete older[name];
+    const first = show({ ...DETAIL, sync: older }, ADMIN);
+    expect(linksBlock()).toBeNull();
+    first.unmount();
+    show(DETAIL, ADMIN, true);
+    expect(linksBlock()).toBeNull();
+  });
+
+  // Fails when a source the server shows no counts of reads its default zeros as a pass
+  // that wrote nothing: a mirrored, a worker or a connected source's sync carries them.
+  it.each([
+    ["mirrored", { access: "mirrored" }],
+    ["worker", { kind: "mcp" }],
+    ["connected", { credential_mode: "connected" }],
+  ])("a %s source shows no block", (_name, over) => {
+    const zeros = {
+      ...DETAIL.sync,
+      links_written: 0,
+      links_retracted: 0,
+      links_invalid: 0,
+      links_capped: 0,
+      links_refused: {},
+    };
+    show({ ...DETAIL, ...over, sync: zeros }, ADMIN);
+    expect(screen.getByText("Progress")).toBeInTheDocument();
+    expect(linksBlock()).toBeNull();
+  });
+
+  // Fails when an administrator cannot read which items' machine blocks the last pass
+  // ignored and why, or a reader of the place is shown them.
+  it("an administrator sees each ignored machine block and a reader none", async () => {
+    const issues = [
+      { address: "https://tracker.example.com/acme/41", block: "verdict", reason: "block_untrusted" },
+      { address: "https://tracker.example.com/acme/42", block: "verdict", reason: "block_malformed" },
+    ];
+    const withIssues = { ...DETAIL, sync: { ...DETAIL.sync, block_issues: issues } };
+    const { container } = show(withIssues, ADMIN);
+    const list = within(linksBlock() as HTMLElement).getByRole("list", { name: "Machine blocks ignored" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "verdict block untrusted in https://tracker.example.com/acme/41",
+      "verdict block malformed in https://tracker.example.com/acme/42",
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    show(withIssues, READER);
+    expect(screen.queryByRole("list", { name: "Machine blocks ignored" })).toBeNull();
+  });
+
+  // Fails when a pass that refused nothing lists an empty reasons list.
+  it("a pass with no refusal lists no reasons", () => {
+    show({ ...DETAIL, sync: { ...DETAIL.sync, links_refused: {} } }, ADMIN);
+    expect(within(linksBlock() as HTMLElement).queryByRole("list")).toBeNull();
+  });
+});
+
+describe("Coverage: the backfill of a profile change", () => {
+  const derivation = {
+    profile_version: 3,
+    state: "backfill",
+    done: 1200,
+    total: 5000,
+    unprocessed: { too_large: 2, busy: 1 },
+  };
+
+  // Fails when the backfill's progress or the items it gave up on are only reachable on
+  // hover, or a reason is not a line of its own.
+  it("shows the backfill line and one visible line per reason given up", async () => {
+    const { container } = show({ ...DETAIL, derivation }, ADMIN);
+    expect(screen.getByText("Backfill to profile version 3: 1,200 / 5,000 items examined")).toBeVisible();
+    const reasons = screen.getByRole("list", { name: "Items not re-derived, by reason" });
+    expect(
+      within(reasons)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["busy 1", "too_large 2"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader the server shows no counts is told nothing of a running backfill,
+  // or a cancelled one does not say what goes on.
+  it("words a backfill without counts and a cancelled one", () => {
+    show({ ...DETAIL, derivation: { profile_version: 3, state: "catch_up", done: 0, total: 0 } }, READER);
+    expect(screen.getByText("Catch-up to profile version 3 under way")).toBeInTheDocument();
+    cleanup();
+    show({ ...DETAIL, derivation: { ...derivation, state: "cancelled", unprocessed: {} } }, ADMIN);
+    expect(
+      screen.getByText("Cancelled at 1,200 / 5,000: the backfill stops; items the sync reads again still re-derive"),
+    ).toBeInTheDocument();
+  });
+
+  // Fails when a current source, or an older server's answer, shows a backfill line.
+  it("a current source and an answer without the field show no line", () => {
+    show({ ...DETAIL, derivation: { profile_version: 3, state: "current", done: 5000, total: 5000 } }, ADMIN);
+    expect(screen.queryByText(/profile version/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Items not re-derived, by reason" })).toBeNull();
+    cleanup();
+    show(DETAIL, ADMIN);
+    expect(screen.queryByText(/profile version/)).toBeNull();
+  });
+});
+
+const blocksBlock = () =>
+  screen.queryByRole("heading", { name: /^Blocks left out, last pass/ })?.closest("section") ?? null;
+
+describe("Coverage: blocks the last pass left out", () => {
+  const PAGES: KnowledgeSourceDetail = {
+    ...DETAIL,
+    kind: "notion",
+    sync: { ...DETAIL.sync, skipped_blocks: { pdf: 2, child_database: 1, audio: 0 } },
+  };
+
+  // Fails when an administrator cannot read which blocks the last pass left out of a page
+  // store's copies, or a type it left none of is listed.
+  it("an administrator sees one line per block type in name order", async () => {
+    const { container } = show(PAGES, ADMIN);
+    const section = within(blocksBlock() as HTMLElement);
+    expect(section.getByRole("heading", { name: /^Blocks left out, last pass \(.+\)$/ })).toBeInTheDocument();
+    const types = section.getByRole("list", { name: "Blocks left out, by type" });
+    expect(
+      within(types)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["child_database 1", "pdf 2"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader of the place, a withheld source, a pass that left nothing out or an
+  // answer without the counts shows a block.
+  it("a reader, a withheld source, an empty count and an older answer show no block", () => {
+    const shown = [
+      show(PAGES, READER),
+      show(PAGES, ADMIN, true),
+      show({ ...PAGES, sync: { ...PAGES.sync, skipped_blocks: {} } }, ADMIN),
+      show(DETAIL, ADMIN),
+    ];
+    expect(blocksBlock()).toBeNull();
+    for (const s of shown) s.unmount();
+  });
+});

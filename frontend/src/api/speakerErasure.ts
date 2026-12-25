@@ -2,6 +2,7 @@
 // what an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
+import type { AddedRowsPage } from "../lib/addedRows";
 import { utcDay } from "../lib/format";
 
 export type MatchBasis = "email" | "uid" | "slack_id" | "name_only";
@@ -16,8 +17,9 @@ export type UncheckedReason =
   | "no_author_ids"
   | "edits_unattributed";
 
-/** How a matched upstream id was found: stored beside an email, by the chat workspace's
- *  lookup of an email, or given. */
+/** How a matched upstream id was found: stored beside an email or held on a participant
+ *  whose stored identity holds its person key, by the chat workspace's lookup of an email,
+ *  or given. */
 export type MatchStep = "email" | "slack_id" | "supplied";
 
 /** What the person is to a document: a speaker of a meeting or chat, the author of a
@@ -30,7 +32,8 @@ export interface SpeakerIdentifiers {
   emails: string[];
   slack_user_ids: string[];
   speaker_names: string[];
-  /** KIND:ID accounts (github:octo); sent only when there is one. */
+  /** KIND:ID accounts (github:octo, github:id:<number>, linear:<user id>, notion:<user id>);
+   *  sent only when there is one. */
   upstream_ids?: string[];
   /** Slack member IDs the preview found from an email that are not this person's: they
    *  match no document, though one that stores the email beside them still matches by the
@@ -52,7 +55,22 @@ export interface SpeakerPreviewBody {
   /** An earlier answer's `turn_sha256s`, which the answer's `changes` compare with. */
   earlier?: PerDocument<string[]>;
   earlier_revisions?: PerDocument<number>;
+  /** An earlier answer's `preview_id`: the pages are added to its record, or its added rows
+   *  listed from `added_cursor`, without previewing again; sent with the same identifiers. */
+  preview_id?: string;
+  /** Pages of the rows the identifier search found, at most `MAX_ADDED_PAGES` a call. */
+  added_rows?: AddedRowsPage[];
+  added_cursor?: string;
+  /** A completed person erasure's id: its namespaces previewed again, carrying its added
+   *  rows and their leave-outs. */
+  from_erasure?: string;
+  /** `carried_next`'s cursor: the erasure's next added rows carried into `preview_id`'s
+   *  record. */
+  carried_cursor?: string;
 }
+
+/** The `added_rows` pages one preview call takes. */
+export const MAX_ADDED_PAGES = 20;
 
 export interface SpeakerPreviewDocument {
   source_uri: string;
@@ -109,7 +127,8 @@ export interface SpeakerCodeRow {
 }
 
 /** The copies a namespace's per-item sources keep in a mirror, answered whether or not the
- *  person has items there; a person erasure leaves them. */
+ *  person has items there; a person erasure erases the person's words there too unless its
+ *  request leaves the mirror. */
 export interface SpeakerMirrorLine {
   code: string;
   sources: string[];
@@ -123,7 +142,8 @@ export interface SpeakerMirrorLine {
 export interface SpeakerResolved {
   email: string;
   /** The workspace whose lookup found them; "" for the IDs only a stored chat holds beside
-   *  the email, which `matched_ids` also answers. */
+   *  the email or on a participant whose stored identity holds its person key, which
+   *  `matched_ids` also answers. */
   workspace: string;
   member_ids: string[];
 }
@@ -159,6 +179,91 @@ export interface SpeakerNamingDecision {
   outcome: string;
 }
 
+/** A document, memory or shadow row built from the person's items, found through the
+ *  `derived_from` link or edge it records. */
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A document's address, or a memory's key. */
+  key: string;
+  memory_id: string;
+  /** `quotes`: it holds a run of the person's words from one of its sources; `names`: it
+   *  names them and quotes none. */
+  basis: "quotes" | "names";
+  /** The relation and the item address it names. */
+  path: string;
+  /** A document's title or a memory's value, cut to 200 characters. */
+  summary: string;
+}
+
+/** A decision, document, memory or shadow row an earlier erasure of the person left
+ *  outside its reach; this preview's confirmation judges it where its reach holds it. */
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A decision's or memory's key, or a document's address. */
+  key: string;
+  /** A decision's, memory's or shadow row's agent, user and session, which with its
+   *  namespace and key name it; empty for a document. */
+  agent: string;
+  user_id: string;
+  session_id: string;
+  /** `quotes`: it quoted the person's words when it was left; `names`: it named them. */
+  basis: "quotes" | "names";
+}
+
+/** What an erasure does with a row added from the identifier search, as a preview labels it. */
+export type AddedLabel =
+  | "covered_by_selection"
+  | "matched_item"
+  | "matched_name_only"
+  | "not_erased_outside"
+  | "head_kept"
+  | "erased_whole";
+
+/** How a line writes the person: an identifier (an email, a login or a raw mention), a
+ *  mention of a display name, or a name. */
+export type FormKind = "identifier" | "display_name" | "name";
+
+/** A row the requester added from the identifier search, as the preview record keeps it. */
+export interface SpeakerAddedRow {
+  namespace: string;
+  /** A document's address, or a memory's id. */
+  key: string;
+  kind: "document" | "memory";
+  label: AddedLabel;
+  /** The label's fixed words, the same on every client. */
+  words: string;
+  /** Whether the erasure changes the row by its label: leaving out any other row changes
+   *  nothing, as a covered row goes or stays with the preview's own selection. */
+  erases: boolean;
+  synced: boolean;
+  held: boolean;
+  repo_file: boolean;
+  /** In a namespace the preview did not search: the answer's `not_searched_line` applies. */
+  not_searched: boolean;
+  /** The lines that name the person, read from its current text now; `line` counts from 1,
+   *  `kind` is how the line writes the person. */
+  lines: { line: number; text: string; kind: FormKind }[];
+  lines_gone: number;
+  /** What the row says of its lines that matched and are gone from its current text, the
+   *  same words on every client; "" when none is gone. */
+  gone_line: string;
+  /** A high-sensitivity memory, listed without its value. */
+  value_withheld: boolean;
+}
+
+/** A key a call did not add, with why in the same words on every client. */
+export interface SpeakerAddedUnrecorded {
+  /** "" for a memory id sent with no namespace. */
+  namespace: string;
+  key: string;
+  reason: string;
+  words: string;
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -180,6 +285,14 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  /** Derived rows that quote or name the person, within the erasure's reach and where the
+   *  caller may read them; at most 500 of each kind, each listed once across the blocks. */
+  derived_rows?: SpeakerDerivedRow[];
+  /** Derived rows within the erasure's reach that are not listed: past the 500 of their
+   *  kind, or where the caller may not read them. */
+  derived_more?: number;
+  /** Derived rows that quote or name the person outside the erasure's reach. */
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreview {
@@ -187,6 +300,8 @@ export interface SpeakerPreview {
   /** The record of what the preview listed, which the server keeps for 90 days and the
    *  request names. */
   preview_id: string;
+  /** The hash the request sends: "" on a call that only lists a later page of the added
+   *  rows, whose earlier call answered it. */
   preview_sha256: string;
   /** Nothing matched and something could not be checked: an unchecked line, a namespace
    *  left unsearched, or a mirror line whose count the caller may not see. */
@@ -195,13 +310,54 @@ export interface SpeakerPreview {
   truncated: boolean;
   /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, holding more
    *  chat member IDs stored beside the person's emails than one read answers a namespace,
+   *  holding more than 100 accounts whose identity names the person's email (a shared address),
    *  holding more documents waiting for delivery to ClickHouse than one read lists,
    *  holding a mirror past the 200 whose copies one preview counts, or
-   *  whose chat member IDs would take the person's past the 20 an erasure request takes. */
+   *  whose chat member IDs, or other upstream IDs, would take the person's past the 20 of
+   *  a kind an erasure request takes. */
   unchecked_namespaces: string[];
   /** Every form a text may name the person by, emails then ids then names; absent from an
    *  older server's answer during an upgrade. */
   search_forms?: string[];
+  /** How an erasure judges derived rows: the same words on every preview and receipt;
+   *  absent from an older server's answer. */
+  derived_line?: string;
+  /** What the caller's confirmation reaches of the decisions and derived rows counted
+   *  outside its reach: `org` (an org-wide admin's) every one, those it can't read
+   *  included; `scope` only those in the namespaces it names. Absent from an older
+   *  server's answer. */
+  decisions_reach?: "org" | "scope";
+  /** The rows earlier erasures of the person left outside their reach, where the caller
+   *  administers (a shadow row only where it reads every namespace of its label), at
+   *  most 500; the rest counted in `outside_rows_more`. Absent from an older server's
+   *  answer. */
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  /** Who erases a copy an erasure leaves outside its reach: the same words on every
+   *  preview and receipt. */
+  outside_line?: string;
+  // The fields below are absent from an older server's answer during an upgrade.
+  /** True on a call with `preview_id`: the added rows and, unless it only lists a later
+   *  page, the hash; the earlier answer's namespaces standing. */
+  continued?: boolean;
+  /** A page of the added rows (500 at most); `added_next` reads the next one. */
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: { op: string; arguments: SpeakerPreviewBody } | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  /** NS/KEY of the added rows a completed erasure left, carried by `from_erasure`, of every
+   *  row carried so far. */
+  added_left_out?: string[];
+  /** The call that carries the erasure's next added rows into the record; null once all
+   *  are carried. */
+  carried_next?: { op: string; arguments: SpeakerPreviewBody } | null;
+  not_searched_line?: string;
+  follow_up_line?: string;
+  /** The inputs this server did not read: an older server names `from_erasure` here. */
+  ignored_args?: string[];
+  /** What the answer left out, in the server's notes: an added row whose grant could not be
+   *  read is answered missing or left out of the list, and noted here. */
+  degraded?: string[];
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
@@ -227,6 +383,10 @@ export interface SpeakerErasureChoices {
   /** The removal request the erasure answers: it takes the request, and resolves it when it
    *  finishes. */
   reportId?: string;
+  /** The mirror codes whose copies the erasure leaves; every other mirror line is included. */
+  leaveMirrors?: string[];
+  /** NS/KEY of the added rows the erasure leaves, besides those the answer carries. */
+  addedLeftOut?: string[];
 }
 
 /** The `erasure.request` body of a speaker erasure, without `org`. */
@@ -242,23 +402,27 @@ export interface ErasureRequestBody {
 /** A matched id of this kind is a chat member id the erasure keys. */
 export const CHAT_KIND = "slack";
 
-/** Why a preview by upstream ids alone erases nothing, as the Python SDK's builder says it. */
-export const NO_IDENTIFIER =
-  "this preview names the person by upstream ids alone: an erasure needs an email, a Slack member id or a name, and the change-history rows and mirror copies the preview lists are for review only";
+/** Why a preview that matched no identifier erases nothing, as the Python SDK's builder says it. */
+export const NO_IDENTIFIER = "this preview names the person by no identifier an erasure takes";
 
 function namesAnyone(ids: SpeakerIdentifiers): boolean {
-  return (ids.emails ?? []).length + (ids.slack_user_ids ?? []).length + (ids.speaker_names ?? []).length > 0;
+  return (
+    (ids.emails ?? []).length +
+      (ids.slack_user_ids ?? []).length +
+      (ids.speaker_names ?? []).length +
+      (ids.upstream_ids ?? []).length >
+    0
+  );
 }
 
 /** Whether an erasure built from `answer` names the person by anything it takes: an email,
- *  a Slack member ID or a name given, or a chat member ID the answer matched. */
+ *  a Slack member ID or a name given, or an id the answer matched. An upstream id given
+ *  counts only where the answer matched it. */
 export function erasable(answer: SpeakerPreview, ids: SpeakerIdentifiers): boolean {
   return (
-    namesAnyone(ids) ||
+    namesAnyone({ ...ids, upstream_ids: [] }) ||
     answer.namespaces.some(
-      (b) =>
-        (b.matched_ids ?? []).some((m) => m.kind === CHAT_KIND) ||
-        (b.resolved ?? []).some((r) => r.member_ids.length > 0),
+      (b) => (b.matched_ids ?? []).length > 0 || (b.resolved ?? []).some((r) => r.member_ids.length > 0),
     )
   );
 }
@@ -276,10 +440,16 @@ function added(values: string[], more: string[]): string[] {
  *  names ([] leaves it out), so the body never grows with the person's documents; and a
  *  choice per title it may rewrite (a Slack channel's name is never sent). Each matched
  *  chat member id joins `slack_user_ids`, as it keyed every block the request names; one
- *  the preview left out is matched in no block. The other matched ids, the change-history
- *  rows and the mirror lines enter no request. Throws for a kept title the answer does not
- *  list, and for a preview by upstream ids alone, which names no identifier an erasure
- *  takes. */
+ *  the preview left out is matched in no block. Each other matched id (a code-host login,
+ *  or a code-host, tracker or wiki user id) joins `upstream_ids` as `KIND:ID`: the erasure
+ *  strips the change-history rows a login wrote, erases the items a user id keys, and
+ *  keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
+ *  erased too, unless `leaveMirrors` names its code. An added row the answer or the
+ *  choices leave out is named in `added_left_out`; every other one is erased by its label.
+ *  Leaving out a row the answer marks as not `erases` changes nothing: a covered
+ *  document is left out of the preview's selection, then previewed again. Throws for a
+ *  kept title or a left mirror the answer does not list, and for a preview that names no
+ *  identifier. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
   const identifiers: SpeakerIdentifiers = {
     emails: added(choices.identifiers.emails ?? [], []),
@@ -290,14 +460,23 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
   const selection: PerDocument<string[]> = {};
   const titles: PerDocument<"keep" | "retitle"> = {};
   const listed = new Set<string>();
+  const leave = choices.leaveMirrors ?? [];
+  let upstream: string[] = [];
+  const mirrors: Record<string, "include" | "leave"> = {};
   for (const block of answer.namespaces) {
     const ns = block.namespace;
     namespaces.push(ns);
     for (const r of block.resolved ?? []) {
       identifiers.slack_user_ids = added(identifiers.slack_user_ids, r.member_ids ?? []);
     }
-    const chat = (block.matched_ids ?? []).filter((m) => m.kind === CHAT_KIND).map((m) => m.id);
+    const matched = block.matched_ids ?? [];
+    const chat = matched.filter((m) => m.kind === CHAT_KIND).map((m) => m.id);
     identifiers.slack_user_ids = added(identifiers.slack_user_ids, chat);
+    upstream = added(
+      upstream,
+      matched.filter((m) => m.kind !== CHAT_KIND).map((m) => `${m.kind}:${m.id}`),
+    );
+    for (const line of block.mirrors ?? []) mirrors[line.code] = leave.includes(line.code) ? "leave" : "include";
     for (const d of block.documents ?? []) {
       const names = [...(d.selected_names ?? [])];
       const chosen = new Set(names);
@@ -314,15 +493,25 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
   for (const token of choices.keepTitles) {
     if (!listed.has(token)) throw new Error(`keep_titles names no title of this preview: ${token}`);
   }
+  for (const code of leave) {
+    if (!(code in mirrors)) throw new Error(`leave_mirrors names no mirror line of this preview: ${code}`);
+  }
+  if (upstream.length > 0) identifiers.upstream_ids = upstream;
   if (!namesAnyone(identifiers)) throw new Error(NO_IDENTIFIER);
+  const codes = Object.keys(mirrors).sort();
+  const addedLeftOut = added(answer.added_left_out ?? [], choices.addedLeftOut ?? []);
   const scope = {
     preview_id: answer.preview_id ?? "",
     namespaces,
     identifiers,
     selection,
     titles,
+    // Sorted by code, and only when there is one, as the Python SDK sends it.
+    ...(codes.length > 0 ? { mirrors: Object.fromEntries(codes.map((c) => [c, mirrors[c]])) } : {}),
     include_naming_decisions: choices.includeNamingDecisions,
     retitle_later: choices.retitleLater,
+    // Only when there are any, as the Python SDK sends it.
+    ...(addedLeftOut.length > 0 ? { added_left_out: addedLeftOut } : {}),
   };
   return {
     scope_type: "speaker",
@@ -383,16 +572,20 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
   }
 }
 
-/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
+/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions", with
+ *  ", 3 derived records" after them when it erased any. */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
 }): string {
+  const derived = Object.values(r.derived_erased ?? {}).reduce((sum, n) => sum + n, 0);
   return [
     count(r.documents_rewritten ?? 0, "document", "documents"),
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
+    ...(derived > 0 ? [count(derived, "derived record", "derived records")] : []),
   ].join(", ");
 }
 

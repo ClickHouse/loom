@@ -21,7 +21,10 @@ vi.mock("../../api/aliases", () => ({
   removeAlias: (...a: unknown[]) => removeAlias(...a),
 }));
 const adminListUsers = vi.fn();
+const listCredentials = vi.fn();
+vi.mock("../../api/credentials", () => ({ listCredentials: (...a: unknown[]) => listCredentials(...a) }));
 const changeOrgAdmin = vi.fn();
+const adminListBots = vi.fn();
 const confirmAction = vi.fn();
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: (...a: unknown[]) => confirmAction(...a) }));
 vi.mock("../../api", async (importOriginal) => {
@@ -30,6 +33,7 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     adminListUsers: (...a: unknown[]) => adminListUsers(...a),
     changeOrgAdmin: (...a: unknown[]) => changeOrgAdmin(...a),
+    adminListBots: (...a: unknown[]) => adminListBots(...a),
     listCollections: vi.fn(async () => ({
       collections: [{ namespace: "col-r", parent: "", personal: false, role: "admin", title: "Research" }],
       next_cursor: null,
@@ -67,8 +71,11 @@ const bodyRows = () =>
     .slice(1);
 
 beforeEach(() => {
+  listCredentials.mockReset();
   adminListUsers.mockReset();
   changeOrgAdmin.mockReset();
+  adminListBots.mockReset();
+  adminListBots.mockResolvedValue({ bots: [], bot_flags: "enforced", use_window_s: 86_400, use_unread: false });
   confirmAction.mockReset();
   localStorage.clear();
   useStore.setState({
@@ -843,5 +850,85 @@ describe("Users, a person's email aliases", () => {
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /^Aliases/ })).toBeNull();
+  });
+});
+
+// People and Bots are one tab each; Bots reads the registered bots only while it is open.
+describe("Users tabs", () => {
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("reads no bots while People is shown, and reads them once when Bots opens", async () => {
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(adminListUsers).toHaveBeenCalledTimes(1);
+    expect(adminListBots).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Bots" }));
+    expect(await screen.findByText("No bots are registered in this org.")).toBeInTheDocument();
+    expect(adminListBots).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?tab=bots");
+  });
+
+  it("keeps the accounts loaded when People is picked again, with no read", async () => {
+    adminListUsers
+      .mockResolvedValueOnce({ ...result([user(1), user(2)]), total: 3, next_cursor: "c1" })
+      .mockResolvedValueOnce({ ...result([user(3)]), total: 3, next_cursor: null });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Bots" }));
+    await screen.findByText("No bots are registered in this org.");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "People" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(bodyRows()).toHaveLength(3);
+    expect(adminListUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens Bots from the address, and People reads its accounts as before once picked", async () => {
+    window.history.replaceState(null, "", "/?tab=bots");
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    render(<Users />);
+    expect(await screen.findByText("No bots are registered in this org.")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Bots" })).toHaveAttribute("aria-selected", "true");
+    expect(adminListUsers).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "People" }));
+    expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
+    expect(adminListUsers).toHaveBeenCalledTimes(1);
+    expect(adminListUsers).toHaveBeenCalledWith(
+      { org: "acme", include_service_accounts: false, limit: 1000 },
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+  });
+});
+
+describe("Users tabs", () => {
+  // Fails when the Credentials tab reads on the page's first paint, or not once opened.
+  it("reads credentials only once their tab opens", async () => {
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    listCredentials.mockResolvedValue({
+      credentials: [],
+      next_cursor: null,
+      max_age_days: 0,
+      uses_note: "Uses are shown only within your view.",
+      as_of: "2026-01-03T00:00:00Z",
+    });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(listCredentials).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Credentials" }));
+    expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
+    expect(listCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a caller without the org admin claim is offered the Credentials tab.
+  it("offers no Credentials tab without the org admin claim", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["ADMIN"], namespaces: [] },
+    });
+    render(<Users />);
+    expect(screen.queryByRole("tab", { name: "Credentials" })).toBeNull();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listCredentials).not.toHaveBeenCalled();
   });
 });

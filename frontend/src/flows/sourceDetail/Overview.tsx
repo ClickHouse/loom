@@ -7,25 +7,40 @@ import {
   copiesWithheld,
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
+  fileTypePatterns,
+  isTrackerItem,
   kindLabel,
   LAST_FULL_LISTING,
+  linearDataSetNames,
+  missingScopesLines,
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
   rateLimitLine,
+  rateWords,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
+  rollingAgeLine,
+  rollingLine,
+  ROLLING_NOT_MINED,
+  rpsWords,
   SHOW_ITS_DOCUMENTS,
+  recordingReadsRows,
   sourceConfigText,
   sourceItemText,
   syncBadge,
+  trackerItemText,
   turnTimesLine,
+  UNSHARE_BOUND_LABEL,
+  unshareLine,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
 import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
+import { ColumnValue } from "../../components/ColumnValue";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { CardBlock } from "./CardBlock";
 import { CutList } from "./CutList";
 import { UNVERIFIED, type DetailView } from "./view";
 
@@ -41,23 +56,32 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
 }
 
 /**
- * What a source is, for every reader of its place: its kind and what it reads, who
- * connected or added it, its last sync, its archive, how to leave one's messages out of a
- * Slack source, and the documents it wrote. Where the place's administrator excludes a
- * listed document, `excludeButton` draws its control on the row; `archive` is the
- * administrator's Archive section.
+ * What a source is, for every reader of its place: its card (description, tags, authority
+ * grade, clocks and tier), its kind and what it reads, who connected or added it, its last
+ * sync, its archive, how to leave one's messages out of a Slack source, and the documents
+ * it wrote. Where the place's administrator excludes a listed document, `excludeButton`
+ * draws its control on the row; `onEditCard` (the administrator) opens the Edit card
+ * dialog.
  */
 export function Overview({
+  org,
+  namespace,
   detail,
   view,
+  version,
   excludeButton,
-  archive,
+  onEditCard,
   onShowDocuments,
 }: {
+  org: string;
+  namespace: string;
   detail: KnowledgeSourceDetail;
   view: DetailView;
+  /** Moves each time the details read the source again: the card's clocks and tier are
+   *  read again with them. */
+  version: number;
   excludeButton?: (uri: string, title: string) => ReactNode;
-  archive?: ReactNode;
+  onEditCard?: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
@@ -78,11 +102,31 @@ export function Overview({
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
+  // A Drive source derives each copy again within its window, and is never mined.
+  const rolling = hidden ? "" : rollingLine(detail);
+  // What the governance pass removes of it at each window's end.
+  const copyAge = rolling ? rollingAgeLine(detail) : "";
+  // A page store source's bound on serving a page unshared from its integration.
+  const unshare = hidden ? null : unshareLine(detail);
   return (
     <div className="space-y-4">
+      <CardBlock
+        org={org}
+        namespace={namespace}
+        name={detail.name}
+        card={detail.card}
+        version={version}
+        onEdit={onEditCard}
+      />
       {detail.kind === "recording" && detail.participants === "unavailable" && (
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}
+      {detail.kind === "recording" &&
+        missingScopesLines(detail, detail.config?.transcribe === true).map((line) => (
+          <p key={line} className="text-sm">
+            {line}
+          </p>
+        ))}
       <MetaList>
         <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
         {archived && (
@@ -158,11 +202,19 @@ export function Overview({
               ? `Threads started up to ${fmtInt(detail.backfill_days)} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
               : "None: only messages posted after each channel was added"}
           </MetaRow>
+        ) : detail.kind === "recording" ? (
+          recordingReadsRows(detail.config).map((row) => (
+            <MetaRow key={row.label} label={row.label}>
+              {row.value}
+            </MetaRow>
+          ))
         ) : detail.items?.length ? (
           <MetaRow label="Reads" mono>
-            {detail.items.map((item) => (
-              <div key={sourceItemText(item)}>{sourceItemText(item)}</div>
-            ))}
+            {detail.items.map((item) => {
+              // A tracker's team by the name and key its teams answer.
+              const text = isTrackerItem(item) ? trackerItemText(item, detail.teams ?? []) : sourceItemText(item);
+              return <div key={text}>{text}</div>;
+            })}
           </MetaRow>
         ) : (
           Object.entries(detail.config).map(([k, v]) => (
@@ -171,7 +223,25 @@ export function Overview({
             </MetaRow>
           ))
         )}
-        {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
+        {!!detail.include?.length &&
+          (detail.kind === "linear" ? (
+            <MetaRow label="Data sets">{linearDataSetNames(detail.include)}</MetaRow>
+          ) : (
+            <MetaRow label="File types" mono>
+              {fileTypePatterns(detail.include)}
+            </MetaRow>
+          ))}
+        {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
+        {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {unshare && (
+          <MetaRow label={UNSHARE_BOUND_LABEL} tone={unshare.warn ? "warn" : "default"}>
+            {unshare.text}
+            {unshare.warn && <div>{unshare.warn}</div>}
+          </MetaRow>
+        )}
+        {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
+          <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
+        )}
         {/* The person whose account reads the source, and who alone reconnects it:
             answered to them and to the place's administrators. */}
         {!!detail.owner_subject && (
@@ -191,6 +261,22 @@ export function Overview({
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
         </MetaRow>
+        {/* The upstream budget, answered to a namespace admin alone. The declared rate
+            follows where the words show another figure, and a throttled source's words
+            already count its rate-limited calls. */}
+        {detail.rate && (
+          <MetaRow label="Rate">
+            <ColumnValue value={rateWords(detail.rate)} />
+            {detail.rate.declared_rps !== null &&
+              (detail.rate.learned_rps !== null ||
+                detail.rate.state === "paused" ||
+                detail.rate.state === "throttled") &&
+              ` · declared ${rpsWords(detail.rate.declared_rps)}`}
+            {detail.rate.state !== "throttled" &&
+              detail.rate.rate_limited_24h > 0 &&
+              ` · ${fmtInt(detail.rate.rate_limited_24h)} rate-limited in 24 h`}
+          </MetaRow>
+        )}
         {/* An assigned source's sync block is answered to every reader of the namespace,
             so the row does not follow `hidden`. */}
         {(detail.sync.absent_held ?? 0) > 0 && (
@@ -211,12 +297,6 @@ export function Overview({
         )}
       </MetaList>
       {optout && <p className="text-sm">{optoutLine(optout)}</p>}
-      {archive && (
-        <section>
-          <SectionHeading label="Archive" level={4} />
-          {archive}
-        </section>
-      )}
       <section>
         <SectionHeading label="Documents" level={4} count={hidden || assigned ? undefined : detail.documents.length} />
         {assigned && onShowDocuments ? (

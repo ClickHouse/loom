@@ -4,7 +4,7 @@
 // page hides (./conversations.ts).
 import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
-import { type ChatMessage, type Support, streamAssistantChat } from "../../api/assistantChat";
+import { type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
@@ -109,16 +109,18 @@ const MAX_HISTORY = 50;
 
 /** The messages a new question goes with: the turns shown, but a question refused before
  *  any answer (it was never answered, and the person asks again) and no empty answer; the
- *  newest `MAX_HISTORY`, each cut to `MAX_MESSAGE_CHARS`. Each question is sent as it was
- *  asked: with the context line it carried. A starter chosen without asking the assistant
- *  (its card alone) was never asked. */
+ *  newest `MAX_HISTORY`, each cut to `MAX_MESSAGE_CHARS` and labelled with who said it (the
+ *  server fits them into its history budget). Each question is sent as it was asked: with
+ *  the context line it carried. A starter chosen without asking the assistant (its card
+ *  alone) was never asked. */
 export function conversation(turns: Turn[], question: string, context: AskContext | null = null): ChatMessage[] {
   const history: ChatMessage[] = [];
   for (const t of turns) {
     if (t.state === "refused" || t.state === "card") continue;
-    const sent = sentQuestion(t.question, t.withSources);
-    history.push({ role: "user", content: withContext(sent, t.context).slice(0, MAX_MESSAGE_CHARS) });
-    if (t.answer.trim()) history.push({ role: "assistant", content: t.answer.slice(0, MAX_MESSAGE_CHARS) });
+    const sent = withContext(sentQuestion(t.question, t.withSources), t.context);
+    history.push({ role: "user", content: sent.slice(0, MAX_MESSAGE_CHARS), speaker: "asker" });
+    if (t.answer.trim())
+      history.push({ role: "assistant", content: t.answer.slice(0, MAX_MESSAGE_CHARS), speaker: "assistant" });
   }
   return [...history.slice(-MAX_HISTORY), { role: "user", content: withContext(question, context) }];
 }
@@ -344,10 +346,15 @@ export function newConversationLine(now: string, old: string): string {
   return isCollectionName(old) ? `New chat in ${now}.` : `New chat in ${now}; the one about ${old} is in History.`;
 }
 
-/** The words of the answer's latest step while it streams, or null before the first. */
+/** What the answer read: its steps but the server's own (`host`), such as starting the text. */
+export function readSteps(t: Turn): Step[] {
+  return (t.steps ?? []).filter((s) => s.origin !== "host");
+}
+
+/** The label of the answer's latest step while it streams, or null before the first. */
 export function latestStep(t: Turn): string | null {
   const steps = t.steps ?? [];
-  return steps.length > 0 ? steps[steps.length - 1].text : null;
+  return steps.length > 0 ? steps[steps.length - 1].label : null;
 }
 
 /** Start a new conversation in `header` when the one shown is about another namespace and
@@ -579,7 +586,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
@@ -590,6 +597,8 @@ async function answer(
             citations,
             support: landed,
             unknownNames,
+            scope,
+            ...(coverage ? { coverage } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
           }));
         },
@@ -606,6 +615,8 @@ async function answer(
           saidDone = seen(turnId);
           if (saidDone) announceAssistant("The answer is complete.");
         },
+        // Display only: the cost and time line under the answer is not said.
+        onDone: (completion) => update(() => ({ completion })),
       },
       mine.signal,
     );
