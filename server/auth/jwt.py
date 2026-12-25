@@ -291,6 +291,10 @@ class AuthorizationClaims:
     # token. A `read_only` one holds `roles`, `ns_roles` and `ns_working` at viewer
     # (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
+    # A `read_only` token whose `roles` claim names org_admin, which `roles` holds at viewer:
+    # `no_longer_holds` checks the role was kept, as verification does on the claim. False on
+    # every other token, whose `roles` names the role itself.
+    org_admin_at_viewer: bool = False
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
     # `subject` under their consent `delegation_id` (server/auth/consent.py); '' on every
     # other token. Kept apart from `impersonated_by`, so mirrored documents read as the
@@ -705,6 +709,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
     ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
     working_roles = _working_claim(decoded)
+    org_admin_at_viewer = flags.read_only and Role.ORG_ADMIN in roles
     if flags.read_only:
         # The claim alone makes the token read-only, whichever build minted it: every role
         # it names is served at viewer, and an entry that names no role still confers none.
@@ -740,6 +745,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
         bot_flags=flags,
+        org_admin_at_viewer=org_admin_at_viewer,
         sign_in_client=_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM),
         act=act,
         delegation_id=delegation_id,
@@ -1275,7 +1281,8 @@ def no_longer_holds(auth: AuthorizationClaims) -> bool:
         _check_not_revoked(claims)
         if end_user:
             return False
-        if Role.ORG_ADMIN in auth.roles and auth.org not in ("", "*"):
+        org_admin = Role.ORG_ADMIN in auth.roles or auth.org_admin_at_viewer
+        if org_admin and auth.org not in ("", "*"):
             _check_org_admin_kept(claims, auth.org)
         _check_org_scim(claims, auth.org)
         _check_revoked_in_org(claims, auth.org)

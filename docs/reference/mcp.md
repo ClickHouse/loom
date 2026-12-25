@@ -251,11 +251,14 @@ what routes it in standard headers:
 | `Mcp-Method` header           | The method.                                                                                                                                                                     |
 | `Mcp-Name` header             | `params.name` of `tools/call` and `prompts/get`, `params.uri` of `resources/read`.                                                                                              |
 
-A header value that is not printable ASCII is sent as `=?base64?<Base64 of its UTF-8>?=`,
-decoded strictly. Before anything runs, a request without the two `_meta` fields is
-HTTP 400 with error `-32602`, a header that is missing or differs from the body HTTP 400
-with error `-32020`, and an unserved revision HTTP 400 with error `-32022`. A stateless
-request is not batched: a batch entry that names `2026-07-28` is refused `-32600`.
+A request whose `_meta` names a revision, whichever it names, or whose
+`MCP-Protocol-Version` header names `2026-07-28` is read as a stateless one. A header
+value that is not printable ASCII is sent as `=?base64?<Base64 of its UTF-8>?=`, decoded
+strictly. Before anything runs, a request without the two `_meta` fields is HTTP 400
+with error `-32602`, a header that is missing or differs from the body HTTP 400 with
+error `-32020`, and a `_meta` revision that is not a served stateless one HTTP 400 with
+error `-32022`, on every method but `server/discover`. A stateless request is not
+batched: a batch entry whose `_meta` names a revision is refused `-32600`.
 
 - **Answers.** Every result carries `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` declares `listChanged`

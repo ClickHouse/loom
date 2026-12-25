@@ -12,6 +12,7 @@ Hermetic: a fake clock and sleep drive the stream, the listings are the real one
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import time
@@ -23,7 +24,9 @@ from fastapi.testclient import TestClient
 
 import server.auth.revocation as rev
 import server.transport.mcp as mcp
+from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import admission
+from server.operations.base import Role
 from server.settings import settings
 from server.transport import mcp_listen
 from server.transport.mcp_config import (
@@ -391,6 +394,27 @@ def test_the_stream_ends_once_its_token_would_be_refused(monkeypatch: pytest.Mon
     assert not token_ended(held)
     monkeypatch.setattr(rev, "_loaded", False)
     assert token_ended(held)
+
+
+@pytest.mark.parametrize("role", ["org_admin", "viewer"])
+def test_a_read_only_bots_token_is_judged_by_the_roles_its_claim_names(
+    monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """As verification judges it: a `read_only` bot's roles are served at viewer, while
+    the org admin role is checked on the roles its claim names, so one claiming org_admin
+    ends once its holder loses that role and one claiming viewer does not."""
+    secret = "s3" * 16
+    token = mint_token(
+        "sa:triage", "acme", ["team"], [role], bot_flags={"read_only": True}, secret=secret
+    )
+    held = verify_token(token, secret=secret)
+    assert held.roles == (Role.VIEWER,) and not token_ended(held)
+    cutoff = {rev.org_admin_key("acme", "sa:triage"): int(time.time()) + 60}
+    monkeypatch.setattr(rev, "_revoked_before", cutoff)
+    claims_org_admin = role == "org_admin"
+    assert token_ended(held) is claims_org_admin
+    with pytest.raises(TokenError) if claims_org_admin else contextlib.nullcontext():
+        verify_token(token, secret=secret)
 
 
 def test_an_end_users_token_is_judged_by_its_user_in_its_org(

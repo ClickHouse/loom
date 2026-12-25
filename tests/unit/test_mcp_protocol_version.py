@@ -157,7 +157,7 @@ def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_chang
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
     caplog.set_level(logging.WARNING, logger=mcp_config.log.name)
-    monkeypatch.setattr(mcp_config, "_LAST_NARROWED", {"value": None})
+    monkeypatch.setattr(mcp_config, "_last_narrowed", None)
     for value in ("", "2026-07-28,2025-11-25"):
         settings_override(mcp_protocol_versions=value)
         warn_if_narrowed_past_clients()
