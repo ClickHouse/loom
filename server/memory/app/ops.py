@@ -11,7 +11,7 @@ import string
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import label_scope, usage_counters, write_deadline
+from server.core import audit_label, label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
@@ -914,6 +914,24 @@ async def handle_memory_assign_category(
     )
 
 
+async def _recalled_rows(
+    input: MemoryOutcomeRunInput, keys: list[str], ch: Any
+) -> list[dict[str, Any]]:
+    """The live rows of the namespace at `keys`, any identity's, with their label columns:
+    each id an outcome is recorded for."""
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT toString(memory_id) AS memory_id, memory_key, org, namespace,
+               input_namespaces, label_set_id, reach_removed
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+        """,
+        params={"org": input.org, "ns": input.namespace, "keys": keys},
+    )
+    return rows
+
+
 async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutcomeRunOutput:
     """Apply an outcome to every memory recalled under a run_id, in one call.
 
@@ -952,20 +970,15 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     if not keys:
         return MemoryOutcomeRunOutput(applied=0, keys_matched=0, run_id=input.run_id)
 
-    id_rows = await ch.query_all(
-        """
-        SELECT toString(memory_id) AS memory_id, memory_key
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
-        """,
-        params={"org": input.org, "ns": input.namespace, "keys": keys},
-    )
+    id_rows = await _recalled_rows(input, keys, ch)
     applied = 0
     event_type = {"positive": "evidence", "used": "used", "negative": "harm"}[input.outcome]
     # The labels belong to the run named (else the one the transport bound) and the
     # caller's principal: `run.retract_credit` cancels them by either.
     run_id, actor = ledger_run_for(input.run_id), label_actor()
+    # The call's audit rows name a memory it may read only to its label's readers; the read
+    # leaves no row out, so a row it may not read is noted for none.
+    await audit_label.note_admitted(input.org, input.namespace, *id_rows)
     for r in id_rows:
         try:
             await memory_repo.record_usage_event(

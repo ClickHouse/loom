@@ -4203,9 +4203,9 @@ def _mark_sql() -> str:
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:
     """The journal's revision `(memory_id, version)`, or None when the journal does not
     hold it (`history.find_history_target` then reads ClickHouse's): the key a redaction of
-    it acts on, delivered to ClickHouse or not. A namespace restored from another, or into
-    itself under another agent, keeps the id under other keys and fresh versions, so the
-    version names one row."""
+    it acts on and its label columns, delivered to ClickHouse or not. A namespace restored
+    from another, or into itself under another agent, keeps the id under other keys and
+    fresh versions, so the version names one row."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -4217,7 +4217,10 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
         f"memory_key, version, content_sha256, {_PAYLOAD_ROW}->>'redacted_at' AS redacted_at, "
         f"{_PAYLOAD_ROW}->>'expires_at' AS expires_at, {_PAYLOAD_ROW}->'tags' AS tags, "
         f"{_PAYLOAD_ROW}->>'source_trace' AS source_trace, "
-        f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type "
+        f"{_PAYLOAD_ROW}->>'memory_type' AS memory_type, "
+        f"{_PAYLOAD_ROW}->'input_namespaces' AS input_namespaces, "
+        f"{_PAYLOAD_ROW}->'reach_removed' AS reach_removed, "
+        f"({_PAYLOAD_ROW}->>'label_set_id')::numeric AS label_set_id "
         "FROM loom.memory_journal WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,

@@ -3079,8 +3079,8 @@ answer lists nothing.
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
 target, its title, the guide as a diff of its current and proposed text or the category's
-name and description, and under it "Undo: available" for a guide draft or "No undo:
-corrected by registering it again" for a category. **Apply** sends the ticked drafts in one
+name and description, and under it "Undo: available" for a guide draft or "Undo: available
+while no memory is filed under it" for a category. **Apply** sends the ticked drafts in one
 `namespace.tune_apply`, by id and never by value, so what is written is what the server
 would itself propose now; a call that fails keeps the dialog open with the reason, and
 **Apply** again is the same request, which writes nothing twice. Each draft then shows its
@@ -3092,7 +3092,11 @@ the card's heading. With nothing ticked, **Apply selected** says that no draft i
 and it takes the focus back when the dialog closes. An applied guide draft
 offers **Undo**: after a confirmation it saves the guide's previous text on top of the
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
-restores nothing and says to open the guide to merge. A guide draft also opens in the guide
+restores nothing and says to open the guide to merge. An applied category draft offers
+**Undo** too: after a confirmation it removes the category with `namespace.remove_category`,
+at the description the draft registered. When memories are filed under the category by then,
+or its description changed since, it removes nothing and says which; a category that is
+already gone reads **Undone**. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
 draft was read, for a person who wants to change it before saving. A relation verb or
 entity type draft has a tick box, **Accept** and **Reject**, each named by the entry name
@@ -3507,7 +3511,9 @@ row's details show the request id with **Copy** and, for a row of the picked nam
 **What this request served**, which opens the request's panel on the Runs page. When the
 server reports audit rows it could not write, a notice above the list says "This log may
 be incomplete."
-([limits and failure modes](observability/audit.md#limits-and-failure-modes)).
+([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
+lists no row while older ones remain, as when its rows name labelled rows the reader does
+not read, says that no event is loaded yet, never that there are none, above **Load more**.
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's

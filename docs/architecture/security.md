@@ -1271,6 +1271,13 @@ gate admits at viewer, and never the org-wide view, whatever its flat roles. A n
 cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
 namespace a claim names, so such a token reads no row filed under it.
 
+An audit row that names a row stored in a derived shadow, or one carrying a removal, holds
+that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail and
+`erasure.export` list it only to a caller whose label scope admits the label, as a read of
+the row would, and no answer carries the label. A label that cannot be read lists the row
+to nobody, and a scope that cannot be loaded fails the call
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
+
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare
 `skip_namespace_authz=True` and `row_scoped=True`. An org admin here is anyone
@@ -4009,6 +4016,13 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
+- **No undo of its own.** An applied draft answers the write that takes it back: the
+  guide's `undo`, and for a category `undo_category`, which names
+  `namespace.remove_category` and the digest of the description the draft registered.
+  The apply makes neither write. Each is the caller's own call, under its own role
+  check and guard: the removal is a writer's, removes a category only at the description
+  the caller names and only while no live link points at it, and removes no memory and
+  no link.
 - **No deployment setting.** Extraction instructions, the chunking settings, the
   extractor routes and ontology entries (`namespace.ontology`) keep their own route and
   are answered `not_applicable` without a read.
