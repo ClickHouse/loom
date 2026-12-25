@@ -357,7 +357,6 @@ async def _widen_by_question(
     if is_chain_question(question):
         chain_question = True
         pooled = PooledRows(run.ranked, str(search_input.namespace))
-        # The rows the bridge names are drawn from, which the answer's class reads too.
         run.followed_from = list(run.ranked)
         pooled_classes = [str(getattr(h, "source_class", "") or "") for h in run.followed_from]
         for _bridge in bridge_entities(
