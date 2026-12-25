@@ -9789,10 +9789,15 @@ async def test_releasing_a_delivery_does_not_publish_it_to_the_queue(
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
+    from server.observability import pg_pipeline
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     await _commit(_written(org, ns, "review", "The rotation is weekly"))
     barrier = pg_memory.barrier
+    outcomes: list[str] = []
+    monkeypatch.setattr(
+        pg_pipeline, "record_search_wait", lambda outcome, ms: outcomes.append(outcome)
+    )
 
     async def park() -> None:
         assert (
@@ -9827,6 +9832,7 @@ async def test_releasing_a_delivery_does_not_publish_it_to_the_queue(
         await proposals_ops.handle_memory_proposals(
             MemoryProposalsInput(org=org, namespace=ns, count_only=at_snapshot)
         )
+    assert outcomes == ([] if at_snapshot else ["unpublished"])
 
 
 @pytest.mark.usefixtures("process_ch")
@@ -9854,6 +9860,50 @@ async def test_the_proposal_queue_waits_only_for_the_generation_it_read(
     assert await proposals_ops._admit_proposals(org, ns)
     newest = await pg_memory.generation(org, ns)
     assert await pg_memory.search_backlog(org, ns, newest, pg_memory.MEMORY_ROW)
+
+
+async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery parks during the wait. Publication on one replica clears it before
+    the queue checks what is still due. Its marker must reach the replica check."""
+    from server.core import unconfirmed
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory, visibility
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "A rotation"))
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("replicas", False, {}))
+    backlog = pg_memory.search_backlog
+    checked: list[str] = []
+
+    async def park(*args: Any, **kwargs: Any) -> None:
+        await own_pg.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+            "WHERE org = $1 AND namespace = $2 AND NOT settled",
+            org,
+            ns,
+        )
+
+    async def clear(*args: Any, **kwargs: Any) -> bool:
+        assert await pg_memory.release_parked(org, ns) == 1
+        (claim,) = await pg_memory.claim_due(1, scope=(org, ns), refused=[])
+        await pg_memory.complete(
+            [(org, ns, claim.seq)], pg_memory.MEMORY_ROW, tokens=claim.lease_token
+        )
+        return await backlog(*args, **kwargs)
+
+    async def confirm(stored: Any, listing: Any) -> list[Any]:
+        checked.extend(s.marker.namespace for s in stored)
+        await pg_memory.delete_markers(stored)
+        return []
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", park)
+    monkeypatch.setattr(pg_memory, "search_backlog", clear)
+    monkeypatch.setattr(visibility, "settle", confirm)
+    assert await proposals_ops._admit_proposals(org, ns)
+    assert checked == [ns]
 
 
 async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(

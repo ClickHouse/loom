@@ -255,14 +255,9 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
         raise ProjectionBehindError(
             "A memory delivery is parked. Ask an operator to restore publication before retrying."
         )
-    sequential = await pg_validation.admit_seen(org, [namespace], seen, listing, None, owed)
-    # A delivery can park during the wait and be released before it returns.
-    # A later write is outside this read's generation.
-    if namespace in seen.behind and await pg_memory.search_backlog(
-        org, namespace, seen.behind[namespace], owed, include_parked_history=True
-    ):
-        raise ProjectionBehindError("A memory delivery has not reached the proposal queue yet.")
-    return sequential
+    return await pg_validation.admit_seen(
+        org, [namespace], seen, listing, None, owed, require_published_history=True
+    )
 
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
