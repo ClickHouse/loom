@@ -209,7 +209,12 @@ def run_arm(
     wall = time.monotonic() - t0
     out, tools, steps = stream_trace(proc.stdout)
     if not out:
-        return {"arm": arm, "error": (proc.stderr or proc.stdout)[-500:], "wall_s": round(wall, 1)}
+        return {
+            "arm": arm,
+            "error": (proc.stderr or proc.stdout)[-500:] or "missing result",
+            "tool_calls": tools,
+            "wall_s": round(wall, 1),
+        }
     usage = out.get("usage") or {}
     fresh = int(usage.get("input_tokens") or 0)
     cache_write = int(usage.get("cache_creation_input_tokens") or 0)
@@ -224,6 +229,7 @@ def run_arm(
         "tool_calls": tools,
         "loom_calls": sum(n for name, n in tools.items() if name.startswith("mcp__loom")),
         "steps": steps,
+        "incomplete_tool_log": bool(out.get("incomplete_tool_log")),
         "input_tokens": fresh + cache_write + cache_read,
         "input_fresh": fresh,
         "input_cache_write": cache_write,
@@ -255,10 +261,12 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
     tools: dict[str, int] = {}
     steps: list[dict[str, Any]] = []
     pending: dict[str, dict[str, Any]] = {}
+    incomplete = False
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
+            incomplete |= bool(line.strip())
             continue
         kind = event.get("type")
         if kind == "assistant":
@@ -292,6 +300,8 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
                         call["result_tokens"] = len(json.dumps(block.get("content"))) // 4
         elif kind == "result":
             result = event
+    if result and (incomplete or not steps):
+        result["incomplete_tool_log"] = True
     return result, tools, steps
 
 
@@ -344,6 +354,29 @@ def score_callers(row: dict[str, Any], gold: list[str]) -> dict[str, Any]:
     row["caller_recall"] = round(recall, 3)
     row["caller_f1"] = round(f1, 3)
     return row
+
+
+def delegation_audit(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count requests even on error rows. Tool use alone cannot establish execution or billing."""
+    arms: dict[str, dict[str, int]] = {}
+    for row in rows:
+        counts = arms.setdefault(
+            row["arm"], {"sessions": 0, "flagged": 0, "calls": 0, "unknown": 0}
+        )
+        counts["sessions"] += 1
+        tools = row.get("tool_calls")
+        if not isinstance(tools, dict) or any(
+            type(count) is not int or count < 0 for count in tools.values()
+        ):
+            counts["unknown"] += 1
+            continue
+        calls = tools.get("Agent", 0) + tools.get("Task", 0)
+        counts["calls"] += calls
+        counts["flagged"] += int(calls > 0)
+        if row.get("error") or row.get("incomplete_tool_log"):
+            counts["unknown"] += 1
+    verified = bool(arms) and all(not (c["calls"] or c["unknown"]) for c in arms.values())
+    return {"verified": verified, "arms": arms}
 
 
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -540,8 +573,9 @@ def main() -> int:
                         }
                     )
                 )
-    print(json.dumps(summarize(rows), indent=1))
-    return 0
+    audit = delegation_audit(rows)
+    print(json.dumps({"delegation_audit": audit, **summarize(rows)}, indent=1))
+    return 0 if audit["verified"] else 1
 
 
 if __name__ == "__main__":
