@@ -755,8 +755,14 @@ def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
     revised = record_input(reasoning="The fix failed review.", supersedes=[old])
     failed = failure(revised)
     assert calls["resting"] == [[first.memory_key]]
+    # The failure names each document as the answer does, its copied class included.
     assert failed.extra["resting_documents"] == [
-        {"namespace": "docs", "source_uri": "runbook.md", "title": "Rollback runbook"}
+        {
+            "namespace": "docs",
+            "source_uri": "runbook.md",
+            "title": "Rollback runbook",
+            "source_class": "",
+        }
     ]
     assert failed.extra["resting_documents_total"] == 1
     assert failed.message.endswith(
