@@ -349,6 +349,13 @@ def _steps_over_a_ledger_row(
     return ran, skipped, checkpoints
 
 
+# The steps with a Postgres side that mark nothing in the ledger row: a user saga holds the
+# first two, a namespace saga the first and the last.
+MARKS_NOTHING = frozenset(
+    {"idempotency.delete", "namespaces.forget_optout_adder", "label_reached.erase"}
+)
+
+
 @pytest.mark.parametrize(("scope_type", "scope_value"), [("user_id", "ci"), ("namespace", "team")])
 @pytest.mark.parametrize("recorded", [set(), {"pg_memory.delete", "pg_knowledge.delete"}])
 async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledger_row_does_not_record(
@@ -357,7 +364,7 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     """Under Postgres a step with a Postgres side commits its mark in the ledger row with
     its writes or after its last one, before a checkpoint names it. A run again of an
     abandoned saga skips, of the steps with a Postgres side that its checkpoint names,
-    exactly those the row records, and its first checkpoint names no other; the two that
+    exactly those the row records, and its first checkpoint names no other; those that
     mark nothing run, and the capture of what the deliveries landed runs whenever
     `pg_memory.delete` does."""
     ran, skipped, checkpoints = _steps_over_a_ledger_row(monkeypatch, set(recorded))
@@ -369,9 +376,10 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     first = checkpoints[0]
     assert first["status"] == "in_progress"
     assert set(first["steps_completed"]) & h.PG_STEPS == recorded
-    marks_nothing = {"idempotency.delete", "namespaces.forget_optout_adder"} & done
+    marks_nothing = MARKS_NOTHING & done
     assert marks_nothing <= set(ran)
     assert ("namespaces.forget_optout_adder" in marks_nothing) is (scope_type == "user_id")
+    assert ("label_reached.erase" in marks_nothing) is (scope_type == "namespace")
     delivered = skipped if "pg_memory.delete" in recorded else ran
     assert "memory.refusals.delivered" in delivered
 
@@ -403,7 +411,7 @@ async def test_a_second_run_again_of_an_abandoned_saga_runs_only_the_postgres_st
 ) -> None:
     """A run again marks the ledger row in each step of `PG_ONLY_STEPS` it runs. A second
     run again of the saga, abandoned again with the same checkpoint, reads those marks: of
-    the steps with a Postgres side that the checkpoint names it runs the two that mark
+    the steps with a Postgres side that the checkpoint names it runs those that mark
     nothing and no other."""
     ran, _skipped, _checkpoints = _steps_over_a_ledger_row(monkeypatch, set())
     done = _every_step_but_the_census(scope_type)
@@ -411,7 +419,7 @@ async def test_a_second_run_again_of_an_abandoned_saga_runs_only_the_postgres_st
     assert set(ran) & h.PG_STEPS == done & h.PG_STEPS
     ran.clear()
     assert await h._run_steps(_abandoned_run(scope_type, scope_value, done), {}) is None
-    marks_nothing = {"idempotency.delete", "namespaces.forget_optout_adder"} & done
+    marks_nothing = MARKS_NOTHING & done
     assert marks_nothing
     assert set(ran) & h.PG_STEPS == marks_nothing
 

@@ -738,8 +738,8 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     if run.resumes_abandoned and pg.enabled():
         # The erasure's record before this run's first write. Then the marks: a Postgres
         # step commits its mark with its writes or after its last one, before a checkpoint
-        # names it, so one the ledger row does not record runs in this run, as do the two
-        # that mark nothing.
+        # names it, so one the ledger row does not record runs in this run, as do the
+        # three that mark nothing.
         await record_erasure_again(input, erasure_id, row["actor"])
         run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():
