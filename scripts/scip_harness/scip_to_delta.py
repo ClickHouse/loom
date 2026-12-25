@@ -1783,6 +1783,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # (line, column, class qname) under a factory; the column picks the function the
     # call is in when several start on its line
     factory_refs: list[tuple[int, int, str]] = []
+    factory_types: dict[tuple[int, int], str | None] = {}
     seen_defs: set[str] = set()
     factory_lines = (
         _factory_columns(lines, getattr(doc, "position_encoding", 0))
@@ -1800,8 +1801,12 @@ def _convert_document(doc, run: _Run) -> dict | None:
             kind == "class"
             and not occ.symbol_roles & 0x1
             and occ.symbol.rstrip().endswith("#")
-            and (qname in ctors or not run.ctors_complete)
+            and (qname in ctors or not run.ctors_complete or (run.is_cxx and ctors))
         ):
+            if run.is_cxx:
+                key = (line, _col_of(occ.range))
+                if factory_types.setdefault(key, qname) != qname:
+                    factory_types[key] = None
             if factory_match := _factory_type_ref(factory_lines, occ.range):
                 # `std::make_shared<T>(...)`: the type token is the only trace
                 # of the construction in this TU — a call to T's constructor
@@ -1957,11 +1962,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
     for line, col, cls in factory_refs:
-        encl = (
-            cpp_sites.caller(line, col, factory=True)
-            if cpp_sites is not None
-            else _enclosing(line, col)
-        )
+        if cpp_sites is not None:
+            # A qualifier can have its own compiler occurrence and constructor.
+            target = cpp_sites.factory_type(line, col)
+            if target is None or not (actual := factory_types.get(target)):
+                continue
+            cls = actual
+            encl = cpp_sites.caller(line, col, factory=True)
+        else:
+            encl = _enclosing(line, col)
         if encl is None:
             continue
         overloads = ctors.get(cls, [])

@@ -222,6 +222,9 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         "template<class T> struct Widget{ Widget(int v=0) {} };",
         "void real(){auto p=sample::make_shared<Widget<int>>();}",
         "void save(){auto p=&sample::make_shared<Widget<int>>;}",
+        "template<class T> struct Outer{Outer(){} struct Inner{Inner(){}};};",
+        "void nested(){auto p=sample::make_shared<Outer<int>::Inner>();}",
+        "void missing(){auto p=sample::make_shared<Outer<int>::Inner>();}",
     ]
 
     def occurrence(line, name, descriptor, definition=False):
@@ -230,6 +233,13 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         occ.range.extend([line, col, col + len(name)])
 
     occurrence(0, "Widget", "Widget#`Widget<T>`(d4f767463ce0a6b3).", True)
+    occurrence(3, "Outer", "Outer#`Outer<T>`(aaa67891).", True)
+    occurrence(3, "Inner", "Outer#Inner#Inner(aaa67892).", True)
+    for line, name in [(4, "nested"), (5, "missing")]:
+        occurrence(line, name, name + "(49f6e7a06ebc5aa8).", True)
+        occurrence(line, "Outer", "Outer#")
+        occurrence(line, "make_shared", "sample/make_shared(7b6d47e17887cd24).")
+    occurrence(4, "Inner", "Outer#Inner#")
     for line, name in [(1, "real"), (2, "save")]:
         occurrence(line, name, name + "(49f6e7a06ebc5aa8).", True)
         occurrence(line, "Widget", "Widget#")
@@ -244,3 +254,8 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         for e in edges
         if "Widget" in e["to_qualified_name"]
     ] == [("real", "Widget::Widget<T>", "(scip:d4f767463ce0a6b3)")]
+    assert [
+        (e["from_qualified_name"], e["to_qualified_name"])
+        for e in edges
+        if "Outer" in e["to_qualified_name"]
+    ] == [("nested", "Outer::Inner::Inner")]

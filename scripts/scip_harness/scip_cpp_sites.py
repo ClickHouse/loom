@@ -71,6 +71,30 @@ class CppSites:
             raise ValueError(f"C++ index position outside source at line {line}, column {col}")
         return self.root.descendant_for_point_range(point, (point[0], point[1] + 1)), point
 
+    def factory_type(self, line: int, col: int) -> tuple[int, int] | None:
+        """Return the compiler position of Inner in make_shared<Outer<T>::Inner<U>>."""
+        node, _ = self._node(line, col)
+        if not node:
+            return None
+        template = _factory(node)
+        if template is None:
+            return None
+        argument = _first_argument(template)
+        if argument is None:
+            return None
+        token = argument.child_by_field_name("type") or argument
+        while name := token.child_by_field_name("name"):
+            token = name
+        row, byte = token.start_point
+        if self.encoding == 1 or self.lines[row].isascii():
+            return row + 1, byte
+        prefix = self.lines[row].encode()[:byte].decode()
+        if self.encoding == 2:
+            return row + 1, len(prefix.encode("utf-16-le")) // 2
+        if self.encoding == 3:
+            return row + 1, len(prefix)
+        return None
+
     def caller(
         self, line: int, col: int, *, constructor: bool = False, factory: bool = False
     ) -> tuple[str, str] | None:
@@ -79,15 +103,8 @@ class CppSites:
             return None
         if factory:
             # Taking the address of a factory constructs nothing.
-            while node.parent and node.type not in {
-                "template_function",
-                "template_method",
-                "template_type",
-                "call_expression",
-                "function_definition",
-            }:
-                node = node.parent
-            if not _constructs_object(node):
+            node = _factory(node)
+            if not node or not _constructs_object(node):
                 return None
         elif not constructor and _function_value(node):
             return None
@@ -138,14 +155,24 @@ def _outer_name(node: Node) -> Node:
     return node
 
 
-def _constructs_object(node: Node) -> bool:
-    """Require a factory invocation or a construction tag used as an argument."""
-    if node.type not in {"template_type", "template_function", "template_method"}:
-        return False
+def _factory(node: Node) -> Node | None:
+    while node.parent and node.type not in {"call_expression", "function_definition"}:
+        if node.type in {"template_type", "template_function", "template_method"}:
+            return node
+        node = node.parent
+    return None
+
+
+def _first_argument(node: Node) -> Node | None:
     arguments = node.child_by_field_name("arguments")
     if not arguments:
-        return False
-    argument = next((n for n in arguments.named_children if n.type != "comment"), None)
+        return None
+    return next((n for n in arguments.named_children if n.type != "comment"), None)
+
+
+def _constructs_object(node: Node) -> bool:
+    """Require a factory invocation or a construction tag used as an argument."""
+    argument = _first_argument(node)
     if not argument:
         return False
     decl = argument.child_by_field_name("declarator")
