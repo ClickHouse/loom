@@ -20188,7 +20188,7 @@ in ClickHouse as before.
      `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
      check this rule.
 
-834. **A read by request id stays inside its caller's scope** (no migration; no wire field
+835. **A read by request id stays inside its caller's scope** (no migration; no wire field
      added or removed). N's `run.reliance` with `request_id` lists the caller's own
      receipts of the request, and every reader's only to a caller who administers the
      namespace, by the rule the session reads hold; a request whose receipts are all
