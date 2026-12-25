@@ -1190,11 +1190,14 @@ class Sweep:
         if missing:
             raise NotBuilt(f"the server has no setting {', '.join(missing)}")
         self.now = {n: s["value"] for n, s in self.start.items()}
+        # Each value sent with no 200 back: a set that raised may have landed.
+        self.pending: dict[str, Any] = {}
 
     def __enter__(self) -> Sweep:
         return self
 
     def set(self, name: str, value: Any) -> None:
+        self.pending[name] = value
         with self.run.http() as http:
             r = http.post(
                 "/v1/admin/settings.set",
@@ -1206,7 +1209,7 @@ class Sweep:
             raise SettingRefused(
                 f"settings.set {name}={value} answered {r.status_code}: {_server_says(r)}"
             )
-        self.now[name] = value
+        self.now[name] = self.pending.pop(name)
         # Another process applies an override within the refresh interval.
         time.sleep(
             float(self.run.settings.get("runtime_overrides_refresh_seconds", {}).get("value", 10))
@@ -1217,28 +1220,46 @@ class Sweep:
     ) -> None:
         with self.run.http() as http:
             for name, start in self.start.items():
-                if self.now[name] == start["value"]:
+                # From the value sent with no answer first: a 409 there says it did not
+                # land, and the last value set is the one in force.
+                if name in self.pending and self._put_back(
+                    http, name, start, self.pending[name], unsure=True
+                ):
                     continue
-                body: dict[str, Any] = {"name": name, "expected": self.now[name]}
-                body.update(
-                    {"value": start["value"]} if start["source"] == "override" else {"clear": True}
-                )
-                try:
-                    r = http.post("/v1/admin/settings.set", json=body)
-                except httpx.HTTPError as e:
-                    self._unrestored(
-                        name, start["value"], f"settings.set raised {type(e).__name__}"
-                    )
-                    continue
-                if r.status_code != 200:
-                    why = f"settings.set answered {r.status_code}: {_server_says(r)}"
-                    self._unrestored(name, start["value"], why)
+                if self.now[name] != start["value"]:
+                    self._put_back(http, name, start, self.now[name])
 
-    def _unrestored(self, name: str, start: Any, why: str) -> None:
+    def _put_back(
+        self,
+        http: httpx.Client,
+        name: str,
+        start: Mapping[str, Any],
+        expected: Any,
+        *,
+        unsure: bool = False,
+    ) -> bool:
+        """Set `name` back to `start` from `expected`: False only for the 409 that says a
+        set `unsure` to have landed did not. A failure is kept (`_unrestored`)."""
+        body: dict[str, Any] = {"name": name, "expected": expected}
+        body.update({"value": start["value"]} if start["source"] == "override" else {"clear": True})
+        try:
+            r = http.post("/v1/admin/settings.set", json=body)
+        except httpx.HTTPError as e:
+            why = f"settings.set raised {type(e).__name__}"
+        else:
+            if r.status_code == 200:
+                return True
+            if unsure and r.status_code == 409:
+                return False
+            why = f"settings.set answered {r.status_code}: {_server_says(r)}"
+        self._unrestored(name, expected, start["value"], why)
+        return True
+
+    def _unrestored(self, name: str, left: Any, start: Any, why: str) -> None:
         """Keep a setting the sweep could not put back: it fails the run."""
-        said = f"left at {self.now[name]}, not set back to {start} ({why}): set it back by hand"
+        said = f"left at {left}, not set back to {start} ({why}): set it back by hand"
         print(f"{name} is {said}", flush=True)
-        self.run.unrestored[name] = row("fail", said, value=self.now[name], start=start)
+        self.run.unrestored[name] = row("fail", said, value=left, start=start)
         self.run.keep(f"restore_failed.{name}", self.run.unrestored[name])
 
 
@@ -1899,11 +1920,12 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
                 sweep.set(names[1], fetch)
                 cell = filter_cell(run, namespace, exact, ceiling)
                 cells.append({"postfilter_min_share": share, "fetch_multiplier": fetch, **cell})
-    withheld = [why for c in cells if (why := mix_withholds(c["mix"]) or c["off_graph"])]
+                # The leg is no evidence from here on: the cells left would spend for nothing.
+                if why := mix_withholds(cell["mix"]) or cell["off_graph"]:
+                    why = f"at share {share} and multiplier {fetch}, {why}"
+                    put("documents", row("withheld", why, cells=cells))
+                    return
     over = sorted({n for c in cells for n in c["over_ceiling"]})
-    if withheld:
-        put("documents", row("withheld", withheld[0], cells=cells))
-        return
     if over:
         put(
             "documents",
@@ -2177,29 +2199,22 @@ def attach_mix(run: ClassRun, tokens: dict[str, str], shape: ds.Shape) -> None:
         ds.Tokens(ops=headers["bot"], admin=headers["admin"]),
     )
     dsl.check_tokens(run.base_url, headers)
-    ds.serves_loaded_store(run.base_url, headers["bot"])
     run.load = dsl.LoadRun(docs, headers, dsl.read_questions(None, docs.rng))
     held = int(run.ch.query(f"SELECT count() FROM {run.corpus.numbered}").result_rows[0][0])
     run.mirrored = dsl.mirror_reader(run.load, min(ds.TARGET_ROWS, held), corpus)
 
 
 def reads_loaded_store(run: ClassRun) -> None:
-    """Refuse a server that does not read the run's ClickHouse: a semantic search of the
-    smallest documents scope, loaded there, returns a hit through it. Every leg moves the
-    server's settings, and `--apply-settings` stores there what was measured here."""
+    """Refuse a server that does not read the run's ClickHouse (`ds.serves_loaded_store`)
+    by a probe of the smallest documents scope. Every leg moves the server's settings,
+    `--apply-settings` stores there what was measured here, and the load mix's store is
+    in the same ClickHouse."""
     try:
         namespace = run.scope("documents", LADDER[0])
     except cf.ScopeRefused as e:
         raise SetupRefused(f"no documents scope to check the server against: {e}") from e
-    with run.http() as http:
-        r = http.post(f"/v1/{ds.SEARCH}", json=search_body(namespace, run.probes()[0].text))
-    where = f"a search of {ds.ORG}/{namespace} through {run.base_url}"
-    if r.status_code != 200:
-        raise SetupRefused(f"{where} answered {r.status_code}: {_server_says(r)}")
-    if not r.json().get("results"):
-        raise SetupRefused(
-            f"{where} returned no hit: the server does not read the store this run loaded"
-        )
+    text = run.probes()[0].text
+    ds.serves_loaded_store(run.base_url, run.admin, namespace=namespace, query=text)
 
 
 def stage_corpus(ch: Any, corpus: cf.CorpusSpec, args: argparse.Namespace) -> None:

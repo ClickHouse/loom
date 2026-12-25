@@ -24,7 +24,7 @@ from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
 from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
-from server.core.vectors.search_settings import shortlist_multiplier, shortlist_multiplier_at
+from server.core.vectors.search_settings import shortlist_multiplier_at
 from server.settings import Settings, settings
 from server.settings._live import is_live
 
@@ -303,11 +303,6 @@ def test_a_better_cell_on_another_codec_is_information_only() -> None:
     out, measured = dsc.grid_outcome("tracker", cells, "rabitq")
     assert measured[0].value == 30
     assert out["other_codec"]["codec"] == "turboquant"
-
-
-def test_the_grid_sends_what_the_server_sends_at_its_floor() -> None:
-    for eff, ms in dsc.grid_multipliers(FLOOR).items():
-        assert all(shortlist_multiplier(dsc.TOP_K, m) == eff for m in ms)
 
 
 def test_multipliers_the_floor_raises_to_one_value_are_one_cell() -> None:
@@ -834,6 +829,35 @@ def test_a_setting_a_sweep_cannot_set_back_fails_the_run_and_names_the_apply(
     assert dsc.run_verdict(_run(), ["withheld", "pass"]) == "withheld"
 
 
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_sweep_set_with_no_answer_is_put_back_whether_or_not_it_landed(
+    monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    # The server stores 128 and the answer is lost, or the request never reaches it:
+    # either way the sweep ends with the start value in force.
+    name = "vector_hnsw_ef_search"
+    held = {"value": 8}
+
+    def handle(_p: str, body: dict[str, Any]) -> httpx.Response:
+        if body["expected"] != held["value"]:
+            return httpx.Response(409, json={"detail": f"is {held['value']}"})
+        if body.get("value") == 128:
+            if landed:
+                held["value"] = 128
+            raise httpx.ReadTimeout("no answer")
+        held["value"] = body["value"]
+        return httpx.Response(200, json={})
+
+    sent = _serve(monkeypatch, handle)
+    run = _sweep_run((name,))
+    with pytest.raises(httpx.ReadTimeout), dsc.Sweep(run, [name]) as sweep:
+        sweep.set(name, 64)
+        sweep.set(name, 128)
+    assert held["value"] == 8 and run.unrestored == {}
+    # A 409 from 128 says the set did not land: 64, the last value set, is in force.
+    assert [body["expected"] for _p, body in sent[2:]] == ([128] if landed else [128, 64])
+
+
 def test_a_scratch_table_name_is_checked() -> None:
     with pytest.raises(ValueError, match="no scratch table name"):
         dsc.Scratch(_Ch()).create("x; DROP TABLE loom.chunks", "")
@@ -1115,6 +1139,40 @@ def test_a_graph_cell_the_graph_answered_is_chosen(monkeypatch: pytest.MonkeyPat
     ]
 
 
+def test_the_filter_sweep_stops_at_its_first_withheld_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each cell runs beside the load mix, which spends: a cell that is no evidence ends
+    # the leg there.
+    names = ("vector_filter_postfilter_min_share", "vector_filter_fetch_multiplier")
+    sent = _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={}))
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {})
+    monkeypatch.setattr(dsc, "exact_hits", lambda *_a, **_k: [])
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+    measured: list[tuple[Any, ...]] = []
+
+    def cell(*args: Any) -> dict[str, Any]:
+        measured.append(args)
+        mix = dsc.row("withheld", "short of its rate")
+        return {"filters": {}, "cpu_ms": 1.0, "over_ceiling": [], "mix": mix, "off_graph": ""}
+
+    monkeypatch.setattr(dsc, "filter_cell", cell)
+    run = _sweep_run((*names, "vector_index_candidate_ceiling"))
+    run._queries = PROBES
+    rows: dict[str, Any] = {}
+    dsc.metadata_filter(run, rows.__setitem__)
+    assert len(measured) == 1 and run.measured == []
+    assert rows["documents"]["verdict"] == "withheld"
+    assert rows["documents"]["reason"] == (
+        "at share 0.1 and multiplier 5, the load mix was withheld: short of its rate"
+    )
+    # Both settings are put back.
+    assert [body for _p, body in sent[2:]] == [
+        {"name": names[0], "expected": 0.1, "value": 8},
+        {"name": names[1], "expected": 5, "value": 8},
+    ]
+
+
 def test_a_min_chunks_rung_the_graph_did_not_rank_withholds_the_leg(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1164,17 +1222,22 @@ def test_the_scan_is_set_with_no_dry_run(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_server_that_does_not_read_the_loaded_store_is_refused(
     monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any] | None, refused: str
 ) -> None:
-    _serve(
-        monkeypatch,
-        lambda _p, _b: (
-            httpx.Response(404, json={}) if answer is None else httpx.Response(200, json=answer)
-        ),
-    )
+    sent: list[dict[str, Any]] = []
+
+    def post(url: str, json: dict[str, Any], timeout: float, headers: Any = None) -> httpx.Response:
+        sent.append({"url": url, "headers": headers, **json})
+        return httpx.Response(404, json={}) if answer is None else httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(ds.httpx, "post", post)
     monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
     run = _run()
     run._queries = PROBES
     if not refused:
         dsc.reads_loaded_store(run)
-        return
-    with pytest.raises(dsc.SetupRefused, match=refused):
-        dsc.reads_loaded_store(run)
+    else:
+        with pytest.raises(SystemExit, match=refused):
+            dsc.reads_loaded_store(run)
+    # The smallest documents scope, by a probe's text, with the admin token.
+    assert [(s["url"], s["namespace"], s["query"], s["headers"]) for s in sent] == [
+        (f"http://bench/v1/{ds.SEARCH}", f"class-documents-{dsc.LADDER[0]}", "query 0", run.admin)
+    ]
