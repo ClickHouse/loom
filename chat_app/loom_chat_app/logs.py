@@ -32,6 +32,9 @@ FIELDS = frozenset(
         "warnings",
         "checks",
         "days",
+        # Audiences and owner alerts: an alert's kind, a warning's detail.
+        "kind",
+        "detail",
     }
 )
 

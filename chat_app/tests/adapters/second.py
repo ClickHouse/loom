@@ -3,8 +3,8 @@ its own message keys, a 500-character text limit, a body of its own shape and po
 metadata kept beside the posts rather than on them. The core suite runs on both.
 
 Tests drive it as they drive the first: `messages`, `people`, `person_error`,
-`conversations`, `posts`, `marks` and `acks`. Importing the module registers it under its
-name.
+`conversations`, `members_of`, `posts`, `marks` and `acks`. Importing the module
+registers it under its name.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadMessage,
 )
-from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member
+from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member, target_conversation
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -48,6 +48,7 @@ class SecondPlatform:
     people: dict[str, Person] = field(default_factory=dict)
     person_error: PlatformError | None = None
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
+    members_of: dict[str, list[str]] = field(default_factory=dict)
     posts: list[MemoryPost] = field(default_factory=list)  # what the test reads
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -85,6 +86,12 @@ class SecondPlatform:
     async def conversation(self, ref: ConversationRef) -> ConversationInfo:
         return self.conversations.get(ref.conversation, DIRECT)
 
+    async def members(self, ref: ConversationRef) -> list[str]:
+        return list(self.members_of.get(ref.conversation, ()))
+
+    async def everyone(self) -> list[Person]:
+        return list(self.people.values())
+
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
@@ -94,8 +101,9 @@ class SecondPlatform:
         if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
             raise TypeError("post only inventory payloads")
         post_id = f"c-{len(self._metadata) + 1}"
-        self._metadata[post_id] = (target.conversation, dict(metadata))
-        posted = Posted(target.conversation, post_id)
+        conversation = target_conversation(target)
+        self._metadata[post_id] = (conversation, dict(metadata))
+        posted = Posted(conversation, post_id)
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
 
@@ -109,6 +117,8 @@ class SecondPlatform:
         self.marks.append((ref, mark))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
+        if not target.conversation:
+            return []
         return [
             FoundPost(Posted(conversation, post_id), meta.get("seq", ""))
             for post_id, (conversation, meta) in self._metadata.items()

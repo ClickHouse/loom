@@ -401,3 +401,68 @@ def test_the_command_exits_2_and_never_prints_the_value(
         assert json.loads(err) == {"refused": "invalid_value", "key": "store.lease_ttl_s"}
     else:
         assert err.startswith("config refused: invalid_value at store.lease_ttl_s: ")
+
+
+def test_audience_loads_with_its_defaults(tmp_path: Path, files: dict[str, str]) -> None:
+    audience = load(write(tmp_path, valid(files))).audience
+    assert (audience.workspace, audience.private, audience.map) == ("everyone", "asker", {})
+    assert (audience.membership_cache_s, audience.group_check_s) == (600, 3600)
+    assert audience.public_while_incomplete == "everyone" and audience.groups() == ()
+
+
+def test_an_audience_is_kept_as_loom_echoes_it(tmp_path: Path, files: dict[str, str]) -> None:
+    data = valid(files)
+    data["identity"]["owner_contact"] = "U0OWNER"
+    data["audience"] = {
+        "workspace": " Group:Staff ",
+        "private": "ASKER",
+        "map": {"C1": "group:eng", "C2": "group:staff"},
+    }
+    audience = load(write(tmp_path, data)).audience
+    assert (audience.workspace, audience.private) == ("group:staff", "asker")
+    assert audience.groups() == ("group:staff",)
+
+
+@pytest.mark.parametrize(
+    ("audience", "code", "path"),
+    [
+        ({"workspace": "staff"}, "invalid_value", "audience.workspace"),
+        ({"private": "group:"}, "invalid_value", "audience.private"),
+        ({"map": {"C1": "everyone"}}, "audience_map_not_group", "audience.map.C1"),
+        ({"map": {"C1": "group:has space"}}, "invalid_value", "audience.map.C1"),
+        ({"membership_cache_s": 601}, "out_of_bounds", "audience.membership_cache_s"),
+        ({"group_check_s": 599}, "out_of_bounds", "audience.group_check_s"),
+        ({"public_while_incomplete": "asker"}, "invalid_value", "audience.public_while_incomplete"),
+    ],
+)
+def test_the_audience_section_is_refused_by_its_code_and_path(
+    tmp_path: Path, files: dict[str, str], audience: dict[str, Any], code: str, path: str
+) -> None:
+    data = valid(files)
+    data["identity"]["owner_contact"] = "U0OWNER"
+    data["audience"] = audience
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [{"workspace": "group:staff"}, {"private": "group:staff"}, {"map": {"C1": "group:eng"}}],
+)
+def test_an_audience_naming_a_group_needs_the_owner_to_alert(
+    tmp_path: Path, files: dict[str, str], audience: dict[str, Any]
+) -> None:
+    data = valid(files)
+    data["audience"] = audience
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("owner_contact_required", "identity.owner_contact")
+
+
+def test_a_conversation_the_map_lists_twice_is_refused(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = valid(files)
+    data["identity"]["owner_contact"] = "U0OWNER"
+    text = yaml.safe_dump(data) + "audience:\n  map:\n    C1: group:eng\n    C1: group:staff\n"
+    error = refused(tmp_path, text)
+    assert (error.code, error.path) == ("audience_map_duplicate", "audience.map.C1")

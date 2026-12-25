@@ -31,6 +31,7 @@ from loom_chat_app.store.base import (
     REPLAYED,
     TURN_COLUMNS,
     VERIFIER_KEEP,
+    Delivery,
     DueTurns,
     NewTurn,
     PersonVerdict,
@@ -132,6 +133,13 @@ WHERE turn_id = :turn_id AND request_id = ''
 RETURNING request_id
 """
 
+_SET_DELIVERY = """
+UPDATE chat_turns SET delivery = :delivery,
+    dm_conversation = coalesce(nullif(:dm_conversation, ''), dm_conversation),
+    dm_message_key = coalesce(nullif(:dm_message_key, ''), dm_message_key), updated_at = :now
+WHERE turn_id = :turn_id
+"""
+
 _RENEW = """
 UPDATE chat_turns SET lease_until = :until, updated_at = :now
 WHERE turn_id IN (SELECT value FROM json_each(:turn_ids))
@@ -230,6 +238,30 @@ INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:name, :holder, :now)
 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 WHERE chat_app_meta.updated_at < :cutoff
 RETURNING key
+"""
+
+_META_CLAIM = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, '', :now)
+ON CONFLICT (key) DO NOTHING
+RETURNING key
+"""
+
+_META_RELEASE = """
+DELETE FROM chat_app_meta
+WHERE substr(key, 1, length(:prefix)) = :prefix
+  AND key NOT IN (SELECT value FROM json_each(:keep))
+"""
+
+_META_LEASE = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, :holder, :now)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+WHERE chat_app_meta.updated_at < :cutoff
+RETURNING key
+"""
+
+_META_PUT = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, :value, :now)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 """
 
 # The lock's holder, for a person to read; the lock itself decides.
@@ -561,6 +593,22 @@ class EmbeddedStore:
 
         return await self._run(set_id)
 
+    async def set_delivery(
+        self,
+        turn_id: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> None:
+        args = {
+            "turn_id": turn_id,
+            "delivery": delivery,
+            "dm_conversation": dm_conversation,
+            "dm_message_key": dm_message_key,
+        }
+        await self._rows(_SET_DELIVERY, args)
+
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
             return set()
@@ -748,6 +796,30 @@ class EmbeddedStore:
             return bool(db.execute(_CLAIM_DAILY, args).fetchall())
 
         return await self._run(claim)
+
+    async def meta_claim(self, key: str) -> bool:
+        return bool(await self._rows(_META_CLAIM, {"key": key}))
+
+    async def meta_delete(self, key: str) -> None:
+        await self._rows("DELETE FROM chat_app_meta WHERE key = :key", {"key": key})
+
+    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
+        await self._rows(_META_RELEASE, {"prefix": prefix, "keep": json.dumps(list(keep))})
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        def lease(db: sqlite3.Connection, now: datetime) -> bool:
+            cutoff = iso(now - timedelta(seconds=period_s))
+            args = {"key": key, "holder": holder, "now": iso(now), "cutoff": cutoff}
+            return bool(db.execute(_META_LEASE, args).fetchall())
+
+        return await self._run(lease)
+
+    async def meta_get(self, key: str) -> str | None:
+        rows = await self._rows("SELECT value FROM chat_app_meta WHERE key = :key", {"key": key})
+        return str(rows[0][0]) if rows else None
+
+    async def meta_put(self, key: str, value: str) -> None:
+        await self._rows(_META_PUT, {"key": key, "value": value})
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         retention = timedelta(days=retention_days)

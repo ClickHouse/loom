@@ -218,6 +218,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         ui: dict[str, Any] | None = None,
         identity: dict[str, Any] | None = None,
         limits: dict[str, Any] | None = None,
+        audience: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
@@ -234,6 +235,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 "limits": limits or {},
                 "ui": ui or {},
                 "readiness": {"status_file": str(tmp_path / "ready.json")},
+                "audience": audience or {},
             }
         )
 
@@ -304,10 +306,11 @@ def make_runner(
         identity: dict[str, Any] | None = None,
         limits: dict[str, Any] | None = None,
         readiness: Callable[[], State] = lambda: READY,
+        audience: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
         return Runner(
-            make_config(ui=ui, identity=identity, limits=limits, **store),
+            make_config(ui=ui, identity=identity, limits=limits, audience=audience, **store),
             backend.store,
             platform,
             loom_client,

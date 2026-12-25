@@ -23,6 +23,7 @@ from loom_chat_app.store.base import (
     REPLAYED,
     TURN_COLUMNS,
     VERIFIER_KEEP,
+    Delivery,
     DueTurns,
     NewTurn,
     PersonVerdict,
@@ -136,6 +137,13 @@ WHERE turn_id = $1 AND request_id = ''
 RETURNING request_id
 """
 
+_SET_DELIVERY = """
+UPDATE chat_turns SET delivery = $2,
+    dm_conversation = coalesce(nullif($3, ''), dm_conversation),
+    dm_message_key = coalesce(nullif($4, ''), dm_message_key), updated_at = now()
+WHERE turn_id = $1
+"""
+
 _RENEW = """
 UPDATE chat_turns SET lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id = ANY($1::text[]) AND lease_holder = $2 AND state = 'running'
@@ -245,6 +253,27 @@ INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 WHERE chat_app_meta.updated_at < now() - interval '23 hours'
 RETURNING key
+"""
+
+# A key exactly one of any claims made at once writes.
+_META_CLAIM = """
+INSERT INTO chat_app_meta (key, value) VALUES ($1, '') ON CONFLICT (key) DO NOTHING RETURNING key
+"""
+
+_META_RELEASE = """
+DELETE FROM chat_app_meta WHERE starts_with(key, $1) AND NOT key = ANY($2::text[])
+"""
+
+_META_LEASE = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+WHERE chat_app_meta.updated_at < now() - make_interval(secs => $3)
+RETURNING key
+"""
+
+_META_PUT = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 """
 
 _SWEEP_TURNS = """
@@ -456,6 +485,17 @@ class PostgresStore:
                 )
         return str(stored or request_id)
 
+    async def set_delivery(
+        self,
+        turn_id: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_SET_DELIVERY, turn_id, delivery, dm_conversation, dm_message_key)
+
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
             return set()
@@ -575,6 +615,31 @@ class PostgresStore:
     async def claim_daily(self, name: str, holder: str) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_CLAIM_DAILY, name, holder) is not None
+
+    async def meta_claim(self, key: str) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_META_CLAIM, key) is not None
+
+    async def meta_delete(self, key: str) -> None:
+        async with self._conn() as conn:
+            await conn.execute("DELETE FROM chat_app_meta WHERE key = $1", key)
+
+    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_RELEASE, prefix, list(keep))
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_META_LEASE, key, holder, float(period_s)) is not None
+
+    async def meta_get(self, key: str) -> str | None:
+        async with self._conn() as conn:
+            value = await conn.fetchval("SELECT value FROM chat_app_meta WHERE key = $1", key)
+        return None if value is None else str(value)
+
+    async def meta_put(self, key: str, value: str) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_PUT, key, value)
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         # Batches, each its own statement, so no sweep holds many row locks at once.

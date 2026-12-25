@@ -14,6 +14,12 @@ who holds a grant of their own and is active, with `who` replacing fields (`ABSE
 drops one) and `who_error` refusing instead. `/v1/ops.capabilities` answers
 `capabilities`, recording each request in `capabilities_asked`, and `/v1/health/ready`
 answers `health_status`.
+
+The stream's `loom.citations` event echoes what the answer read, as Loom does: the home
+namespace and the namespaces the request's `loom` object named, and the audience it sent,
+lower-cased, with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
+replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
+is in `members[group]`, with `members_error` refusing instead.
 """
 
 from __future__ import annotations
@@ -91,8 +97,16 @@ class FakeLoom:
         ]
         self.capabilities: dict[str, Any] = {
             "audit_reads_required": "off",
-            "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+            "ops": [
+                {"name": "assistant.ask", "request_fields": ["question", "turn_key", "audience"]}
+            ],
         }
+        self.options: list[dict[str, Any]] = []  # the body's `loom` object of each request
+        self.echo: dict[str, Any] = {}  # fields replacing the citations event's echo
+        self.coverage: dict[str, Any] | None = None  # replaces the fixture's coverage
+        self.members: dict[str, set[str]] = {}  # `group:<id>` -> its members' emails
+        self.members_error: tuple[int, dict[str, Any]] | None = None
+        self.members_asked: list[dict[str, Any]] = []  # each identity.members_in body
         self.capabilities_asked: list[dict[str, Any]] = []  # each request's body
         self.health_status = 200
         # question -> an error event sent once the stream started
@@ -150,11 +164,13 @@ class FakeLoom:
 
     async def _chat(self, request: Request) -> Response:
         body = await request.json()
-        key = str((body.get("loom") or {}).get("turn_key") or "")
+        options = dict(body.get("loom") or {})
+        key = str(options.get("turn_key") or "")
         question = str(body["messages"][-1]["content"])
         request_id = request.headers.get("X-Request-Id", "")
         sent = {name: request.headers.get(name, "") for name in _SENT}
         with self._lock:
+            self.options.append(options)
             self.requests.append(key)
             self.bearers.append(request.headers.get("Authorization", ""))
             self.questions.append(question)
@@ -168,7 +184,7 @@ class FakeLoom:
                 self.refused[reason] += 1
             status, detail = refusal(reason, run_id)
             return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
-        events = _replaced(self.events, "<run_id>", run_id)
+        events = [self._echoed(e, options) for e in _replaced(self.events, "<run_id>", run_id)]
         if question in self.stream_errors:
             events = [events[0], {"error": self.stream_errors[question]}]
         answer = self.answers.get(question)
@@ -177,6 +193,31 @@ class FakeLoom:
             media_type="text/event-stream",
             headers={"X-Request-Id": request_id},
         )
+
+    def _echoed(self, event: Any, options: dict[str, Any]) -> Any:
+        if not isinstance(event, dict) or event.get("object") != "loom.citations":
+            return event
+        echo: dict[str, Any] = {
+            "namespaces_read": ["handbook", *(options.get("namespaces") or [])],
+            "namespaces_unread_count": 0,
+        }
+        if options.get("audience") is not None:
+            echo["audience"] = str(options["audience"]).strip().lower()
+        echo |= self.echo
+        if self.coverage is not None:
+            echo["coverage"] = self.coverage
+        return {k: v for k, v in (event | echo).items() if v is not ABSENT}
+
+    async def _members_in(self, request: Request) -> Response:
+        body = await request.json()
+        with self._lock:
+            self.members_asked.append(body)
+        if self.members_error is not None:
+            status, detail = self.members_error
+            return JSONResponse({"detail": detail}, status)
+        members = self.members.get(str(body.get("group")), set())
+        persons = [str(p) for p in body.get("persons") or []]
+        return JSONResponse({"all_members": all(p in members for p in persons), "unresolved": 0})
 
     async def _whoami(self, request: Request) -> Response:
         asked = {name: request.headers.get(name, "") for name in _SENT}
@@ -283,6 +324,7 @@ class FakeLoom:
                 Route("/oauth/token", self._token, methods=["POST"]),
                 Route("/v1/whoami", self._whoami, methods=["GET"]),
                 Route("/v1/ops.capabilities", self._capabilities, methods=["POST"]),
+                Route("/v1/identity.members_in", self._members_in, methods=["POST"]),
                 Route("/v1/health/ready", self._health, methods=["GET"]),
             ]
         )
