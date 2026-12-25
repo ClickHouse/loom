@@ -122571,6 +122571,8 @@ pub enum NamespaceRegisterOutputCleanUpAuto {
 #[non_exhaustive]
 pub struct NamespaceRegisterOutput {
     pub registered: bool,
+    #[serde(default = "default_namespace_register_output_created")]
+    pub created: bool,
     pub namespace: String,
     pub updated_at: String,
     #[serde(default = "default_namespace_register_output_visibility")]
@@ -175081,6 +175083,9 @@ fn default_namespace_ontology_verbs_output_stored_forms(
 fn default_namespace_ontology_verbs_output_skipped() -> Option<NamespaceOntologyVerbsOutputSkipped>
 {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_created() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
