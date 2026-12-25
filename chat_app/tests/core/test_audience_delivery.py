@@ -35,7 +35,8 @@ pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 MAPPED = {"map": {"channel-1": "group:eng"}}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
 THREAD = Target("channel-1", "m1")
-DM = Target.dm("member-1")
+# The asker's direct conversation, as the progress message posted there first recorded it.
+DM = Target(dm_conversation("member-1"), "")
 
 NOT_READY = State(0.0, (Failure("loom_not_ready"),), (), ("handbook",))
 

@@ -26,6 +26,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    MarkKey,
     NewTurn,
     PersonVerdict,
     State,
@@ -129,6 +130,76 @@ UPDATE chat_turns
  WHERE turn_id = $1 AND jsonb_array_length(COALESCE(marks->'posted', '[]'::jsonb)) < $3
    AND NOT COALESCE(marks->'posted', '[]'::jsonb)
            @> jsonb_build_array(jsonb_build_object('key', $2::jsonb->>'key'))
+"""
+
+# Sets open[key] only when it is absent. `jsonb_set` never creates a missing parent, so
+# the open object is merged instead.
+_CLAIM_MARK = """
+UPDATE chat_turns
+   SET marks = marks || jsonb_build_object('open',
+                 COALESCE(marks->'open', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb)),
+       updated_at = now()
+ WHERE turn_id = $1 AND NOT (COALESCE(marks->'open', '{}'::jsonb) ? $2)
+RETURNING turn_id
+"""
+
+_DROP_MARK = """
+UPDATE chat_turns
+   SET marks = marks || jsonb_build_object('open', COALESCE(marks->'open', '{}'::jsonb) - $2::text),
+       updated_at = now()
+ WHERE turn_id = $1
+"""
+
+_REQUEST_STOP = """
+UPDATE chat_turns SET stop_requested_at = COALESCE(stop_requested_at, now()), updated_at = now()
+WHERE turn_id = $1 AND state IN ('stored', 'admitted', 'running')
+RETURNING state
+"""
+
+_STOPS_FOR = """
+SELECT turn_id FROM chat_turns
+WHERE state = 'running' AND lease_holder = $1 AND stop_requested_at IS NOT NULL
+"""
+
+_OPEN_IN_SESSION = """
+SELECT * FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND requester = $5
+  AND state IN ('stored', 'admitted', 'running') AND marks->'open'->'status'->>'thread' = $4
+ORDER BY posted_at, turn_id
+LIMIT 1
+"""
+
+_OTHER_SESSION_OWNER = """
+SELECT 1 FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND state = 'running'
+  AND turn_id <> $4 AND marks->'open'->'status'->>'thread' = $5
+LIMIT 1
+"""
+
+# The predicate is the partial index's. The claim moves updated_at and the attempt
+# count, then commits: no platform call runs under the row lock.
+_CLAIM_UNSETTLED = """
+UPDATE chat_turns t
+   SET marks = jsonb_set(t.marks, '{settle_attempts}',
+                         to_jsonb(COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)),
+       updated_at = now()
+ WHERE t.turn_id IN (
+       SELECT turn_id FROM chat_turns
+        WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
+          AND COALESCE((marks->>'settle_attempts')::int, 0) < $2
+          AND updated_at < now() - make_interval(secs => LEAST(600,
+                  5 * power(2, COALESCE((marks->>'settle_attempts')::int, 0))))
+        ORDER BY updated_at
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED)
+RETURNING t.*
+"""
+
+_ABANDON_UNSETTLED = """
+UPDATE chat_turns SET marks = jsonb_set(marks, '{open}', '{}'::jsonb), updated_at = now()
+WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
+  AND COALESCE((marks->>'settle_attempts')::int, 0) >= $1
+RETURNING turn_id
 """
 
 # A concurrent setter's id wins: the turn keeps the first one.
@@ -483,6 +554,54 @@ class PostgresStore:
         async with self._conn() as conn:
             row = await conn.fetchrow("SELECT * FROM chat_turns WHERE turn_id = $1", turn_id)
         return None if row is None else _turn(row)
+
+    async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_CLAIM_MARK, turn_id, key, dict(value)) is not None
+
+    async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_DROP_MARK, turn_id, key)
+
+    async def request_stop(self, turn_id: str) -> State | None:
+        async with self._conn() as conn:
+            return cast(State | None, await conn.fetchval(_REQUEST_STOP, turn_id))
+
+    async def stops_for(self, holder: str) -> list[str]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_STOPS_FOR, holder)
+        return [row["turn_id"] for row in rows]
+
+    async def open_in_session(
+        self, platform: str, workspace: str, conversation: str, thread: str, requester: str
+    ) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(
+                _OPEN_IN_SESSION, platform, workspace, conversation, thread, requester
+            )
+        return None if row is None else _turn(row)
+
+    async def other_session_owner(self, turn: Turn, thread: str) -> bool:
+        async with self._conn() as conn:
+            found = await conn.fetchval(
+                _OTHER_SESSION_OWNER,
+                turn.platform,
+                turn.workspace,
+                turn.conversation,
+                turn.turn_id,
+                thread,
+            )
+        return found is not None
+
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[Turn]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_CLAIM_UNSETTLED, limit, max_attempts)
+        return [_turn(row) for row in rows]
+
+    async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_ABANDON_UNSETTLED, max_attempts)
+        return [row["turn_id"] for row in rows]
 
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         async with self._conn() as conn:

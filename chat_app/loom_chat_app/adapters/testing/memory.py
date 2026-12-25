@@ -1,22 +1,25 @@
 """A chat platform held in memory: conversations and their members, messages, people,
-posts with their payload and metadata, private posts, marks, acks, an event queue, the
-scopes the app uses and is granted, and how long its connection has been down. Tests
-drive it through `emit`, `conversations`, `members_of`, `messages`, `people`, the `*_error`
-fields, `scopes`, `granted`, `down_s`, `posts`, `marks` and `lookups`. A person's direct
+posts with their payload and metadata, private posts, marks, session statuses, acks, an
+event queue, the scopes the app uses and is granted, and how long its connection has been
+down. Tests drive it through `emit`, `conversations`, `members_of`, `messages`, `people`,
+the `*_error` fields, `fail`, `latency_s`, `scopes`, `granted`, `down_s`, `posts`,
+`updates`, `deleted`, `marks`, `statuses`, `calls` and `lookups`. A person's direct
 conversation with the app is `dm_conversation(user_id)`."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 from collections import Counter
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     ConversationInfo,
+    ConversationKind,
     ConversationRef,
     FoundPost,
     MessageRef,
@@ -24,8 +27,10 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformEvent,
     Posted,
+    SessionState,
     Target,
     ThreadMessage,
+    ThreadRef,
 )
 from loom_chat_app.renderer import ir
 
@@ -37,10 +42,16 @@ def member(user_id: str, **changes: Any) -> Person:
 
 
 def render(doc: ir.Document) -> ir.Payload:
-    """The document as plain text, one line per node with text: how the test platforms
-    render."""
-    text = "\n".join(node.text for node in doc.nodes if node.text)
-    return ir.Payload({"text": text}, text)
+    """The document as plain text, one line per node with text, and its buttons beside:
+    how the test platforms render."""
+    text = "\n".join(n.text for n in doc.nodes if n.text and not isinstance(n, ir.Button))
+    buttons = [[n.action, n.text, n.value] for n in doc.nodes if isinstance(n, ir.Button)]
+    return ir.Payload({"text": text, "buttons": buttons} if buttons else {"text": text}, text)
+
+
+def check_payload(payload: object) -> None:
+    if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
+        raise TypeError("post only inventory payloads")
 
 
 DIRECT = ConversationInfo("direct", external=False)
@@ -70,6 +81,8 @@ class MemoryPost:
 
 @dataclass
 class MemoryPlatform:
+    SETTLED: ClassVar[frozenset[str]] = frozenset({"no_post", "no_mark"})
+    GONE: ClassVar[frozenset[str]] = frozenset({"conversation_gone"})
     name: str = "testing"
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
     # A person not listed is a `member` of the workspace.
@@ -82,10 +95,20 @@ class MemoryPlatform:
     members_of: dict[str, list[str]] = field(default_factory=dict)
     members_error: PlatformError | None = None
     people_error: PlatformError | None = None  # raised by every directory read when set
+    # What the platform shows: an update replaces a post's payload, a delete removes it.
     posts: list[MemoryPost] = field(default_factory=list)
-    marks: list[tuple[MessageRef, str]] = field(default_factory=list)
+    updates: list[MemoryPost] = field(default_factory=list)  # each update, as it read
+    deleted: list[Posted] = field(default_factory=list)
+    marks: list[tuple[MessageRef, str]] = field(default_factory=list)  # placed, not removed
+    statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
+    status_kinds: frozenset[ConversationKind] = frozenset({"direct", "public", "private"})
     acks: list[PlatformEvent] = field(default_factory=list)
-    lookups: Counter[str] = field(default_factory=Counter)  # calls by method
+    lookups: Counter[str] = field(default_factory=Counter)  # person and conversation lookups
+    calls: list[str] = field(default_factory=list)  # each post, update, delete, mark and status
+    # The errors the next calls of a method raise, in order, and every call's wait.
+    fail: dict[str, list[PlatformError]] = field(default_factory=dict)
+    latency_s: float = 0.0
+    _keys: itertools.count[int] = field(default_factory=lambda: itertools.count(1))
     scopes: frozenset[str] = frozenset()  # what the app uses
     granted: frozenset[str] = frozenset()
     down_s: float = 0.0  # what `down_for` answers
@@ -141,24 +164,66 @@ class MemoryPlatform:
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
+    async def _call(self, method: str) -> None:
+        """One platform call: its wait, then the next error injected for it, if any."""
+        self.calls.append(method)
+        if self.latency_s:
+            await asyncio.sleep(self.latency_s)
+        if self.fail.get(method):
+            raise self.fail[method].pop(0)
+
+    def _shown(self, posted: Posted) -> int:
+        for i, post in enumerate(self.posts):
+            if post.posted == posted:
+                return i
+        raise PlatformError("no_post", retryable=False)
+
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("post only inventory payloads")
-        posted = Posted(target_conversation(target), f"post-{len(self.posts) + 1}")
+        check_payload(payload)
+        await self._call("post")
+        posted = Posted(target_conversation(target), f"post-{next(self._keys)}")
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("post only inventory payloads")
-        posted = Posted(target.conversation, f"private-{len(self.posts) + 1}")
+        check_payload(payload)
+        await self._call("post_private")
+        posted = Posted(target.conversation, f"private-{next(self._keys)}")
         self.posts.append(MemoryPost(target, payload, {}, posted, private_to=user_id))
 
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        check_payload(payload)
+        await self._call("update")
+        i = self._shown(posted)
+        self.posts[i] = dataclasses.replace(self.posts[i], payload=payload)
+        self.updates.append(self.posts[i])
+
+    async def delete(self, posted: Posted) -> None:
+        await self._call("delete")
+        del self.posts[self._shown(posted)]
+        self.deleted.append(posted)
+
     async def mark(self, ref: MessageRef, mark: str) -> None:
+        await self._call("mark")
         if (ref, mark) not in self.marks:
             self.marks.append((ref, mark))
+
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        await self._call("unmark")
+        if (ref, mark) not in self.marks:
+            raise PlatformError("no_mark", retryable=False)
+        self.marks.remove((ref, mark))
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        return kind in self.status_kinds
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        await self._call("set_status")
+        self.statuses.append((ref, state, title))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:  # a `Target.dm`: nothing names its conversation

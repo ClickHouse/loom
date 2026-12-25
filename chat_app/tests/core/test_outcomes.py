@@ -138,7 +138,7 @@ async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_p
     await both_passes(store, runner)
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason, waiting.attempts) == ("admitted", kept, 0)
-    assert platform.posts == []
+    assert [p.payload.entry for p in platform.posts] == ["progress"]  # it waits with the turn
     # Loom named a wait: the turn is not due before it.
     assert await store.pick(runner.holder, TTL) is None
     del fake_loom.errors[QUESTION]
@@ -196,7 +196,7 @@ async def test_a_misconfigured_turn_counts_once_however_many_attempts_its_note_t
     failures = [PlatformError("internal_error", retryable=True)]
 
     async def flaky(*args: Any, **kwargs: Any) -> Any:
-        if failures:
+        if failures and kwargs["metadata"]["part"] != "progress":
             raise failures.pop()
         return await post(*args, **kwargs)
 
@@ -242,7 +242,7 @@ async def test_a_running_turn_key_is_asked_again_with_no_post(
     await both_passes(store, make_runner())
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason) == ("stored", "running")
-    assert platform.posts == []
+    assert [p.payload.entry for p in platform.posts] == ["progress"]  # it waits with the turn
 
 
 async def test_a_cut_stream_is_asked_again_until_the_turn_is_dead(

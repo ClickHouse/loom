@@ -23,6 +23,9 @@ class Method:
     token: Literal["bot", "app"]
     scopes: frozenset[str]  # the bot scopes it needs in the conversations the app serves
     verb: Literal["GET", "POST_JSON", "POST_FORM"] = "POST_FORM"
+    # Whether a rate-limited call waits the platform out here. One that does not raises
+    # `PlatformRateLimited` at once: its caller drops the call or retries on its own.
+    waits: bool = True
 
 
 _CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
@@ -30,10 +33,15 @@ _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
 
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
+        # The session status of an answer's thread.
+        "agents.sessions.setStatus": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "apps.connections.open": Method("app", frozenset()),
         "auth.test": Method("bot", frozenset()),
+        "chat.delete": Method("bot", frozenset({"chat:write"})),
         "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
+        # Only a progress update, which is dropped when the platform is busy.
+        "chat.update": Method("bot", frozenset({"chat:write"}), "POST_JSON", waits=False),
         "conversations.history": Method("bot", frozenset({"im:history"}), "GET"),
         "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
         "conversations.members": Method("bot", _CONVERSATIONS_READ, "GET"),
@@ -41,6 +49,7 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
             "bot", frozenset({"channels:history", "groups:history", "im:history"}), "GET"
         ),
         "reactions.add": Method("bot", frozenset({"reactions:write"})),
+        "reactions.remove": Method("bot", frozenset({"reactions:write"})),
         "users.info": Method("bot", _USERS_READ, "GET"),
         "users.list": Method("bot", _USERS_READ, "GET"),
     }
@@ -97,11 +106,12 @@ class WebApi:
                 raise PlatformError("unreachable") from None
             if resp.status_code != 429:
                 break
+            wait = _seconds(resp.headers.get("Retry-After"))
+            if not spec.waits:
+                raise base.PlatformRateLimited(wait)
             if retry == self.RATE_RETRIES:
                 raise PlatformError("ratelimited", status=429)
-            await asyncio.sleep(
-                min(_seconds(resp.headers.get("Retry-After")), self.RATE_WAIT_MAX_S)
-            )
+            await asyncio.sleep(min(wait, self.RATE_WAIT_MAX_S))
         if resp.status_code >= 500:
             raise PlatformError(f"http_{resp.status_code}", status=resp.status_code)
         try:
