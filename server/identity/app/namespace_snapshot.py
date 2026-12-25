@@ -238,6 +238,10 @@ async def _restore_payload(
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
+    # The rows' label sets and removal entries, before any row: each refuses alone.
+    await memory_snapshot.record_labels(
+        input.org, input.target_namespace, rows, actor=writer_actor()
+    )
     return rows, erased, protected
 
 
@@ -399,6 +403,10 @@ async def handle_namespace_restore(
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
+    # A restored key's version under the other name (target or its derived shadow) goes once
+    # the restored one is in: a crash between the two leaves two live versions, which reads
+    # resolve by the served one.
+    await memory_snapshot.supersede_other_names(rows, ch=ch)
 
     await _restore_types(ch, input, now)
 

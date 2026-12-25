@@ -830,10 +830,14 @@ async def test_session_brief_revises_under_the_policy(monkeypatch) -> None:
     assert llm.systems == [with_policy(SYSTEM_PROMPT, _POLICY)]
 
 
+# A turn's namespace and label columns as its read selects them: a plain turn of `chat`.
+_PLAIN_TURN = {"namespace": "chat", "label_set_id": 0, "reach_removed": []}
+
+
 async def test_the_conversation_titler_titles_under_the_policy(monkeypatch) -> None:
     from server.knowledge.workers import conversation_titler as titler
 
-    turns = [{"role": "user", "content": "Fix the login bug."}]
+    turns = [{"role": "user", "content": "Fix the login bug.", **_PLAIN_TURN}]
 
     async def opening_turns(
         org: str, namespace: str, thread_id: str, *, limit: int
@@ -852,7 +856,9 @@ async def test_the_conversation_titler_titles_under_the_policy(monkeypatch) -> N
     assert await titler._make_title(row, None, llm) == "titled"  # type: ignore[arg-type]
     assert llm.systems == [with_policy(titler._TITLE_SYSTEM, _POLICY)]
     # An opening turn that reads as a card number makes no model call.
-    turns[:] = [{"role": "user", "content": "My card number is 4111 1111 1111 1111."}]
+    turns[:] = [
+        {"role": "user", "content": "My card number is 4111 1111 1111 1111.", **_PLAIN_TURN}
+    ]
     llm.systems.clear()
     assert await titler._make_title(row, None, llm) is None  # type: ignore[arg-type]
     assert llm.systems == []
@@ -953,7 +959,7 @@ async def test_unreadable_titler_holds_the_thread_and_titles_it_once_read(
     async def opening_turns(
         org: str, namespace: str, thread_id: str, *, limit: int
     ) -> list[dict[str, Any]]:
-        return [{"role": "user", "content": "Fix the login bug."}]
+        return [{"role": "user", "content": "Fix the login bug.", **_PLAIN_TURN}]
 
     async def insert_thread(new_row: dict[str, Any]) -> None:
         inserted.append(new_row)

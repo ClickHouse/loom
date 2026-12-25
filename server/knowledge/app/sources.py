@@ -1268,6 +1268,7 @@ _MIRRORED_COUNTS = (
     "absent_held",
     "copies",
     "reader_stats",
+    "dropped_elements",
     "fields",
 )
 
@@ -1295,6 +1296,7 @@ def _assigned_sync(
     created_at = as_aware_utc(src.created_at) or now
     interval = assigned_interval(config, access=src.access)
     shown = schedule.shown(detail, version=src.version, interval=interval, now=now)
+    shown["api_version_held"] = schedule.api_version_held(detail, config.profile_digest)
     counted = src.access != domain.MIRRORED_ACCESS
     if not counted:
         for key in _MIRRORED_COUNTS:
@@ -2147,13 +2149,14 @@ async def _governance(
     found: list[KnowledgeSource],
     syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, GovernanceView]:
-    """Each served source's governance view, from its controls, acting changes,
-    governance row, rules and sync state (`syncs`, the caller's read; read here when
-    None): four statements and the namespace's retention, whatever the count. One admin
-    check: every pending change field and the rules show to an admin only."""
+    """The governance view of each source that takes retention
+    (`domain.retention_governed`), from its controls, acting changes, governance row, rules
+    and sync state (`syncs`, the caller's read; read here when None): four statements and
+    the namespace's retention, whatever the count. One admin check: every pending change
+    field and the rules show to an admin only."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    if not any(domain.served(s) for s in found):
+    if not any(domain.retention_governed(s) for s in found):
         return {}
     admin = await source_controls.is_admin(org, namespace)
     return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
@@ -2162,8 +2165,8 @@ async def _governance(
 def _fill_governance(
     found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
 ) -> None:
-    """Each served source's retention, reaction and exclusion rule fields from its view,
-    and a recording source's held store deletions in its sync block; a source whose
+    """The retention, window, reaction and exclusion rule fields of each source with a
+    view, and a recording source's held store deletions in its sync block; a source whose
     retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
@@ -5493,7 +5496,8 @@ async def _drop_governance(
     is written empty, and its follow-mode id, its check's id and the id of the check that
     one replaced join those ids. Answers {name: ids cancelled}, whose candidates the
     caller cancels after the lease. The caller holds the sources lease."""
-    governed = [s for s in srcs if domain.governed(s)]  # a mirrored source's rules go too
+    # A mirrored source's rules go too, and an assigned source's retention.
+    governed = [s for s in srcs if domain.governed(s) or domain.retention_governed(s)]
     if not governed:
         return {}
     names = [s.name for s in governed]

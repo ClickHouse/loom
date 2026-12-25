@@ -911,6 +911,11 @@ def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
 
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
+    local = input.source_mode == "local_read"
+    if local:
+        if input.names or input.diff:
+            raise ValidationError("local_read needs a single edit or a flow")
+        input = input.model_copy(update={"include_related_source": False})
     if input.flow_to:
         from server.code.app.symbol.flow import edit_flow
 
@@ -922,19 +927,31 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
     elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
+    # File validation and packing can still change the cost or refuse the answer.
+    pending: dict[str, Any] | None = (
+        {} if (local or input.token_budget) and not input.names else None
+    )
     if input.at_commit:
-        answer = await _edit_context_at_commit(input)
+        answer = await _edit_context_at_commit(input, pending)
     elif input.names:
         return await _batched_edit_context(input)
     else:
-        answer = await _single_edit_context(input)
-    if input.token_budget and not input.names:
-        from server.code.app.symbol.edit_budget import pack_edit
+        answer = await _single_edit_context(input, pending)
+    if pending is not None:
+        from server.code.app.symbol.edit_budget import local_read, pack_edit
 
+        if local:
+            local_read(answer, input.name)
         budget = input.token_budget
         if input.reply_chars:
-            budget = min(budget, max(1, (input.reply_chars - 3) // 4))
+            ceiling = max(1, (input.reply_chars - 3) // 4)
+            budget = min(budget or ceiling, ceiling)
         packed = pack_edit(answer, input.name, budget)
+        if pending:
+            pending["tokens_returned"] = packed.tokens_returned
+            if local:
+                pending["args"] = dict(pending.get("args") or {}, source_mode="local_read")
+            schedule_code_trace(**pending)
         set_code_span_attributes(tokens_returned=packed.tokens_returned)
         return packed
     return answer
@@ -1129,7 +1146,9 @@ async def _confirm_at(at: AtCommit) -> None:
     await at_commit.confirm(at, op="code.edit_context")
 
 
-async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
+async def _edit_context_at_commit(
+    input: CodeEditContextInput, pending: dict[str, Any] | None
+) -> CodeSymbolOutput:
     """The answer for a caller's names read at `at_commit`: each name as the head reads
     it, the targets and the names `token_budget` cut under the caller's own names."""
     at, at_head, differs = await _names_at_head(input)
@@ -1142,9 +1161,9 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
         )
     elif kept:
         try:
-            out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+            out = await _single_edit_context(input.model_copy(update={"name": kept[0]}), pending)
         except ValidationError:
-            if input.token_budget:
+            if input.token_budget or input.source_mode == "local_read":
                 # A shipment can explain the mismatch. Return its retry before a 422.
                 await _confirm_at(at)
             raise
@@ -1175,21 +1194,27 @@ def _caller_targets(
     return targets
 
 
-async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
+async def _single_edit_context(
+    input: CodeEditContextInput, pending: dict[str, Any] | None
+) -> CodeSymbolOutput:
     from server.code.app.symbol.edit_target import EditTarget, locate_edit_target
 
     if input.clues:
         started = time.monotonic()
         target = await locate_edit_target(input)
         if target.declarations:
-            return await _batched_edit_context(
-                input.model_copy(update={"token_budget": 0}), located=target, started=started
+            answer, _ = await _read_batch(
+                input.model_copy(update={"token_budget": 0}),
+                located=target,
+                started=started,
+                pending=pending,
             )
+            return answer
     else:
         target = EditTarget(name=input.name)
-    answer = await _edit_context_for_target(input, target)
+    answer = await _edit_context_for_target(input, target, pending=pending)
     if (
-        input.token_budget
+        (input.token_budget or input.source_mode == "local_read")
         and len(answer.definitions) == 1
         and not answer.ambiguous
         and not answer.edit_targets
@@ -1207,6 +1232,7 @@ async def _edit_context_for_target(
     target: EditTarget,
     *,
     in_batch: bool = False,
+    pending: dict[str, Any] | None = None,
     related_test_names: tuple[str, ...] = (),
 ) -> CodeSymbolOutput:
     if not target.name:
@@ -1221,6 +1247,7 @@ async def _edit_context_for_target(
                     "clues",
                     "names",
                     "include_related_source",
+                    "source_mode",
                     "at_commit",
                     "token_budget",
                 }
@@ -1238,9 +1265,14 @@ async def _edit_context_for_target(
         match_witnesses=target.matches,
         related_test_names=related_test_names,
         standalone_edit=not in_batch,
+        pending=pending,
         include_related_source=input.include_related_source,
     )
-    if input.token_budget and not in_batch and len(out.definitions) == 1:
+    if (
+        (input.token_budget or input.source_mode == "local_read")
+        and not in_batch
+        and len(out.definitions) == 1
+    ):
         for match in target.matches:
             if _matches_source(out.definitions[0], [match]):
                 out.edit_budget["match_line"] = match["line"]
@@ -1365,6 +1397,7 @@ async def _read_batch(
     started: float | None = None,
     diff_reads: int | None = None,
     runs_of: Counter[str] | None = None,
+    pending: dict[str, Any] | None = None,
 ) -> tuple[CodeSymbolOutput, dict[str, str]]:
     """The answer for a batch of names, each resolved once before any read, and each name
     mapped to the first name that shares its read (`_shared_read_key`). `diff_reads` is
@@ -1445,6 +1478,7 @@ async def _read_batch(
         started,
         op_name="code.edit_context",
         query="\n".join(input.clues if located else read),
+        pending=pending,
         args={
             "names_n": len(names),
             "shape": shape,
@@ -1480,8 +1514,6 @@ def _placed_definitions(
 ) -> tuple[list[CodeUnit], list[CodeEditContextTarget]]:
     """A batch's definitions, each once, and an `edit_targets` entry for each answered
     name pointing at its definitions."""
-    from server.code.app.enrich import merge_indirect_caller_sources
-
     definitions: list[CodeUnit] = []
     positions: dict[str, int] = {}
     targets: list[CodeEditContextTarget] = []
@@ -1495,11 +1527,26 @@ def _placed_definitions(
             if index == len(definitions):
                 definitions.append(unit)
             else:
-                merge_indirect_caller_sources(definitions[index], unit)
-                merge_calls(definitions[index], unit)
+                definitions[index] = _merge_edit_unit(definitions[index], unit)
             indices.append(index)
         targets.append(_edit_target_entry(name, result, indices))
     return definitions, targets
+
+
+def _merge_edit_unit(first: CodeUnit, later: CodeUnit) -> CodeUnit:
+    """Previewing a later read must not change what an earlier budget can return."""
+    from server.code.app.enrich import merge_indirect_caller_sources
+
+    if first is later:
+        return first
+    merged = first.model_copy(update={"examples": [example.copy() for example in first.examples]})
+    merge_indirect_caller_sources(merged, later)
+    merge_calls(merged, later)
+    # Test links describe one gate result. Keep its rows and state together.
+    if not (first.test_link_state or first.tests) and (later.test_link_state or later.tests):
+        merged.tests = later.tests
+        merged.test_link_state = later.test_link_state
+    return merged
 
 
 def _unit_key(unit: CodeUnit) -> str:
@@ -1512,6 +1559,8 @@ def _unit_key(unit: CodeUnit) -> str:
             "callers": True,
             "callees": True,
             "callees_truncated": True,
+            "tests": True,
+            "test_link_state": True,
         }
     )
 
@@ -1592,16 +1641,21 @@ def _cut_to_budget(
     kept, `unread` with the cut names in `names` order, and the kept names' reads."""
     from server.code.domain.units import estimate_json_tokens, estimate_unit_tokens
 
-    seen: set[str] = set()
+    seen: dict[str, CodeUnit] = {}
     tokens = 0
     fits = len(read)
     for index, name in enumerate(read):
         result = by_name[name]
         for unit in result.definitions:
             key = _unit_key(unit)
-            if key not in seen:
-                seen.add(key)
-                tokens += estimate_unit_tokens(unit)
+            prior = seen.get(key)
+            if prior is unit:
+                continue
+            if prior is not None:
+                unit = _merge_edit_unit(prior, unit)
+                tokens -= estimate_unit_tokens(prior)
+            seen[key] = unit
+            tokens += estimate_unit_tokens(unit)
         tokens += estimate_json_tokens(result.candidates)
         if tokens > token_budget:
             fits = max(index, 1)
@@ -1800,6 +1854,7 @@ async def handle_code_symbol(
     match_witnesses: list[dict[str, Any]] | None = None,
     related_test_names: tuple[str, ...] = (),
     standalone_edit: bool = False,
+    pending: dict[str, Any] | None = None,
     include_related_source: bool = True,
 ) -> CodeSymbolOutput:
     require_code_intel()
@@ -1918,13 +1973,7 @@ async def handle_code_symbol(
         uses = brief
     elif legs.brief_declined:
         uses_skipped = "several_definitions"
-    route = (
-        "symbol_exact+uses"
-        if input.uses
-        else ("symbol_exact+uses_brief" if brief else "symbol_exact")
-    )
-    if matched_members:
-        route = "edit_context_members"
+    route = _symbol_route(input, brief, matched_members)
     shape = legs.shape if lead_ran else _served_shape(input, brief)
     note_budget_shape(shape)
     trace_run_id = _symbol_trace(
@@ -1936,6 +1985,7 @@ async def handle_code_symbol(
         tokens,
         started,
         op_name=op_name,
+        pending=pending,
         args=answer_args(
             input,
             "pr_number",
@@ -2018,6 +2068,14 @@ def _served_shape(input: CodeSymbolInput, brief: dict[str, Any]) -> str:
     return "uses_brief" if brief else ""
 
 
+def _symbol_route(input: CodeSymbolInput, brief: dict[str, Any], members: bool) -> str:
+    if members:
+        return "edit_context_members"
+    if input.uses:
+        return "symbol_exact+uses"
+    return "symbol_exact+uses_brief" if brief else "symbol_exact"
+
+
 def _symbol_trace(
     input: Any,
     org: str,
@@ -2030,13 +2088,15 @@ def _symbol_trace(
     op_name: str = "code.symbol",
     args: dict[str, Any] | None = None,
     query: str | None = None,
+    pending: dict[str, Any] | None = None,
 ) -> str:
     """The code.symbol trace row; returns its run id. `args` are the knobs that shaped the
     answer (pr_number, near_paths_n, uses_brief, picked_by, shape); the bare lookup writes
     none."""
 
     trace_run_id = new_trace_run_id()
-    schedule_code_trace(
+    emit = schedule_code_trace if pending is None else pending.update
+    emit(
         org=org,
         ns=ns,
         op=op_name,

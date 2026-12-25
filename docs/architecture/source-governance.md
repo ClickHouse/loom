@@ -16,10 +16,10 @@ document for good with a `document` rule, or a whole source with its documents
 asked.
 
 This page covers the controls, change and rule tables, the preview and its hash, the
-pending change, exclusion rules, the sync gate that keeps items out before a fetch, the
-governance pass, a recording source's follow-the-store, the blocked sync state, the
-rolling-upgrade gate, both memory authorities, what removing a source does and removing
-one for good. The
+pending change, a source assigned to a worker, exclusion rules, the sync gate that keeps
+items out before a fetch, the governance pass, a recording source's follow-the-store,
+the blocked sync state, the rolling-upgrade gate, both memory authorities, what removing
+a source does and removing one for good. The
 documents a removal leaves and how they are purged is
 [decision lineage](decision-lineage.md#purge); legal holds are
 [legal holds](legal-holds.md).
@@ -28,7 +28,7 @@ documents a removal leaves and how they are purged is
 
 | Table                         | Key                                                                 | Holds                                                                                                                                                                                                                                |
 | ----------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, and the source id it was written for                                                                      |
+| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served or assigned source's retention, its scope, the explicit scope the person sent, a recording source's `recording_links` switch, an assigned source's first-run window (`backfill_days`), and the source id it was written for |
 | `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it, and a removal for good's reason and requester                 |
 | `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a recording or gdrive source read to recognize and kept out: past retention, or under the id of the rule that matched after `describe` or an export's parse; with their item time, so a later listing does not read them again |
 | `knowledge_source_rules`      | `(org, namespace, source_name, rule_id)`, RMT(version)              | each exclusion rule: its kind, typed value, normalized match keys, note, state (`active`, `removed`), who added and removed it, a `document` rule's reason and requester, and the source id it was written for                       |
@@ -88,9 +88,89 @@ The retention that deletes a source's documents first is answered as
 `effective_retention`: the source's own (counted from item time), or its namespace's or
 org's (counted from when Loom stored the copy).
 
-Only a source whose copies live in the namespace takes retention (a shared-credential
-source). A connected, crawl or worker source keeps its copies elsewhere: `set_retention`
-and an add with `retention` refuse it with `BAD_CONFIG` (`not_governable`).
+Only a source whose copies live in the namespace takes retention: a shared-credential
+source, or a source assigned to a worker whose access is `namespace`
+([assigned sources](#assigned-sources)). A connected or crawl source, a source worker's
+own registration and a mirrored assigned source keep their copies elsewhere:
+`set_retention` and an add with `retention` refuse them with `BAD_CONFIG`
+(`not_governable`).
+
+## Assigned sources
+
+A source assigned to a worker subject whose copies live in the namespace (a worker,
+mapped, table, push or feed source; `sources.retention_governed`) takes retention and a
+first-run window. It takes no exclusion rules, and its retention reaches every document:
+`set_retention` refuses `retention_scope: discussions` on it with `BAD_CONFIG`
+(`retention_scope_not_supported`), and the window on any other source with
+`backfill_not_supported` (a Slack source sets its window when it is added). A mirrored
+assigned source takes neither: its copies live in the mirror, and a controls row it kept
+from before an access switch is not applied to it. The switch to the mirror cancels a
+retention change that waits its hour, whose candidates the next pass cancels, so no
+change waits where no view shows it and none applies on a switch back. A
+`set_retention` planned before such a switch reads the source again under the sources
+lease and answers `not_governable`, also when the switch found no change to cancel and
+so left the plan's fingerprint as it was. Removing an assigned source drops its controls
+and cancels its pending change, as for a served source
+([removing a source](#removing-a-source)).
+
+An upload's item time is its `modified_at`, the item's last change upstream. The worker
+lists and fetches on its own host, so retention applies in three places:
+
+- **The floor.** `knowledge.source.worker.claim` answers the turn `item_floor`: the later
+  of the retention cut-off and the window's start (`created_at` less `backfill_days`), as
+  an ISO 8601 UTC time, or `""` when neither applies. The worker skips a listed item
+  changed before the floor that has no copy, without fetching it, and keeps it in what
+  it has seen, so it is not reported gone; its turn log counts it as `kept_out`. A
+  worker that does not know the field fetches every item, and the put keeps the item
+  out.
+- **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
+  nothing, for an upload whose item time is past retention, or before the window with
+  no copy at its address, nor at the listed id a moved document's upload names
+  (`moved_from`). A copy already stored is written again when its item changes,
+  however far before the window, since the window says how far back the first run reads
+  and deletes nothing; a change past retention is not written, and the governance pass
+  removes that copy. Both decide in one order, the exclusion list, then retention and
+  the window, then a person erasure's keep-out, all before the secret screen, so an
+  upload kept out is never screened. Every worker already reads `unchanged` as nothing
+  to write. The turn reads the controls once, with its secret policy, and uses them for
+  at most 30 s; controls that cannot be read refuse the put with `PRECONDITION_FAILED`
+  (`retention_unreadable`), and the claim starts no turn of the source and names it in
+  `attention` as `blocked` with the same reason, as for an exclusion list it cannot
+  read.
+- **Retirement.** A copy the worker reports gone whose item time is already past
+  retention, and that no legal hold keeps, is removed by the retention funnel
+  (`document_removals.privacy_remove`, cause `retention`) for good, as the governance
+  pass would remove it. Every other reported copy retires as reported, a held one with
+  the reported path's deferral, which retires it once the hold is released whatever
+  the retention says then, since the upstream reported it gone. Every copy retires as
+  reported when the controls, the copies' heads or the holds cannot be read. The commit
+  reads the controls for this itself, not from the turn's cache: a retention cleared or
+  lengthened is in force at once.
+
+A worker that follows moves (a sitemap reader that follows redirects) is asked where a
+listed document it sent no put lives only when a full listing leaves a copy unnamed,
+and only until each such copy is found. When the documents the floor kept out
+outnumber those copies, the worker first asks its reader which copies it reports gone
+and looks only for the rest, since a move ends where a document is found: a page
+removed from the site costs one question, not one about each document the window keeps
+out, and the search asks at most two questions for each listed document with no put.
+A held document the reader finds moved to an id with no copy is uploaded there with its
+listed id as `moved_from`: the source holds the document, so the window does not keep
+it out, and the listed copy is reported gone once the moved one is stored. A moved
+document the source holds nowhere, changed before the floor, gets no put and counts as
+`kept_out`.
+
+The governance pass visits such a source for retention as it visits a served one
+([the governance pass](#the-governance-pass)), so a change that deletes stored
+documents is previewed, confirmed and waits its hour. An item with no item time never
+expires and is never kept out. `backfill_days` is null until set, which reads every
+item; `0` reads only items changed after the source was added. A wider window, or a
+longer retention, lets the next full listing fetch the older items no copy holds: an
+incremental turn lists only what changed since its checkpoint, a full listing comes
+each full interval, and `knowledge.source.sync_now` with `full` asks for one. A push
+source stores them only when its owner pushes them again. A narrower window deletes
+nothing stored. A save that changes only the window is in force at once, even while a
+retention change waits its hour, and its answer names that change.
 
 ## Rolling sources
 
@@ -1376,7 +1456,11 @@ such build reports. For the same reason a rule of the kinds `author`, `label`, `
 `path_prefix` or `min_length` is written, by `set_rules` or by an add, only once every
 live replica runs migration 295 (rule 530); a dry run, and a call that adds only the
 earlier kinds, are answered. A replica without follow-the-store keeps the switch as
-stored but neither checks Zoom nor removes what Zoom deleted (rule 401).
+stored but neither checks Zoom nor removes what Zoom deleted (rule 401). Retention and the
+first-run window of an [assigned source](#assigned-sources) are written only once every
+live replica runs migration 421, which adds `backfill_days`; until then `set_retention`
+on such a source answers `OVERLOADED` with `reason: "rollout_incomplete"`, and a dry run
+is answered (rule 850).
 
 The thread cut needs no gate (rule 483). Its two keys of the governance row,
 `thread_after` and `purge_owed`, hold no change id, and a build a release behind keeps
@@ -1626,6 +1710,7 @@ release ([legal holds](legal-holds.md#revocation-purges)).
 | Set retention when adding                     | `knowledge.source.add` `retention`                        | no       | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
 | Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | `update` | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
 | Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
+| Set an assigned source's first-run window     | `set_retention` `backfill_days`, `backfill_all`           | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --backfill-days`, `--backfill-all`                          | **Privacy and retention…**'s **First run reads back (days)**                                                |
 | Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes      | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |
 | Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes      | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                                                 | Recently deleted (Restore unavailable)                                                                      |
 | Check whether a document was deleted          | `audit.list` `document` or `document_day`                 | yes      | `agent.audit.list(document=…)`                | `loom.call("audit.list", …)`                     | `loom audit document`                                                               | Audit log, **Check a document**                                                                             |

@@ -265,6 +265,10 @@ for one more [at each change of topic](claude-code.md#recall-when-the-topic-chan
 `LOOM_PROMPT_CONTEXT=off` stops both and the
 [team vocabulary](../team-vocabulary.md#in-a-coding-session), which `LOOM_VOCABULARY=off`,
 or `"vocabulary": false` in `~/.loom/config.json`, stops alone.
+With [compact code pointers](claude-code.md#what-a-prompt-gets), set
+`LOOM_PROMPT_FOCUS=on` to send up to eight recently read or edited paths to the
+checkout's own index, or `LOOM_PROMPT_CONNECTIVITY=support` to rank structural
+searches by connections. A shell read never suppresses a later lookup.
 `LOOM_PROMPT_RECALL_FORMAT=pointers` prints each recalled record as one line, and the
 `recall format` line of `$loom-status` says that it is set. `LOOM_RECALL_HOLDOUT=10`,
 set in the environment Codex starts from, gives one session in ten

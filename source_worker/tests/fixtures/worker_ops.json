@@ -226,6 +226,10 @@
             "generation": {
               "type": "integer"
             },
+            "item_floor": {
+              "default": "",
+              "type": "string"
+            },
             "items": {
               "items": {
                 "$ref": "#/$defs/KnowledgeSourceWorkerItem"
@@ -907,6 +911,17 @@
           "default": false,
           "type": "boolean"
         },
+        "dropped_elements": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
+        },
         "error": {
           "default": "",
           "maxLength": 32,
@@ -982,6 +997,12 @@
             "$ref": "#/$defs/KnowledgeSourceWorkerObservation"
           },
           "type": "array"
+        },
+        "observed_api_version": {
+          "default": "",
+          "maxLength": 64,
+          "pattern": "^[\\x21-\\x7e]*$",
+          "type": "string"
         },
         "org": {
           "type": "string"
@@ -1346,6 +1367,11 @@
           "maxLength": 40,
           "type": "string"
         },
+        "moved_from": {
+          "default": "",
+          "maxLength": 2048,
+          "type": "string"
+        },
         "name": {
           "maxLength": 64,
           "type": "string"
@@ -1596,6 +1622,11 @@
             "modified_at": {
               "default": "",
               "maxLength": 40,
+              "type": "string"
+            },
+            "moved_from": {
+              "default": "",
+              "maxLength": 2048,
               "type": "string"
             },
             "payload": {

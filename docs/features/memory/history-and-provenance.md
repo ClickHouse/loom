@@ -1501,9 +1501,12 @@ counts, while it lives and after it is deleted or renamed. `stewardship.get` ans
 `stewardship.review` answers 422 as for an item not under stewardship. Under ClickHouse
 with a memory retention window set, a deleted memory's rows leave when the window
 passes, and its item then reads `missing` to you. A reader of the label sees the item
-as usual, except under the Postgres memory authority, where a memory stored in the
-namespace's derived shadow reads `missing` to a reader of its label
-([stewardship](../../architecture/stewardship.md#how-a-state-is-derived)).
+as usual, except that a document stored in the namespace's derived shadow, and under the
+Postgres memory authority a memory stored there, reads `missing` to a reader of its label
+([stewardship](../../architecture/stewardship.md#how-a-state-is-derived)). The audit row
+of an assign or a review of such an item names its key, so `audit.list` lists it only to
+the readers of the label, the same way
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 
 ### Recording a review
 

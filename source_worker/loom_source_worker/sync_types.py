@@ -35,6 +35,9 @@ ReaderCode = Literal[
     # longer ago than the source's permission lag: none of it left the worker.
     "access_missing",
     "acl_stale",
+    # The upstream reports another API version than the one its mapping was reviewed
+    # against: a person reviews the mapping again.
+    "api_version_changed",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -56,10 +59,11 @@ class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
     headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's: with
-    `upstream_disabled`, what an upstream admin does to turn the API on again.
-    `follow_up` says a fetch failed in a call after its first, one that reads more of
-    the document: the document is counted under that reason, and the failure says
+    is text the approved mapping itself holds, never the upstream's, or with
+    `api_version_changed` the version the upstream reported, at most 64 visible ASCII
+    characters: with `upstream_disabled`, what an upstream admin does to turn the API on
+    again. `follow_up` says a fetch failed in a call after its first, one that reads more
+    of the document: the document is counted under that reason, and the failure says
     nothing of whether the document is there or readable."""
 
     def __init__(
@@ -169,7 +173,9 @@ class SyncDocument:
     `facets`); a put carries neither. `labels` names the namespaces whose Loom reads the
     document was produced from, `()` for content from outside Loom and None when the
     reader declares nothing; `derived_from_run` a run whose recorded reads it derives
-    from, '' for none."""
+    from, '' for none. `dropped` counts the elements the HTML conversion of its text left
+    out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`); empty for
+    a document no conversion made."""
 
     id: str
     title: str
@@ -187,6 +193,7 @@ class SyncDocument:
     facets: tuple[FacetOut, ...] = ()
     labels: tuple[str, ...] | None = None
     derived_from_run: str = ""
+    dropped: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -217,6 +224,16 @@ class ToolCaller(Protocol):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult: ...
+
+
+@runtime_checkable
+class ServesVersion(Protocol):
+    """A `ToolCaller` whose session learns the version its server names when it opens
+    (`serverInfo.version`). A host's channel and a recording name none."""
+
+    async def server_version(self, deadline: float) -> str:
+        """The version the server named, the session opened first; '' for none."""
+        ...
 
 
 class SourceReader(Protocol):
@@ -382,9 +399,10 @@ class FollowsMoves(Protocol):
     was listed at, when `follows_moves` answers True. A listing names where a document
     was, so the id it moved to is known only from the upstream. A fetch that failed
     after the move still names the id through `moved_to`. A listed document that holds
-    no copy and gets no put, after `over_cap` or `over_budget`, is not fetched: when a
-    full listing leaves a copy unnamed, the engine asks `locate` where such documents
-    live instead."""
+    no copy and gets no put, after `over_cap` or `over_budget`, or older than the turn's
+    item floor, is not fetched: when a full listing leaves a copy unnamed, the engine
+    asks `locate` where such documents live instead, about those the floor kept out
+    only while `removed` does not report the unnamed copy gone."""
 
     def follows_moves(self) -> bool: ...
 

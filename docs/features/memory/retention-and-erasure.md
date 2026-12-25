@@ -634,9 +634,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 419 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 421 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `420_erasure_receipts.sql`
+holds erasures from the last time any build before migration `422_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1126,6 +1126,12 @@ before the backup. The receipt's fields:
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   Each `objects.` count is a first listing page, so it reads as "at least".
+- `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other
+  namespaces labelled with an erased name, or carrying a removal of one, that the erasure
+  left in place, read by no one: those in a namespace the requester does not administer or
+  under a label it cannot read, each version its table keeps once merged counted. An org
+  admin's later erasure of the name erases them
+  ([labels](../../architecture/labels.md#erasure)).
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.
@@ -1198,7 +1204,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`420_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`422_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -2251,8 +2257,14 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `get`, name
-the erasures waiting on it; a release's `would_run.erasures` names those it lets finish.
+read, and that both count only the others. A namespace erasure counts there too a
+document of another namespace, labelled with an erased name or carrying a removal of one,
+that a hold of that namespace covers, and takes it once the hold is released: the versions
+it would have taken, never a version written during the hold. A labelled document is kept
+by every hold of the namespace it is stored under a label for, and counts under that
+namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`,
+and a document's `waiting_erasure` in `get`, name the erasures waiting on it; a release's
+`would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until
 it has, `knowledge.move` answers `erased` for the document unless a hold refuses the call

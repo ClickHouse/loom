@@ -68,6 +68,7 @@ from server.erasure.api.erasure import (
 )
 from server.erasure.app import (
     hold_waits,
+    label_reach,
     person_export,
     speaker_added,
     speaker_derived,
@@ -339,7 +340,12 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
 
     ignored = _removed_purge(input)
     async with saga_session():
-        input, row, erasure_id, now = await begin_erasure(input)
+        detail = ""
+        if input.scope_type in ("namespace", "namespace_list"):
+            detail = await label_reach.plan_detail(
+                input.org, scope_namespaces(input.scope_type, input.scope_value)
+            )
+        input, row, erasure_id, now = await begin_erasure(input, detail=detail)
         out = await run_saga(
             input=input,
             row=row,
@@ -471,7 +477,8 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
     )
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
-        input, row, erasure_id, now = await begin_erasure(input)
+        detail = await label_reach.plan_detail(org, [namespace])
+        input, row, erasure_id, now = await begin_erasure(input, detail=detail)
         out = await run_saga(
             input=input,
             row=row,
@@ -1291,6 +1298,9 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         await _set_derived_fields(out, str(row["org"]), counts)
     if scope_type == "speaker":
         await _set_added_fields(out, str(row["org"]), speaker, _shown_by(auth, view), counts)
+    if label_reach.STEP in (row.get("steps_completed") or ()):
+        # The rows other namespaces hold labelled with an erased name that its plan left.
+        out.derived_outside_scope = label_reach.outside(str(row.get("detail") or ""))
     fields = (
         await _hold_fields(
             "erasure.status",

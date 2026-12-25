@@ -1215,11 +1215,11 @@ claim a handler reads from the token itself (the membership ops, the new name of
 a token with no role map), the join rule of `namespace.join`, the right of the owner a
 first write named to complete a registration, a collection a handler reads through the
 sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
-nothing. A stored answer whose handler admitted the caller by one of
-these is served to any token of the same org, subject and pinned end user that passes
-the role gate and the checks the answer records: a token whose role map does not reach
-the namespace reads the answer the first call was given, and so does a repeat of a join
-once its grant is revoked or the namespace closed; nothing is written for either.
+nothing. A stored answer whose handler admitted the caller by one of these is served to
+any token of the same org, subject and pinned end user through the same parties that
+passes the role gate and the checks the answer records: a token whose role map does not
+reach the namespace reads the answer the first call was given, and so does a repeat of a
+join once its grant is revoked or the namespace closed; nothing is written for either.
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
@@ -1593,17 +1593,22 @@ rows that each process holds (`server/identity/app/namespace_classification.py`)
 reads again once it is 30 s old (`_TTL_S`). The process that restricts a namespace adds
 it to its own snapshot at once (`note_restricted`), and to the snapshot that each of its
 reads under way keeps, since such a read may return the rows from before the write. Every
-other process enforces it within 30 s while it can read the classification. A read that
-fails serves the last snapshot while the read that filled it began under
-`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` ago (600 s), the bound a token check lives with
-while the revocation list cannot be read. Past that the lookup raises
-`ClassificationUnavailable` until a read succeeds, as it does in a process that holds no
-snapshot: every call on a namespace of the org that the restricted check decides (any but
-a collection) is refused, a direct grant's holder included, in the words of any other
-refusal, and counted as the server's failure. So a namespace restricted after the
-snapshot was read stays unenforced on a process that cannot read the classification for
-at most that long. Under the Postgres authority the snapshot is read from the registry's
-head and patched by name from its notices, under the same limit
+other process enforces it once a read it began after the write has answered, and it
+begins one at the first call that finds its snapshot 30 s old: within 30 s while that
+read answers within 5 s. On ClickHouse the read belongs to the process and is shared by
+the org's calls: a call waits for it only while it is under 5 s old, whichever call
+started it, and is then answered from the last snapshot until the read ends. While a read
+is under way, as after one that failed, a call is answered from the last snapshot only
+while the read that filled it began under `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` ago
+(600 s), the bound a token check lives with while the revocation list cannot be read.
+Past that a call waits for the read, and a read that fails raises
+`ClassificationUnavailable`, as in a process that holds no snapshot: every call on a
+namespace of the org that the restricted check decides (any but a collection) is refused,
+a direct grant's holder included, in the words of any other refusal, and counted as the
+server's failure. So a namespace restricted after the snapshot was read stays unenforced,
+on a process whose reads of the classification fail or take longer than 5 s, for at most
+that long. Under the Postgres authority the snapshot is read from the registry's head and
+patched by name from its notices, under the same limit
 ([cache generations](storage-layout.md#cache-generations)).
 
 A caller who may not read a restricted namespace is answered as for a name that does not
@@ -3884,9 +3889,13 @@ duplicate check) serves no hit and makes no lookup. Besides the document hits:
   `internal`: a client posts `internal` to any audience of the request's org, whose
   members need not be the other org's. An issue whose namespace is not known reads
   `unknown`;
-- a catalogue card by its namespace. A live source's operation reads `item_access`: its
-  card lists the operation only to the roles and subjects it admits, not to every reader
-  of the namespace;
+- a catalogue card by its namespace. A live source's operation reads `item_access` for a
+  read under no audience that narrows it: its card lists the operations the caller's role
+  and subject admit, which may be fewer readers than the namespace's, and the hit does
+  not say which. Under an audience that narrows the read, the card lists only an
+  operation whose spec keeps it to no role or subject, of a source that reads no
+  person's account, which every reader of the namespace may call, so the operation reads
+  its namespace's label as the card does, refined for the audience as below;
 - a row stored for one user (`user_id` other than `-`), a profile section among them,
   reads `personal`;
 - a live hit, of `search.query` or `knowledge.search`, reads `personal`: it is read

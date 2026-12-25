@@ -637,7 +637,7 @@ def _after_restore(journal: JournalRun, out: Measured, *, deadline: float) -> No
     finding of the drill, and `out` keeps what was measured before it."""
     from server.cli import restore
 
-    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
+    with restore.bulk_deadline(dry_run=False):
         try:
             run_connected(
                 lambda ch: measure(ch, journal, out, deadline=deadline, by_class=planes()),

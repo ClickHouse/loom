@@ -539,3 +539,44 @@ def test_fixed_cost_uses_actual_reuse_and_needs_marginal_savings() -> None:
     incomplete = billing.loaded_cost(rows, plan)["arms"]
     assert incomplete["A"]["loaded_per_solve"] is None
     assert incomplete["F"]["break_even"] is None
+
+
+@pytest.mark.parametrize("client", ["exec-json", "stream-json"])
+def test_candidate_search_policy_is_frozen_and_isolated(tmp_path, spec, client):
+    profile = tmp_path / "candidate"
+    (profile / "plugin").mkdir(parents=True)
+    (profile / ".codex").mkdir()
+    (profile / ".codex/config.toml").touch()
+    (profile / "plugin/.claude-plugin").mkdir()
+    (profile / "plugin/.claude-plugin/plugin.json").write_text("{}")
+    candidate = dict(
+        home=str(profile),
+        version="1",
+        tool_prefix="mcp__candidate__",
+        ranking=dict(connectivity="weighted"),
+    )
+    spec.update(arms=["A", "F"], format=client, profiles={"F": candidate})
+    with pytest.raises(ValueError, match="compact"):
+        Study.model_validate(spec)
+    candidate["compact"] = True
+    study = Study.model_validate(spec)
+    plan, _ = freeze(study)
+    for cell in plan["cells"]:
+        env = {}
+        arm = cell["arm"]
+        native(study, study.tasks[0], arm, tmp_path / arm, env, plan)
+        if arm == "F":
+            assert cell["candidate_search"] == candidate["ranking"]
+            assert env["LOOM_PROMPT_CONNECTIVITY"] == "weighted"
+            assert "LOOM_PROMPT_FOCUS" not in env
+        else:
+            assert "candidate_search" not in cell
+            assert not any(k.startswith("LOOM_PROMPT") for k in env)
+    candidate["ranking"]["focus"] = True
+    with pytest.raises(ValueError):
+        Study.model_validate(spec)
+    candidate["ranking"] = dict(connectivity="support")
+    assert freeze(Study.model_validate(spec))[0]["protocol"] != plan["protocol"]
+    candidate["ranking"]["connectivity"] = "guess"
+    with pytest.raises(ValueError):
+        Study.model_validate(spec)

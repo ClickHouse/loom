@@ -831,6 +831,16 @@ restores one and rolls back.
 | `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422, and so is a memory value nested more than 100 arrays and objects deep, which `memory.set` refuses too: that 422 names the memory. A collection is refused: its snapshot restores into a plain namespace |
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                                                                                                                                                              |
 
+A snapshot holds the labelled rows of the namespace's derived shadow its caller may
+read, each with its label entries and removals, and a restore stores such a row in the
+target's shadow under the same label, with its label set and removal entries stored first
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A restored key
+keeps one current version: its live version under the other name, target or shadow, is
+tombstoned. A restore of a labelled row answers 503 `rollout_incomplete` until every
+replica runs a build that stores labelled rows. A build before that one restores every
+row into the target unlabelled, so until then a snapshot holds the namespace's own rows
+alone, without their labels, as that build's snapshot does.
+
 A snapshot row keeps the namespace and id a copy was made from only when the caller
 reads that namespace, and its audit tail names a copy's source to the same callers; for
 any other caller the row carries no lineage, and a restore stores it as an uncopied row.
@@ -969,7 +979,13 @@ says; then:
    Over the typed records written since the point, it then sends again each Postgres head
    ClickHouse lacks and closes each active ClickHouse record no head holds, after running
    the first boot's record copies if the restore predates them ([storage
-   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
+   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both. After a
+   Postgres restore, `--apply` also stores in the label removal summary each removal entry
+   a ClickHouse row carries, since ClickHouse keeps the rows published after the point and
+   a row whose entry the restored summary lacks would be read by every reader its removal
+   leaves out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That
+   read scans every table whose rows carry removals, so an applied reconcile of either store
+   runs under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
@@ -1671,7 +1687,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `420_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `422_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1689,7 +1705,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 420 wrote it best effort after), or by its ledger row in the day before
+  before migration 422 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1829,13 +1845,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 419 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 421 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 419 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 421 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 419 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `420_erasure_receipts.sql` was
+  process of any build to 421 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `422_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats

@@ -1,0 +1,208 @@
+"""Live profiles: what one file must hold to load, its digest, which leaves the service
+records out, and the digest of each operation, which Loom computes the same way."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from live_fakes import ACCOUNT_AUDIENCE, ORG, http_op
+from loom_source_worker import live_profiles
+from loom_source_worker.direct_backend import ApprovedProfile
+from loom_source_worker.live_profiles import (
+    live_op_sha256,
+    load_live_profiles,
+    parse_live_profile,
+)
+from loom_source_worker.mapping_budget import MappingRefused
+from loom_source_worker.mcp_client import MCPSourceConfig
+from mapped_fakes import ORIGIN, PATH, tool_call
+
+# The digest vector Loom's own tests read too.
+_VECTOR = Path(__file__).parent / "fixtures" / "live_op_digest.json"
+_ACCOUNTS = ApprovedProfile(
+    MCPSourceConfig(endpoint=ACCOUNT_AUDIENCE, bearer_audience=ACCOUNT_AUDIENCE), (ORG,)
+)
+_ELSEWHERE = ApprovedProfile(
+    MCPSourceConfig(
+        endpoint="https://other.example.com/mcp", bearer_audience="https://other.example.com/mcp"
+    ),
+    (ORG,),
+)
+_APPROVED = {_ACCOUNTS.digest: _ACCOUNTS, _ELSEWHERE.digest: _ELSEWHERE}
+
+
+def _tool_op(**keys: Any) -> dict[str, Any]:
+    op: dict[str, Any] = {
+        "name": "get_status",
+        "description": "The state of one service.",
+        "call": tool_call("get_status", service={"$param": "service"}),
+        "parameters": {
+            "type": "object",
+            "properties": {"service": {"type": "string", "maxLength": 64}},
+            "required": ["service"],
+            "additionalProperties": False,
+        },
+        "golden": {"service": "api"},
+    }
+    return op | keys
+
+
+def _document(**keys: Any) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "organizations": [ORG, "globex"],
+        "origin": ORIGIN,
+        "transport": "http",
+        "account_profile": _ACCOUNTS.digest,
+        "service_records": {ORG: str(uuid4())},
+        "live_ops": [http_op()],
+    }
+    return document | keys
+
+
+def _parse(document: dict[str, Any], content_bytes: int = 2_000_000) -> Any:
+    return parse_live_profile(json.dumps(document).encode(), _APPROVED, content_bytes=content_bytes)
+
+
+def test_a_profile_loads_its_operations_with_the_digest_each_was_written_with() -> None:
+    profile = _parse(_document())
+    assert profile.organizations == {ORG, "globex"}
+    assert (profile.origin, profile.transport, profile.mcp_path) == (ORIGIN, "http", None)
+    entry = profile.ops["get_item"]
+    assert entry.op.kind == "get" and entry.sha256 == live_op_sha256(http_op())
+    # Each declared parameter's schema, compiled when the profile loads.
+    assert entry.validators.keys() == {"id"}
+    assert entry.validators["id"].is_valid("one") and not entry.validators["id"].is_valid(1)
+    mcp = _parse(_document(transport="mcp", mcp_path=PATH, live_ops=[_tool_op()]))
+    assert mcp.mcp_path == PATH and mcp.ops["get_status"].op.credential_mode == "service"
+
+
+def test_the_digest_leaves_out_the_service_records_and_holds_everything_else() -> None:
+    document = _document()
+    digest = _parse(document).digest
+    assert _parse(document | {"service_records": {}}).digest == digest
+    assert _parse(document | {"service_records": {"globex": str(uuid4())}}).digest == digest
+    for changed in (
+        {"organizations": [ORG]},
+        {"account_profile": None},
+        {"live_ops": [http_op(max_rows=5)]},
+    ):
+        assert _parse(document | changed).digest != digest, changed
+
+
+def test_an_operations_digest_is_the_vector_loom_computes() -> None:
+    vector = json.loads(_VECTOR.read_text())
+    assert live_op_sha256(vector["op"]) == vector["sha256"]
+    profile = _parse(_document(live_ops=[vector["op"]]))
+    assert profile.ops["service_status"].sha256 == vector["sha256"]
+    spelled = json.loads(json.dumps(vector["op"], indent=4, sort_keys=False))
+    assert live_op_sha256(spelled) == vector["sha256"]
+    with_default = copy.deepcopy(vector["op"]) | {"credential_mode": "service"}
+    assert live_op_sha256(with_default) != vector["sha256"]
+
+
+_ONCE = "each organization once"
+_SHAPE = "sent over the profile's transport"
+
+
+@pytest.mark.parametrize(
+    ("changed", "refusal"),
+    [
+        ({"organizations": [ORG, ORG]}, _ONCE),
+        ({"organizations": [ORG, "*"]}, _ONCE),
+        ({"organizations": [ORG, "acmé"]}, _ONCE),
+        ({"organizations": []}, "at least 1"),
+        ({"origin": "http://pages.example.com"}, "origin is written as"),
+        ({"origin": "https://pages.example.com/api"}, "origin is written as"),
+        ({"transport": "mcp"}, "protocol server's path"),
+        ({"mcp_path": PATH}, "protocol server's path"),
+        ({"bearer_audience": "an audience"}, "bearer audience"),
+        ({"service_records": {"initech": str(uuid4())}}, "service record serves"),
+        ({"account_profile": "f" * 64}, "account profile is approved"),
+        ({"account_profile": _ELSEWHERE.digest}, "account profile is approved"),
+        ({"live_ops": []}, "at least 1"),
+        ({"live_ops": [http_op(), http_op()]}, _SHAPE),
+        ({"live_ops": [_tool_op()]}, _SHAPE),
+        ({"live_ops": [http_op(call={"path": ["v1", "..", {"$param": "id"}]})]}, "step up"),
+        ({"live_ops": [http_op(max_result_bytes=2_000_001)]}, "no more than a read"),
+        ({"region": "west"}, "Extra inputs"),
+    ],
+    ids=lambda value: ",".join(value) if isinstance(value, dict) else "",
+)
+def test_a_profile_these_do_not_admit_is_refused(changed: dict[str, Any], refusal: str) -> None:
+    with pytest.raises(ValueError, match=refusal):
+        _parse(_document(**changed))
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"transport": "mcp", "mcp_path": PATH, "live_ops": [http_op()]},
+        {"transport": "mcp", "mcp_path": "/mcp?session=1", "live_ops": [_tool_op()]},
+        {"transport": "mcp", "mcp_path": "/a/../mcp", "live_ops": [_tool_op()]},
+        {"transport": "mcp", "live_ops": [_tool_op()]},
+    ],
+)
+def test_a_protocol_server_profile_names_its_path_and_calls_tools(keys: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        _parse(_document(**keys))
+
+
+def test_a_persons_operation_needs_the_account_profile() -> None:
+    connected = http_op(credential_mode="connected")
+    assert _parse(_document(live_ops=[connected])).account_profile == _ACCOUNTS.digest
+    with pytest.raises(ValueError, match="account profile"):
+        _parse(_document(account_profile=None, live_ops=[connected]))
+
+
+def test_an_operation_is_held_to_the_mappings_complexity_budget() -> None:
+    loose = http_op(parameters={"type": "object", "properties": {"id": {"type": "string"}}})
+    with pytest.raises(MappingRefused):
+        _parse(_document(live_ops=[loose]))
+
+
+def test_a_key_written_twice_is_refused() -> None:
+    raw = json.dumps(_document()).encode()
+    twice = raw.replace(b'"transport": "http"', b'"transport": "http", "transport": "mcp"')
+    with pytest.raises(ValueError):
+        parse_live_profile(twice, _APPROVED, content_bytes=2_000_000)
+
+
+def _write(directory: Path, name: str, document: dict[str, Any]) -> None:
+    (directory / name).write_text(json.dumps(document))
+
+
+def test_a_directory_loads_each_profile_by_its_digest(tmp_path: Path) -> None:
+    _write(tmp_path, "pages.json", _document())
+    _write(tmp_path, "status.json", _document(organizations=["globex"], service_records={}))
+    (tmp_path / "notes.txt").write_text("not a profile")
+    profiles = load_live_profiles(tmp_path, _APPROVED, content_bytes=2_000_000)
+    assert {profile.organizations for profile in profiles.values()} == {
+        frozenset({ORG, "globex"}),
+        frozenset({"globex"}),
+    }
+    assert all(digest == profile.digest for digest, profile in profiles.items())
+
+
+def test_a_directory_refuses_a_profile_twice_too_many_or_one_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, "a.json", _document())
+    _write(tmp_path, "b.json", _document(service_records={}))
+    with pytest.raises(ValueError, match="mounted once"):
+        load_live_profiles(tmp_path, _APPROVED, content_bytes=2_000_000)
+    os.remove(tmp_path / "b.json")
+    monkeypatch.setattr(live_profiles, "MAX_LIVE_PROFILES", 0)
+    with pytest.raises(ValueError, match="more live profiles"):
+        load_live_profiles(tmp_path, _APPROVED, content_bytes=2_000_000)
+    monkeypatch.undo()
+    (tmp_path / "a.json").write_text("")
+    with pytest.raises(OSError):
+        load_live_profiles(tmp_path, _APPROVED, content_bytes=2_000_000)
+    with pytest.raises(OSError):
+        load_live_profiles(tmp_path / "absent", _APPROVED, content_bytes=2_000_000)
