@@ -120,13 +120,10 @@ async def lessons_for(
     query: str = "",
     matched_symbols: dict[str, set[str]] | None = None,
     source: path_lessons.SourceSpans | None = None,
-    tokens_left: int | None = None,
 ) -> path_lessons.Lessons:
-    """The completed lessons for the answer's top `paths`; none when off, narrowed, past the
-    call's deadline, or unable to read the scope. `started` is the call's monotonic start.
-    `tokens_left`, what the answer left of the call's token budget (None for no such
-    budget), keeps the first rows that fit it, each whole, and counts the rest as left out,
-    every row when nothing is left; the read picks its rows as it would without it."""
+    """The completed lessons for the answer's top `paths`; none when off, narrowed,
+    past the call's deadline, or unable to read the scope. `started` is the call's
+    monotonic start."""
     offered_paths = _result_paths(paths)
     if not (offered_paths and lessons_read(input)):
         return path_lessons.Lessons([])
@@ -168,7 +165,7 @@ async def lessons_for(
         elif isinstance(input, CodeGrepInput):
             query = " ".join(input.pattern) if isinstance(input.pattern, list) else input.pattern
         try:
-            found = await path_lessons.lessons_for_paths(
+            return await path_lessons.lessons_for_paths(
                 org,
                 nss,
                 trunk,
@@ -185,10 +182,6 @@ async def lessons_for(
             logger.debug("code lessons skipped: %s", e)
             degradations.partial("code_lessons", "lessons_dropped", e)
             return path_lessons.Lessons([])
-        if tokens_left is None:
-            return found
-        rows = code_plane_reads.fit_lessons(found.rows, tokens_left) if tokens_left > 0 else []
-        return path_lessons.Lessons(rows, found.left_out + len(found.rows) - len(rows))
 
 
 class WithLessons:
@@ -222,19 +215,22 @@ class WithLessons:
             query=query,
             matched_symbols=symbols,
             source=source,
-            tokens_left=_tokens_left(input, out),
         )
+        found = _within_page(found, input, out)
         out.lessons, out.lessons_left_out = code_lessons.validate_python(found.rows), found.left_out
         return out
 
 
-def _tokens_left(input: Any, out: Any) -> int | None:
-    """What a code.search page left of its token budget, which its lessons take at most;
-    None for an unlimited budget or another op."""
-    if not isinstance(input, CodeSearchInput):
-        return None
-    budget = page_plan(input).token_budget
-    return budget - out.tokens_returned if budget else None
+def _within_page(found: path_lessons.Lessons, input: Any, out: Any) -> path_lessons.Lessons:
+    """`found` within what a code.search page left of its token budget: the rows that fit it
+    in rank order, each whole (`fit_lessons`), the rest counted as left out, every row when
+    nothing is left. The read picked its rows as it does with no budget. Another op's, or an
+    unlimited budget's, as they are."""
+    if not isinstance(input, CodeSearchInput) or not (budget := page_plan(input).token_budget):
+        return found
+    left = budget - out.tokens_returned
+    rows = code_plane_reads.fit_lessons(found.rows, left) if left > 0 else []
+    return path_lessons.Lessons(rows, found.left_out + len(found.rows) - len(rows))
 
 
 def _grep_match_scopes(

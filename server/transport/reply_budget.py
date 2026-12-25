@@ -26,8 +26,7 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   and a continuation skips past its entries with the items they ride beside. Before it
   cuts, it leaves out what its items carry beside their own fields (`ReplyShape.shed`),
   a step at a time from the last item, and sends a reply that then fits uncut unless its
-  parker names the rest. What an answer holds beside the op's rows for this caller alone
-  (`ReplyShape.spare`) is put back after the fit, as far as the budget has room for it.
+  parker names the rest.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -39,6 +38,10 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
 
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`).
+
+Under any kind, what an answer holds beside the op's rows for its caller alone
+(`ReplyShape.spare`: a search's private notes, a code answer's lessons) is left out of the
+fit and put back after it, as far as the budget has room for it.
 
 A shape that resumes by `OFFSET` continues a cut by replaying the call: its `cut.next`
 is the call with the `ReplyResume` fields (`read_envelope.offset_next`), which name the

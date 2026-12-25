@@ -22,13 +22,13 @@ a definition's tokens): they serve a review, not a where/how lookup, and a model
 wants them passes `include_history`. The `lead` block still names the definition's
 changing PRs, at most three with their titles and merge dates. The lessons stay: up to
 three complete memories linked to that symbol within `code_result_lessons_tokens`
-(unlimited by default). `code.search`, `code.callers`, `code.callees`, `code.impact`,
-`code.outline` and a task's `code.context_pack` carry
-the memories of their top files (`server.code.app.result_lessons`): as many as fit in
-`code_result_lessons_tokens` (unlimited by default), each whole or left out. A search's
-lessons also take at most what its places leave of the call's `token_budget`, and those of
-every one but `code.context_pack` only the room the rest of the reply leaves, the others
-counted in `lessons_left_out`.
+(unlimited by default). `code.search`, `code.grep`, `code.read`, `code.callers`,
+`code.callees`, `code.impact`, `code.enclosing`, `code.outline` and a task's
+`code.context_pack` carry the memories of their top files
+(`server.code.app.result_lessons`): as many as fit in `code_result_lessons_tokens`
+(unlimited by default), each whole or left out. All but the task pack's take only the room
+the rest of the reply leaves, and a search's at most what its places, or its page with
+`bodies: "auto"`, leave of the call's `token_budget`; `lessons_left_out` counts the others.
 Coding connections also default to indexed tests with source excerpts at the definition.
 
 `code.grep` over MCP answers ten matches a page (each with its enclosing

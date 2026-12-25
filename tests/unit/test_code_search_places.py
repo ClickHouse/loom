@@ -15,6 +15,7 @@ from server.settings import settings
 from server.transport import code_lean
 from server.transport.code_lean import lean_code
 from server.transport.mcp_call import _validated_input
+from server.transport.mcp_outcome import _answer_kept
 
 FRESH = {
     "branch": "main",
@@ -340,6 +341,8 @@ def test_a_budget_the_call_names_bounds_the_lessons_after_the_places(
 
     whole = lr.mcp_op_result("code.search", answer, query, None)
     assert whole["lessons"] == lessons and whole["lessons_left_out"] == 1 and noted == []
+    unnamed = lr.mcp_op_result("code.search", answer, {**query, "token_budget": None}, None)
+    assert unnamed == whole and noted == []
 
     places = estimate_json_tokens(whole["results"])
     two = places + sum(estimate_json_tokens(lesson) for lesson in lessons[:2])
@@ -347,6 +350,12 @@ def test_a_budget_the_call_names_bounds_the_lessons_after_the_places(
     assert some["results"] == whole["results"]
     assert some["lessons"] == lessons[:2] and some["lessons_left_out"] == 3
     assert noted == [("code.search", {"lessons": (0, 2, 4)})]
+    # The receipts follow what the cap left that the reply's fit then kept.
+    assert _answer_kept({"lessons": (0, 1, 2)}, noted[0][1]) == {"lessons": (0, 1, 4)}
 
     spent = lr.mcp_op_result("code.search", answer, {**query, "token_budget": places}, None)
     assert "lessons" not in spent and spent["lessons_left_out"] == 5
+
+    # A budget too small for the places too notes both lists at once.
+    lr.mcp_op_result("code.search", answer, {**query, "token_budget": 1}, None)
+    assert noted[-1] == ("code.search", {"results": (0, 1, 2), "lessons": (0, 0, 4)})

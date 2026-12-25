@@ -1796,8 +1796,8 @@ Attached file lessons use `code_result_lessons_tokens`, also unlimited by defaul
 `code.search` call's `token_budget` caps its lessons too: they take at most what its page
 leaves of it, or over MCP what its places leave of it, and `lessons_left_out` counts the
 others. Lessons take only the room the rest of the reply leaves: a reply with no room for
-all of them holds the first that fit and counts the others in `lessons_left_out`, so lessons
-never fail a call.
+all of them holds the first that fit and counts the others in `lessons_left_out` when it has
+room for that too, so lessons never fail a call.
 The internal code grounding reads for memory questions likewise default to no token cap.
 
 For search and grep matches, a file with a lesson linked to a returned definition

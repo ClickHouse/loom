@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_common import _LessonsOut
 from server.code.domain.units import reply_chars
 from server.core.errors import BackendUnavailableError, ReplyBudgetTooSmallError
 from server.core.read_envelope import (
@@ -729,8 +730,15 @@ async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, monkeypatch):
 
 
 def test_every_op_that_carries_lessons_fits_them_beside_its_rows():
-    """Each op whose answer carries lessons fits its rows without them and then the lessons
-    its reply has room for, counted in `lessons_left_out`."""
+    """Each op whose answer carries file lessons fits its rows without them and then the
+    lessons its reply has room for, counted in `lessons_left_out`, and is one the test above
+    runs; but a task pack, whose lessons are the items its shape pages."""
+    carrying = {
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if isinstance(op.output_model, type) and issubclass(op.output_model, _LessonsOut)
+    }
+    assert carrying - {"code.context_pack"} == set(WITH_LESSONS)
     for name in WITH_LESSONS:
         shape = OPERATIONS_BY_NAME[name].reply_shape
         assert shape is not None and shape.spare == ("lessons", "lessons_left_out"), name
