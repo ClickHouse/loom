@@ -41,7 +41,12 @@ from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, p
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
-from server.code.domain.index.state import language_stamp_key, stage_stamp_key
+from server.code.domain.index.state import (
+    DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_SCANS_KEY,
+    language_stamp_key,
+    stage_stamp_key,
+)
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
 from server.core.ch import own_write_reads
@@ -316,8 +321,15 @@ async def _serve(
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
+        # The queued dependents drain before the walk, each owing entry in an equal share of
+        # the time left and the walk in one more: a commit whose lookups find the scan
+        # record full waits for that drain, and inside the walk one entry's drain could take
+        # the rest of every pass, since the next pass starts the walk at the entry the last
+        # one was cut in.
+        draining = [p for p in plans if p.walk and await _owes_drain(p)]
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+            ("drain", _drain_leg, draining),
             ("walk", _walk_leg, [p for p in plans if p.walk]),
             ("documents", _documents_leg, [p for p in plans if p.documents]),
         )
@@ -337,7 +349,7 @@ async def _serve(
             await finish_leased(plan, "")
         for leg, run, owing in legs:
             ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
-            await _run_leg(result, budget, ordered, leg, run, finish_leased)
+            await _run_leg(result, budget, ordered, leg, run, finish_leased, share=leg == "drain")
         # The rest: every entry without a lease, and a leased one a budget cut left a leg.
         for plan in plans:
             if (plan.cfg.org, plan.cfg.namespace) not in finished:
@@ -382,10 +394,14 @@ async def _run_leg(
     leg: str,
     run: Any,
     after: Callable[[RepoPass, str], Awaitable[None]] | None = None,
+    *,
+    share: bool = False,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
     an entry's failure is recorded, never fatal. `after(plan, leg)` follows each entry's
-    turn, whatever its outcome."""
+    turn, whatever its outcome. With `share`, each entry runs under an equal share of what
+    is left of the budget, the legs after this one counting as one more entry, and what an
+    entry leaves unused goes to the ones after it."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -402,6 +418,11 @@ async def _run_leg(
             return
         pass_context.set_namespace(plan.cfg.namespace)
         set_worker_identity("code_ingest", org=plan.cfg.org, namespace=plan.cfg.namespace)
+        turn = budget
+        if share:
+            now = time.monotonic()
+            turns = len(plans) - i + 1
+            turn = PassBudget(budget.started, now + (budget.stop_after - now) / turns)
         try:
             with (
                 entry_fenced(plan.cfg.org, plan.cfg.namespace),
@@ -409,7 +430,7 @@ async def _run_leg(
                     plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
                 ),
             ):
-                await run(plan, result, budget)
+                await run(plan, result, turn)
         except customer.HOLDS:
             # a held call is no failure: the leg runs once the org is back
             result.held(plan.cfg)
@@ -446,6 +467,48 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
     result.namespaces_walked += 1
     with git_text_source(plan.cfg.git_dir, plan.head):
         await _steady_state(plan.repo, plan.cfg, plan.head, result, budget=budget)
+
+
+async def _owes_drain(plan: RepoPass) -> bool:
+    """Whether the entry has dependents queued (`dependents_pending`, or saved lookups in
+    `dependents_scans`), from one read of the two counts. An unread count leaves the entry
+    out of this pass's drain leg."""
+    if not settings.code_ingest_dependents_enabled:
+        return False
+    try:
+        counts = await plan.repo.get_states(
+            plan.cfg.org, plan.cfg.namespace, [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY]
+        )
+    except Exception as e:  # noqa: BLE001 — an unread count must not stop the pass
+        logger.warning("code_ingest: dependents counts of %s unread: %s", plan.cfg.label, e)
+        return False
+    return any(value not in ("", "0") for value in counts.values())
+
+
+async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
+    """Re-extract the entry's queued dependents, up to `code_reconcile_heal_per_pass` paths
+    within `budget`, the entry's share of the leg (`_run_leg`). A drain stages a saved
+    lookup's page only when it starts on an empty path queue, so the leg drains again while
+    the last drain emptied the queue and lookups remain. A drain that re-extracts nothing,
+    such as one whose page held no paths, counts as one path, which bounds the loop."""
+    from server.code.app.index.reconcile import drain_dependents_pending
+    from server.embedding.embedder import get_embedder
+
+    left = int(settings.code_reconcile_heal_per_pass)
+    with git_text_source(plan.cfg.git_dir, plan.head):
+        while left > 0 and not budget.exhausted():
+            drained = await drain_dependents_pending(
+                plan.repo,
+                plan.cfg,
+                plan.head,
+                budget=left,
+                embedding_model=get_embedder().model_name,
+                stop_after=budget.stop_after,
+            )
+            result.dependents_drained += drained.files
+            left -= max(1, drained.files)
+            if drained.remaining or not drained.scans:
+                return
 
 
 async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
@@ -665,14 +728,14 @@ async def _steady_state(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """The walk every pass owes an entry whose first index exists: retiring the
-    paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, the purge of the prefix twin rows
-    FINAL no longer serves (`twin_purge`), the extractor re-chunk, then the registration
-    facts of the files whose facts were not read (`registration_fill.fill_registrations`),
-    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
-    runs after the cursors, in `_post_steps`."""
-    steps = (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile, twin_purge.maybe_purge)
+    """The walk every pass owes an entry whose first index exists: retiring the paths its
+    rules refuse, the reconcile heal, the purge of the prefix twin rows FINAL no longer
+    serves (`twin_purge`), the extractor re-chunk, then the registration facts of the files
+    whose facts were not read (`registration_fill.fill_registrations`), each in rounds that
+    stop starting at the pass budget. The queued dependents drain in a leg of their own
+    before the walk (`_drain_leg`). The `embedding` → `ready` flip runs after the cursors,
+    in `_post_steps`."""
+    steps = (_retire_refused, _maybe_reconcile, twin_purge.maybe_purge)
     for step in steps:
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
@@ -918,39 +981,6 @@ async def _retire_refused(
         result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
 
 
-async def _drain_pending_unscheduled(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    result: CodeIngestResult,
-    *,
-    budget: PassBudget | None = None,
-) -> None:
-    """Drain the queued dependents (`dependents_pending`) when scheduled reconciliation
-    is off, as `_drain_dependents` does inside the reconcile: with it off the reconcile
-    never runs, and the retirement's overflow and what a stopped pass left would wait
-    for ever. With it on, the reconcile drains the queue and this step leaves it. A spent
-    budget leaves the queue and cuts the walk at the retirement."""
-    if settings.code_reconcile_enabled or not settings.code_ingest_dependents_enabled:
-        return
-    try:
-        from server.code.app.index.dependents import read_pending
-
-        queued, detail = await read_pending(repo, cfg.org, cfg.namespace)
-        if not queued and not detail.get("scans"):
-            return
-        if budget is not None and budget.exhausted():
-            result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
-            return
-        await _drain_dependents(repo, cfg, head, None, result, budget)
-    except customer.HOLDS:
-        raise  # the drain re-ingests: the repository waits
-    except Exception as e:
-        result.errors.append(f"{cfg.label}: pending: {type(e).__name__}: {caller_text(e)}")
-        logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
-        result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
-
-
 async def _drain_dependents(
     repo: Any,
     cfg: Any,
@@ -1100,9 +1130,9 @@ async def _maybe_reconcile(
         prior = detail.get("unindexable") or {}
         owed = owed_in(prev)
         if owed:
-            # Free space before retrying. New writes could change the target
-            # groups and make the saved checkpoint unusable.
-            await _drain_dependents(repo, cfg, head, None, result, budget)
+            # The drain leg freed what room it could before the walk (`_drain_leg`). No new
+            # writes before the retry: they could change the target groups and make the
+            # saved checkpoint unusable.
             await _retry_owed(repo, cfg, _owed_head(prev, head), owed, result, budget)
             return
         found = await find_stale_paths(

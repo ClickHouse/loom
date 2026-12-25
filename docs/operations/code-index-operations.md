@@ -2725,8 +2725,7 @@ of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before
 heals them, as a reconciliation does, so a run stopped between a heal and that step, or
 whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
 even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait
-in `dependents_pending` for the worker's next reconcile, which drains them
-(`LOOM_CODE_RECONCILE_ENABLED`).
+in `dependents_pending` for the worker's next pass, which drains them.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
 (`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the

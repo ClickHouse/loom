@@ -1518,6 +1518,35 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_reconcile_retries_an_owed_record_and_leaves_the_queue_to_the_drain_leg(
+    monkeypatch,
+) -> None:
+    """The owed branch runs on every pass while the record stays: it retries the record and
+    drains nothing, or one entry's drain inside the walk would take every pass."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    repo = _Repo()
+    await d.owe(repo, "o", "n", {"src/a.cpp": [["a", "id-a"]]}, sha=SHA)
+    retried: list[tuple[str, list[str]]] = []
+
+    async def retry(_repo, _cfg, revision, owed, result, budget):
+        retried.append((revision, sorted(owed)))
+
+    async def drain(*a, **k):
+        raise AssertionError("the owed branch drains nothing")
+
+    monkeypatch.setattr(w, "_retry_owed", retry)
+    with patch("server.code.app.index.reconcile.drain_dependents_pending", new=drain):
+        await w._maybe_reconcile(repo, cfg, "b" * 40, ingest_budget.CodeIngestResult())
+    assert retried == [(SHA, ["src/a.cpp"])]
+    assert "reconcile" not in repo.state, "the run is not stamped: the next pass retries"
+
+
+@pytest.mark.asyncio
 async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_changed(
     monkeypatch,
 ) -> None:
@@ -2556,8 +2585,9 @@ async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
                 committed = True
             except d.ScanQueueFull:
                 waits += 1  # the commit waits for the drain
+            # the pass's order: the commits, the drain leg, then the walk
+            await ingest_pass._drain_dependents(repo, cfg, tip, None, result, None)
             await ingest_pass._retire_refused(repo, cfg, tip, result)
-            await ingest_pass._drain_pending_unscheduled(repo, cfg, tip, result)
             await ingest_pass._maybe_reconcile(repo, cfg, tip, result)
     assert [path for path, _ in seen] == ["s08000.cpp", "s09000.cpp", "s10000.cpp"]
     assert set(revisions) == {(earlier, (cfg.git_dir, earlier))}

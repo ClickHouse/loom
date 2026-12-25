@@ -2385,8 +2385,9 @@ class CodeSettings(BaseModel):
     # Seconds between reconciliation runs per namespace, and between the retirement scans
     # of the paths an entry's rules refuse, which run with reconciliation on or off.
     code_reconcile_interval_seconds: int = 3600
-    # Stale paths re-ingested per run; also the rows a retirement scan reads a page and the
-    # refused paths one ingest pass retires, with reconciliation on or off.
+    # Stale paths re-ingested per run; also the queued dependents one ingest pass
+    # re-extracts, the rows a retirement scan reads a page and the refused paths a pass
+    # retires, with reconciliation on or off.
     code_reconcile_heal_per_pass: int = 200
     # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale,
     # missing or gone, up to the count owed; the queued dependents drain takes the rest.

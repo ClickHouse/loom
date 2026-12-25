@@ -2159,7 +2159,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths one ingest pass retires, with reconciliation on or off."
+          "description": "Stale paths re-ingested per run; also the queued dependents one ingest pass re-extracts, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_heal_reserve_share": {
           "default": 0.5,

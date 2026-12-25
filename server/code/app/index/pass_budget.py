@@ -115,16 +115,15 @@ class CodeIngestResult:
         """The budget stopped the pass before `where` started on entry `cfg`. `where`
         is `<namespace>:<leg>[@detail]`, kept as `<org>/<namespace>:<leg>[@detail]`
         (two orgs may share a namespace); the first cut per phase is kept and `resume`
-        lists them, first cut first."""
+        lists them all, first cut first: a phase whose cut fell off would start its leg at
+        the first entry again."""
         self.partial = True
         self.unserved.add((cfg.org, cfg.namespace))
         where = f"{cfg.org}/{where}"
         phase = cut_phase(where)
         if phase and phase not in self.cuts:
             self.cuts[phase] = where
-        self.resume = (
-            "; ".join(self.cuts.values())[:200] if self.cuts else (self.resume or where[:200])
-        )
+        self.resume = "; ".join(self.cuts.values()) if self.cuts else (self.resume or where[:200])
 
     def rows_written(self) -> int:
         """Best effort: the rows the pass's legs report having written."""
@@ -144,6 +143,7 @@ class CodeIngestResult:
 _PHASE_OF_LEG = {
     "commits": "commits",
     "bootstrap": "bootstrap",
+    "drain": "drain",
     "walk": "walk",
     "rechunk": "walk",
     "heal": "walk",

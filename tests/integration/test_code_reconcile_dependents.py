@@ -774,9 +774,8 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
 
     with monkeypatch.context() as m:
         m.setattr(dependents, "reextract_paths", interrupted)
-        m.setattr(settings, "code_reconcile_enabled", False)
         with pytest.raises(_Killed):
-            await ingest_pass._drain_pending_unscheduled(repo, cfg, head, CodeIngestResult())
+            await ingest_pass._drain_dependents(repo, cfg, head, None, CodeIngestResult(), None)
     for _ in range(2):
         assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
     assert (await _reconcile_detail(repo, cfg))["dependents_scans"] == 0
