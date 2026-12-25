@@ -14760,6 +14760,14 @@ export interface OrgSourceRow {
   probe?: ProbeOut | null;
   /** Seconds since the source's last successful sync pass, or since it was registered when none has succeeded: a failing source's age runs from its last successful p */
   last_success_age_s?: number | null;
+  /** When the source's first complete listing ended, ISO UTC, as knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a source whose `syn */
+  first_full_at?: string;
+  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a source whose ` */
+  last_full_at?: string;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
+  last_good_pass?: KnowledgeSourcePass[];
 }
 
 export interface OrgLiveRow {

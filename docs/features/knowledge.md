@@ -4448,9 +4448,12 @@ one per engine, with its counts, to a caller shown the source's `sync`; where `p
 answers `admitted` it shows only the pass's codes and times, with every count 0.
 `sync.last_full_at` and `sync.first_full_at` say when a full listing last and first
 completed, for every source; a mirrored source answers them, as times, to every reader
-shown its `sync`. `knowledge.catalog` answers `progress` on each card when `fields`
-names `progress`, with the card's own `engine` word, and for a mirrored source the
-documents the caller may read.
+shown its `sync`. `knowledge.source.list_org` answers the same four on each synced row,
+as `first_full_at`, `last_full_at`, `progress` and `last_good_pass`, with the figures the
+source's `knowledge.source.list` entry answers the caller ([every source's
+health](#every-sources-health)). `knowledge.catalog` answers `progress` on each card when
+`fields` names `progress`, with the card's own `engine` word, and for a mirrored source
+the documents the caller may read.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text
@@ -4462,9 +4465,10 @@ orders       table   —                          —                          4
 A listing that runs reads `so far`; one that ended keeps its count until the next one
 begins. An answer whose sources carry no `progress`, from a server that does not report
 it, makes the command say so on standard error. The dashboard shows the same words in
-the source list's Progress column and under Coverage in a source's details, with the
-rate after them as `· 1,210/h`, and when the first and the last complete listing ended.
-The metric `loom.source.pass_records` counts the records by `result`.
+the source list's Progress column, under Coverage in a source's details and in Health →
+Sources' Progress column, with the rate after them as `· 1,210/h`, and when the first
+and the last complete listing ended; Health → Sources shows the first under **First
+complete**. The metric `loom.source.pass_records` counts the records by `result`.
 
 ### Change notifications
 
@@ -4952,6 +4956,13 @@ A document source's row holds:
 - `probe`: its last probe (`status`, `at`, `failures`, `reason`), as `knowledge.source.list`
   shows it; null before one and for a source not shown to every reader of its namespace
   (mirrored, connected, crawl or a worker's).
+- `first_full_at` and `last_full_at`, `progress` and `last_good_pass`: when its first and
+  its last complete listing ended, how far its current listing has come and its last good
+  passes, the figures the source's `knowledge.source.list` entry answers the same caller
+  ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
+  times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
+  not show the caller; a mirrored source's `progress` answers `admitted` to anyone but a
+  platform admin. A page reads the pass records once for each of its namespaces.
 
 Each page also carries `sync_concurrency`, the sync turns each process that runs them
 runs at once (`LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`), as the answering server reads it.
@@ -4983,22 +4994,28 @@ caller's reach leaves out, so a restricted namespace enters them only with a gra
 Later pages answer `totals` null, and so does a first page whose totals cannot be read,
 with `degraded` naming `totals_unread`. When the budgets cannot be read, every `rate` is
 null, and `degraded` names `rate_unread` when a row of the page would have shown one; when
+the pass records cannot be read, each row's `progress` keeps what its sync state holds,
+without `rate_per_hour`, its `last_good_pass` is `[]` and `degraded` names
+`passes_unread`; when
 the live rows cannot be read, the page holds none and `degraded` names `live_unread`. A
 failed read of the sync states fails the call.
 
 In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
 page at a time, and reads the page shown again every 30 seconds. Each row shows its last
 error under its state, the first 120 characters with the rest behind **Show all**, its
-success age against its bound ("2h 0m / 3h 0m"), its failed items by class, and its last
-probe with why it failed and when; an open breaker shows the failing outcome it most
+success age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last
+probe with why it failed and when, **First complete**, when its first complete listing
+ended ("—" while it still backfills), and **Progress**, the words of the Library's
+Progress column; an open breaker shows the failing outcome it most
 likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
 table while paging. The **State** filter lists the sources of one state from the first
 page; a page that matched none says so, and while `next` is set **Next** reads on. A
 namespace admin's tab reads the namespaces they administer five at a time with
 `knowledge.source.list` and `live.source.list`, refreshes the first five, and totals the
 rows it loaded. Those lists carry each source's kind, last sync, last error, rate, failed
-items and probe, its state, success age and bound when it is shown to every reader of the
-namespace, and each live source's engine, breaker and outcomes, up to 1,000 a namespace.
+items, probe, first complete listing and progress, its state, success age and bound when it
+is shown to every reader of the namespace, and each live source's engine, breaker and
+outcomes, up to 1,000 a namespace.
 
 ### A recording source
 

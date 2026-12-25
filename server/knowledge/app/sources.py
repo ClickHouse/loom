@@ -1898,6 +1898,18 @@ def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
     return details or domain.is_assigned(src)
 
 
+async def sync_blocks_shown(srcs: Iterable[KnowledgeSource]) -> set[str]:
+    """The ids of `srcs` whose sync block, and with it their last good passes, the caller
+    is shown, as `knowledge.source.list` decides it for each (`_sync_block_shown`)."""
+    caller = _Caller()
+    shown: set[str] = set()
+    for src in srcs:
+        _owned, details = await _source_access(src, caller)
+        if _sync_block_shown(src, details):
+            shown.add(src.source_id)
+    return shown
+
+
 def _rate_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether a namespace administrator may be shown `src`'s upstream budget (`rate`) and
     declared rate (`rate_budget`). A connected source's budget is its account
@@ -6783,6 +6795,7 @@ __all__ = [
     "sent_options",
     "sources_lease",
     "start_soon",
+    "sync_blocks_shown",
     "handle_knowledge_source_add",
     "handle_knowledge_source_check",
     "handle_knowledge_source_inspect",

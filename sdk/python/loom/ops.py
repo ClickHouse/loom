@@ -29286,6 +29286,10 @@ class OrgSourceRow(TypedDict, total=False):
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     probe: NotRequired[Optional["ProbeOut"]]
     last_success_age_s: NotRequired[Optional[int]]
+    first_full_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
 
 
 class OrgLiveRow(TypedDict, total=False):

@@ -23417,6 +23417,10 @@ type OrgSourceRow struct {
 	DependencyHold  Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
 	Probe           Optional[ProbeOut]                `json:"probe,omitempty"`
 	LastSuccessAgeS Optional[int64]                   `json:"last_success_age_s,omitempty"`
+	FirstFullAt     *string                           `json:"first_full_at,omitempty"`
+	LastFullAt      *string                           `json:"last_full_at,omitempty"`
+	Progress        Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
+	LastGoodPass    *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
 }
 
 // OrgSourceTotals is a model used by Loom operations.

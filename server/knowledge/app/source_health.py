@@ -14,7 +14,11 @@ registrations that stand (`registrations.rows`), the scope and the active namesp
 paged in memory: live registrations are bounded per org. A budget read that fails reads
 null, with a degraded note when a row of the page would have shown a rate; a live read
 that fails reads empty with a degraded note. Neither fails the page; a failed state read
-fails it, since no state can be shown without it.
+fails it, since no state can be shown without it. A synced row also answers what the
+same source's `knowledge.source.list` entry answers the caller of its listings: the
+first and last complete listing, the current listing's progress and the last good
+passes, from one `source_passes.coverage` read per namespace of the page; pass records
+that cannot be read leave the rate and the passes out, noted `passes_unread`.
 
 A synced call may filter by `kinds`, which the registry read applies, and by `states`,
 which each row's state decides: a filtered page reads at most `SCAN_PAGES` pages of
@@ -34,11 +38,11 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import cast
+from typing import Any, cast
 
 from server.auth import authz, context
 from server.core import ch
-from server.core.background import gather_or_cancel
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -51,7 +55,7 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.app import sync_health
+from server.knowledge.app import source_passes, sources, sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -69,6 +73,7 @@ _START = ("", "")
 # Pages of sources a call filtered by state reads at most, so a rare state costs more
 # calls rather than a longer one.
 SCAN_PAGES = 2  # not a setting: bounds a filtered call's reads
+COVERAGE_READS = 8  # not a setting: namespaces' pass records a page reads at once
 # A page's rows and the (namespace, name) the next page starts after, when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
 # What a synced page reads at once: its sync states, its budgets (the error when unread),
@@ -202,10 +207,13 @@ async def _synced_rows(org: str, rows: list[domain.KnowledgeSource]) -> list[Org
     health = sync_health.health_of_details(
         rows, details, {i: r.paused_until for i, r in budgets.items()}, now
     )
+    synced, covered = await _coverage(org, rows, details)
     out: list[OrgSourceRow] = []
     for s in rows:
         h = health[s.source_id]
         sync = domain.sync_shown_state(s, details[s.source_id])
+        # Its full-listing times only where knowledge.source.list shows it its sync block.
+        times = sync if s.source_id in synced else {}
         out.append(
             OrgSourceRow(
                 namespace=s.namespace,
@@ -228,9 +236,48 @@ async def _synced_rows(org: str, rows: list[domain.KnowledgeSource]) -> list[Org
                 # As `sync_of` reads it: none for a record this build cannot read.
                 probe=sync.get("probe"),
                 last_success_age_s=success_age_s(s, details[s.source_id], h, now),
+                first_full_at=times.get(domain.FIRST_FULL_KEY, ""),
+                last_full_at=times.get("last_full_at", ""),
+                progress=covered[s.source_id].progress,
+                last_good_pass=covered[s.source_id].last_good_pass,
             )
         )
     return out
+
+
+async def _coverage(
+    org: str, rows: list[domain.KnowledgeSource], details: dict[str, dict[str, Any]]
+) -> tuple[set[str], dict[str, source_passes.Coverage]]:
+    """The ids of `rows` whose sync block the caller is shown, and each row's `progress`
+    and last good passes by id, from the sync-state `details` by id, as
+    knowledge.source.list answers them in the row's namespace: one
+    `source_passes.coverage` call per namespace of the page, `COVERAGE_READS` at once."""
+    synced = await sources.sync_blocks_shown(rows)
+    platform_admin = authz.is_platform_admin(context.current_auth())
+    spaces: dict[str, list[domain.KnowledgeSource]] = {}
+    for s in rows:
+        spaces.setdefault(s.namespace, []).append(s)
+    answers = await bounded_gather(
+        COVERAGE_READS,
+        (
+            source_passes.coverage(
+                org,
+                namespace,
+                srcs,
+                {s.name: details[s.source_id] for s in srcs},
+                platform_admin=platform_admin,
+                op=_OP,
+                sync_block_shown={s.name for s in srcs if s.source_id in synced},
+            )
+            for namespace, srcs in spaces.items()
+        ),
+    )
+    covered = {
+        s.source_id: answer[s.name]
+        for srcs, answer in zip(spaces.values(), answers, strict=True)
+        for s in srcs
+    }
+    return synced, covered
 
 
 async def _budgets(
