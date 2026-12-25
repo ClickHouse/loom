@@ -551,6 +551,10 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   write it would have made is not the one asked for. Its message writes the key
   as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
   hold the key as sent.
+- `memory.update` and `memory.update_by_id` refuse `pinned` with
+  `422 UNKNOWN_ARGUMENT`. No other changes in the request take effect.
+  To pin a fact, read it and send its value and `if_match_sha256` to
+  `memory.pin`. An admin can remove the pin with `memory.unpin`.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of

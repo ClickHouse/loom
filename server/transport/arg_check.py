@@ -18,7 +18,8 @@ it would have made is not the one it asked for. Its message writes the key as a
 quoted name (`quoted_name`), or as `(name not shown)` when the quoted form is past
 the bound on a listed name. It also refuses ``dry_run`` and ``preview_sha256`` when it
 has no field for them (`DRY_RUN_KEYS`): the caller asked for nothing to change, which
-an op that does not know the key would ignore. Every other unknown key is
+an op that does not know the key would ignore. A memory update with ``pinned``
+also stops before it rewrites a row without changing the pin. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
 
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) and the
@@ -253,7 +254,7 @@ DRY_RUN_KEYS: Final = frozenset({"dry_run", "preview_sha256"})
 
 def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
     """The 422 detail for a write sent a key of `DRY_RUN_KEYS` it has no field for, or
-    whose unknown key is a close match for a field it has, else None (the call is served
+    a memory update sent `pinned`, or a near miss for a field, else None (the call is served
     and the block reported). The message writes each such key as a quoted name
     (`quoted_name`); `ignored_args` and `did_you_mean` hold the keys as sent."""
     if op.read_only:
@@ -266,6 +267,20 @@ def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
                 f"this server; nothing was changed. Send the call without "
                 f"{'them' if len(unread) > 1 else 'it'} to make the change, or retry once "
                 "every replica runs a release that previews this op."
+            ),
+            "ignored_args": block["ignored_args"],
+        }
+    if "pinned" in (block.get("ignored_args") or ()) and op.name in (
+        "memory.update",
+        "memory.update_by_id",
+    ):
+        return {
+            "code": "UNKNOWN_ARGUMENT",
+            "message": (
+                f"{op.name} cannot change 'pinned'. Nothing was written. "
+                "Use memory.pin with the current value, fields to keep "
+                "and if_match_sha256 to pin a memory. "
+                "An admin can remove the pin with memory.unpin."
             ),
             "ignored_args": block["ignored_args"],
         }

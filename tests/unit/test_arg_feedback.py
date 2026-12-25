@@ -100,6 +100,26 @@ def test_containment_needs_a_single_candidate() -> None:
     assert arg_check.closest_field("block", ["block_key", "separator"]) == "block_key"
 
 
+@pytest.mark.parametrize("name", ["memory.update", "memory.update_by_id"])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_an_update_cannot_silently_drop_a_pin_change(
+    monkeypatch: pytest.MonkeyPatch, name: str, pinned: bool
+) -> None:
+    op = dataclasses.replace(OPERATIONS_BY_NAME[name], handler=_never_run)
+    transports = wire(monkeypatch, [op])
+    address = {"memory_key": "test"} if name == "memory.update" else {"memory_id": "a"}
+    args = {**IDENT, **address, "value": "changed", "pinned": pinned}
+    http = transports.post(op, args)
+    assert http.status_code == 422, http.text
+    detail = http.json()["detail"]
+    assert detail["code"] == "UNKNOWN_ARGUMENT" and detail["ignored_args"] == ["pinned"]
+    assert "memory.pin" in detail["message"] and "memory.unpin" in detail["message"]
+    mcp = transports.call(op, args)
+    assert mcp["isError"] is True
+    assert mcp["structuredContent"] == {**detail, "op": name}
+    assert not transports.hashed
+
+
 def test_the_silent_working_memory_delete_is_now_refused() -> None:
     op = OPERATIONS_BY_NAME["working_memory.delete"]
     refused = arg_check.named_argument_error(
@@ -606,7 +626,7 @@ def test_the_line_about_a_hidden_value_follows_only_an_example_that_hides_one() 
         "addition: Field required [missing]\n"
         "unknown 'text' — did you mean 'addition'?\n"
         "required: addition\n"
-        "optional: block_key, separator\n"
+        "optional: labels, block_key, separator\n"
         'example: {"addition": "hello"}'
     )
 
@@ -1316,7 +1336,7 @@ def test_help_rows_carry_optional_args() -> None:
         if r["op"] == "working_memory.append"
     )
     assert row["required"] == ["addition"]
-    assert row["optional"] == ["block_key", "separator"]
+    assert row["optional"] == ["labels", "block_key", "separator"]
 
 
 def test_a_help_row_shows_a_nested_args_shape() -> None:
