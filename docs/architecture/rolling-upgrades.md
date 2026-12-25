@@ -21069,8 +21069,8 @@ in ClickHouse as before.
 
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
-     (`430_person_erasure_per_item_rows.sql`, `432_person_erasure_mirrored_rows.sql`;
-     `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which names 432).
+     (`430_person_erasure_per_item_rows.sql`, `433_person_erasure_mirrored_rows.sql`;
+     `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which names 433).
      Migration 430 adds `per_item`, default 0, and `mirror_line`, default '', to
      `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
      or whose label carries items with `per_item` and its mirror line, keeps the ones the
@@ -21086,14 +21086,14 @@ in ClickHouse as before.
      whose preview record holds a per-item row, in any state, with 503 `OVERLOADED`,
      reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 432 (`handlers.require_per_item_rollout`); the preview is served
+     migration 433 (`handlers.require_per_item_rollout`); the preview is served
      meanwhile. N's preview also finds the rows built from the person's copies behind a
      mirror line, per-item by those copies, and its export serves such a row only when
      the request's per-item check admits every copy; N-1's export checks no copy among a
      recorded row's sources and would serve it to any admin of its namespace. So N's
      preview searches the copies only once `machines.fleet_at` says every live process
-     runs migration 432, and finds no row through them before, as N-1's preview does;
-     N-1's saga keeps a row built only from copies, as N's does. Migration 432 also adds
+     runs migration 433, and finds no row through them before, as N-1's preview does;
+     N-1's saga keeps a row built only from copies, as N's does. Migration 433 also adds
      the `label_set_bloom` skip index to `loom.memory` and `loom.memory_versions`, which
      no statement of N-1 names. No write stores a label that carries items yet. A row
      stored in a mirror can exist while N-1 runs, and N-1 has no gate: a confirmation

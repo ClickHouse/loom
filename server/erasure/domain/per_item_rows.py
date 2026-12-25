@@ -24,7 +24,7 @@ from server.core.naming import is_mirror_name, target_of
 # preview's search from the copies. A confirmation whose preview record holds a per-item
 # row is accepted, and a preview searches the copies, only once every live replica runs it.
 # tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
-PERSON_PER_ITEM_MIGRATION: Final = 432
+PERSON_PER_ITEM_MIGRATION: Final = 433
 
 
 def copies(sources: Iterable[Sequence[str]]) -> tuple[ItemRef, ...]:

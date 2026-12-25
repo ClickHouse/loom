@@ -962,7 +962,7 @@ whom every item's list admits; any other reader learns nothing of it, not even a
 
 A row can be built from one of the person's copies behind a mirror line: a file the
 mirror keeps for one of the namespace's per-item sources. The preview searches the copies
-only once every live process runs migration 432 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
+only once every live process runs migration 433 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
 read through `machines.fleet_at_cached`), since an export on a build before it would
 serve such a row to any admin of its namespace ([rolling upgrade](#rolling-upgrade)).
 For each line of a block, it takes the copies there whose turn map may name the person
@@ -1849,7 +1849,7 @@ row, even rows the erasure leaves (`covered_by_selection`, `not_erased_outside`,
 request succeeds on N once the rollout ends.
 
 A confirmation whose preview record holds a per-item derived row, in any state, is
-accepted only once every live replica runs migration 432
+accepted only once every live replica runs migration 433
 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`, `handlers.require_per_item_rollout`): a
 replica below it would count the row in the receipt's derived figures and record it
 outside its reach with `per_item` = 0, for any admin of its namespace to list. Until then
@@ -1868,12 +1868,12 @@ after a restore writes the rows it left outside again with `per_item` = 0
 ([rolling upgrades](rolling-upgrades.md), rule 868).
 
 A preview searches the person's copies behind a mirror line only once every live replica
-runs migration 432, and until then finds no row through them, as N-1's preview does. N-1's
+runs migration 433, and until then finds no row through them, as N-1's preview does. N-1's
 export serves a recorded derived row without checking a copy among its sources, so a
 preview that recorded one while N-1 runs would let N-1 serve it to any admin of its
 namespace whom the copy's list does not admit. N-1's saga judges such a row as N does,
 against the listed items the request erases, so the confirmation keeps a row built only
-from copies on either build. Migration 432 adds the `label_set_bloom` index to
+from copies on either build. Migration 433 adds the `label_set_bloom` index to
 `loom.memory` and `loom.memory_versions`, which N-1 never names; it changes no statement
 N-1 runs. After a rollback N-1's export serves the rows N recorded through a copy to any
 admin of their namespace, as it serves any derived row, until the record's TTL. N-1's
@@ -1883,7 +1883,7 @@ recorded a row hidden from them, and a key recorded `mirrored` is left to a conf
 that keeps it. A copy a
 block found as a document built from a listed item goes with its line on N whatever the
 fleet runs, since dropping it records less; N-1's preview records it as a per-item row of
-its mirror, and a confirmation of that record waits for migration 432.
+its mirror, and a confirmation of that record waits for migration 433.
 
 Migration 403 adds `loom.speaker_outside_rows`, which only build N reads and writes. A
 build N-1 records no copy left outside and lists none; a saga it resumes leaves the rows N
