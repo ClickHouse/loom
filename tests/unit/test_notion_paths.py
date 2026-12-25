@@ -31,6 +31,7 @@ from server.knowledge.domain.kinds import (
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as store
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.notion_fake import TOKEN, PageStore, oid, under_block, under_page
 
@@ -62,6 +63,34 @@ def _source(items: list[dict[str, Any]]) -> KnowledgeSource:
 
 def _rooted(exposure: Exposure) -> list[tuple[str, str, int | None]]:
     return [(r.id, r.kind, r.items) for r in exposure.roots]
+
+
+def _titled(exposure: Exposure) -> list[tuple[str, str]]:
+    return [(r.id, r.title) for r in exposure.roots]
+
+
+def _stored(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], titles: dict[str, str] | None = None
+) -> list[Any]:
+    """The store holds `state` for the source, and copies titled `titles`, by item id; the
+    reads it answers, in order."""
+    asked: list[Any] = []
+
+    async def read_states(org: str, ns: str, names: Any, **kw: Any) -> dict[str, Any]:
+        asked.append((org, ns, dict(names), kw))
+        return {"wiki": {"state_value": "", "detail": json.dumps(state)}}
+
+    async def copy_titles(org: str, ns: str, tag: str, ids: Any) -> dict[str, str]:
+        asked.append(sorted(ids))
+        return {i: t for i, t in (titles or {}).items() if i in ids}
+
+    monkeypatch.setattr(notion_paths.store, "read_states", read_states)
+    monkeypatch.setattr(notion_paths.store, "copy_titles", copy_titles)
+    return asked
+
+
+def _data_source(data_source_id: str, title: str) -> dict[str, Any]:
+    return {"object": "data_source", "id": data_source_id, "title": [{"plain_text": title}]}
 
 
 # -- what a stored workspace source exposes ------------------------------------------
@@ -139,53 +168,82 @@ def test_the_confirmation_hash_ignores_counts_and_titles_and_not_a_new_root() ->
     assert added.hash_parts() != first.hash_parts()
 
 
+def test_a_root_that_moves_across_the_cap_leaves_the_hash_unchanged() -> None:
+    roots = [oid(n, "a") for n in range(EXPOSURE_ROOTS_MAX + 1)]
+    first = kind.exposure_tree(dict.fromkeys(roots, ""), {}, complete=True)
+    # The root past the cap gains a page and ranks first: another root leaves the named.
+    grown = kind.exposure_tree(
+        {**dict.fromkeys(roots, ""), oid(1, "b"): roots[-1]}, {}, complete=True
+    )
+    assert roots[-1] not in {r.id for r in first.roots} and grown.roots[0].id == roots[-1]
+    assert first.more_roots == grown.more_roots == 1
+    assert first.hash_parts() == grown.hash_parts()
+
+
 @pytest.mark.asyncio
 async def test_a_stored_source_s_roots_are_titled_by_their_copies_and_the_store(
     fake: PageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake.data_sources[TOP_DS] = {
-        "object": "data_source",
-        "id": TOP_DS,
-        "title": [{"plain_text": "Tasks"}],
-    }
-    states: list[Any] = []
-
-    async def read_states(org: str, ns: str, names: Any, **kw: Any) -> dict[str, Any]:
-        states.append((org, ns, dict(names), kw))
-        return {"wiki": {"state_value": "", "detail": json.dumps(_state())}}
-
-    async def copy_titles(org: str, ns: str, tag: str, ids: Any) -> dict[str, str]:
-        return {i: "Handbook" for i in ids if i == R1}
-
-    monkeypatch.setattr(notion_paths.store, "read_states", read_states)
-    monkeypatch.setattr(notion_paths.store, "copy_titles", copy_titles)
+    fake.data_sources[TOP_DS] = _data_source(TOP_DS, "Tasks")
+    asked = _stored(monkeypatch, _state(), {R1: "Handbook"})
     found = await notion_paths.exposure(_source([{"type": "workspace"}]), TOKEN)
-    assert [(r.id, r.title) for r in found.roots] == [
-        (R1, "Handbook"),
-        (R2, ""),
-        (TOP_DS, "Tasks"),
-        (R3, ""),
-    ]
-    # The maps a Postgres state keeps by document are read too.
-    assert states == [("acme", "docs", {"wiki": "s1"}, {"maps": True})]
+    assert _titled(found) == [(R1, "Handbook"), (R2, ""), (TOP_DS, "Tasks"), (R3, "")]
+    # The maps a Postgres state keeps by document are read too, and copies of pages alone.
+    assert asked == [("acme", "docs", {"wiki": "s1"}, {"maps": True}), sorted([R1, R2, R3])]
     assert fake.paths() == [f"/data_sources/{TOP_DS}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_root_the_store_no_longer_opens_stays_untitled(
+    fake: PageStore, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    # A data source unshared or deleted since the sync last opened it is still in the state.
+    fake.answers[f"/data_sources/{TOP_DS}"] = httpx.Response(status)
+    _stored(monkeypatch, _state())
+    found = await notion_paths.exposure(_source([{"type": "workspace"}]), TOKEN)
+    assert dict(_titled(found))[TOP_DS] == ""
+    fake.answers[f"/data_sources/{TOP_DS}"] = httpx.Response(401)
+    with pytest.raises(notion.CredentialRefused):
+        await notion_paths.exposure(_source([{"type": "workspace"}]), TOKEN)
+
+
+@pytest.mark.asyncio
+async def test_the_title_reads_are_bounded_the_largest_root_first(
+    fake: PageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    larger, smaller = oid(1, "d"), oid(2, "d")
+    rows = {oid(1, "e"): larger, oid(2, "e"): larger, oid(3, "e"): smaller}
+    for data_source_id in (larger, smaller):
+        fake.data_sources[data_source_id] = _data_source(data_source_id, "Rows")
+    state = {
+        kind.CHILD_PAGES: {
+            p: kind.entry(h, kind.mark_of(kind.HANDLED, 1)) for p, h in rows.items()
+        },
+        kind.DATA_SOURCES: {larger: kind.entry("", "1"), smaller: kind.entry("", "1")},
+    }
+    _stored(monkeypatch, state)
+    monkeypatch.setattr(notion_paths, "EXPOSURE_TITLE_READS", 1)
+    found = await notion_paths.exposure(_source([{"type": "workspace"}]), TOKEN)
+    assert _titled(found) == [(larger, "Rows"), (smaller, "")]
+    assert fake.paths() == [f"/data_sources/{larger}"]
 
 
 @pytest.mark.asyncio
 async def test_a_source_that_names_its_pages_exposes_them_uncounted(
     fake: PageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def copy_titles(org: str, ns: str, tag: str, ids: Any) -> dict[str, str]:
-        return dict.fromkeys(ids, "Named")
-
-    monkeypatch.setattr(notion_paths.store, "copy_titles", copy_titles)
+    fake.databases[R2] = {"object": "database", "id": R2, "title": [{"plain_text": "Projects"}]}
+    asked = _stored(monkeypatch, {}, {R1: "Handbook", R2: "Never asked"})
     items = [{"type": "page", "id": R1}, {"type": "database", "id": R2}]
     found = await notion_paths.exposure(_source(items), TOKEN)
     assert [(r.id, r.kind, r.items, r.title) for r in found.roots] == [
-        (R1, "page", None, "Named"),
-        (R2, "database", None, "Named"),
+        (R1, "page", None, "Handbook"),
+        (R2, "database", None, "Projects"),
     ]
-    assert not found.complete and fake.ledger == []
+    # A page is titled by its copy, a database as the store answers it.
+    assert asked == [[R1]] and fake.paths() == [f"/databases/{R2}"]
+    assert not found.complete
     assert _rooted(await notion_paths.preview(items, TOKEN)) == _rooted(found)
 
 
@@ -241,6 +299,22 @@ async def test_a_preview_stops_at_its_bound_and_counts_pages_whose_parents_it_mi
     assert found.more_roots == 1_850 - EXPOSURE_ROOTS_MAX
 
 
+@pytest.mark.asyncio
+async def test_a_preview_the_store_answers_incomplete_is_incomplete_and_reads_on(
+    fake: PageStore,
+) -> None:
+    top = oid(1)
+    fake.add_page(top)
+    for n in range(150):
+        fake.add_page(oid(10 + n), under_page(top))
+    fake.search_incomplete = True
+    found = await notion_paths.preview([{"type": "workspace"}], TOKEN)
+    assert not found.complete
+    # Every result page is read: one of data sources, then two of pages.
+    assert (_rooted(found), found.counted) == ([(top, "page", 150)], 151)
+    assert len(fake.paths("POST")) == 3
+
+
 # -- one person's own account ----------------------------------------------------------
 
 P, Q, TRASHED, ROW = oid(1, "1"), oid(2, "1"), oid(3, "1"), oid(4, "1")
@@ -282,6 +356,15 @@ async def test_a_person_s_listing_holds_exactly_the_pages_their_account_opens(
     searched = [b for m, p, b in fake.ledger if p == "/search"]
     assert [b["filter"]["value"] for b in searched] == ["page", "page"]
     assert [i.address for i in await _listed(Y)] == [_url(Q, "Notes")]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_the_store_answers_incomplete_raises(fake: PageStore) -> None:
+    _people(fake)
+    fake.search_incomplete = True
+    with pytest.raises(notion.VendorError, match="incomplete"):
+        await _listed(X)
+    assert fake.paths() == ["/search"]
 
 
 @pytest.mark.asyncio
@@ -347,6 +430,34 @@ async def test_a_fetch_composes_the_page_as_the_sync_writes_it_and_writes_nothin
     assert written == [fetched] and fetched.source_uri == _url(P)
     with pytest.raises(notion.NotFound):
         await notion_paths.fetch(Y, _url(P))
+
+
+@pytest.mark.asyncio
+async def test_a_page_the_person_cannot_open_now_is_neither_looked_up_nor_fetched(
+    fake: PageStore,
+) -> None:
+    _people(fake)
+    fake.pages[Q]["archived"] = True
+    fake.answers[f"/pages/{P}"] = httpx.Response(403)
+    for address in (_url(P), _url(TRASHED), _url(Q, "Notes")):
+        assert not await notion_paths.lookup(X, address)
+        with pytest.raises(notion.NotFound):
+            await notion_paths.fetch(X, address)
+    # No page's blocks were read.
+    assert all(p.startswith("/pages/") for p in fake.paths())
+    fake.answers[f"/pages/{P}"] = httpx.Response(401)
+    with pytest.raises(notion.CredentialRefused):
+        await notion_paths.fetch(X, _url(P))
+
+
+@pytest.mark.asyncio
+async def test_a_page_the_sync_writes_no_copy_of_is_not_fetched(
+    fake: PageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _people(fake)
+    monkeypatch.setattr(settings, "knowledge_source_sync_max_file_bytes", 10)
+    with pytest.raises(notion.TooLarge, match="too_large"):
+        await notion_paths.fetch(X, _url(P))
 
 
 def test_a_listed_item_s_sharing_cannot_be_told() -> None:

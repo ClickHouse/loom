@@ -270,6 +270,26 @@ def creator_rule(obj: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> 
     )
 
 
+def is_gone(obj: Mapping[str, Any] | None) -> bool:
+    """Whether the store no longer has an object read (None), or has it in the trash or
+    archived."""
+    return obj is None or bool(obj.get("in_trash") or obj.get("archived"))
+
+
+def parent_of(parent: Any) -> tuple[str, str]:
+    """What a `parent` names: (workspace, ''), (page | data_source | database | block,
+    id), or ('', '') for a form not read here."""
+    if not isinstance(parent, Mapping):
+        return "", ""
+    found = str(parent.get("type") or "")
+    if found == "workspace":
+        return "workspace", ""
+    for name in ("page", "data_source", "database", "block"):
+        if found == f"{name}_id":
+            return name, str(parent.get(found) or "")
+    return "", ""
+
+
 def split_window(start: str, end: str) -> str | None:
     """The middle of the creation-time window [`start`, `end`), where it splits in two;
     None when the window is a second or narrower, or either end is no time."""
@@ -289,6 +309,13 @@ def holder_of(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     return value.rpartition("|")[0] if "|" in value else value
+
+
+def stored_map(raw: Any) -> dict[str, str]:
+    """A stored map of ids, its entries of any other form left out."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
 def mark_of(state: str, generation: int) -> str:
@@ -420,18 +447,6 @@ def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
 _NOT_EXPOSED: Final = frozenset({GONE, UNREAD})
 
 
-def place_of(parent: Any) -> str:
-    """Where an object a parent names sits: '' at the workspace's top, else the id of the
-    page, data source, database or block it names; `-`, no id, for a parent of no known
-    form."""
-    if not isinstance(parent, Mapping):
-        return "-"
-    found = str(parent.get("type") or "")
-    if found == "workspace":
-        return ""
-    return str(parent.get(found) or "-") if found.endswith("_id") else "-"
-
-
 def _tops(holders: Mapping[str, str], excluded: Set[str]) -> dict[str, str | None]:
     """Each id of `holders` (id -> the id it sits in, '' at the workspace's top) with the
     root its chain of holders reaches: itself for a root; '' when the chain leaves
@@ -486,12 +501,6 @@ def exposure_tree(
     return exposure_of(roots, other=under[""], counted=counted, complete=complete)
 
 
-def _string_map(raw: Any) -> dict[str, str]:
-    if not isinstance(raw, Mapping):
-        return {}
-    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
-
-
 def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
     """A workspace source's exposure as its sync state tells it (`exposure_tree`): the
     pages its reading knows (`child_pages`) but those found gone or unread, the pages an
@@ -499,13 +508,13 @@ def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
     once a whole reading of the workspace has ended with nothing left out (`Traversal`)."""
     pages: dict[str, str] = {}
     excluded: set[str] = set()
-    for page_id, value in _string_map(state.get(CHILD_PAGES)).items():
+    for page_id, value in stored_map(state.get(CHILD_PAGES)).items():
         mark = state_in(value, generation_in(value))
         if mark == EXCLUDED:
             excluded.add(page_id)
         elif mark not in _NOT_EXPOSED:
             pages[page_id] = holder_of(value)
-    data_sources = {k: holder_of(v) for k, v in _string_map(state.get(DATA_SOURCES)).items()}
+    data_sources = {k: holder_of(v) for k, v in stored_map(state.get(DATA_SOURCES)).items()}
     trav = Traversal.of(state.get(TRAVERSAL))
     whole = trav.generation > 0 and trav.phase == "done" and not trav.incomplete
     return exposure_tree(pages, data_sources, complete=whole, excluded=excluded)
@@ -1059,17 +1068,19 @@ __all__ = [
     "generation_in",
     "holder_of",
     "in_excluded_data_source",
+    "is_gone",
     "items_exposure",
     "lookup_cap",
     "mark_of",
     "page_document",
     "page_facets",
     "page_turn_map",
+    "parent_of",
     "permission_paths",
-    "place_of",
     "reads_workspace",
     "split_window",
     "state_in",
+    "stored_map",
     "synced_at",
     "traversal_shown",
     "unshare_binds",
