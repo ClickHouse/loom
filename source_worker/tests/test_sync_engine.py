@@ -1334,6 +1334,27 @@ async def test_a_copy_held_under_another_partition_is_put_again_once() -> None:
         assert server.sent("put") == [] and again.counts["unchanged"] == 4
 
 
+async def test_partition_moves_count_within_the_turn_document_bound() -> None:
+    """Fails when a put that only moves a copy's partition is left out of
+    `documents_per_turn`: a partition column added to a source would put every copy again
+    in one turn, each on the namespace's write rate, rather than a turn's bound a turn."""
+    upstream, server = _four(), _Server()
+    server.features = ["partitions"]
+    for key, text in upstream.documents.items():
+        server.hold(key, upstream.revision(key), text)
+    upstream.partitions = dict.fromkeys(upstream.documents, "east")
+    limits = SyncLimits(documents_per_turn=2)
+
+    first = await _turn(server, upstream, limits=limits)
+    moved = [put["document_id"] for put in server.sent("put")]
+    second = await _turn(server, upstream, limits=limits)
+
+    assert (moved, first.listing) == (["a", "b"], "partial")
+    assert [put["document_id"] for put in server.sent("put")] == list("abcd")
+    assert second.listing == "complete"
+    assert all(copy["partition"] == "east" for copy in server.copies.values())
+
+
 async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:
     """Fails when a put the server refuses for a tag ends the turn, is counted as
     anything but one failed document, or keeps the documents after it from uploading."""

@@ -26,6 +26,7 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+from pydantic.config import JsonDict
 
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
@@ -64,11 +65,18 @@ def _reader_key(key: str) -> str:
 _ReaderKey = Annotated[str, AfterValidator(_reader_key)]
 
 PARTITION_MAX_CHARS = 128  # not a setting: the put and commit ops' wire contract
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_CHARS = r"\x00-\x1f\x7f"
+_CONTROL = re.compile(f"[{_CONTROL_CHARS}]")
+# What `_partition` checks, as the put's JSON Schema names it.
+_PARTITION_SCHEMA: JsonDict = {
+    "maxLength": PARTITION_MAX_CHARS,
+    "pattern": f"^[^{_CONTROL_CHARS}]*$",
+}
 
 
 def _partition(partition: str) -> str:
-    # A map's key is checked here, as `_reader_key` is, so its JSON Schema stays a map.
+    # Checked here, as `_reader_key` is, so the JSON Schema of a map keyed by partition
+    # stays a map.
     if len(partition) > PARTITION_MAX_CHARS or _CONTROL.search(partition):
         raise ValueError(
             f"a partition is at most {PARTITION_MAX_CHARS} characters, none a control character"
@@ -797,12 +805,11 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         description="A run whose recorded reads the document derives from; they join its "
         "label. Default none.",
     )
-    partition: str = Field(
+    partition: _Partition = Field(
         "",
-        max_length=PARTITION_MAX_CHARS,
-        pattern=r"^[^\x00-\x1f\x7f]*$",
         description="The partition the document belongs to, a container or region the "
         "upstream names; the absent share is judged per partition. '' for none.",
+        json_schema_extra=_PARTITION_SCHEMA,
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

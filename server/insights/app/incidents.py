@@ -512,10 +512,10 @@ async def _org_reads(
     org: str, minutes: int
 ) -> tuple[_OrgCalls, OrgRead, _SourceReads, list[OpsIncident]]:
     """The org's request incidents and objectives, whether its counts were read, its
-    failing sources, its sources with a channel waiting too long for its notice and its
-    contract incidents, and the incidents of its vector scopes past their method's
-    threshold. No single org to read (an org-wide token that named none) is
-    `not_permitted`, as is a token that may not read the whole org."""
+    failing sources, its sources with a channel waiting too long for its notice, its held
+    partitions and its contract incidents, and the incidents of its vector scopes past
+    their method's threshold. No single org to read (an org-wide token that named none)
+    is `not_permitted`, as is a token that may not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
         return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), []), []
@@ -528,10 +528,11 @@ async def _org_reads(
 
 
 async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
-    """The current incidents, errors first, the org's failing sources and sources with a
-    channel waiting too long for its notice and, in the ClickHouse-only mode, its
-    objectives; none of the last three is an incident: a source's refused credential and
-    a channel's notice are its org's to settle, and a burn is the chart's alert."""
+    """The current incidents, errors first, the org's failing sources, sources with a
+    channel waiting too long for its notice and held partitions and, in the
+    ClickHouse-only mode, its objectives; none of the last four is an incident: a
+    source's refused credential, a channel's notice and a partition's loss are its org's
+    to settle, and a burn is the chart's alert."""
     minutes = settings.ops_incidents_window_minutes
     (
         ready,

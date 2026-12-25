@@ -13039,7 +13039,11 @@ in ClickHouse as before.
      serves is stored without its partition, as is every copy N-1 writes: such a copy is
      pooled, the rule for a copy of no partition, and the worker puts it again under its
      partition in the next turn an N replica claims, a row-only rewrite answered
-     `unchanged`. One turn's commits can land on both builds. N reads the groups only
+     `unchanged`. A `stored` page an N-1 replica answers names no partition, so the
+     worker takes each partitioned copy on it for moved and puts it again, to be answered
+     `unchanged` with nothing written; those puts count within the turn's
+     `documents_per_turn`, so a mixed fleet spends at most a turn's bound of them in a
+     turn. One turn's commits can land on both builds. N reads the groups only
      when they are stamped with the turn that wrote last (`absent_groups_turn`); a commit
      N-1 answered stamps none, so N's next commit measures the groups again from the
      copies left, and counts the observations it has no group for in the pooled group:

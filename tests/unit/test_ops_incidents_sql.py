@@ -444,21 +444,17 @@ async def test_the_waiting_read_leaves_out_the_collections_the_caller_cannot_rea
 
 def test_the_waiting_and_failing_reads_share_one_served_source_filter() -> None:
     """Fails when one of the three statements drifts from the filter that holds them to
-    the sources every reader of their namespace sees, on either authority, or when the
-    worker sources' filter differs from the others' in more than whom a turn reads as."""
+    the sources every reader of their namespace sees, on either authority."""
     from server.knowledge.store import pg_sources, sources
 
     scope = " AND namespace != 'x'"
     for build in (sources._failing_sources_sql, sources._notice_waiting_sql):
-        assert f"{scope}{sources._SERVED_STATES}" in build(scope)
-    assert f"{scope}{sources._SERVED_WORKER_STATES}" in sources._held_partitions_sql(scope)
+        assert f"{scope}{sources._served_states()}" in build(scope)
+    held = sources._held_partitions_sql(scope)
+    assert f"{scope}{sources._served_states(worker=True)}" in held
     served = pg_sources._served(scope)
     assert served in pg_sources._failing(scope) and served in pg_sources._notice_waiting(scope)
     assert pg_sources._served(scope, worker=True) in pg_sources._held_partitions(scope)
-    shared = "credential_mode = 'shared'\n        AND NOT " + sources.WORKER_HISTORY
-    assert sources._SERVED_STATES.replace(shared, "credential_mode = 'worker'") == (
-        sources._SERVED_WORKER_STATES
-    )
 
 
 # Worker sources' sync states: (namespace, source, credential mode, active, the turn's

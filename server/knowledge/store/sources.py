@@ -1722,31 +1722,25 @@ async def sources_with_gap_above(
     ]
 
 
-# The sync states of the org's sources shown to every reader of their namespace
-# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms: those
-# a sync turn reads with a shared credential, and in `_SERVED_WORKER_STATES` those
-# assigned to a worker subject. The state of a removed source stays, so the registry's
-# active row is joined in; a mirrored source's and an inactive namespace's are left out.
-# `pg_sources._served` repeats these filters for the Postgres reads: a filter changed
-# here changes there too.
-_SERVED_STATES = f"""
+def _served_states(*, worker: bool = False) -> str:
+    """The sync states of the org's sources shown to every reader of their namespace
+    (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms: those
+    a sync turn reads with a shared credential, and with `worker` those assigned to a
+    worker subject. The state of a removed source stays, so the registry's active row is
+    joined in; a mirrored source's and an inactive namespace's are left out.
+    `pg_sources._served` repeats these filters for the Postgres reads: a filter changed
+    here changes there too."""
+    turns = (
+        "credential_mode = 'worker'"
+        if worker
+        else f"credential_mode = 'shared'\n        AND NOT {WORKER_HISTORY}"
+    )
+    return f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
       WHERE org = {{org:String}} AND active
-        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
-        AND NOT {WORKER_HISTORY}
-  )
-  AND namespace NOT IN (
-      SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
-  )"""
-_SERVED_WORKER_STATES = f"""
-  AND (namespace, state_key) IN (
-      SELECT namespace, concat({{prefix:String}}, name)
-      FROM {TABLE} FINAL
-      WHERE org = {{org:String}} AND active
-        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'worker'
+        AND access = '{NAMESPACE_ACCESS}' AND {turns}
   )
   AND namespace NOT IN (
       SELECT namespace FROM loom.namespaces FINAL
@@ -1767,7 +1761,7 @@ FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
-  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
+  AND {not_reserved_sql()}{scope}{_served_states()}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
@@ -1791,7 +1785,7 @@ WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {{cutoff:String}}
-  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
+  AND {not_reserved_sql()}{scope}{_served_states()}
 ORDER BY waiting_since, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
@@ -1873,7 +1867,7 @@ WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractUInt(detail, 'absent_held') > 0
   AND JSONLength(detail, 'held_partitions') > 0
-  AND {not_reserved_sql()}{scope}{_SERVED_WORKER_STATES}
+  AND {not_reserved_sql()}{scope}{_served_states(worker=True)}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
@@ -2765,19 +2759,21 @@ async def count_assigned_copies_by_partition(
     """How many live copies the assigned source `source_id` owns (`assigned_copies`), and
     how many of them each partition holds: the `limit` largest partitions, the copies of
     no partition under ''. One statement over the source's key range: the total is
-    summed over every partition before the limit."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_PARTITION} AS partition, count() AS n, sum(count()) OVER () AS total "
-        f"{_ASSIGNED_COPIES} GROUP BY partition ORDER BY n DESC, partition "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "limit": limit,
-        },
-    )
+    summed over every partition before the limit. A decision statement: the counts
+    decide which absent copies a turn retires."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_PARTITION} AS partition, count() AS n, sum(count()) OVER () AS total "
+            f"{_ASSIGNED_COPIES} GROUP BY partition ORDER BY n DESC, partition "
+            "LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "limit": limit,
+            },
+        )
     total = int(rows[0]["total"]) if rows else 0
     return total, {str(r["partition"]): int(r["n"]) for r in rows}
 
@@ -2786,22 +2782,24 @@ async def assigned_partitions(
     org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The partition of each live copy among `uris` that the assigned source `source_id`
-    owns (`assigned_held`), by address; '' for a copy of no partition."""
+    owns (`assigned_held`), by address; '' for a copy of no partition. A decision
+    statement: the partition decides whether a copy reported absent is retired."""
     wanted = sorted(set(uris))
     if not wanted:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT source_uri, {_PARTITION} AS partition "
-        f"{_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} LIMIT {{limit:UInt32}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "uris": wanted,
-            "limit": len(wanted),
-        },
-    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri, {_PARTITION} AS partition {_ASSIGNED_COPIES} "
+            "AND source_uri IN {uris:Array(String)} LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "uris": wanted,
+                "limit": len(wanted),
+            },
+        )
     return {str(r["source_uri"]): str(r["partition"]) for r in rows}
 
 

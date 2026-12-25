@@ -780,6 +780,25 @@ def test_an_observation_counts_in_the_partition_of_its_copy(
     assert len(library.copies(src.source_id)) == 250
 
 
+def test_an_owed_copy_of_a_held_partition_is_held(
+    world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, under the Postgres authority, a copy whose commit has not reached
+    ClickHouse yet, which the partition read cannot find but the retirement does, is
+    retired while its partition is held: its group is unknown, so it is held while any
+    group is."""
+    ops._postgres(library, monkeypatch)
+    src, ids = _partitioned(world, library, {"a": 200, "b": 50})
+    (owed,) = _ids(1, 250)
+    library.owed = [assigned_uri(src.source_id, owed)]
+    (answer,) = _report(
+        ops._claim().claim, ids["b"][:39] + [owed], declared=40, by_partition={"b": 40}
+    )
+    assert (answer.retired, _held(answer)) == (0, [("b", 40, 50)])
+    assert library.owed == [assigned_uri(src.source_id, owed)]
+    assert len(library.copies(src.source_id)) == 250
+
+
 def test_an_accepted_loss_retires_the_held_partition(
     world: ops._World, library: ops._Library
 ) -> None:
