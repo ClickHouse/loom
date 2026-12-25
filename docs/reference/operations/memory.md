@@ -1541,6 +1541,8 @@ Fetch a memory by its UUID (not memory_key).
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `version` | `int \| None` | Nanosecond version. |
+| `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
@@ -1570,7 +1572,6 @@ Fetch a memory by its UUID (not memory_key).
 | `memory_type` | `str \| None` | The row's memory type; None when not found. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
 | `confidence` | `float \| None` | The writer's confidence in the fact, 0..1. |
-| `version` | `int \| None` | Nanosecond version of the live row. |
 | `created_at` | `datetime \| None` | When the key was first written; kept across later versions. |
 | `expires_at` | `datetime \| None` | When the row expires; None = no expiry. |
 | `valid_at` | `datetime \| None` | Real-world time the fact became true; None when never supplied. |
@@ -3480,8 +3481,9 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `version` | `int \| None` | Nanosecond version. |
+| `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `touched` | `bool` | single key: False when it doesn't exist; many: any touched |
-| `version` | `int \| None` | Single key: the new version (None when not touched). |
 | `expires_at` | `datetime \| None` | The new expiry of the touched rows; None when cleared or none touched. |
 | `results` | `list[MemoryTouchResult]` | With `memory_keys`, one row per asked key. |
 | `touched_count` | `int` | With `memory_keys`, how many keys were touched; 0 for one key. |

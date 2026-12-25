@@ -1253,19 +1253,27 @@ class MemoryTouchInput(_Identity):
         return self
 
 
-class MemoryTouchResult(BaseModel):
+class _MemoryVersionOutput(BaseModel):
+    # Nanosecond version. Absent on a miss or when only individual results have versions.
+    version: int | None = None
+    # The same version as decimal text for a client whose numbers can round it.
+    version_text: str | None = None
+
+    @model_validator(mode="after")
+    def _set_version_text(self) -> _MemoryVersionOutput:
+        self.version_text = None if self.version is None else str(self.version)
+        return self
+
+
+class MemoryTouchResult(_MemoryVersionOutput):
     memory_key: str
     # False when the key doesn't exist (or is tombstoned), or is one of `skipped_protected`.
     touched: bool
-    version: int | None = None
     expires_at: datetime | None = None
 
 
-class MemoryTouchOutput(BaseModel):
+class MemoryTouchOutput(_MemoryVersionOutput):
     touched: bool  # single key: False when it doesn't exist; many: any touched
-    # Single key: the new version (None when not touched). None with `memory_keys`;
-    # each result carries its own.
-    version: int | None = None
     # The new expiry of the touched rows; None when cleared or none touched.
     expires_at: datetime | None = None
     # With `memory_keys`, one row per asked key.
@@ -1670,7 +1678,12 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class MemoryGetByIdOutput(
-    PastTimeItem, CodeStateOptional, DecisionTrustOptional, KindStateOptional, AudienceEcho
+    PastTimeItem,
+    CodeStateOptional,
+    DecisionTrustOptional,
+    KindStateOptional,
+    AudienceEcho,
+    _MemoryVersionOutput,
 ):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1711,8 +1724,6 @@ class MemoryGetByIdOutput(
     value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
     # The writer's confidence in the fact, 0..1.
     confidence: float | None = None
-    # Nanosecond version of the live row.
-    version: int | None = None
     # When the key was first written; kept across later versions.
     created_at: datetime | None = None
     # When the row expires; None = no expiry.

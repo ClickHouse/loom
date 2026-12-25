@@ -18271,6 +18271,8 @@ type MemoryGetByIDOutput struct {
 	DidYouMean          *map[string]string          `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                       `json:"mirrored,omitempty"`
 	Degraded            *[]string                   `json:"degraded,omitempty"`
+	Version             Optional[int64]             `json:"version,omitempty"`
+	VersionText         Optional[string]            `json:"version_text,omitempty"`
 	Audience            Optional[string]            `json:"audience,omitempty"`
 	KindState           Optional[KindState]         `json:"kind_state,omitempty"`
 	Origin              Optional[string]            `json:"origin,omitempty"`
@@ -18300,7 +18302,6 @@ type MemoryGetByIDOutput struct {
 	MemoryType          Optional[string]            `json:"memory_type,omitempty"`
 	Value               json.RawMessage             `json:"value,omitempty"`
 	Confidence          Optional[float64]           `json:"confidence,omitempty"`
-	Version             Optional[int64]             `json:"version,omitempty"`
 	CreatedAt           Optional[string]            `json:"created_at,omitempty"`
 	ExpiresAt           Optional[string]            `json:"expires_at,omitempty"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
@@ -20709,8 +20710,9 @@ type MemoryTouchOutput struct {
 	DidYouMean       *map[string]string   `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                `json:"mirrored,omitempty"`
 	Degraded         *[]string            `json:"degraded,omitempty"`
-	Touched          bool                 `json:"touched"`
 	Version          Optional[int64]      `json:"version,omitempty"`
+	VersionText      Optional[string]     `json:"version_text,omitempty"`
+	Touched          bool                 `json:"touched"`
 	ExpiresAt        Optional[string]     `json:"expires_at,omitempty"`
 	Results          *[]MemoryTouchResult `json:"results,omitempty"`
 	TouchedCount     *int64               `json:"touched_count,omitempty"`
@@ -20719,10 +20721,11 @@ type MemoryTouchOutput struct {
 
 // MemoryTouchResult is a model used by Loom operations.
 type MemoryTouchResult struct {
-	MemoryKey string           `json:"memory_key"`
-	Touched   bool             `json:"touched"`
-	Version   Optional[int64]  `json:"version,omitempty"`
-	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Version     Optional[int64]  `json:"version,omitempty"`
+	VersionText Optional[string] `json:"version_text,omitempty"`
+	MemoryKey   string           `json:"memory_key"`
+	Touched     bool             `json:"touched"`
+	ExpiresAt   Optional[string] `json:"expires_at,omitempty"`
 }
 
 // MemoryUnlockInput is the request to memory.unlock.

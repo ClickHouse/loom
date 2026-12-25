@@ -251,6 +251,13 @@ async def test_recovery_cannot_undo_a_later_review_of_the_same_text(
             older = await run(admin, now=datetime.now(UTC), plan=receipt, recover=True, apply=apply)
             assert older["items"][0]["result"] == "check"
             assert "last two versions" in older["items"][0]["detail"]
+        assert saved.pop("version_source") == "write"
+        for apply in (False, True):
+            legacy = await run(
+                admin, now=datetime.now(UTC), plan=receipt, recover=True, apply=apply
+            )
+            assert legacy["items"][0]["result"] == "check"
+            assert "manually" in legacy["items"][0]["detail"]
     live = await call("memory.get", {"memory_key": key})
     assert live["version"] == changed["version"]
     if proposal:

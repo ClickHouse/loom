@@ -718,7 +718,9 @@ originals again.
 A recovery preview checks the saved version of each rejected or expiring memory.
 A changed version or an expiry set for a different reason shows as `check`.
 Review that memory directly. A receipt records the version that each rejection or
-timer wrote. The server checks that version again when reopening a proposal or
+timer wrote. Recovery needs `version_source` set to `write` by the command. Review
+a receipt without it manually. A version read back later can belong to another
+reviewer. The server checks the version again when reopening a proposal or
 clearing an expiry. The command also checks the last two versions in the history.
 If another change came between the reviewed and saved versions, or the history is
 incomplete, it leaves the key alone. A decision with identical text still counts.

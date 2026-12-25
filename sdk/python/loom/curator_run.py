@@ -992,14 +992,17 @@ async def _merge(agent: Any, item: Row) -> None:
 
 
 async def _check_recovery(agent: Any, item: Row) -> None:
+    # A receipt from a later read can name someone else's write. Gaps in the
+    # history can hide that change even if the last two revisions seem to agree.
+    if item.get("version_source") != "write":
+        raise ValueError("No version from the write. Review this memory manually.")
     head = await _fresh(agent, item)
     if item["action"] == "clear_expiry" and (
         not head["expires_at"] or head["expire_reason"] != EXPIRY + " - " + item["reason"]
     ):
         raise ValueError("Expiry changed")
 
-    # Some receipts recorded the next read, which could already see another
-    # decision. A timer or review between the two versions belongs to someone else.
+    # The current receipt and the visible history must agree.
     rows = (await agent.call("memory.history", {**_identity(item), "limit": 2}))["rows"]
     reviewed = int(item["reviewed_version"])
     if (
@@ -1022,6 +1025,7 @@ async def _change(agent: Any, item: Row, revision: int) -> int:
             if not saved:
                 raise ValueError("Check the rejected proposal before attempting recovery.")
             item["saved_version"] = saved
+            item["version_source"] = "write"
     elif action == "expire":
         await _check(agent, item)
         change = await _expire(agent, item, False)
@@ -1031,6 +1035,7 @@ async def _change(agent: Any, item: Row, revision: int) -> int:
         if change.get("version") is None:
             raise ValueError("Check the scheduled expiry before attempting recovery.")
         item["saved_version"] = str(change["version"])
+        item["version_source"] = "write"
     elif action == "clear_expiry":
         await _check_recovery(agent, item)
         try:

@@ -764,6 +764,35 @@ async def test_a_proposal_read_waits_for_committed_rows(monkeypatch, count_only,
     assert ch.calls and not sequential_reads_active()
 
 
+@pytest.mark.parametrize("count_only", [True, False])
+async def test_parked_memory_rows_prevent_a_stale_queue(monkeypatch, count_only):
+    from server.core import pg
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    ch = _CountingCH()
+
+    async def admit(org, namespaces, *, owed):
+        return True
+
+    async def parked(org, namespaces, owed, kind):
+        assert (org, namespaces, owed, kind) == ("o", ["n"], pg_memory.MEMORY_ROW, "history")
+        return True
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(pg_memory, "parked_in", parked)
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    with pytest.raises(ProjectionBehindError, match="parked"):
+        await proposals_ops.handle_memory_proposals(
+            MemoryProposalsInput(org="o", namespace="n", count_only=count_only)
+        )
+    assert not ch.calls
+
+
 async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops

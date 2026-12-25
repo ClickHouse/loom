@@ -102910,6 +102910,10 @@ pub enum MemoryGetByIdOutputCallerReview {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryGetByIdOutput {
+    #[serde(default = "default_memory_get_by_id_output_version")]
+    pub version: Option<Integer>,
+    #[serde(default = "default_memory_get_by_id_output_version_text")]
+    pub version_text: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_kind_state")]
@@ -102967,8 +102971,6 @@ pub struct MemoryGetByIdOutput {
     pub value: Value,
     #[serde(default = "default_memory_get_by_id_output_confidence")]
     pub confidence: Option<f64>,
-    #[serde(default = "default_memory_get_by_id_output_version")]
-    pub version: Option<Integer>,
     #[serde(default = "default_memory_get_by_id_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_expires_at")]
@@ -116674,10 +116676,12 @@ impl MemoryTimelineInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryTouchResult {
-    pub memory_key: String,
-    pub touched: bool,
     #[serde(default = "default_memory_touch_result_version")]
     pub version: Option<Integer>,
+    #[serde(default = "default_memory_touch_result_version_text")]
+    pub version_text: Option<String>,
+    pub memory_key: String,
+    pub touched: bool,
     #[serde(default = "default_memory_touch_result_expires_at")]
     pub expires_at: Option<String>,
 }
@@ -116685,9 +116689,11 @@ pub struct MemoryTouchResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryTouchOutput {
-    pub touched: bool,
     #[serde(default = "default_memory_touch_output_version")]
     pub version: Option<Integer>,
+    #[serde(default = "default_memory_touch_output_version_text")]
+    pub version_text: Option<String>,
+    pub touched: bool,
     #[serde(default = "default_memory_touch_output_expires_at")]
     pub expires_at: Option<String>,
     #[serde(default = "default_memory_touch_output_results")]
@@ -173136,6 +173142,12 @@ fn default_memory_for_file_output_anchored_more() -> Option<AnchoredMoreOut> {
 fn default_memory_for_file_output_repository_documents() -> Option<RepositoryDocumentsOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_version_text() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -173218,9 +173230,6 @@ fn default_memory_get_by_id_output_value() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_confidence() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_get_by_id_output_version() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_created_at() -> Option<String> {
@@ -175046,10 +175055,16 @@ fn default_memory_timeline_output_identity() -> Option<Vec<IdentityEntry>> {
 fn default_memory_touch_output_version() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_touch_output_version_text() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_touch_output_expires_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_touch_result_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_touch_result_version_text() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_touch_result_expires_at() -> Option<String> {

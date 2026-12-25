@@ -1643,6 +1643,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_crud:_MemoryListEntry.verification": "enum",
     "server.memory.api.models_crud:_MemoryListEntry.verified_by": "id",
     "server.memory.api.models_crud:_MemoryListEntry.version_text": "version",
+    "server.memory.api.models_crud:_MemoryVersionOutput.version_text": "version",
     "server.memory.api.models_curator:CuratorBudget.unavailable": "enum",
     "server.memory.api.models_curator:CuratorCode.code": "enum",
     "server.memory.api.models_curator:CuratorCode.title": "server_text",

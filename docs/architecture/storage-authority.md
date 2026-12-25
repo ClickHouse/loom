@@ -1396,8 +1396,12 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 `memory.list`, `memory.history`, `memory.proposals` (including counts),
 `memory.definitions.disputes`, a `memory.get` or
 `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
-for the lanes, at most a lane pass and an insert after the write. The graph's fences
-project a write's edges and facts only while the row holds its value (`graph_holders`):
+for the lanes, at most a lane pass and an insert after the write.
+A proposal list or count must also see a rejection or deletion that the lanes stopped
+trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
+namespace still owes a memory row. Restore publication before reading the queue again.
+The graph's fences project a write's edges and facts only while the row holds its
+value (`graph_holders`):
 
 - A fence on named values (`versions_held`, `edge_holders`) reads the heads in
   `memory_current`, current at the last commit, so it waits for no publication and sends

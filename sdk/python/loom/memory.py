@@ -1605,14 +1605,16 @@ class MemoryClient:
         `memory_key`, or up to 1,000 `memory_keys` of the same identity in
         one call. To clear just the version you reviewed, pass one
         `memory_key` and only `clear_expiry_at_version` with the integer version
-        or its decimal text. A changed or missing row gives a 409.
+        or its decimal text. A changed or missing row at the read gives a
+        409. A concurrent change during the write can return 503
+        `ADMISSION_CONTENDED`. Both leave the timer alone.
 
         `on_expire` re-declares what the expiry sweep does when the new
         expiry passes: tombstone (default), demote (clear expiry, scale
         confidence down) or anonymize (replace the value with a marker).
 
-        Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key), "touched_count" and
+        Returns the touched flag, version, decimal version_text and expires_at.
+        With `memory_keys`, also "results" (one per key), "touched_count" and
         "skipped_protected" (the keys only a person may end sooner).
         `touched=False` means the key doesn't exist (or is tombstoned), or is one
         of those.

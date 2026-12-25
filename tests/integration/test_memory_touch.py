@@ -60,12 +60,14 @@ async def test_a_versioned_clear_cannot_remove_a_later_timer(
         await a.memory.set("k", "Payment deadline", memory_type="semantic")
         await a.memory.touch("k", ttl_seconds=300)
         old = await a.memory.get("k")
-        await a.memory.touch("k", ttl_seconds=3600, expire_reason="Reviewed again")
+        written = await a.memory.touch("k", ttl_seconds=3600, expire_reason="Reviewed again")
         updated = await a.memory.get("k")
+        by_id = await a.call("memory.get_by_id", {"memory_id": updated["memory_id"]})
+        assert written["version_text"] == by_id["version_text"] == str(updated["version"])
         with pytest.raises(PreconditionFailed):
             await a.memory.touch("k", clear_expiry_at_version=old["version_text"])
         assert (await a.memory.get("k"))["version"] == updated["version"]
-        await a.memory.touch("k", clear_expiry_at_version=updated["version_text"])
+        await a.memory.touch("k", clear_expiry_at_version=written["version_text"])
         fresh = await a.memory.get("k")
         assert not fresh["expires_at"] and not fresh["expire_reason"]
         with pytest.raises(PreconditionFailed):

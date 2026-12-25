@@ -9777,6 +9777,42 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     assert got["results"]["shared"]["value"] == "b's note", got
 
 
+async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    from server.memory.store.pg_memory import MEMORY_ROW
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    created = await call(
+        "memory.set", _set(ns, "review", "The support rotation is weekly", proposed=True)
+    )
+    assert created.status_code == 200 and created.json()["status"] == "proposed"
+    await _published(pg_conn, org, ns)
+    seq = await pg_conn.fetchval(
+        "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
+    )
+    # Mark this row as still owed until the queue has checked its coverage.
+    delivery = (
+        "INSERT INTO loom.memory_deliveries AS d (org, namespace, seq, committed_at, targets, "
+        f"lease_until, fenced_until) VALUES ($1, $2, $3, {_POINTED}, $4, $5::text::timestamptz, "
+        "now()) ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
+        "lease_until = EXCLUDED.lease_until, fenced_until = EXCLUDED.fenced_until"
+    )
+    await pg_conn.execute(delivery, org, ns, seq, MEMORY_ROW, "infinity")
+    try:
+        for count_only in (True, False):
+            result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
+            assert result.status_code == 503, result.text
+            assert result.json()["detail"]["code"] == "PROJECTION_BEHIND", result.text
+        other = await call("memory.proposals", {"namespace": ns + "-other"})
+        assert other.status_code == 200 and not other.json()["proposals"]
+    finally:
+        await pg_conn.execute(delivery, org, ns, seq, 0, "-infinity")
+    for count_only in (True, False):
+        result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
+        assert result.status_code == 200 and result.json()["total"] == 1
+
+
 async def test_parked_heads_page_in_the_deliveries_key_order(
     call: Any, pg_conn: Any, org: str
 ) -> None:

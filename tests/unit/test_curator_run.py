@@ -297,6 +297,7 @@ async def test_a_recovery_preview_verifies_the_exact_saved_change(
         "action": action,
         "version": "10",
         "saved_version": "11",
+        "version_source": "write",
         "reason": "Stale snapshot",
         "result": "applied",
     }
@@ -373,6 +374,7 @@ async def test_a_receipt_keeps_the_version_written_even_when_the_head_advances(a
     call = AsyncMock(side_effect=[head, written, later])
     await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)
     assert item["saved_version"] == "11" and call.await_count == 2
+    assert item["version_source"] == "write"
     if action == "reject":
         payload = call.await_args_list[1].args[1]
         assert payload["approved_rows"]["clock"] == {
@@ -381,6 +383,35 @@ async def test_a_receipt_keeps_the_version_written_even_when_the_head_advances(a
             "content_sha256": "a" * 64,
         }
         assert "approved_sha256" not in payload
+
+
+@pytest.mark.parametrize("action", ["clear_expiry", "reopen"])
+async def test_recovery_requires_a_version_from_the_write(action: str) -> None:
+    # Another reviewer's version 12 may follow a write that history omits.
+    item = {
+        "action": action,
+        "reason": "preference",
+        "memory_key": "clock",
+        "memory_id": "a",
+        "agent": "bot",
+        "content_sha256": "a" * 64,
+        "version": "12",
+        "reviewed_version": "10",
+    }
+    head = {
+        **item,
+        "found": True,
+        "user_id": "-",
+        "session_id": "-",
+        "expires_at": "scheduled",
+        "expire_reason": "Team review - preference",
+        "namespace": "ops",
+    }
+    history = {"rows": [{"version": 12, "memory_id": "a"}, {"version": 10, "memory_id": "a"}]}
+    call = AsyncMock(side_effect=[head, history, AssertionError("unexpected write")])
+    with pytest.raises(ValueError, match="version from the write"):
+        await review._change(SimpleNamespace(namespace="ops", call=call), item, 1)
+    call.assert_not_awaited()
 
 
 @pytest.mark.parametrize("action", ["clear_expiry", "reopen"])
@@ -393,6 +424,7 @@ async def test_recovery_sends_only_the_versioned_operation(action: str) -> None:
         "agent": "bot",
         "version": "12",
         "reviewed_version": "10",
+        "version_source": "write",
         "content_sha256": "a" * 64,
     }
     head = {
@@ -436,6 +468,7 @@ async def test_a_receipt_cannot_skip_over_a_second_write(action: str, problem: s
         "agent": "bot",
         "version": "12",
         "reviewed_version": "10",
+        "version_source": "write",
         "content_sha256": "a" * 64,
     }
     current = {

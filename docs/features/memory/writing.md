@@ -569,9 +569,12 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=sprint-cac
 
 To undo only the timer you reviewed, call `memory.touch` with the same identity, one
 `memory_key` and `clear_expiry_at_version`. Use the version the write returned, as an
-integer or its decimal text. Leave out the other expiry fields. A later version or
-a missing memory gives 409 and leaves the key alone. A server that does not recognize
-the field refuses the call because it has no expiry to set or clear.
+integer or its decimal text. For a client that rounds large numbers, copy
+`version_text` from the `memory.touch` reply or the touched key in `results`.
+Leave out the other expiry fields. A changed or missing row at the read gives 409.
+A concurrent change during the write can give 503 `ADMISSION_CONTENDED`. Neither
+clears the timer. A server that does not recognize the field refuses the call
+because it has no expiry to set or clear.
 
 ## Undecided, or only for this session or branch
 
@@ -1124,8 +1127,9 @@ each key to the `content_sha256` of the text the reviewer read. A missing hash o
 changed content leaves that key undecided.
 
 For a saved plan, send `approved_rows` instead. Map every key to the `memory_id`,
-`version` and `content_sha256` of the full read. Compare its `version` to the
-listing's decimal `version_text` before deciding. Structured data can have a
+`version` and `content_sha256` of the full read. Compare the decimal `version_text`
+from `memory.get_by_id` with the listing's `version_text`. Pass that same string in
+`version` to avoid rounding a nanosecond version. Structured data can have a
 different hash in the listing because the full read omits null fields. Send the
 hash you reviewed with the full value. The version can be decimal text. A change to
 the row or its version leaves the key undecided even if the text still matches.

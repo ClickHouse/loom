@@ -19,6 +19,35 @@ from server.memory.store.rows import build_memory_version_row, identity_key
 from tests.unit.test_memory_write_path_mirror import _mk_row
 
 
+def test_a_full_read_and_a_timer_return_an_exact_decimal_version() -> None:
+    from server.memory.api.models_crud import (
+        MemoryGetByIdOutput,
+        MemoryTouchOutput,
+        MemoryTouchResult,
+    )
+
+    version = 1_798_216_111_000_000_007
+    assert int(float(version)) != version
+    found = MemoryGetByIdOutput(found=True, version=version)
+    touched = MemoryTouchOutput(touched=True, version=version)
+    member = MemoryTouchResult(memory_key="clock", touched=True, version=version)
+    many = MemoryTouchOutput(touched=True, results=[member])
+    assert found.model_dump()["version_text"] == str(version)
+    assert touched.model_dump()["version_text"] == str(version)
+    assert many.model_dump()["results"][0]["version_text"] == str(version)
+    assert many.version_text is None
+    assert MemoryGetByIdOutput(found=False).version_text is None
+    assert MemoryTouchOutput(touched=False).version_text is None
+    clear = MemoryTouchInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        memory_key="clock",
+        clear_expiry_at_version=touched.version_text,
+    )
+    assert int(clear.clear_expiry_at_version or 0) == version
+
+
 class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
