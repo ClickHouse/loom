@@ -20008,6 +20008,7 @@ in ClickHouse as before.
      wrote meanwhile read as copied. `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_record_write_cas.py`, `tests/unit/test_pg_records.py` and
      `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 829. **Every leg of `memory.ask` holds an unattested `external` row out of its answer,
      and the rows its own legs read name their class** (no migration; no wire field added
