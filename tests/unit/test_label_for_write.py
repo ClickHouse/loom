@@ -44,7 +44,14 @@ from server.memory.api.models_working_memory import WorkingMemoryAppendInput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain.labels import Claims, Pair, principal_of
-from server.memory.domain.run_reads import BeginRow, RunReads
+from server.memory.domain.run_reads import (
+    PARENT,
+    PARENT_CHAIN_MAX,
+    READ,
+    READS_MAX,
+    BeginRow,
+    RunReads,
+)
 from server.observability import run_context
 from server.settings import settings
 
@@ -74,6 +81,8 @@ MIRROR = "acl-0123456789abcdef01234567"
 # fixture replaces them.
 EVERYONE_GRANTED = namespace_labels.everyone_granted
 READABLE_HEADS = document_reads.readable_heads
+# The real walk of a run's chain, kept before the fixture replaces it.
+LABEL_READS = run_reads.label_reads
 
 
 def _reads(*names: str, key: str = "k", truncated: bool = False) -> RunReads:
@@ -759,10 +768,90 @@ async def test_a_person_citing_another_persons_run_is_unknown(world: World) -> N
         await _label(PERSON, run="q0")
 
 
-async def test_a_cited_run_that_read_nothing_declares_external_content(world: World) -> None:
+@pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
+async def test_a_companions_cited_run_that_read_nothing_is_unknown(world: World, op: Any) -> None:
+    """Fails when a companion writer's citation of its bot's run that recorded no read is
+    stored as content from outside Loom, on a stable op too, instead of refused as a run
+    the writer may not cite, in the body every other such run answers."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    with pytest.raises(DerivationUnknownError) as e:
+        await _label(op=op, run="y0")
+    with pytest.raises(DerivationUnknownError) as never_begun:
+        await _label(op=op, run="never-begun")
+    assert e.value.to_detail() == never_begun.value.to_detail()
+    assert e.value.to_detail()["reason"] == "derivation_unknown"
+    world.records["run:y0"] = _reads("r1", key="run:y0")
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.begin) == (frozenset({"r1#0"}), world.begins["run:y0"])
+    label = await _label(op=op, run="y0")
+    assert (label.entries, label.derived_from_run, label.declaration) == (("r1#0",), "y0", "")
+
+
+def _walked(
+    monkeypatch: pytest.MonkeyPatch, world: World, levels: dict[str, list[dict[str, Any]]]
+) -> None:
+    """Read each run's record through the real chain walk, from `levels`: the rows of each
+    run key."""
+
+    async def begin_of(org: str, key: str) -> BeginRow | None:
+        return world.begins.get(key) if org == ORG else None
+
+    async def read_level(org: str, keys: list[str], limit: int) -> list[dict[str, Any]]:
+        return [r for k in keys for r in levels.get(k, [])][:limit]
+
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(
+        run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of, read_level=read_level)
+    )
+
+
+def _level_row(kind: str, namespace: str) -> dict[str, Any]:
+    return {"kind": kind, "namespace": namespace, "incarnation": 0, "audience": ""}
+
+
+async def test_a_companions_cited_run_whose_parent_read_is_admitted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a companion's run that read nothing itself is refused although a run it
+    continues read: the citation takes the chain's reads."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    _walked(
+        monkeypatch,
+        world,
+        {"run:y0": [_level_row(PARENT, "run:y1")], "run:y1": [_level_row(READ, "r1")]},
+    )
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.chain) == (frozenset({"r1#0"}), ("run:y0", "run:y1"))
+
+
+async def test_a_companions_chain_cut_before_its_reads_is_too_wide(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a companion's chain cut at `PARENT_CHAIN_MAX` runs, whose only read sits
+    past the cut, is refused as a run that read nothing instead of as a record too large to
+    read."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    keys = [f"run:y{i}" for i in range(PARENT_CHAIN_MAX + 1)]
+    levels = {k: [_level_row(PARENT, after)] for k, after in zip(keys, keys[1:], strict=False)}
+    levels[keys[-1]] = [_level_row(READ, "r1")]
+    _walked(monkeypatch, world, levels)
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.truncated, len(got.chain)) == (frozenset(), True, PARENT_CHAIN_MAX)
+    with pytest.raises(LabelTooWideError) as e:
+        await _label(op=EXPERIMENTAL, run="y0")
+    assert (e.value.extra["cause"], e.value.extra["limit"]) == ("reads", READS_MAX)
+
+
+async def test_the_writers_own_cited_run_that_read_nothing_declares_external_content(
+    world: World,
+) -> None:
     world.begins["run:x0"] = BeginRow("sa:x", naive_utc_now())
     got = await _label(op=EXPERIMENTAL, run="x0")
     assert (got.declaration, got.derived_from_run, got.checked) == ("external", "x0", True)
+    assert (got.entries, got.writer_rule) == ((), "bot")
 
 
 async def test_a_delegated_write_reads_the_token_run_of_its_delegator(world: World) -> None:

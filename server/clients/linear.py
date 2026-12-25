@@ -244,9 +244,14 @@ query IssueTeams($filter: IssueFilter!, $first: Int!, $after: String) {
 }
 """
 
+# An issue's state, with its newest comment's change time alone: newest change first, as
+# the streams read them.
 _ISSUE_STATE = """
 query IssueState($id: String!) {
-  issue(id: $id) { id trashed archivedAt team { id visibility } }
+  issue(id: $id) {
+    id trashed archivedAt updatedAt url team { id visibility }
+    comments(first: 1, orderBy: updatedAt, includeArchived: true) { nodes { updatedAt } }
+  }
 }
 """
 
@@ -1012,8 +1017,9 @@ async def issue_id_page(
 
 
 async def issue_state(api_key: Credential, issue_id: str) -> dict[str, Any]:
-    """An issue's `trashed`, `archivedAt` and team (its id and visibility); NotFound when
-    the key cannot see it."""
+    """An issue's `trashed`, `archivedAt`, `updatedAt`, `url`, team (its id and visibility)
+    and `comments`, its newest comment's `updatedAt` alone, an archived one too; NotFound
+    when the key cannot see it."""
     what = f"issue {issue_id}"
     data = await graphql(
         api_key, _ISSUE_STATE, {"id": _checked(issue_id)}, what, max_bytes=_PAGE_MAX_BYTES

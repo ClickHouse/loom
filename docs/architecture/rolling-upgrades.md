@@ -20107,23 +20107,62 @@ in ClickHouse as before.
      `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
      gate does not check this rule.
 
-832. **`live.query` is served for an audience that narrows the read** (no migration; no
+831. **A citation of a companion's run that recorded no read is refused** (no migration;
+     no stored form or wire field differs). N answers a write whose `derived_from_run`
+     names a run of a bot that names the writer its companion writer, when neither that
+     run nor a run it continues recorded a read, 422 `VALIDATION_FAILED` with reason
+     `derivation_unknown`, in the body every other run the writer may not cite answers,
+     and stores nothing; a bulk entry is refused alone
+     ([labels](labels.md#writer-rules)). N-1 stores such a write with the label the rest
+     of its evidence gives: with none, as content from outside Loom, an empty label whose
+     audit row names the declaration `external` and the cited run. While both builds
+     serve, the same write is stored by one replica and refused by another; a client that
+     is refused sends `labels: []` for content from outside Loom, or cites a run that
+     read. The rows N-1 stored stay as they are, and a rollback leaves nothing behind.
+     `tests/unit/test_label_for_write.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+832. **A fresh read re-reads a tracker issue, and an issue's copy records its newest
+     comment change** (no migration; no wire field differs; a stored form: the copy's
+     metadata key `source_commented_at`). N's `linear` reader binds an issue's
+     `linear://<organization>/issue/<id>` address beside a project document's link, so N
+     reads an issue copy's state through its source's credential and answers it in
+     `fresh`, where N-1 binds no issue address and answers `fresh_unavailable: no_binding`
+     with nothing sent ([tracker teams](document-sources.md#tracker-teams-and-workspaces)).
+     N's turn writes an issue's copy with the newest change among its comments in
+     `source_commented_at`, and N's fresh read moves the copy's revision by a comment
+     later than it. N-1 writes no such key, so a copy N-1 wrote or wrote again carries
+     none, and N's fresh read of it compares the issue's own change alone: a comment
+     posted after that write reads unchanged until a turn writes the issue again. No copy
+     is written again for the key; each gains it at N's next write of its issue. While
+     both builds serve, the same `knowledge.get` with `fresh` answers an issue copy's
+     state from N and `no_binding` from N-1, and a search's permission recheck of a
+     connected source's issue copy reads it on N and names it in
+     `coverage.recheck_unavailable` on N-1. An issue N finds changed, gone or moved asks
+     its source's sync, which a turn of either build runs alike. N's issue state read,
+     which a turn's lookup of an absent issue copy shares, also asks for the issue's last
+     change, link and newest comment; the lookup of either build decides on the fields it
+     read before. A rollback leaves the key on the copies N wrote, which N-1 reads nowhere
+     and drops at its next write of each. `tests/unit/test_read_item_native.py`,
+     `tests/unit/test_live_fresh.py` and `tests/unit/test_linear_teams_turn.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+833. **`live.query` is served for an audience that narrows the read** (no migration; no
      wire field added or removed). N runs a call of `live.query` (`loom_query` over MCP)
      sent for such an audience only in a namespace both the caller and the audience read,
      and only for an operation whose spec keeps it to no role or subject: any other call
      answers `not_found`, as an operation that does not exist does, and sends nothing to
      its source, and a call to a source that reads a person's account answers `skipped`
      with reason `audience`. The `next` calls N's answer names carry the audience. N-1
-     refuses the whole request 403 `audience_unsupported` before any call runs, so a
-     search's `cut.next_live` under such an audience, which names it, pages through N and
-     is refused by N-1. While both builds serve, the same request reads rows kept to the
-     audience from N and is refused by N-1. A search under such an audience on N runs only
-     the live search operations kept to no role or subject; N-1 still runs one kept to a
-     role or a subject the caller holds, as it did before N. A token pinned to one user is
-     refused `live.query` on both builds. A handle N stores for such a request is bound to
-     a principal set that folds in the audience: N-1 refuses a page of it sent with the
-     audience and answers `handle_not_found` to one sent without it. Nothing is stored in
-     another form, so a rollback needs no step.
+     refuses the whole request 403 `audience_unsupported` before any call runs. While both
+     builds serve, the same request reads rows kept to the audience from N and is refused
+     by N-1. A search under such an audience on N runs only the live search operations
+     kept to no role or subject; N-1 still runs one kept to a role or a subject the caller
+     holds, as it did before N. A token pinned to one user is refused `live.query` on both
+     builds. A handle N stores for such a request is bound to a principal set that folds
+     in the audience: N-1 refuses a page of it sent with the audience and answers
+     `handle_not_found` to one sent without it. Nothing is stored in another form, so a
+     rollback needs no step.
      `tests/unit/test_read_scope_audience.py`, `tests/unit/test_live_query_handler.py`,
      `tests/unit/test_live_query_budget.py` and `tests/unit/test_live_search_ops.py`
      check N's side; the mixed-version gate does not check this rule.

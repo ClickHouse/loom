@@ -18,7 +18,6 @@ import httpx
 
 import server.memory.store as memory_repo
 from server.core import shielded
-from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ModelCallRefused, PreconditionFailedError, ProviderUnavailableError
 from server.core.leases import LeaseUnavailable
 from server.core.naming import is_anonymous_user, same_session
@@ -187,17 +186,11 @@ async def _head(org: str, namespace: str, memory_id: str) -> Any:
 
 def _live(row: Any) -> bool:
     """Whether a row is live: not retired or deleted, not expired, its fact not ended."""
-    now = naive_utc_now()
-
-    def ended(t: Any) -> bool:
-        return t is not None and to_naive_utc(t) <= now
-
     return (
         row is not None
         and str(row.status) in _LIVE
         and row.tombstoned_at is None
-        and not ended(row.expires_at)
-        and not ended(row.valid_to)
+        and not memory_stage.row_ended(row)
     )
 
 

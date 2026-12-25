@@ -1,0 +1,96 @@
+# Measure one issue-fix client session
+
+`bench/client_receipts.py` reads JSONL on standard input and writes one receipt
+on standard output. Pipe the stdout of a dedicated benchmark client into it.
+The collector starts no client, calls no provider and never looks for saved
+sessions. Use a separate, disposable checkout per attempt. Start the client
+in its root. Keep the checkout at the task's commit until the pipe closes.
+The collector needs the local Git objects and checks local reads against the
+working tree as the events arrive.
+
+Use `stream-json` for a verbose print session with `--output-format stream-json`.
+Pass `--include-hook-events` to the collector only when the client also ran
+with that flag. Use `exec-json` for one `exec --json` turn. Send client stderr
+elsewhere. Keep a failed attempt's receipt even if the client exits nonzero.
+For example, with a benchmark runner writing to a named pipe:
+
+```bash
+umask 077
+PYTHONPATH=$PWD .venv/bin/python bench/client_receipts.py stream-json controls.json "$checkout" \
+  --include-hook-events < "$pipe" >> receipts.jsonl
+PYTHONPATH=$PWD .venv/bin/python bench/client_receipts.py exec-json controls.json "$checkout" \
+  < "$pipe" >> receipts.jsonl
+```
+
+## Controls
+
+Use one control file per attempt. Replace `revision` with the full output
+of `git rev-parse HEAD` in the checkout. Use opaque labels for task, client
+and version, model, instructions and oracle. Set the task flags before the run.
+Use a different client label for each client build and format. For a comparator,
+supply its observed tool prefix in `tool_prefix`. Supply `namespace` and `repo`
+privately if they appear in calls or results. They must match when present.
+
+```json
+{
+  "task": "cart",
+  "arm": "C",
+  "repetition": 1,
+  "revision": "FULL_COMMIT",
+  "model": "m",
+  "client": "c",
+  "cache_policy": "isolated",
+  "instructions": "i",
+  "oracle": "o",
+  "version": "v",
+  "long": false,
+  "multi_file": true,
+  "known_site": true,
+  "resolved": null
+}
+```
+
+Join the grader's `resolved` by task, repetition and arm. Leave it null for
+an ungraded attempt. Use that same key for measured `wall_seconds` if the
+client omits duration, `first_correct_seconds` from a timed oracle match,
+and `server_dollars` from the server's ledger. Keep schema and hook token
+estimates separate. The collector keeps control labels and tool and plugin
+names. Keep credentials and prose out of those labels. Session ids, paths,
+commands, message text, arguments and replies stay out of the receipt.
+File and blob numbers are aliases valid only within one receipt.
+
+## What the receipt measures
+
+- `stream-json` records the initial listing and plugins, calls, distinct
+  assistant message ids, terminal token categories, duration and total
+  client dollars. The total includes any children covered by the client.
+  Each successful prompt hook with a recognized pointer block contributes
+  its location bullets, including file pointers with a zero line placeholder.
+  Other hooks are marked `other`. A missing hook
+  stream or an unfinished hook leaves pointer counts unknown.
+- `exec-json` counts completed and pending calls once by id. It subtracts
+  cached input from total input and takes output once. A turn is not a
+  provider request. Missing request counts, prices, cache writes, hooks,
+  listings and plugins stay null. Use the actual server and tool names in
+  `mcp__SERVER__TOOL` form for comparisons.
+- `spans` records inline client results. It cannot prove what a provider
+  received or whether the model used it. A source span requires a matching
+  revision and lines in a tracked UTF-8 file of at most 4 MiB. A budgeted
+  edit uses its verified file commit and displayed definition window. A
+  range read uses each returned window. Requested and omitted ranges do
+  not count. Each retained test, forwarding caller or related source excerpt needs its own matching file commit. A location without an excerpt adds no source lines.
+  Search results can also carry numbered lines. Each counts only if it matches
+  a whole line after trimming whitespace. Clipped or unnumbered snippets leave
+  coverage incomplete. A read that reports an unavailable, unindexed or
+  out-of-range result can still deliver other ranges.
+- `rereads` counts a local read once if it overlaps earlier delivered
+  source. Supported local results are numbered `Read` output, a literal
+  single-file `cat` or `sed -n` line range. A pointer alone is no source
+  delivery. Compaction and edits clear earlier deliveries. Changed files,
+  ambiguous parallel reads, failed or unsupported shell commands and spills make
+  coverage incomplete. Inspect `unknown_spans` and leave `rereads` null
+  in that case. Zero is meaningful for a complete no-call stream.
+- A cut stream keeps any observed price and reports `stream_complete: false`.
+  Mixing sessions or appending a second terminal result is an error.
+
+Run the offline checks with `.venv/bin/python -m pytest -q bench/test_client_receipts.py`.
