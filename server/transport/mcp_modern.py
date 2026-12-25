@@ -36,17 +36,17 @@ from server.transport.mcp_config import (
 
 log = logging.getLogger(__name__)
 
-# The session methods the stateless revision removed: a request of one is answered 404
-# with METHOD_NOT_FOUND there, served on the session-based revisions. A notification of
-# one, `notifications/initialized` as clients send it, is accepted and ignored, as every
-# notification is.
-LEGACY_ONLY_METHODS = frozenset(
-    {"initialize", "notifications/initialized", "ping", "logging/setLevel"}
-)
+# The session methods the stateless revision removed that the session-based revisions
+# serve: a request of one is answered 404 with METHOD_NOT_FOUND there, as any method the
+# endpoint does not serve is. A notification of one, `notifications/initialized` as
+# clients send it, is accepted and ignored, as every notification is.
+LEGACY_ONLY_METHODS = frozenset({"initialize", "notifications/initialized", "ping"})
 # The methods whose `Mcp-Name` header repeats a body field, and the field.
 _NAMED_BY = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
 # Every method the endpoint serves, on either revision: the closed set a refusal's log line
-# may name, so it carries no other text a caller sent.
+# may name, so it carries no other text a caller sent. The endpoint answers
+# `subscriptions/listen` itself and the rest in `mcp._dispatch_request`: a method added
+# there is added here.
 _SERVED_METHODS = frozenset(
     {
         *_NAMED_BY,

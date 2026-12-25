@@ -1,7 +1,8 @@
 name: MCP conformance
 
-# The MCP conformance suite, pinned by commit, against a server built from source: the
-# server scenarios at each revision `/mcp` serves, under that revision's baseline in
+# The MCP conformance suite, pinned with its lockfile in source_worker/conformance-suite/
+# (the copy the source worker's qualification runs), against a server built from source:
+# the server scenarios at each revision `/mcp` serves, under that revision's baseline in
 # tests/conformance/mcp/, the header checks the suite keeps out of its default run, and
 # the OAuth issuer scenarios against tests/conformance/mcp/oauth_client.py.
 
@@ -14,6 +15,7 @@ on:
       - server/auth/**
       - server/core/mcp_revisions.py
       - tests/conformance/mcp/**
+      - source_worker/conformance-suite/**
       - pyproject.toml
       - uv.lock
       - .github/workflows/mcp-conformance.yml
@@ -24,6 +26,7 @@ on:
       - server/auth/**
       - server/core/mcp_revisions.py
       - tests/conformance/mcp/**
+      - source_worker/conformance-suite/**
       - pyproject.toml
       - uv.lock
       - .github/workflows/mcp-conformance.yml
@@ -40,9 +43,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The suite's commit (package version 0.2.0). tests/unit/test_mcp_conformance_baseline.py
-  # pins the same one beside the scenarios no baseline may excuse.
-  CONFORMANCE_SHA: 42652fa94e5797dab97380c765564ecb2d4ccbbe
+  # tests/unit/test_mcp_conformance_baseline.py pins the suite's version beside the
+  # scenarios no baseline may excuse.
+  CONFORMANCE: source_worker/conformance-suite/node_modules/.bin/conformance
   UV_VERSION: "0.12.19"
   NODE_VERSION: "22"
 
@@ -73,13 +76,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check out the conformance suite at its pinned commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: modelcontextprotocol/conformance
-          ref: ${{ env.CONFORMANCE_SHA }}
-          path: conformance-suite
-          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
@@ -106,16 +102,15 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Build the conformance suite
-        working-directory: conformance-suite
+      - name: Install the pinned suite
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
+          npm ci --prefix source_worker/conformance-suite --ignore-scripts --no-audit --no-fund
+          test -x "$CONFORMANCE"
       - name: Server scenarios under the revision's baseline
         env:
           REVISION: ${{ matrix.revision }}
         run: >-
-          node conformance-suite/dist/index.js server
+          "$CONFORMANCE" server
           --url http://127.0.0.1:7777/mcp
           --spec-version "$REVISION"
           --expected-failures "tests/conformance/mcp/expected-failures-$REVISION.yml"
@@ -123,7 +118,7 @@ jobs:
       - name: Standard header validation
         if: matrix.revision == '2026-07-28'
         run: >-
-          node conformance-suite/dist/index.js server
+          "$CONFORMANCE" server
           --url http://127.0.0.1:7777/mcp
           --spec-version 2026-07-28
           --scenario http-header-validation
@@ -152,13 +147,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check out the conformance suite at its pinned commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: modelcontextprotocol/conformance
-          ref: ${{ env.CONFORMANCE_SHA }}
-          path: conformance-suite
-          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
@@ -169,17 +157,16 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Build the conformance suite
-        working-directory: conformance-suite
+      - name: Install the pinned suite
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
+          npm ci --prefix source_worker/conformance-suite --ignore-scripts --no-audit --no-fund
+          test -x "$CONFORMANCE"
       - name: Run the scenario against the client
         env:
           SCENARIO: ${{ matrix.scenario }}
           PYTHONPATH: ${{ github.workspace }}
         run: >-
-          node conformance-suite/dist/index.js client
+          "$CONFORMANCE" client
           --command "$PWD/.venv/bin/python tests/conformance/mcp/oauth_client.py"
           --spec-version 2026-07-28
           --scenario "$SCENARIO"

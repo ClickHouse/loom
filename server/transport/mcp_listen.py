@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import hashlib
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
@@ -29,6 +28,7 @@ from starlette.responses import StreamingResponse
 from server.auth.jwt import no_longer_holds
 from server.core import admission, tenant_slots
 from server.core.errors import LoomServerError
+from server.core.hashing import sha256_value
 from server.core.ratelimit import caller_org
 from server.core.ttl_cache import TtlCache
 from server.operations.toolsets import resolve_toolset
@@ -122,12 +122,6 @@ def _hold_slots(auth: Any, size: int) -> None:
     running.settle(size)
 
 
-def list_digest(items: Any) -> str:
-    """The digest of a list answer's array: its canonical JSON's SHA-256."""
-    canonical = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode()).hexdigest()
-
-
 def _tick_s() -> float:
     """The settings refresh interval, between 1 s and `KEEPALIVE_S`, as the boot's refresh
     loop bounds it below: a stream never loops without waiting."""
@@ -153,27 +147,40 @@ async def listing_digest(
     resolve to, so `?toolset=CORE` and no toolset under the default `core` share one. A
     private one follows the request's headers (`private_listing`), so each stream builds
     its own and reads no shared one."""
-    from server.settings import settings
-
     toolset, profile = listing["toolset"], listing["schema_profile"]
-    key = None
-    if not private_listing(method, toolset, profile):
-        key = (
-            method,
-            resolve_toolset(toolset, settings.mcp_toolset),
-            resolve_schema_profile(profile, settings.mcp_schema_profile),
-        )
-        if (shared := _PUBLIC_DIGESTS.get(key)) is not None:
-            return shared
+    key = _public_key(method, toolset, profile)
+    if key is not None and (shared := _PUBLIC_DIGESTS.get(key)) is not None:
+        return shared
     started = time.monotonic()
     listed: dict[str, Any] = await asyncio.create_task(
         lists(method, toolset, profile), context=opened.copy()
     )
-    taken = list_digest(listed[method.removesuffix("/list")])
-    # The answer's own scope too: a settings change since the check may have made it private.
-    if key is not None and listed.get("cacheScope") == "public":
+    taken = sha256_value(listed[method.removesuffix("/list")])
+    # A settings change during the read may have made the answer private, or moved the
+    # toolset or profile it lists away from the key: then it is not shared under that key.
+    if (
+        key is not None
+        and listed.get("cacheScope") == "public"
+        and key == _public_key(method, toolset, profile)
+    ):
         _PUBLIC_DIGESTS.put(key, taken, started=started)
     return taken
+
+
+def _public_key(
+    method: str, toolset: str | None, profile: str | None
+) -> tuple[str, str, str] | None:
+    """The key a public listing's digest is shared under: its list method and the toolset
+    and profile the selectors resolve to now. None for a private listing."""
+    from server.settings import settings
+
+    if private_listing(method, toolset, profile):
+        return None
+    return (
+        method,
+        resolve_toolset(toolset, settings.mcp_toolset),
+        resolve_schema_profile(profile, settings.mcp_schema_profile),
+    )
 
 
 def token_ended(auth: Any) -> bool:
