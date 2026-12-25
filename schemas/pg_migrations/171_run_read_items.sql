@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/430_run_read_items.sql under the Postgres memory
+-- The Postgres half of schemas/migrations/435_run_read_items.sql under the Postgres memory
 -- authority. Item entries live in a table of their own, whose key holds the item, the
 -- person read as and the delegator: loom.run_reads' key has none of them, so an insert
 -- there would keep the first item of a mirror and drop the rest. The key holds the reader

@@ -21188,7 +21188,7 @@ in ClickHouse as before.
      worker source, whose listing writes no row on either build.
 
 873. **Per-item reads are recorded, and a bot is registered to keep contexts apart, only
-     once every live build erases those reads** (`430_run_read_items.sql`,
+     once every live build erases those reads** (`435_run_read_items.sql`,
      `171_run_read_items.sql`; `label_scope.PER_ITEM_MIGRATION`). The migrations add
      `item`, `reader_person` and `delegator` to `loom.run_reads`, each defaulting to `''`,
      with the `item_bloom` index, the Postgres table `loom.run_read_items`, and
@@ -21196,7 +21196,7 @@ in ClickHouse as before.
      flag". N-1's erasure does not reach every item read: none of its erasure steps, org
      deletion, document purge or retention sweep reads `run_read_items`, and its document
      purge leaves the ClickHouse item rows of a purged address. So N records no item read
-     until every live process runs migration 430 (`run_reads.items_recorded`), and until
+     until every live process runs migration 435 (`run_reads.items_recorded`), and until
      then a write finds no item entry, as it finds none from N-1. N-1 reads a run's rows by
      kind and takes no entry from an item row; it never reads a writer identity key or
      `run_read_items`. `bots.create` takes `isolates_contexts` only once every live process
