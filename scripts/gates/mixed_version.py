@@ -724,11 +724,11 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
 
 
 @contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
+def clickhouse(keep: bool, *, run_options: tuple[str, ...] = ()) -> Iterator[int]:
     port = _free_port()
     name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
     cmd = clickhouse_run_args(name, port)
-    subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
+    subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:

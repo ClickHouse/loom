@@ -1112,11 +1112,16 @@ the brackets, as `code.repo.add` stores one, so the entry has the id a checkout 
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
-the id of that owner and name on github.com. A `repo` that is neither has no id: one
-part, a host and one part such as `git.example/api`, or a `repo` that is itself written
-as a path on the machine. A first part that holds a `.` is read as a host, so
-`acme.team/api` is a host and one part and has no id. Name such an entry `owner/name`
-or `host/owner/name`. A remote is a path on
+the id of that owner and name on github.com. A `repo` that starts with an IPv6 address
+in brackets is a `host/owner/name` whose host is the address whole, as the name spells
+it, percent-decoded and lower-cased, written with a dotted quad or without
+(`[2001:db8::0.0.0.1]/owner/name`): the entry is keyed by that name and has the id a
+checkout names whose remote spells the address as the name spells it, percent-decoded. A
+`repo` that is neither has no id: one part, a host and one part such as
+`git.example/api`, or a `repo` that is itself written as a path on the machine. A first
+part that holds a `.` is read as a host, so `acme.team/api` is a host and one part and
+has no id. Name such an entry
+`owner/name` or `host/owner/name`. A remote is a path on
 the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
 `../`, `file://`, or one letter followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](#how-loom-reads-a-repository-reference)). A

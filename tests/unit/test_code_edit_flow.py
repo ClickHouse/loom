@@ -782,3 +782,51 @@ async def test_unread_repair_state_cannot_prove_a_flow(graph):
     graph.get_states = fail
     assert await run() == {"status": "drift", "stop": "repair_state_unread"}
     assert not graph.reads
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("head", "index_changed"),
+        ("queue", "repair_pending"),
+        ("unread", "repair_state_unread"),
+    ],
+)
+async def test_flow_rechecks_publication_after_reading_files(graph, change, reason):
+    """A lagging replica may report a different state even at the same version sum."""
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    initial = graph.get_states
+
+    async def states(org, ns, keys):
+        state = await initial(org, ns, keys)
+        if graph.reads:
+            if change == "head":
+                state["git_head"] = OTHER
+            elif change == "queue":
+                state["dependents_scans"] = "1"
+            else:
+                raise OSError("state unavailable after traversal")
+        return state
+
+    graph.get_states = states
+    assert await run() == {"status": "drift", "stop": reason}
+
+
+async def test_local_flow_read_keeps_sequential_consistency_scoped_to_walk(graph):
+    from server.core.ch import sequential_reads_active
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    observed = []
+    original = graph.edges_for_symbols
+
+    async def edges(*args, **kwargs):
+        observed.append(sequential_reads_active())
+        return await original(*args, **kwargs)
+
+    graph.edges_for_symbols = edges
+    before = sequential_reads_active()
+    assert (await run())["status"] == "found"
+    assert observed and all(observed)
+    assert sequential_reads_active() == before

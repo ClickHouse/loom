@@ -5267,6 +5267,9 @@ type OverlayChangeWire = wire.OverlayChangeWire
 // OverlayUnused is a model used by Loom operations.
 type OverlayUnused = wire.OverlayUnused
 
+// OwnerNotice is a model used by Loom operations.
+type OwnerNotice = wire.OwnerNotice
+
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow = wire.OwnerReadsRow
 
