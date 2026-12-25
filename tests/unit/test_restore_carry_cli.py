@@ -3509,6 +3509,55 @@ def test_the_export_carries_the_first_completion_of_an_erasure_a_later_run_compl
     assert not [e for e in lines if e["kind"] == restore_carry.LATE]
 
 
+@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+def test_a_namespace_erasure_s_reach_plan_is_carried_into_its_rerun(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scope_type: str
+) -> None:
+    """The request of a namespace erasure decides which rows other namespaces hold labelled
+    with the erased name it may erase, and its ledger row keeps that plan, which its
+    `label_reached.erase` step reads: a run with none erases none of those rows and still
+    completes. The record's line carries the plan and nothing else of the row's detail, and
+    the apply's row holds it. A saga of an older build made none: its line says so, and its
+    run in the copy reaches no other namespace, as in the store."""
+    scope = "n" if scope_type == "namespace" else json.dumps({"namespaces": ["n", "n2"]})
+    plan = {"m": [0], "m~derived": [7]}
+    row = {
+        "org": "o",
+        "scope_type": scope_type,
+        "scope_value": scope,
+        "purge": True,
+        "requester": "ops",
+        "urgency": "normal",
+        "mirror_marked": False,
+        "requested_at": "1999-12-31T23:59:00Z",
+        "status": "completed",
+        "completed_at": "2000-01-01T00:00:00Z",
+        "verified_at": None,
+    }
+    details = {
+        "e-planned": json.dumps({"label_reach": plan, "label_outside": 3, "copies_reached": []}),
+        "e-older": "",
+    }
+    ledger = [row | {"id": i, "detail": d} for i, d in details.items()]
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(_store(ledger=ledger), out)) == 0
+    lines = {e.get("id"): e for e in map(json.loads, out.read_text().splitlines()[1:])}
+    assert {i: lines[i]["label_reach"] for i in details} == {"e-planned": plan, "e-older": None}
+    assert "label_reach" not in lines["e-1"]  # a user's erasure plans none
+    assert "label_outside" not in out.read_text()
+
+    copy = _Copy(monkeypatch, _copy())
+    entry = _erasure(POINT + timedelta(minutes=6)) | {"scope_type": scope_type}
+    for carried in (plan, "org", None):
+        copy.issued.clear()
+        named = entry | {"scope_value": scope, "label_reach": carried}
+        assert _run(_record(tmp_path, named), apply=True, ch=copy.ch) == 0
+        ((name, kwargs),) = copy.issued
+        assert name == "erasure"
+        held = json.loads(kwargs["row"]["detail"] or "{}")
+        assert held == ({} if carried is None else {"label_reach": carried})
+
+
 def _late(at: datetime, erasure_id: str = "e-old", **scope: str) -> dict[str, Any]:
     named = {"org": "o", "scope_type": "user_id", "scope_value": "u1"} | scope
     return {"kind": restore_carry.LATE, "at": _iso(at), "id": erasure_id, **named}

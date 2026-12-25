@@ -13,10 +13,10 @@ that key leads to, serves when the version's row or the head has no hash, and of
 evidence, rejection reason, set-aside note and terms that head holds when it may serve
 the version's value, which give away a short or guessable one to enumeration, and in
 clear the keys, the ids of the typed records the store holds of a redacted version's key
-whose head may serve its value, user ids, erasure scopes and the references requests named,
-blacklist patterns, grant subjects, the actors and requesters of the removals and the
-reasons given for redactions and patterns, because issuing them again needs them: it is
-written owner-only.
+whose head may serve its value, user ids, erasure scopes with the namespaces a namespace
+erasure's plan reaches, the references requests named, blacklist patterns, grant
+subjects, the actors and requesters of the removals and the reasons given for redactions
+and patterns, because issuing them again needs them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -875,9 +875,10 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "evidence, rejection reason, set-aside note and terms that head holds when it may "
         "serve the version's value, which give away a short or guessable one to "
         "enumeration, and in clear the keys, the ids of the typed records the store holds of "
-        "such a key, user ids, erasure scopes and the references requests named, blacklist "
-        "patterns, grant subjects, the actors and requesters of the removals and the reasons "
-        "given for redactions and patterns. Stop every server and worker first. Reads only.",
+        "such a key, user ids, erasure scopes with the namespaces a namespace erasure's plan "
+        "reaches, the references requests named, blacklist patterns, grant subjects, the "
+        "actors and requesters of the removals and the reasons given for redactions and "
+        "patterns. Stop every server and worker first. Reads only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
     e.add_argument(
@@ -1094,7 +1095,9 @@ async def _entries(
     late: list[dict[str, Any]],
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
+    from server.erasure.app.label_reach import PLAN_KEY
     from server.erasure.app.saga_steps import pinned_person_hashes, pinned_spelling_hashes
+    from server.erasure.domain.receipts import key_of
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -1139,6 +1142,11 @@ async def _entries(
             # pinned none.
             scope["person_hashes"] = pinned_person_hashes(r)
             scope["spelling_hashes"] = pinned_spelling_hashes(r)
+        if r["scope_type"] in ("namespace", "namespace_list"):
+            # What its requester could erase of the rows other namespaces hold labelled with
+            # an erased name, decided at the request; None for an older build's saga, which
+            # reached none.
+            scope[PLAN_KEY] = key_of(str(r.get("detail") or ""), PLAN_KEY)
         if r["scope_type"] == "session":
             # The census of its last run found the session empty then: its deletes' bound.
             scope["verified_at"] = _when(r["verified_at"]) if r["verified_at"] else ""
@@ -5552,9 +5560,13 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
     line that names none, an older build's saga, pins none, and the run reads the copy's
     directory. The line's `spelling_hashes` are pinned beside them as they are, so a record
     of the copy carries the store's; its steps read the spellings from the copy's
-    directory, which `_untied_spellings` found tying each."""
+    directory, which `_untied_spellings` found tying each. A namespace erasure's row holds
+    the reach plan the line names (`label_reach`), which its `label_reached.erase` step
+    erases other namespaces' labelled rows by: without one the step erases nothing."""
+    from server.erasure.app.label_reach import PLAN_KEY
     from server.erasure.app.saga import input_from_ledger_row, request_row_template
     from server.erasure.app.saga_steps import pin_detail
+    from server.erasure.domain.receipts import with_key
 
     input_obj = input_from_ledger_row(e)
     requested = _naive(e["requested_at"])
@@ -5563,6 +5575,9 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
         # time, they tell a later apply of the record it ran (`_APPLY_COMPLETED`). Its
         # steps read no request time.
         requested = naive_utc_now()
+    detail = pin_detail(e.get("person_hashes"), detail, spelling_hashes=e.get("spelling_hashes"))
+    if (plan := e.get(PLAN_KEY)) is not None:
+        detail = with_key(detail, PLAN_KEY, plan)
     row = request_row_template(
         erasure_id=str(e["id"]),
         input=input_obj,
@@ -5571,7 +5586,7 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
         reference=str(e.get("reference") or ""),
-        detail=pin_detail(e.get("person_hashes"), detail, spelling_hashes=e.get("spelling_hashes")),
+        detail=detail,
     )
     return input_obj, row
 

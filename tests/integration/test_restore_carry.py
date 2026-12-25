@@ -807,6 +807,77 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     assert status["status"] == "completed" and status["residue_count"] == 0, status
 
 
+async def test_a_carried_namespace_erasure_takes_the_rows_other_namespaces_hold_labelled_with_it(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace holds in its shadow a row built from another namespace, labelled with
+    its name. An erasure of that other namespace after the backup deletes the row too, by
+    the plan its request made. The restored copy holds the row again: the record's line
+    carries the plan, and the apply's rerun deletes the row and leaves the key's own row,
+    which carries no label."""
+    from server.cli import restore_carry
+    from server.core import instances, naming
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
+    o = _Org(control_plane_url, mint_test_token)
+    key, source, shadow = f"built-{uuid.uuid4().hex[:8]}", f"{o.ns}-source", naming.shadow_of(o.ns)
+    await o.set("u", key, "the shared plan")
+    _also_in_shadow(ch_client, o.org, o.ns, key, step=1, label_set_id=7)
+    label = {"org": o.org, "namespace": shadow, "label_set_id": 7}
+    label["input_namespaces"] = [f"{source}#0"]
+    ch_client.insert("loom.label_sets", [list(label.values())], column_names=list(label))
+    assert _live_names(ch_client, o.org, key) == [o.ns, shadow]
+    await asyncio.sleep(1.1)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)
+    tables = (*_TABLES, "label_sets", "namespace_incarnations")
+    backup = {t: _rows(ch_client, o.org, t) for t in tables}
+    ended = datetime.now(UTC)
+
+    past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
+    await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
+    erased = {"scope_type": "namespace", "scope_value": source, "requester": "drill"}
+    erasure = await o.call("erasure.request", erased)
+    assert erasure["status"] == "completed", erasure
+    assert _live_names(ch_client, o.org, key) == [o.ns]
+
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    (line,) = [e for e in entries if e["kind"] == "erasure"]
+    assert (line["id"], line["label_reach"]) == (erasure["erasure_id"], "org"), line
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _live_names(ch_client, o.org, key) == [o.ns, shadow]
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _live_names(ch_client, o.org, key) == [o.ns], out
+    status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
+    assert (status["status"], status["derived_outside_scope"]) == ("completed", 0), status
+
+
 @pytest.mark.parametrize("fails", ["nothing", "completed_row", "receipt"])
 async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_after_it(
     control_plane_url: str,
@@ -4170,17 +4241,21 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
     assert statuses == [f"would issue, {taken}", f"issued, {taken}", kept]
 
 
-def _also_in_shadow(ch_sync: Any, org: str, ns: str, key: str, *, step: int) -> None:
+def _also_in_shadow(
+    ch_sync: Any, org: str, ns: str, key: str, *, step: int, label_set_id: int = 0
+) -> None:
     """The live heads of `key` under `ns` copied under its derived shadow, each at its
     version moved by `step`: the two live versions of a key under the two names that a
     rollback can leave (docs/architecture/labels.md). The copy keeps its writer, which a
-    delete of its own row is served whatever label the row carries."""
+    delete of its own row is served whatever label the row carries, and names the label
+    set `label_set_id`, none by default."""
     from server.core import naming
 
     ch_sync.command(
         "INSERT INTO loom.memory SELECT * REPLACE ({shadow:String} AS namespace, "
         "generateUUIDv4() AS memory_id, toUInt64(toInt64(version) + {step:Int64}) AS version, "
-        "[{entry:String}] AS input_namespaces) FROM (SELECT * FROM loom.memory FINAL "
+        "[{entry:String}] AS input_namespaces, {label:UInt64} AS label_set_id) "
+        "FROM (SELECT * FROM loom.memory FINAL "
         "WHERE org = {o:String} AND namespace = {ns:String} AND memory_key = {k:String} "
         "AND tombstoned_at IS NULL)",
         parameters={
@@ -4190,6 +4265,7 @@ def _also_in_shadow(ch_sync: Any, org: str, ns: str, key: str, *, step: int) -> 
             "shadow": naming.shadow_of(ns),
             "step": step,
             "entry": f"{ns}-source#0",
+            "label": label_set_id,
         },
         settings=_SEQUENTIAL,
     )

@@ -1868,10 +1868,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   who hashes the candidates, and in clear the keys, the ids of the typed records the store
   holds of such a key or of a redacted version's key that a typed record may copy, with
   that key's versions and their content hashes, the keys and versions of the shared copies
-  promoted from a redacted key, user ids, erasure scopes and the reference (ticket id) a
-  request named, blacklist patterns, grant subjects, the actors and requesters of the
-  removals and the reasons given for redactions and patterns: keep it as you keep the
-  blacklist, off the machine with the backup.
+  promoted from a redacted key, user ids, erasure scopes with the namespaces a namespace
+  erasure's plan reaches, the reference (ticket id) a request named, blacklist patterns,
+  grant subjects, the actors and requesters of the removals and the reasons given for
+  redactions and patterns: keep it as you keep the blacklist, off the machine with the
+  backup.
 - `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again
   in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
   but an erasure is checked against the copy whatever its time: a write lands a while
@@ -1943,7 +1944,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   spellings, runs by the copy's directory as it is, and may leave what the saga deleted
   under a spelling tied after the backup. The line of
   an erasure whose request is older than the file's window (below) carries no pin and
-  says none.
+  says none. A namespace erasure also deletes the rows other namespaces hold labelled with
+  the erased name, those its request found its requester may delete: the line's
+  `label_reach` is that plan (`org` for every such row, else the namespaces with the label
+  set ids), and the apply's run deletes the copy's rows by it. A line whose
+  `label_reach` is null, from a saga of an older build, deletes none of them, as that saga
+  did: send `erasure.request` again for the namespace to delete them.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
