@@ -23,18 +23,19 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.core import grant_cache, label_scope
+from server.core import grant_cache, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import SummaryEntry
 from server.core.naming import shadow_of
 from server.erasure.store import steps_pg
+from server.knowledge.domain.item_links import ENDS_TABLE
 from server.memory.store import label_removals as store
 from server.memory.store import label_sets
 from server.memory.workers import label_upkeep
 from server.workers import pass_context
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
-from tests.unit.schema_ddl import column_names, engine
+from tests.unit.schema_ddl import column_names, engine, tables
 
 ORG = "acme"
 WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
@@ -499,31 +500,102 @@ _FIELDS = (
 )
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> None:
-    """Run against every counted table: a document and three field rows carry one entry,
-    two field rows alone carry another. Fails when the statement does not run, or counts
-    a dependent row as a head row."""
-    tables = store.counted_tables()
-    setup = [
+# A facet row, a derived row, of the target carrying `{entry}`.
+_FACET = (
+    "INSERT INTO loom.document_facets (org, namespace, field, value, source_uri, value_type,"
+    " rule_id, revision, actor, source_class, reach_removed) VALUES ('{org}', 't', 'f', 'v',"
+    " 'u2', 'keyword', 'r', 1, 'sa:writer', 'derived', ['{entry}'])"
+)
+
+
+def _carrying_setup() -> list[str]:
+    """Every counted table, where a document and three field rows carry one entry, two
+    field rows alone carry another and a facet row alone a third."""
+    return [
         "SET enable_quantized_codec = 1",
-        *(ddl(t.removeprefix("loom.")) for t in tables),
+        *(ddl(t.removeprefix("loom.")) for t in store.counted_tables()),
         "INSERT INTO loom.documents (org, namespace, source_uri, reach_removed)"
         f" VALUES ('{ORG}', 't', 'u1', ['n#0:everyone'])",
         _FIELDS.format(org=ORG, entry="n#0:everyone", n=3),
         _FIELDS.format(org=ORG, entry="m#1:public", n=2),
+        _FACET.format(org=ORG, entry="d#0:everyone"),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_count_tells_head_rows_from_dependent_ones_against_the_tables() -> None:
+    """Run against every counted table. Fails when the statement does not run, counts a
+    dependent or derived row as a head row, or leaves out an entry only a derived row
+    carries, which a count would then clear while the row still carries it."""
     params = {
         "org": ORG,
         "t": "t",
         "shadow": shadow_of("t"),
-        "entries": ["n#0:everyone", "m#1:public"],
+        "entries": ["n#0:everyone", "m#1:public", "d#0:everyone"],
     }
-    rows = run(setup, store.count_sql(tables), params)
+    rows = run(_carrying_setup(), store.count_sql(store.counted_tables()), params)
     assert {r["entry"]: (int(r["heads"]), int(r["carried"])) for r in rows} == {
         "n#0:everyone": (1, 4),
         "m#1:public": (0, 2),
+        "d#0:everyone": (0, 1),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_read_of_what_a_target_carries_finds_an_entry_only_a_derived_row_carries() -> None:
+    """Run against every counted table. Fails when the daily read of the entries a
+    target's rows carry leaves out one only a derived row carries: the summary would never
+    gain it, and the row would be read as if its removal held."""
+    params = {"org": ORG, "t": "t", "shadow": shadow_of("t"), "cap": store.CARRIED_MAX}
+    rows = run(_carrying_setup(), store.carried_sql(store.counted_tables()), params)
+    assert {r["entry"] for r in rows} == {"n#0:everyone", "m#1:public", "d#0:everyone"}
+
+
+def test_a_count_reads_every_table_whose_rows_carry_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a table whose schema has `reach_removed` is in neither the tables a
+    count reads nor those it leaves out for a stated reason (`_UNCOUNTED`), or when the
+    count and `loom reconcile` read different tables: a table added later would carry
+    entries a count never sees, and a count would clear one its rows still carry."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    carrying = {f"loom.{t}" for t in tables() if "reach_removed" in column_names(t)}
+    assert label_sets.CARRYING_TABLES == carrying
+    assert set(store.counted_tables()) == carrying - store._UNCOUNTED.keys()
+    # The versions of a head and the link ends, which `item_links` counts.
+    assert set(store._UNCOUNTED) == {*label_scope.LABELLED_HISTORY, ENDS_TABLE}
+
+
+async def test_under_the_postgres_authority_its_tables_are_counted_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count reads ClickHouse's projection of a table Postgres holds, leaves
+    out the thread heads Postgres holds, or counts a thread head, a derived row, as a head
+    row; or when the read of what a target carries leaves the thread heads out."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    answers = {
+        "loom.memory_current": [{"entry": "n#0:everyone", "n": 2}],
+        "loom.conversation_threads": [
+            {"entry": "n#0:everyone", "n": 5},
+            {"entry": "d#0:everyone", "n": 3},
+        ],
+    }
+    asked: list[str] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append(sql)
+        return next((rows for t, rows in answers.items() if f"FROM {t}," in sql), [])
+
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    ch = _CH(strict=False)
+    ch.install(monkeypatch)
+    counted = await store.count_carriers(ORG, "t", ["n#0:everyone", "d#0:everyone"])
+    assert counted == {"n#0:everyone": 2, "d#0:everyone": 3}
+    [sql] = [sql for sql, _ in ch.sent if "count() AS n" in sql]
+    for held in ("loom.memory FINAL", "loom.working_memory", "loom.conversation_threads"):
+        assert f"FROM {held}" not in sql
+    assert await store.distinct_carried(ORG, "t") == {"n#0:everyone", "d#0:everyone"}
+    assert sum("FROM loom.conversation_threads," in sql for sql in asked) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -783,21 +783,23 @@ names no subject, is labelled as a bot's, which names the source.
 
 `label_removals` holds, per entry, `est_rows`, a planning estimate of the head rows that
 carry it, and `cleared`, set once a verifying count found no row carrying it. A head's
-chunks, embeddings and fields go with it, so the estimate counts them only for an entry no
-head carries. Neither decides a read: the predicate applies every lapsed entry, cleared or
-not. A dry run reports the estimates.
+chunks, embeddings and fields go with it, so the estimate counts them, and the derived
+rows that carry the entry, only for an entry no head carries. Neither decides a read: the
+predicate applies every lapsed entry, cleared or not. A dry run reports the estimates.
 
 The `label_upkeep` worker keeps the estimates. Each pass reads, per org, the entries due a
 count, the oldest count first and at most `RECOUNT_ENTRIES_PER_PASS` (500): those no count
 has estimated yet, those last counted a day ago or more, cleared ones included, and those
 a count cleared within `RECHECK_SECONDS` (900, three passes). For each target one
-statement counts the rows of the target and its shadow that carry each entry, over every
-table that carries `reach_removed`, head rows apart from dependent ones, with `FINAL` on a
-`ReplacingMergeTree` table and `max_execution_time` 120 (`COUNT_SECONDS`) for the whole
-count; memory heads and working-memory blocks are counted in Postgres under its memory
-authority. A target is started only with room left in the pass for its count and its daily
-read. Each counted entry is written back whole by a waited insert: cleared with no row,
-live with its count otherwise. A cleared entry rows carry again is re-opened, and once a
+statement counts the rows of the target and its shadow that carry each entry, head rows
+apart from dependent and derived ones, with `FINAL` on a `ReplacingMergeTree` table and
+`max_execution_time` 120 (`COUNT_SECONDS`) for the whole count. It reads every table whose
+rows carry `reach_removed` (`label_sets.CARRYING_TABLES`, which `loom reconcile` reads
+too) but the tables of a head's earlier versions and the link ends, which `item_links`
+counts. Memory heads, working-memory blocks and thread heads are counted in Postgres under
+its memory authority. A target is started only with room left in the pass for its count
+and its daily read. Each counted entry is written back whole by a waited insert: cleared
+with no row, live with its count otherwise. A cleared entry rows carry again is re-opened, and once a
 day per target the entries its rows carry and the summary lacks are added with their
 counts; each is counted in `loom.labels.summary_repaired`. An added entry moves the org's
 removal watermark, as a write's new entry does, since no process holds it yet, and so does

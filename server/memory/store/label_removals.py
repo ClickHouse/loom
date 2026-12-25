@@ -3,13 +3,14 @@ count of the rows of a target that carry each entry, and the counted entries wri
 (docs/architecture/labels.md).
 
 A count is the verifying read of an entry. One statement reads every table whose rows
-carry `reach_removed`, under the target and its shadow, and `FINAL` on a
-ReplacingMergeTree table, so an older version of a row is not counted. The estimate is
-the head rows that carry the entry: a head's chunks, embeddings and fields go with it,
-and only an entry no head carries is estimated by the dependent rows that do. Under the
-Postgres memory authority memory heads and working-memory blocks are counted in Postgres,
-which holds them, and the summary is read and written there. A written entry is a waited
-insert, as `label_sets` writes it.
+carry `reach_removed` but those `_UNCOUNTED` names (`counted_tables`), under the target
+and its shadow, and `FINAL` on a ReplacingMergeTree table, so an older version of a row is
+not counted. The estimate is the head rows that carry the entry: a head's chunks,
+embeddings and fields go with it, and only an entry no head carries is estimated by the
+dependent and derived rows that do. Under the Postgres memory authority memory heads,
+working-memory blocks and thread heads are counted in Postgres, which holds them, and the
+summary is read and written there. A written entry is a waited insert, as `label_sets`
+writes it.
 """
 
 from __future__ import annotations
@@ -18,17 +19,19 @@ import dataclasses
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
+from types import MappingProxyType
 from typing import Final
 
 from server.core import ch, naming, pg
 from server.core.label_scope import (
-    DEPENDENT_TABLES,
+    LABELLED_HISTORY,
     LABELLED_TABLES,
     SUMMARY_COLUMNS,
     SummaryEntry,
     summary_entry,
 )
-from server.memory.store.label_sets import REMOVAL_COLUMNS, REMOVALS, removal_row
+from server.knowledge.domain.item_links import ENDS_TABLE
+from server.memory.store.label_sets import CARRYING_TABLES, REMOVAL_COLUMNS, REMOVALS, removal_row
 
 # not a setting: the entries one pass counts per org, the oldest count first
 RECOUNT_ENTRIES_PER_PASS: Final = 500
@@ -58,8 +61,21 @@ _WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, 
 _APPEND_ONLY: Final = frozenset(
     {"loom.conversations", "loom.skills", "loom.chunks", "loom.chunk_ivf"}
 )
-# The tables Postgres holds under its memory authority, counted there.
-_PG_HELD: Final = frozenset({"loom.memory", "loom.working_memory"})
+# The tables Postgres holds under its memory authority, counted there: ClickHouse's rows of
+# them are its projection.
+_PG_HELD: Final = frozenset({"loom.memory", "loom.working_memory", "loom.conversation_threads"})
+# The carrying tables a count leaves out, each with why.
+_UNCOUNTED: Final = MappingProxyType(
+    {
+        # The earlier versions of a head: the estimate is of the rows a read serves now, a
+        # version carries what its head carried when it was written, and the predicate
+        # applies an entry cleared or not; `loom reconcile` reads every version.
+        **dict.fromkeys(LABELLED_HISTORY, "history"),
+        # The links again, by end, written by their view from `item_links`: each link is
+        # counted once, there, and its ends carry what it carries.
+        ENDS_TABLE: "view",
+    }
+)
 
 
 class CarriedPastBound(RuntimeError):
@@ -72,9 +88,10 @@ def counted(entry: SummaryEntry, rows: int, *, now: datetime) -> SummaryEntry:
 
 
 def counted_tables() -> list[str]:
-    """The ClickHouse tables a count reads: every table whose rows carry `reach_removed`,
-    but those Postgres holds under its authority."""
-    tables = LABELLED_TABLES | DEPENDENT_TABLES
+    """The ClickHouse tables a count reads: every table whose rows carry `reach_removed`
+    (`label_sets.CARRYING_TABLES`) but those `_UNCOUNTED` names, and those Postgres holds
+    under its authority."""
+    tables = CARRYING_TABLES - _UNCOUNTED.keys()
     return sorted(tables - _PG_HELD if pg.enabled() else tables)
 
 
@@ -131,6 +148,25 @@ FROM loom.working_memory, unnest(reach_removed) AS e
 WHERE org = $1 AND namespace = ANY($2)
 LIMIT $3
 """
+_COUNT_THREADS_PG: Final = """
+SELECT e AS entry, count(*) AS n
+FROM loom.conversation_threads, unnest(reach_removed) AS e
+WHERE org = $1 AND namespace = ANY($2) AND e = ANY($3)
+GROUP BY e
+"""
+_CARRIED_THREADS_PG: Final = """
+SELECT DISTINCT e AS entry
+FROM loom.conversation_threads, unnest(reach_removed) AS e
+WHERE org = $1 AND namespace = ANY($2)
+LIMIT $3
+"""
+# Each Postgres count, and whether its rows are head rows: a thread head is a derived row.
+_COUNTS_PG: Final = (
+    (_COUNT_MEMORY_PG, True),
+    (_COUNT_WORKING_PG, True),
+    (_COUNT_THREADS_PG, False),
+)
+_CARRIED_PG: Final = (_CARRIED_MEMORY_PG, _CARRIED_WORKING_PG, _CARRIED_THREADS_PG)
 _WRITE_PG: Final = f"""
 INSERT INTO loom.label_removals ({", ".join(REMOVAL_COLUMNS)})
 SELECT $1, r.target, r.ns, r.inc, r.rule, r.n, now(), r.cleared, r.actor
@@ -217,10 +253,10 @@ async def candidates(org: str, *, skip: Collection[str] = ()) -> list[SummaryEnt
 
 async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[str, int]:
     """The rows of `target` and its shadow that carry each of `entries` in
-    `reach_removed`, in one statement over every table that carries it: the head rows
+    `reach_removed`, in one statement over every counted table: the head rows
     (`LABELLED_TABLES`), whose dependent rows go with them, or, for an entry no head
-    carries, the dependent rows that do. An entry no row carries is absent. Raises when
-    the count fails or runs past its time: nothing is left half counted."""
+    carries, the dependent and derived rows that do. An entry no row carries is absent.
+    Raises when the count fails or runs past its time: nothing is left half counted."""
     wanted = sorted(set(entries))
     if not wanted:
         return {}
@@ -232,10 +268,9 @@ async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[
     heads: Counter[str] = Counter({str(r["entry"]): int(r["heads"]) for r in rows})
     carried: Counter[str] = Counter({str(r["entry"]): int(r["carried"]) for r in rows})
     if pg.enabled():
-        # Memory heads and working-memory blocks: head rows both.
-        for sql in (_COUNT_MEMORY_PG, _COUNT_WORKING_PG):
+        for sql, head in _COUNTS_PG:
             for r in await pg.fetch_rows(sql, org, names, wanted):
-                heads[str(r["entry"])] += int(r["n"])
+                heads[str(r["entry"])] += int(r["n"]) if head else 0
                 carried[str(r["entry"])] += int(r["n"])
     return {entry: heads[entry] or n for entry, n in carried.items() if n}
 
@@ -251,7 +286,7 @@ async def distinct_carried(org: str, target: str) -> set[str]:
     )
     out = {str(r["entry"]) for r in rows}
     if pg.enabled():
-        for sql in (_CARRIED_MEMORY_PG, _CARRIED_WORKING_PG):
+        for sql in _CARRIED_PG:
             out.update(str(r["entry"]) for r in await pg.fetch_rows(sql, org, names, CARRIED_MAX))
     # Each read stops at the bound, so one that met it leaves the union at it too.
     if len(out) >= CARRIED_MAX:

@@ -155,17 +155,17 @@ async def insert_removals(
         await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))
 
 
-def _carrying_tables() -> list[str]:
-    """Every table whose rows carry removal entries: the heads, their versions, the rows
-    beside them and the derived rows."""
-    return sorted(
-        {
-            *label_scope.LABELLED_TABLES,
-            *label_scope.LABELLED_HISTORY,
-            *label_scope.DEPENDENT_TABLES,
-            *label_scope.CARRYING_DERIVED,
-        }
-    )
+# Every table whose rows carry removal entries: the heads, their versions, the rows beside
+# them and the derived rows. `loom reconcile` reads them all, and the label upkeep's count
+# all but those it names (`label_removals.counted_tables`).
+CARRYING_TABLES: Final = frozenset(
+    {
+        *label_scope.LABELLED_TABLES,
+        *label_scope.LABELLED_HISTORY,
+        *label_scope.DEPENDENT_TABLES,
+        *label_scope.CARRYING_DERIVED,
+    }
+)
 
 
 async def carried_removals() -> list[tuple[str, str, str]]:
@@ -177,7 +177,7 @@ async def carried_removals() -> list[tuple[str, str, str]]:
     rows = " UNION DISTINCT ".join(
         f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
         "WHERE notEmpty(reach_removed)"
-        for t in _carrying_tables()
+        for t in sorted(CARRYING_TABLES)
     )
     with ch.query_tag("labels.carried_removals"), ch.sequential_reads():
         found: Iterable[dict[str, Any]] = await ch.get_client().query_all(
