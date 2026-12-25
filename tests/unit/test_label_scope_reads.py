@@ -290,6 +290,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.session_briefs:_listing_sql",
             "server.memory.store.sql:final_sql",
             "server.memory.store.sql:heads_sql",

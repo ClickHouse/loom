@@ -1307,10 +1307,12 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
-| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
+| `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive; [] when nothing. |
+| `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
@@ -1365,6 +1367,12 @@ Fetch a memory by its UUID (not memory_key).
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
@@ -1415,10 +1423,12 @@ Fetch a memory by its UUID (not memory_key).
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
-| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, withdraw (your own confirmation). |
+| `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
+| `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive; [] when nothing. |
+| `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, not_participant, no_participant_emails or person_required. |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 

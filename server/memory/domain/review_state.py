@@ -15,24 +15,49 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
-from server.memory.domain import trust
+from server.memory.domain import decision_people, trust
+from server.memory.domain.decision_people import PEOPLE_FIELDS, People
 from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
 
 # Tied to the migration file by
 # tests/unit/test_decision_review.py::test_the_gate_names_the_migration_that_creates_the_table.
 DECISION_REVIEW_MIGRATION = 251
-REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw")
+# The actions on a proposed revision: accept makes it the current version, confirmed as
+# written; decline leaves the decision as it is.
+PROPOSAL_ACTIONS = ("accept", "decline")
+REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw", *PROPOSAL_ACTIONS)
 # The actions taken only over the content the caller read (`if_match_sha256`).
-HASHED_ACTIONS = ("confirm", "correct", "reject")
-RECORD_ACTIONS = (*REVIEW_ACTIONS, "cleared", "process_checked", "needs_evidence")
+HASHED_ACTIONS = ("confirm", "correct", "reject", "accept")
+# The actions a review record holds: an accept is recorded as the reviewer's `correct` (the
+# version they wrote, confirmed in the same review), and a decline as the proposal's own
+# state, so a build that knows neither folds every record the same.
+RECORD_ACTIONS = (
+    "confirm",
+    "correct",
+    "reject",
+    "withdraw",
+    "cleared",
+    "process_checked",
+    "needs_evidence",
+)
 VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
-DISCUSSION_ORIGINS = ("meeting", "chat", "email", "issue")
+# The origins of the decisions the extractor mines from a source's documents.
+MINED_ORIGINS = ("meeting", "chat", "email", "issue", "document")
+# What a reviewer settles on a decision, in the order a row names its first: a pending
+# proposed revision, an unconfirmed mined decision, an owner or decision maker no person
+# confirmed, an open decision whose owner left.
+REVIEW_KINDS = ("proposed_revision", "unconfirmed", "people_lead", "owner_inactive")
+# The kinds the queue lists with no `kind` filter; a decision whose owner left is counted
+# and listed by its owner's own entry.
+DEFAULT_KINDS = REVIEW_KINDS[:3]
+# The people fields whose basis makes a lead: a due date alone is no person to check.
+LEAD_FIELDS = ("decision_maker", "owner")
 # The `detail.reason` values decision.review answers; their sentences are
 # review_copy.REFUSAL_COPY (by action and reason) and review_copy.ERROR_COPY.
 NOT_PARTICIPANT = "not_participant"
@@ -48,6 +73,12 @@ NO_CHANGE = "no_change"
 KEY_CHANGE = "key_change"
 FIELDS = "fields"
 REASON = "reason"
+# accept: the proposed revision's base is no longer the decision's current version.
+PROPOSED_REVISION_STALE = "proposed_revision_stale"
+# accept or decline: the decision holds no pending revision with the id sent.
+NO_PENDING_REVISION = "no_pending_revision"
+# accept or decline without a revision id, or a revision id with another action.
+REVISION_ID = "proposed_revision_id"
 # What memory.reject answers for a decision the extractor mined.
 USE_DECISION_REVIEW = "use_decision_review"
 # Also what memory.verify and stewardship.review answer for a decision past the record
@@ -61,8 +92,12 @@ SENSITIVE = "sensitive"
 MAX_NOTE_CHARS = 500
 # not a setting: the wire contract of a reject's reason
 MAX_REASON_CHARS = 500
-# The fields a correction may change, the values `ReviewRecord.fields` holds for `correct`.
-CORRECTABLE_FIELDS = ("outcome", "reasoning", "alternatives")
+# The text fields a correction may change.
+TEXT_FIELDS = ("outcome", "reasoning", "alternatives")
+# The fields a correction may change, the values `ReviewRecord.fields` holds for `correct`:
+# its text, and the people fields (`PEOPLE_FIELDS`), which a confirm's record names when it
+# turned them `reviewed`.
+CORRECTABLE_FIELDS = (*TEXT_FIELDS, *PEOPLE_FIELDS)
 # The one `fields` value that is not a field name: on a `withdraw`, a namespace admin
 # undid another person's reject, or a rejection no record explains.
 AS_ADMIN = "as_admin"
@@ -90,7 +125,9 @@ class ReviewRecord:
     participant: bool
     sha256_before: str
     sha256_after: str
-    fields: tuple[str, ...]  # correct: the changed fields' names; withdraw: (AS_ADMIN,) or ()
+    # correct: the changed fields' names; confirm: the people fields it confirmed;
+    # withdraw: (AS_ADMIN,) or ()
+    fields: tuple[str, ...]
     reason: str = ""
     note: str = ""
     withdraws: str = ""
@@ -456,10 +493,70 @@ def derive_confirmation(
 
 
 def unconfirmed_kind(origin: str, state: str) -> str:
-    """`meeting` or `chat` for a decision mined from one that no person stands behind at its
-    current content (`state` unconfirmed): what an agent reads as a lead to check. ''
-    for any other decision."""
-    return origin if origin in DISCUSSION_ORIGINS and state == "unconfirmed" else ""
+    """The origin of a mined decision that no person stands behind at its current content
+    (`state` unconfirmed): what an agent reads as a lead to check. '' for any other
+    decision, a recorded one holding an unconfirmed owner included: that is a people lead
+    (`people_lead`), never this."""
+    return origin if origin in MINED_ORIGINS and state == "unconfirmed" else ""
+
+
+def people_lead(people: People | None) -> bool:
+    """Whether a decision's owner or decision maker is known only from a source's own field
+    or as sent with no support, so a person has yet to confirm who it is. A `self` or
+    `reviewed` field is never one."""
+    return people is not None and any(f in LEAD_FIELDS for f in decision_people.unconfirmed(people))
+
+
+def row_kinds(
+    *, unconfirmed: bool, lead: bool, proposed: bool, owner_inactive: bool
+) -> tuple[str, ...]:
+    """The review kinds a decision holds, in REVIEW_KINDS order, the first the one a row
+    names: a pending proposed revision, the unconfirmed state of a mined decision
+    (`unconfirmed_kind`), a people lead (`people_lead`), an open decision whose owner
+    left."""
+    held = {
+        "proposed_revision": proposed,
+        "unconfirmed": unconfirmed,
+        "people_lead": lead,
+        "owner_inactive": owner_inactive,
+    }
+    return tuple(k for k in REVIEW_KINDS if held[k])
+
+
+# The fields a proposed revision's changes name, in the order they are listed.
+REVISION_FIELDS = (*TEXT_FIELDS, "decision_maker", "owner", "due")
+
+
+def _field_text(record: Mapping[str, Any], people: People, name: str) -> str:
+    """A record field as one line of display text: a list joined with '; ', a person by
+    their name, a due date in ISO form."""
+    if name == "alternatives":
+        held = record.get(name)
+        items = held if isinstance(held, list) else []
+        return "; ".join(t for t in (str(a).strip() for a in items) if t)
+    if name in ("decision_maker", "owner"):
+        ref = getattr(people, name)
+        return ref.name if ref is not None else ""
+    if name == "due":
+        return people.due.isoformat() if people.due is not None else ""
+    value = record.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def revision_changes(
+    current: Mapping[str, Any], proposed: Mapping[str, Any], *, writer_agent: str
+) -> list[tuple[str, str, str]]:
+    """The fields a proposed revision changes against the current record, each as
+    `(field, current text, proposed text)` in REVISION_FIELDS order; both records are
+    written by `writer_agent`, whose own name as decision maker reads as theirs."""
+    now = decision_people.read_people(current, writer_agent=writer_agent)
+    then = decision_people.read_people(proposed, writer_agent=writer_agent)
+    out = []
+    for name in REVISION_FIELDS:
+        before, after = _field_text(current, now, name), _field_text(proposed, then, name)
+        if before != after:
+            out.append((name, before, after))
+    return out
 
 
 def _named(actor: str, process: bool) -> str:
@@ -562,20 +659,25 @@ def allowed_actions(
     origin: str,
     row: RowFacts,
     records: Sequence[ReviewRecord],
+    proposed: bool = False,
+    stale: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """The review actions `caller` (the folded deciding actor, '' for none) may take on
     the decision, in REVIEW_ACTIONS order, and the reason each action shown refused is
     refused. An action in neither is not offered: a person whose confirmation stands at
     the current content withdraws it instead. `records` are the adopted records. A writer
     of the namespace confirms, edits and marks wrong any decision; a person whose verified
-    email is on a meeting's or chat's recorded participant list confirms with read access;
-    marking wrong a decision another person stands behind needs a namespace admin. Only a
-    person withdraws, their own confirmation or mark; a namespace admin also reopens a
-    decision another person marked wrong, or one no record says who rejected."""
+    email is on the participant list of the item a mined decision came from confirms with
+    read access; marking wrong a decision another person stands behind needs a namespace
+    admin. Only a person withdraws, their own confirmation or mark; a namespace admin also
+    reopens a decision another person marked wrong, or one no record says who rejected.
+    While the decision holds a pending revision (`proposed`), a writer accepts or declines
+    it; one whose base is no longer the current version (`stale`) is only declined."""
     if row.memory_type != "decision":
         return [], {}
     if not caller:
-        return [], dict.fromkeys(REVIEW_ACTIONS, PERSON_REQUIRED)
+        shown = REVIEW_ACTIONS if proposed else REVIEW_ACTIONS[:4]
+        return [], dict.fromkeys(shown, PERSON_REQUIRED)
     person = caller.startswith(trust.HUMAN_PREFIX)
     actions: list[str] = []
     refused: dict[str, str] = {}
@@ -587,7 +689,7 @@ def allowed_actions(
             actions.append("withdraw")  # reopen: their own mark, or as a namespace admin
         return actions, refused  # nothing else on a rejected decision
     mine = own_standing(records, caller)
-    discussion = person and origin in DISCUSSION_ORIGINS
+    discussion = person and origin in MINED_ORIGINS
     if mine is not None and mine.sha256_after == row.current_sha256:
         pass  # already confirmed at this content
     elif can_write or (discussion and caller_participant):
@@ -596,19 +698,22 @@ def allowed_actions(
         refused["confirm"] = WRITER_REQUIRED
     else:
         refused["confirm"] = NOT_PARTICIPANT if item_has_emails else NO_PARTICIPANT_EMAILS
-    for action in ("correct", "reject"):
-        if not person:
+    for action in ("correct", "reject", "withdraw", *(PROPOSAL_ACTIONS if proposed else ())):
+        if action == "withdraw":
+            if not person:
+                refused[action] = PERSON_REQUIRED
+            elif mine is not None:
+                actions.append(action)
+        elif not person:
             refused[action] = PERSON_REQUIRED
         elif not can_write:
             refused[action] = WRITER_REQUIRED
         elif action == "reject" and not is_admin and kept_by_another(row, records, caller):
             refused[action] = ADMIN_REQUIRED
+        elif action == "accept" and stale:
+            refused[action] = PROPOSED_REVISION_STALE
         else:
             actions.append(action)
-    if not person:
-        refused["withdraw"] = PERSON_REQUIRED
-    elif mine is not None:
-        actions.append("withdraw")
     return actions, refused
 
 
@@ -618,26 +723,36 @@ __all__ = [
     "CALLER_REVIEWS",
     "CORRECTABLE_FIELDS",
     "DECISION_REVIEW_MIGRATION",
-    "DISCUSSION_ORIGINS",
+    "DEFAULT_KINDS",
     "FIELDS",
     "HASH",
     "HASHED_ACTIONS",
     "KEY_CHANGE",
+    "LEAD_FIELDS",
     "MARKED_WRONG",
     "MARKED_WRONG_REASON",
     "MAX_NOTE_CHARS",
     "MAX_REASON_CHARS",
+    "MINED_ORIGINS",
     "NOTHING_TO_WITHDRAW",
     "NO_CHANGE",
+    "NO_PENDING_REVISION",
     "NOT_A_DECISION",
     "NOT_PARTICIPANT",
     "NO_PARTICIPANT_EMAILS",
+    "PEOPLE_FIELDS",
     "PERSON_REQUIRED",
+    "PROPOSAL_ACTIONS",
+    "PROPOSED_REVISION_STALE",
     "REASON",
     "RECORD_ACTIONS",
     "REVIEW_ACTIONS",
     "REVIEW_HISTORY_FULL",
+    "REVIEW_KINDS",
+    "REVISION_FIELDS",
+    "REVISION_ID",
     "SENSITIVE",
+    "TEXT_FIELDS",
     "USE_DECISION_REVIEW",
     "WRITER_REQUIRED",
     "CallerReview",
@@ -661,10 +776,13 @@ __all__ = [
     "next_at",
     "own_reject",
     "own_standing",
+    "people_lead",
     "projection",
     "reject_reason_text",
     "reopens",
     "repeat_of",
+    "revision_changes",
+    "row_kinds",
     "standing_reject",
     "stands_at",
     "unconfirmed_kind",

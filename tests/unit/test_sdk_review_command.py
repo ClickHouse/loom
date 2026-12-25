@@ -1,4 +1,4 @@
-"""`loom review show|confirm|correct|reject|withdraw`, against a server answering
+"""`loom review show|confirm|correct|reject|withdraw|accept|decline`, against a server answering
 memory.get_by_id, memory.chain and decision.review as the wire models serve them. These tests fail when `show` prints other
 lines than the decision, its origin and confirmation, why a review is closed to the
 caller in the server's words, the quote as served (its offset text, never one made from
@@ -871,9 +871,12 @@ def test_list_marked_wrong_next_page_replays_the_first_pages_filters(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        ((), "No meeting or Slack decisions wait for review."),
+        ((), "No decisions wait for review."),
         (("--origin", "meeting"), "No meeting decisions wait for review."),
         (("--origin", "chat"), "No Slack decisions wait for review."),
+        (("--origin", "email"), "No email decisions wait for review."),
+        (("--kind", "proposed_revision"), "No proposed revision waits for review."),
+        (("--kind", "owner_inactive"), "No open decision's owner has left."),
         (("--marked-wrong",), "No decision is marked wrong."),
     ],
 )
@@ -888,7 +891,7 @@ def test_list_says_why_a_page_is_empty(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        ((), "Nothing from conversations you were in."),
+        ((), "Nothing from items you took part in."),
         (("--origin", "meeting"), "Nothing from meetings you attended."),
         (("--origin", "chat"), "Nothing from Slack conversations you were in."),
     ],

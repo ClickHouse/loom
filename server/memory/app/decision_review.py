@@ -4,10 +4,14 @@ confirmation and of a person's mark; the decision's status, its lineage edges an
 `loom.memory.verified_by` follow them. `verified_by` is written only here
 (`sync_projection`) or by memory.verify from `on_verify`'s plan.
 
-`decision.review` confirms; corrects (the reviewer's version first, then a `correct`
-record that confirms it); marks wrong (a `reject` record, then the decision rejected at
-the content marked); or withdraws the caller's own confirmation or mark, a withdrawn mark
-reopening the decision, as does a namespace admin's withdraw of another person's mark.
+`decision.review` confirms (turning the people fields no person confirmed `reviewed`
+first); corrects (the reviewer's version first, its text or people fields, then a
+`correct` record that confirms it); marks wrong (a `reject` record, then the decision
+rejected at the content marked); withdraws the caller's own confirmation or mark, a
+withdrawn mark reopening the decision, as does a namespace admin's withdraw of another
+person's mark; or accepts a pending proposed revision (its version written as the
+current one, then a `correct` record that confirms it, then the proposal `accepted`) or
+declines it (the proposal `declined`, naming the reviewer; no record).
 Each runs under the decision's review lease, then `converge` writes what still differs:
 the status `review_state.expected_status` asks (a standing mark beats a later extractor
 write; any other write after the deciding record, such as another path's Contract after
@@ -67,15 +71,20 @@ from server.memory.api.models_decision import (
     DecisionReviewInput,
     DecisionReviewOutput,
 )
+from server.memory.api.models_trust import DecisionPeopleAnswer, ProposedRevisionOut
+from server.memory.app import decision_gates
 from server.memory.app import decisions as svc
 from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
 from server.memory.app.decision_trust import (
+    ActiveRecord,
+    ReviewOffer,
     caller_aliases,
     cited_facts,
     fallback_origins,
     is_mined,
     own_edge,
     review_offer,
+    revision_out,
     row_facts,
     skipped,
 )
@@ -83,6 +92,15 @@ from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, re
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
+from server.memory.domain.decision_people import (
+    NAME_CHARS,
+    People,
+    PersonRef,
+    read_people,
+    to_record,
+    unconfirmed,
+)
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, refusal_text
@@ -97,11 +115,17 @@ from server.memory.domain.review_state import (
     KEY_CHANGE,
     MARKED_WRONG,
     NO_CHANGE,
+    NO_PENDING_REVISION,
     NOT_A_DECISION,
     NOTHING_TO_WITHDRAW,
+    PEOPLE_FIELDS,
     PERSON_REQUIRED,
+    PROPOSAL_ACTIONS,
+    PROPOSED_REVISION_STALE,
     REASON,
     REVIEW_HISTORY_FULL,
+    REVISION_ID,
+    TEXT_FIELDS,
     WRITER_REQUIRED,
     Confirmation,
     Projection,
@@ -126,12 +150,13 @@ from server.memory.domain.review_state import (
     stands_at,
 )
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
+from server.memory.store import decision_proposals, decision_sources
 from server.memory.store import decision_reviews as store
-from server.memory.store import decision_sources
+from server.memory.store.decision_proposals import Proposal
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.reads import heads_by_ids
-from server.memory.store.records import live_writer_record
+from server.memory.store.records import active_decision_records, live_writer_record
 from server.memory.store.rows import MemoryRow
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -633,11 +658,13 @@ class _ReviewReads(NamedTuple):
 
 
 async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOutput:
-    """Confirm, correct or mark wrong a decision, or withdraw your own confirmation or
-    mark. The records are the source of truth; the status, the edges and `verified_by`
-    follow them, written through the memory write path. The action runs under the
-    decision's review lease, so two reviews of one decision are ordered, and decides on
-    the head read under it."""
+    """Confirm, correct or mark wrong a decision, withdraw your own confirmation or mark,
+    or accept or decline its proposed revision. The records are the source of truth; the
+    status, the edges and `verified_by` follow them, written through the memory write
+    path. The action runs under the decision's review lease, so two reviews of one
+    decision are ordered, and decides on the head read under it. Accept and decline wait
+    for every live server to keep one record per mined decision (503
+    `rollout_incomplete`)."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
@@ -658,6 +685,14 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise ValidationError(ERROR_COPY[FIELDS], reason=FIELDS, field="fields")
     if input.reason and input.action != "reject":
         raise ValidationError(ERROR_COPY[REASON], reason=REASON, field="reason")
+    if bool(input.proposed_revision_id) != (input.action in PROPOSAL_ACTIONS):
+        raise ValidationError(
+            ERROR_COPY[REVISION_ID], reason=REVISION_ID, field="proposed_revision_id"
+        )
+    if input.action in PROPOSAL_ACTIONS and not await decision_gates.versions_ready():
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
     async with review_lease(row.org, str(row.memory_id)):
         return await _review(input, row, actor)
 
@@ -740,6 +775,8 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     stored = await _store_adopted(head, facts, stored)
     records = adopted(stored, facts)
     origin = await _origin(head, reads)
+    named = input.proposed_revision_id
+    revision = await _revision_of(head, named) if named else None
     offer = review_offer(
         caller=actor,
         aliases=reads.aliases,
@@ -749,10 +786,17 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         facts=reads.document,
         row=facts,
         records=records,
+        revision=revision.out if revision is not None and revision.pending else None,
     )
     reason = offer.refusals.get(action)
     if reason == PERSON_REQUIRED:
         raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
+    if named:
+        if revision is None:
+            raise _no_revision()
+        return await _review_revision(
+            input, head, reads, stored, revision, actor, sha, offer, origin=origin
+        )
     record = _repeated(action, records, actor, facts, offer.actions)
     changed = record is None
     after: MemoryRow | None = head
@@ -894,7 +938,12 @@ async def _dispatch(
         await store.insert_records([_stored_row(head, record)])
         after = await _write_reject(head, [*records, record], record, sha, undo=True)
         return record, after, None
-    record = _review_record(input, head, records, actor, sha, participant=participant)
+    confirmed: tuple[str, ...] = ()
+    if input.action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
+        confirmed = await _confirm_people(head)
+    record = _review_record(
+        input, head, records, actor, sha, participant=participant, confirmed=confirmed
+    )
     await store.insert_records([_stored_row(head, record)])
     if record.action == "withdraw" and head.status == "rejected":
         # Written here, not left to `converge`: a mark's own status write may share the
@@ -911,12 +960,14 @@ def _review_record(
     sha: str,
     *,
     participant: bool,
+    confirmed: tuple[str, ...] = (),
 ) -> ReviewRecord:
-    """The record of a confirm (a process's check) or a withdraw: of the caller's standing
-    confirmation, or on a rejected decision of the standing mark, the caller's own or, as
-    a namespace admin, another person's or one no record explains."""
+    """The record of a confirm (a process's check), naming the people fields it turned
+    `reviewed` (`confirmed`), or of a withdraw: of the caller's standing confirmation, or
+    on a rejected decision of the standing mark, the caller's own or, as a namespace
+    admin, another person's or one no record explains."""
     withdraws = ""
-    fields: tuple[str, ...] = ()
+    fields: tuple[str, ...] = confirmed
     if input.action == "confirm":
         action = "process_checked" if actor.startswith(trust.PROCESS_PREFIX) else "confirm"
     elif head.status == "rejected":
@@ -941,11 +992,15 @@ def _review_record(
     )
 
 
-def corrected_fields(fields: CorrectFields | None, current: Mapping[str, Any]) -> dict[str, Any]:
+def corrected_fields(
+    fields: CorrectFields | None, current: Mapping[str, Any], *, writer_agent: str = ""
+) -> dict[str, Any]:
     """The fields a correction changes in the decision's record `current`: the outcome,
     reasoning and alternatives given that differ once stripped (a blank one changes
-    nothing). A category or scenario that differs is refused (`key_change`): the key stays,
-    and a new key is a new decision. Nothing changed is refused (`no_change`)."""
+    nothing), and the owner, due date and decision maker given that differ from the people
+    `current` holds for its writer `writer_agent` ('' clears one: None). A category or
+    scenario that differs is refused (`key_change`): the key stays, and a new key is a new
+    decision. Nothing changed is refused (`no_change`)."""
     given = fields or CorrectFields()
     for name in ("category", "scenario"):
         value = getattr(given, name)
@@ -960,9 +1015,47 @@ def corrected_fields(fields: CorrectFields | None, current: Mapping[str, Any]) -
         alternatives = svc.clean_alternatives(given.alternatives)
         if alternatives != svc.clean_alternatives(current.get("alternatives") or []):
             changed["alternatives"] = alternatives
+    people = read_people(current, writer_agent=writer_agent)
+    for name in ("decision_maker", "owner"):
+        value = getattr(given, name)
+        if value is None:
+            continue
+        held = getattr(people, name)
+        name_given = value.strip()[:NAME_CHARS]
+        if name_given != (held.name if held is not None else ""):
+            changed[name] = name_given or None
+    if given.due is not None:
+        due = given.due or None
+        if due != people.due:
+            changed["due"] = due
     if not changed:
         raise ValidationError(ERROR_COPY[NO_CHANGE], reason=NO_CHANGE)
     return changed
+
+
+def reviewed_people(people: People, changed: Mapping[str, Any]) -> People:
+    """`people` with the people fields of `changed` set (None clears one) and every
+    people field still held turned `reviewed`, the basis of a field a person confirmed: a
+    name sent is a name alone, linked to no person."""
+    maker, owner, due = people.decision_maker, people.owner, people.due
+    if "decision_maker" in changed:
+        maker = PersonRef(changed["decision_maker"]) if changed["decision_maker"] else None
+    if "owner" in changed:
+        owner = PersonRef(changed["owner"]) if changed["owner"] else None
+    if "due" in changed:
+        due = changed["due"]
+    keep_maker_basis = people.decision_maker_basis == "self" and "decision_maker" not in changed
+    return People(
+        decision_maker=maker,
+        decision_maker_basis=(
+            None if maker is None else "self" if keep_maker_basis else "reviewed"
+        ),
+        owner=owner,
+        owner_basis="reviewed" if owner is not None else None,
+        due=due,
+        due_basis="reviewed" if due is not None else None,
+        due_text=people.due_text if due is not None and "due" not in changed else "",
+    )
 
 
 async def _correct(
@@ -989,8 +1082,17 @@ async def _correct(
     ):
         raise await _correction_refused(head, no_record=True)
     current = svc.parse_record_json(writer.record_json)
-    changed = corrected_fields(input.fields, current)
-    payload = current | changed
+    changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
+    people_ready = await decision_gates.people_ready()
+    if not people_ready and set(changed) & set(PEOPLE_FIELDS):
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
+    payload = current | {k: v for k, v in changed.items() if k in TEXT_FIELDS}
+    if people_ready:
+        payload |= to_record(
+            reviewed_people(read_people(current, writer_agent=writer.agent), changed)
+        )
     payload["alternatives"] = svc.clean_alternatives(payload.get("alternatives") or [])
     payload["made_at"] = writer.created_at.isoformat()
     # The row's tags without the server's labels, which the write works out again.
@@ -1028,6 +1130,44 @@ async def _correct(
     return record, new, written.pending
 
 
+async def _active_record(head: MemoryRow) -> ActiveRecord | None:
+    """The active record of the decision `head` by its own writer, read where its last
+    write went; None without one."""
+    with own_write_reads(), ch.decision_reads():
+        found = await active_decision_records(head.org, head.namespace, [head.memory_key])
+    for rec in found:
+        if rec.identity == (head.agent, head.user_id, head.session_id):
+            fields = svc.parse_record_json(rec.record_json)
+            people = read_people(fields, writer_agent=rec.identity[0])
+            return ActiveRecord(str(rec.record_id), fields, people, rec.identity[0])
+    return None
+
+
+async def _confirm_people(head: MemoryRow) -> tuple[str, ...]:
+    """A person's confirm of the decision `head` turns the people fields no person
+    confirmed (`decision_people.unconfirmed`) `reviewed`, its record rewritten in place:
+    the fields rewritten, () when none was or the record moved meanwhile. Only once every
+    live server keeps the people fields."""
+    if not await decision_gates.people_ready():
+        return ()
+    from server.memory.app.records import RecordChange, restamp_records
+
+    active = await _active_record(head)
+    leads = unconfirmed(active.people) if active is not None else ()
+    if active is None or not leads:
+        return ()
+    people = reviewed_people(active.people, {})
+    record = active.record | to_record(people)
+    written = await restamp_records(
+        head.org,
+        head.namespace,
+        SCHEMA_NAME,
+        head.memory_key,
+        {active.record_id: RecordChange(record)},
+    )
+    return tuple(f for f in PEOPLE_FIELDS if f in leads) if written else ()
+
+
 async def _correction_refused(
     head: MemoryRow, *, no_record: bool
 ) -> NotFoundError | PreconditionFailedError:
@@ -1042,6 +1182,153 @@ async def _correction_refused(
     if no_record:
         return NotFoundError(_NO_RECORD, memory_id=mid)
     return _changed(now)
+
+
+class _Revision(NamedTuple):
+    """A proposed revision a review names, as read under the review lease."""
+
+    proposal: Proposal
+    active: ActiveRecord | None  # the decision's active record by its own writer
+
+    @property
+    def pending(self) -> bool:
+        return self.proposal.state == "pending"
+
+    @property
+    def out(self) -> ProposedRevisionOut:
+        """Its served form: stale once the active record is not the one it was proposed
+        over."""
+        return revision_out(self.proposal, self.active, None)
+
+
+async def _revision_of(head: MemoryRow, proposal_id: str) -> _Revision | None:
+    """The proposed revision `proposal_id` of the decision `head`, in any state, with the
+    decision's active record; None when the decision holds none by that id."""
+    proposal, active = await asyncio.gather(
+        decision_proposals.by_id(head.org, _key_of(head), proposal_id), _active_record(head)
+    )
+    return _Revision(proposal, active) if proposal is not None else None
+
+
+def _no_revision() -> PreconditionFailedError:
+    return PreconditionFailedError(ERROR_COPY[NO_PENDING_REVISION], reason=NO_PENDING_REVISION)
+
+
+async def _review_revision(
+    input: DecisionReviewInput,
+    head: MemoryRow,
+    reads: _ReviewReads,
+    stored: list[ReviewRecord],
+    revision: _Revision,
+    actor: str,
+    sha: str,
+    offer: ReviewOffer,
+    *,
+    origin: str,
+) -> DecisionReviewOutput:
+    """Accept or decline the proposed revision `revision`. The caller's own accept or
+    decline of it found standing is a repeat, answered with nothing written; a revision
+    no longer pending (another person decided it, or a later statement replaced it)
+    refuses 409 `no_pending_revision`, and an accept of one whose base is no longer the
+    current version 409 `proposed_revision_stale`. A decision marked wrong takes
+    neither."""
+    action = input.action
+    decided = {"accept": "accepted", "decline": "declined"}[action]
+    p = revision.proposal
+    records = adopted(stored, row_facts(head, current_sha256=sha))
+    if not revision.pending:
+        if p.state != decided or trust.fold_principal(p.decided_by) != actor:
+            raise _no_revision()
+        record = own_standing(records, actor) if action == "accept" else None
+        return await _answer(head, stored, record, changed=False, sha=sha, action=action)
+    reason = offer.refusals.get(action)
+    if reason == PROPOSED_REVISION_STALE:
+        raise PreconditionFailedError(ERROR_COPY[reason], reason=reason)
+    if reason:
+        _note_unread_grant(action, reason, reads)
+        raise AuthInsufficientError(
+            refusal_text(action, reason, origin=origin, participant=offer.participant),
+            reason=reason,
+        )
+    if action not in offer.actions:
+        raise ValidationError(ERROR_COPY[MARKED_WRONG], reason=MARKED_WRONG)
+    if action == "decline":
+        if not await decision_proposals.set_state(head.org, p, decided, by=actor):
+            raise _no_revision()
+        return await _answer(head, stored, None, changed=True, sha=sha, action=action)
+    record, after, pending = await _accept(input, head, records, revision, actor, sha, offer)
+    stored = [*stored, record]
+    if after is not None:
+        await _converge(after, stored, reads.edges, caller=actor, cause=action)
+    if not await decision_proposals.set_state(head.org, p, decided, by=actor):
+        # The version stands, confirmed; a later statement replaced the proposal meanwhile.
+        log.warning("decision.review: accepted revision of %s moved", head.memory_id)
+    if pending is not None:
+        raise pending
+    return await _answer(after or head, stored, record, changed=True, sha=sha, action=action)
+
+
+async def _accept(
+    input: DecisionReviewInput,
+    head: MemoryRow,
+    records: Sequence[ReviewRecord],
+    revision: _Revision,
+    actor: str,
+    sha: str,
+    offer: ReviewOffer,
+) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
+    """Write the proposed revision as the decision's current version, under its writer's
+    identity, said when its statement was, its people fields turned `reviewed`, only over
+    the content and record the caller read; then their `correct` record naming the fields
+    it changed, which confirms the new content. The edges that name no version name the
+    version it replaces first, as a source's own version does."""
+    mid, p, active = str(head.memory_id), revision.proposal, revision.active
+    writer = await live_writer_record(head.org, head.namespace, head.memory_key)
+    if (
+        writer is None
+        or active is None
+        or (writer.agent, writer.user_id, writer.session_id)
+        != (head.agent, head.user_id, head.session_id)
+    ):
+        raise await _correction_refused(head, no_record=True)
+    proposed = svc.parse_record_json(p.record_json)
+    changed = [c.field for c in revision.out.changes]
+    payload = proposed | to_record(
+        reviewed_people(read_people(proposed, writer_agent=writer.agent), {})
+    )
+    tags = [t for t in head.tags if not t.startswith(_SERVER_LABELS)]
+    with own_write_reads():
+        edges = await decision_sources.edges_of_decisions(head.org, [_key_of(head)])
+    await decision_sources.pin_edges(head.org, edges.get(_key_of(head), []), p.base_record_id)
+    try:
+        written = await rewrite_decision(
+            head, writer, payload, tags=tags, if_match_sha256=sha, valid_at=p.said_at
+        )
+    except NoActiveDecisionError:
+        raise await _correction_refused(head, no_record=True) from None
+    except DecisionChangedError:
+        raise await _correction_refused(head, no_record=False) from None
+    except HTTPException as e:
+        if not isinstance(e.detail, dict) or e.detail.get("code") != "PRECONDITION_FAILED":
+            raise
+        raise await _correction_refused(head, no_record=False) from None
+    new = await _head(head.org, head.namespace, mid)
+    if new is None:
+        raise _not_found(mid)
+    record = _new_record(
+        new,
+        records,
+        action="correct",
+        via_op=_REVIEW,
+        actor=actor,
+        sha=sha,
+        sha_after=served_content_sha256(new.value),
+        fields=tuple(f for f in CORRECTABLE_FIELDS if f in changed),
+        participant=offer.participant,
+        note=input.note,
+    )
+    await store.insert_records([_stored_row(new, record)])
+    return record, new, written.pending
 
 
 async def _write_reject(
@@ -1271,14 +1558,17 @@ async def _converge(
 async def _answer(
     head: MemoryRow,
     records: Sequence[ReviewRecord],
-    record: ReviewRecord,
+    record: ReviewRecord | None,
     *,
     changed: bool,
     sha: str,
     action: str,
 ) -> DecisionReviewOutput:
     """The answer, from the head and records read again: the review may have written
-    versions. `records` answer when the read finds the decision past the record limit."""
+    versions. `records` answer when the read finds the decision past the record limit.
+    `record` None: a decline, which writes none. A confirm, correct or accept also
+    answers the people fields its active record holds now, once every live server keeps
+    them."""
     try:
         fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
     except store.RecordsTooMany:
@@ -1290,8 +1580,8 @@ async def _answer(
         adopted(read, facts), current_sha256=now_sha, head_actor=facts.head_actor
     )
     status = str(now.status or "active")
-    withdraw = action == "withdraw"
-    return DecisionReviewOutput(
+    withdrawn = record if action == "withdraw" else None
+    out = DecisionReviewOutput(
         changed=changed,
         memory_id=str(now.memory_id),
         namespace=now.namespace,
@@ -1299,20 +1589,28 @@ async def _answer(
         content_sha256=now_sha,
         status=status,
         confirmation=confirmation,
-        review_id=record.review_id,
-        actor=record.actor,
+        review_id=record.review_id if record is not None else "",
+        actor=record.actor if record is not None else trust.fold_principal(deciding_actor()),
         sha256_before=sha,
-        participant=record.participant,
-        reopened=withdraw and status == "active" and reopens(record, [*records, *read]),
-        as_admin=withdraw and AS_ADMIN in record.fields,
+        participant=record.participant if record is not None else False,
+        reopened=withdrawn is not None
+        and status == "active"
+        and reopens(withdrawn, [*records, *read]),
+        as_admin=withdrawn is not None and AS_ADMIN in withdrawn.fields,
     )
+    if action in ("confirm", "correct", "accept") and await decision_gates.people_ready():
+        active = await _active_record(now)
+        if active is not None:
+            out.people = DecisionPeopleAnswer()
+            out.people.set_people(active.people)
+    return out
 
 
 def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[str, Any]:
     """What a review's audit row records: ids, hashes, the action and whether the caller
-    took part, and whether a withdraw reopened the decision, as a namespace admin; never
-    the reason, the note or a field's text, which `loom.audit_log` would keep past an
-    erasure."""
+    took part, whether a withdraw reopened the decision, as a namespace admin, and the
+    proposed revision an accept or decline names; never the reason, the note or a field's
+    text, which `loom.audit_log` would keep past an erasure."""
     subject = {
         "memory_id": str(out["memory_id"]),
         "action": inp.action,
@@ -1323,6 +1621,8 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
         "review_id": str(out["review_id"]),
         "changed": bool(out["changed"]),
     }
+    if inp.proposed_revision_id:
+        subject["proposed_revision_id"] = inp.proposed_revision_id
     for flag in ("reopened", "as_admin"):
         if out.get(flag):
             subject[flag] = True

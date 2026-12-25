@@ -82,6 +82,7 @@ from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_history import shown_worklist
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS
 from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     GRADED_COVERS,
@@ -4488,9 +4489,9 @@ def test_the_learning_statements_share_a_predicate_and_list_the_newest_first() -
 def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default(
     monkeypatch: pytest.MonkeyPatch, decision_queue: _DecisionQueue
 ) -> None:
-    """Fails when the meeting and chat decisions no person confirmed are not counted, when
-    the count is not the review queue's default view (both origins, the last 30 days), or
-    when it reads the caller's conversations."""
+    """Fails when the decisions that wait for a person are not counted, when the count is
+    not the review queue's default view (every mined origin and the recorded decisions,
+    its default kinds, the last 30 days), or when it reads the caller's items."""
     monkeypatch.setattr(worklist_app, "utc_now", lambda: datetime(2026, 3, 1, tzinfo=UTC))
     _as(monkeypatch, "viewer")
     _ch([]).install(monkeypatch)
@@ -4504,11 +4505,11 @@ def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default
         "writer",
     )
     assert [(e.target_key, e.ref, e.state, e.target_kind, e.agent) for e in out.entries] == [
-        ("decision:topic-1", _id(1), "meeting", "memory", EXTRACTOR_AGENT)
+        ("decision:topic-1", _id(1), "unconfirmed", "memory", EXTRACTOR_AGENT)
     ]
     assert out.entries[0].waiting_since == AT + timedelta(minutes=1)
     (asked, *_) = decision_queue.filters
-    assert asked.origins == ("meeting", "chat")
+    assert asked.origins == (*MINED_ORIGINS, "recorded") and asked.kinds == DEFAULT_KINDS
     assert asked.since == datetime(2026, 1, 30, tzinfo=UTC)
     assert not asked.participant_mine
     assert decision_queue.aliases == [()]

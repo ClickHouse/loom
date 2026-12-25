@@ -658,4 +658,4 @@ async def test_the_leg_takes_no_lease_for_a_rejected_decision_whose_edges_all_ca
 
 def test_the_reject_text_names_the_review_and_never_the_reason() -> None:
     assert reject_reason_text("r1") == "marked wrong in review r1"
-    assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a meeting")
+    assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a source's")

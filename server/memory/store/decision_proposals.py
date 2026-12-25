@@ -168,8 +168,15 @@ async def insert(org: str, proposal: Proposal, *, ch: _CHClient | None = None) -
     await (ch or _default_client()).insert(TABLE, [row], settings=committed_insert_settings())
 
 
+# A state change by a reviewer (`by` set) also names them and when they decided.
 _SET_COLUMNS: Final = ", ".join(
-    {"state": "{state:String}", "version": "version + 1"}.get(c, c) for c in COLUMNS
+    {
+        "state": "{state:String}",
+        "decided_by": "if({by:String} = '', decided_by, {by:String})",
+        "decided_at": "if({by:String} = '', decided_at, now64(3, 'UTC'))",
+        "version": "version + 1",
+    }.get(c, c)
+    for c in COLUMNS
 )
 _SET_STATE: Final = f"""INSERT INTO loom.decision_proposals ({_SELECTED})
     SELECT {_SET_COLUMNS}
@@ -178,6 +185,10 @@ _SET_STATE: Final = f"""INSERT INTO loom.decision_proposals ({_SELECTED})
       AND user_id = {{user_id:String}} AND session_id = {{session_id:String}}
       AND memory_key = {{key:String}} AND proposal_id = {{pid:String}}
       AND version = {{ver:UInt64}}"""
+_BY_ID: Final = f"""SELECT {_SELECTED} FROM loom.decision_proposals FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+      AND user_id = {{user_id:String}} AND session_id = {{session_id:String}}
+      AND memory_key = {{key:String}} AND proposal_id = {{pid:String}}"""
 _STATE_BACK: Final = """SELECT state, version FROM loom.decision_proposals FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
       AND user_id = {user_id:String} AND session_id = {session_id:String}
@@ -185,10 +196,11 @@ _STATE_BACK: Final = """SELECT state, version FROM loom.decision_proposals FINAL
 
 
 async def set_state(
-    org: str, proposal: Proposal, state: str, *, ch: _CHClient | None = None
+    org: str, proposal: Proposal, state: str, *, by: str = "", ch: _CHClient | None = None
 ) -> bool:
     """Rewrite the proposal's stored row with `state` at its read version + 1, only while
-    it is still at that version; whether it landed, read back."""
+    it is still at that version, naming the reviewer `by` and the time when one decided it;
+    whether it landed, read back."""
     namespace, agent, user_id, session_id, memory_key = proposal.key
     params = {
         "org": org,
@@ -200,6 +212,7 @@ async def set_state(
         "pid": proposal.proposal_id,
         "ver": proposal.version,
         "state": state,
+        "by": by,
     }
     client = ch or _default_client()
     with own_write_reads():
@@ -209,3 +222,23 @@ async def set_state(
         state,
         proposal.version + 1,
     )
+
+
+async def by_id(
+    org: str, key: MemoryKey, proposal_id: str, *, ch: _CHClient | None = None
+) -> Proposal | None:
+    """The proposal `proposal_id` of the decision `key`, in any state, read where its last
+    write went; None when the key holds none by that id."""
+    namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "key": memory_key,
+        "pid": proposal_id,
+    }
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(_BY_ID, params)
+    return _decode(row) if row is not None else None

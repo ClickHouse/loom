@@ -164,8 +164,8 @@ are on `agent.account` and `agent.deployment`.
 | Documents: collections                  | `collection.list`, `collection.create`, `collection.move`, `collection.delete`, `collection.budget_set` ([collections](../concepts/identities-and-namespaces.md#collections))                                                                                                                                                                                                                                                                                   | `agent.client.collection.create(...)`, `.move(...)`, `.delete(...)`, `.budget_set(...)`                                                                            |
 | Documents: index state                  | `loom knowledge vector-search status --namespace <ns>`, `loom knowledge vector-search set <method>` (a dry run until `--apply`), `loom call knowledge.inspect namespace=<ns>`                                                                                                                                                                                                                                                                                   | `agent.client.knowledge.vector_search_status(...)`, `.vector_search_set(...)`, `.inspect(...)`                                                                     |
 | A decision's confirmation               | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                                                                                                                                                                                                                                             | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                                         |
-| Decisions that wait for review          | `loom review list --namespace <ns> --mine`, `--marked-wrong`; `decision.review_queue` ([list them](#list-the-decisions-that-wait-for-review))                                                                                                                                                                                                                                                                                                                   | `agent.decision.review_queue(participant_mine=True)`                                                                                                               |
-| Review a decision                       | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --from d.json --apply`, `loom review withdraw`; `decision.review` ([review a decision](#confirm-correct-or-mark-wrong-a-decision))                                                                                                                                                                                                                                                           | `agent.decision.review(memory_id, "correct", if_match_sha256=sha, outcome=...)`, `"reject"` with `reason=`, `"withdraw"`                                           |
+| Decisions that wait for review          | `loom review list --namespace <ns> --mine`, `--kind <kind>`, `--marked-wrong`; `decision.review_queue` ([list them](#list-the-decisions-that-wait-for-review))                                                                                                                                                                                                                                                                                                  | `agent.decision.review_queue(participant_mine=True)`                                                                                                               |
+| Review a decision                       | `loom review confirm\|correct\|reject\|accept <memory_id> --namespace <ns> --from d.json --apply`, `loom review decline`, `loom review withdraw`; `decision.review` ([review a decision](#confirm-correct-or-mark-wrong-a-decision))                                                                                                                                                                                                                            | `agent.decision.review(memory_id, "correct", if_match_sha256=sha, outcome=...)`, `"reject"` with `reason=`, `"withdraw"`                                           |
 | Documents: recently deleted             | `knowledge.list deleted_only:=true`, `knowledge.restore source_uri=<address>`; `loom docs deleted` ([restoring](../features/knowledge.md#restoring-a-deleted-document))                                                                                                                                                                                                                                                                                         | `agent.knowledge.list(deleted_only=True)`, `.restore(source_uri)`                                                                                                  |
 | Documents: what a delete retires        | `knowledge.inspect decisions_of:='["<address>"]'`                                                                                                                                                                                                                                                                                                                                                                                                               | `agent.client.knowledge.inspect({"decisions_of": [...]})`                                                                                                          |
 | Load a corpus again                     | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                                                                                                                                                                                                                                                       | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                                  |
@@ -952,7 +952,7 @@ review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
-  A decision mined from a meeting or a chat conversation in the last 30 days waits for a person: readers are served it as unconfirmed. A writer of the namespace confirms it, corrects it or marks it wrong, and a person who took part in the conversation confirms it with read access. The count can hold a decision a review confirmed moments ago.
+  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
   read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
@@ -1013,25 +1013,36 @@ loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # o
 
 ## List the decisions that wait for review
 
-`loom review list` prints the meeting and Slack decisions of a namespace that no person
-has confirmed, newest meeting or conversation first, from `decision.review_queue`. Each
-decision takes two lines. The first holds six fields separated by two spaces: the
-`memory_id`, the confirmation, the origin, the meeting's title and date, who said the quote
-and where in the recording, and the open check flags; an empty field prints `-`. The second
-is the outcome, indented four spaces. A sensitive decision's outcome and check flags are
-left out of the list: its check flags field prints `-`, and its second line is the
-`loom review show` command that reads it.
+`loom review list` prints the decisions of a namespace that wait for a reviewer, newest
+said first, from `decision.review_queue`. Each decision takes a block. The first line
+holds six fields separated by two spaces: the `memory_id`, what the decision waits for,
+the origin, the item's title and date, who said the quote and where in the recording, and
+the open check flags; an empty field prints `-`. What it waits for is one or more of
+`revision proposed`, `unconfirmed`, `people unconfirmed` and `owner left`. The second line
+is the outcome, indented four spaces. A decision whose owner or decision maker waits adds
+a line with its people and how each is known; a proposed revision adds its id, the title
+of the document that stated it and its date, and one line per field it changes. A
+sensitive decision's outcome and check flags are left out of the list: its check flags
+field prints `-`, its second line is the `loom review show` command that reads it, and its
+revision names the changed fields alone.
 
 ```console
-$ loom review list --namespace eng --mine
+$ loom review list --namespace eng
 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none
     Drop the Redis session cache
-Next page: loom review list --namespace eng --mine --cursor eyJ0Ijo
+7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22  revision proposed, people unconfirmed  recorded  -  -  check flags: none
+    Ship on Friday
+    owner Ben (unconfirmed)
+    revision p1: Release thread 2026-11-04
+      outcome: Ship on Friday -> Ship on Monday
+Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
 
-The list prints no hash: a confirm names the hash `loom review show --save` writes, or the
-`content_sha256` of `--json`. `--mine` keeps the decisions from conversations you took part
-in; `--origin meeting` or `--origin chat`, `--source`, `--with-check-flags` and
+The list prints no hash: a review names the hash `loom review show --save` writes, or the
+`content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `unconfirmed`
+and `people_lead`, or lists the open decisions whose owner left (`owner_inactive`, at
+every date). `--mine` keeps the decisions from items you took part in; `--origin`
+(`meeting`, `chat`, `email`, `issue` or `document`), `--source`, `--with-check-flags` and
 `--needs-evidence` narrow the list, and `--quotes` adds each decision's other quotes to
 `--json`. The list holds the last 30 days (`--window-days`), and `--all-dates` lists every
 date. An empty page says where the rest wait:
@@ -1042,7 +1053,7 @@ None from the last 30 days. 214 older decisions wait: loom review list --namespa
 ```
 
 `--key <memory_key>` reads one decision and `--source-uri <uri>` the decisions of one
-meeting or Slack conversation; add `--all-dates` to find them at any date.
+meeting, conversation, thread or document; add `--all-dates` to find them at any date.
 `--marked-wrong` lists the decisions whose mark stands, newest mark first, from every
 origin, with who marked each and when:
 
@@ -1054,10 +1065,12 @@ $ loom review list --namespace eng --marked-wrong
 
 ## Check a decision's confirmation
 
-`loom review show` prints a decision mined from a meeting, a chat or a document with the
-quote it was mined from, who confirmed it, one `Check …` line for each word no person
-checked against the recording yet, and its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
-`memory_id`, `namespace` and `content_sha256`, the hash a later review names.
+`loom review show` prints a decision with the quote it was mined from, who confirmed it,
+what it waits for, its owner, decision maker and due date with how each is known, one
+`Check …` line for each word no person checked against the recording yet, its proposed
+revision with its changes, source and quotes, and its full `content_sha256`, from
+`memory.get_by_id`. `--save FILE` writes the decision's `memory_id`, `namespace` and
+`content_sha256`, the hash a later review names.
 
 ```console
 $ loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
@@ -1090,9 +1103,10 @@ server's answer
 command prints the operation's arguments. At a terminal you may leave the hash out: the
 command reads the decision, prints it with its full `content_sha256`, and asks before it
 sends that hash; anything but `y` sends nothing. Off a terminal a hash is required (exit
-2). A confirm of a meeting or Slack decision says the conversation decided it, as
-written, not that you agree. `loom review withdraw` takes back your own confirmation;
-the decision's text stays as it is.
+2). A confirm of a decision mined from a discussion says the discussion decided it, as
+written, not that you agree, and also confirms the owner and decision maker it names.
+`loom review withdraw` takes back your own confirmation; the decision's text stays as it
+is.
 
 ```console
 $ loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply
@@ -1101,9 +1115,12 @@ $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --ap
 Confirmation withdrawn. The decision's text stays as it is.
 ```
 
-`loom review correct` writes the outcome, reasoning or alternatives you give
-(`--alternative` once per alternative, replacing the list) as the decision's new text and
-confirms it; the category and scenario stay. `loom review reject` marks the decision
+`loom review correct` writes the outcome, reasoning, alternatives (`--alternative` once
+per alternative, replacing the list), owner (`--owner`), due date (`--due YYYY-MM-DD`) or
+decision maker (`--decision-maker`) you give as the decision's new version and confirms
+it; an empty `--owner ''`, `--due ''` or `--decision-maker ''` clears it, and the category
+and scenario stay. When it stores a person as a name that names no account, it says so.
+`loom review reject` marks the decision
 wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
 review record only. Both take the hash as `confirm` does; at a terminal without one, a
 correction also prints each changed field as `outcome: <old> -> <new>` before it asks.
@@ -1117,6 +1134,20 @@ $ loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --reas
 Marked as wrong. Withdraw the mark with: loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
 $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
 Decision reopened.
+```
+
+`loom review accept` makes a proposed revision the decision's current version, confirmed
+as written: it names the revision (`--revision`, the id `list` and `show` print) and takes
+the hash as `confirm` does, and at a terminal without one it prints the decision with the
+revision's changes before it asks. `loom review decline` drops the revision and leaves the
+decision as it is; it names the revision and no hash. A revision proposed before the
+decision changed again can only be declined.
+
+```console
+$ loom review accept 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p1 --from d.json --apply
+Revision accepted and confirmed by ana@acme.com. content_sha256 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d
+$ loom review decline 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p2 --apply
+Revision declined. The decision stays as it is.
 ```
 
 A service account's confirm prints `Checked by ci-bot (process).`. A refusal prints the

@@ -173,7 +173,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 
 ## `decision.review`
 
-Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark.
+Confirm, correct or mark wrong a decision, withdraw your own confirmation or mark, or accept or decline its proposed revision.
 
 `POST /v1/decision.review` · not served over MCP · role `viewer` · idempotent · audited · experimental
 
@@ -182,11 +182,12 @@ Confirm, correct or mark wrong a decision, or withdraw your own confirmation or 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the caller works in; the decision's own namespace is found from its id. |
 | `memory_id` | `str` | required | The decision row's memory_id (memory.get_by_id, decision.precedents). |
-| `action` | `Literal['confirm', 'correct', 'reject', 'withdraw']` | required | confirm: you confirm the decision as written (for a meeting or Slack decision: that the conversation decided it, not that you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject: mark it wrong (it leaves search… |
-| `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, correct and reject, ignored for withdraw. |
+| `action` | `Literal['confirm', 'correct', 'reject', 'withdraw', 'accept', 'decline']` | required | confirm: you confirm the decision as written (for a decision mined from a meeting, a chat conversation, an email thread or an issue: that its discussion decided it, not that you agree), its owner and decision maker included; correct: edit… |
+| `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, correct, reject and accept, ignored for withdraw and decline. |
 | `fields` | `CorrectFields \| None` | `None` | correct only (refused with another action: fields): the fields you changed. |
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
+| `proposed_revision_id` | `str` | `''` | accept and decline only, and required there (refused otherwise: proposed_revision_id): the `proposed_revision_id` of the decision's pending revision. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -197,17 +198,18 @@ Confirm, correct or mark wrong a decision, or withdraw your own confirmation or 
 | `content_sha256` | `str` |  |
 | `status` | `str` | The decision's status: active, or rejected after a reject. |
 | `confirmation` | `Confirmation` | The decision's confirmation after the action. |
-| `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none. |
+| `review_id` | `str` | The review record written, or for a repeat the record that stands; '' when none (a decline, which writes none). |
 | `actor` | `str` | Who that record names: `human:<subject>` for a person, `process:<subject>` for a service account, whose confirm is recorded as a process's check. |
 | `check_flags_reviewed` | `int` | How many open check flags this confirm or correction marked as checked. |
-| `sha256_before` | `str` | The content_sha256 the action was taken on (the hash you sent; for withdraw, the row's hash when it was read). |
-| `participant` | `bool` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation. |
+| `sha256_before` | `str` | The content_sha256 the action was taken on (the hash you sent; for withdraw and decline, the row's hash when it was read). |
+| `participant` | `bool` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
+| `people` | `DecisionPeopleAnswer \| None` | After confirm, correct and accept: the decision's people fields as stored, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
 
 ## `decision.review_queue`
 
-The discussion decisions of `namespace` that wait for a person, newest item first; with marked_wrong, the decisions whose mark stands, newest mark first.
+The decisions of `namespace` that wait for a reviewer, newest first; with marked_wrong, the decisions whose mark stands, newest mark first.
 
 `POST /v1/decision.review_queue` · MCP `loom_decision_review_queue` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -217,15 +219,16 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `origin` | `Literal['meeting', 'chat'] \| None` | `None` | meeting or chat; unset lists both (with marked_wrong, every origin). |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document'] \| None` | `None` | Only decisions mined from that kind of source: meeting, chat, email, issue or document. |
+| `kind` | `Literal['proposed_revision', 'unconfirmed', 'people_lead', 'owner_inactive'] \| None` | `None` | Only decisions that wait for this: proposed_revision (a change a later statement made to a confirmed decision), unconfirmed (a mined decision no person confirmed), people_lead (an owner or decision maker no person confirmed) or… |
 | `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
 | `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
 | `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |
-| `participant_mine` | `bool` | `False` | Only decisions from meetings and Slack conversations whose recorded emails of the people in them include one of your verified emails. |
-| `window_days` | `int` | `30` | Days back from now by the meeting's or conversation's time (0 lists every one; default 30). |
-| `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's or a Slack conversation's source_uri); '' lists every one. |
+| `participant_mine` | `bool` | `False` | Only decisions mined from an item whose recorded emails of the people in it include one of your verified emails or verified aliases. |
+| `window_days` | `int` | `30` | Days back from now by when each decision was said: an unconfirmed decision's item time, a proposed revision's statement, a people lead's version (0 lists every one; default 30). |
+| `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's, a conversation's, a thread's or a document's source_uri); '' lists every one. |
 | `memory_key` | `str` | `''` | Only the decision under this memory_key (its one row; send window_days 0 to find it at any date); '' lists every one. |
-| `marked_wrong` | `bool` | `False` | true: the decisions marked wrong whose mark stands, newest mark first, from every origin (meetings, Slack, documents, recorded decisions), instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`, `limit` and… |
+| `marked_wrong` | `bool` | `False` | true: the decisions marked wrong whose mark stands, newest mark first, from every origin (every mined source and recorded decisions), instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor`… |
 | `include_quotes` | `bool` | `False` | Also answer up to 5 other supporting quotes of each decision. |
 | `limit` | `int` | `20` | Decisions per page (1-100, default 20). |
 | `cursor` | `str` | `''` | The `next_cursor` of the page before; '' reads the first page. |
@@ -233,9 +236,9 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `rows` | `list[QueueRow]` | Newest meeting or conversation first; with marked_wrong, newest mark first. |
+| `rows` | `list[QueueRow]` | Newest said first; with marked_wrong, newest mark first. |
 | `total` | `int` | About how many decisions the filters select, all pages: an upper bound, since a page drops the rows it finds confirmed or changed since the count was read. |
-| `participant_items` | `int` | Of `total`, those from meetings and Slack conversations you took part in (matched by your verified emails); 0 with marked_wrong. |
+| `participant_items` | `int` | Of `total`, those mined from items you took part in (matched by your verified emails and verified aliases); 0 with marked_wrong. |
 | `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
 | `degraded` | `list[str]` | Reads that failed and what they left out, as "<plane>: <effect>" notes. |

@@ -4,10 +4,12 @@ person keeps it (`source_gone`), whether a person stands behind it (`confirmatio
 from its review records) and the words to check against the recording (`check_flags`). A
 read of one decision also serves the review actions the caller may take on it
 (`review_actions`, `review_refusals` with their sentences, `caller_participant`,
-`caller_review`), and how to use it (`use_guidance`, `decision_guidance`): an unconfirmed
-meeting or chat decision is a lead, and one whose document is gone has no source to check.
-A read that serves the people fields (who decided, who owns it, when it is due, each with
-its basis) reads the active records of the page's decisions, one statement per namespace.
+`caller_review`), what it waits for in the review queue (`review_kinds`) with its pending
+proposed revision (`proposed_revision`), and how to use it (`use_guidance`,
+`decision_guidance`): an unconfirmed mined decision is a lead, and one whose document is
+gone has no source to check. A read that serves the people fields (who decided, who owns
+it, when it is due, each with its basis) or the review actions reads the active records of
+the page's decisions, one statement per namespace.
 
 One read round per page, never per row: the edges of the extractor's rows, the review
 records of every decision, and for a quote's link the facts of the documents they cite,
@@ -25,7 +27,7 @@ import json
 import time
 from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any, Final, NamedTuple, TypeGuard
+from typing import Any, Final, NamedTuple, TypeGuard, cast
 
 from pydantic import BaseModel
 
@@ -42,10 +44,15 @@ from server.memory.api.models_trust import (
     DecisionPeopleOptional,
     DecisionPeopleOut,
     DecisionTrustOut,
+    Origin,
+    ProposedRevisionOut,
     QuoteOut,
     ReviewEntry,
+    RevisionChange,
+    RevisionField,
+    RevisionSource,
 )
-from server.memory.app import decision_gates
+from server.memory.app import decision_gates, decision_owners
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.event_ref_reads import guidance_event_flags
@@ -53,6 +60,7 @@ from server.memory.app.provenance import deciding_actor
 from server.memory.app.use_guidance import guidance_source_states
 from server.memory.domain import memory_stage, trust
 from server.memory.domain.decision_people import People, read_people
+from server.memory.domain.decision_schema import OWNER_TAG
 from server.memory.domain.decision_versions import said_order
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.lineage import (
@@ -74,7 +82,7 @@ from server.memory.domain.quote_turns import (
 from server.memory.domain.review_copy import refusal_text
 from server.memory.domain.review_state import (
     CALLER_REVIEWS,
-    DISCUSSION_ORIGINS,
+    MINED_ORIGINS,
     CallerReview,
     ReviewRecord,
     RowFacts,
@@ -83,10 +91,14 @@ from server.memory.domain.review_state import (
     derive_confirmation,
     own_reject,
     own_standing,
+    people_lead,
+    revision_changes,
+    row_kinds,
     unconfirmed_kind,
 )
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
-from server.memory.store import MemoryRow, decision_reviews, decision_sources
+from server.memory.store import MemoryRow, decision_proposals, decision_reviews, decision_sources
+from server.memory.store.decision_proposals import Proposal
 from server.memory.store.reads import guidance_heads
 from server.memory.store.records import active_decision_records
 from server.observability import degradations
@@ -101,6 +113,8 @@ ACTION_WIRE: Final = frozenset(
         "review_refusal_text",
         "caller_participant",
         "caller_review",
+        "review_kinds",
+        "proposed_revision",
     }
 )
 # The wire fields `trust_fields` computes; `want` names those a read serves.
@@ -168,6 +182,13 @@ class TrustFields:
     # Only for a read whose `want` names a people field: the active record's people fields,
     # None when the record was not read.
     people: People | None = None
+    # Whether the active record's owner or decision maker is a lead (`people_lead`), where
+    # the record was read: for the people fields or the review actions.
+    lead: bool = False
+    # Only for a read with `with_actions`: the kinds the decision waits for, None when its
+    # records went unread, and its pending proposed revision.
+    review_kinds: list[str] | None = None
+    proposed_revision: ProposedRevisionOut | None = None
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -193,15 +214,17 @@ def review_offer(
     facts: ItemFacts | None,
     row: RowFacts,
     records: Sequence[ReviewRecord],
+    revision: ProposedRevisionOut | None = None,
 ) -> ReviewOffer:
     """The review actions `caller` (the folded deciding actor) may take on the decision:
-    a person whose verified email (`aliases`, lower-cased) is among the recorded emails of
-    the meeting or chat it was mined from (`facts`) took part, and confirms with read
-    access; a name never matches. `records` are the adopted records; `is_admin`: the
-    caller administers the decision's namespace."""
+    a person whose verified email or verified alias (`aliases`, lower-cased) is among the
+    recorded emails of the item it was mined from (`facts`) took part, and confirms with
+    read access; a name never matches. `records` are the adopted records; `is_admin`: the
+    caller administers the decision's namespace; `revision`: its pending proposed
+    revision, which a writer accepts or declines."""
     emails = (
         facts.participant_emails
-        if facts is not None and origin in DISCUSSION_ORIGINS
+        if facts is not None and origin in MINED_ORIGINS
         else frozenset[str]()
     )
     participant = caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
@@ -214,6 +237,8 @@ def review_offer(
         origin=origin,
         row=row,
         records=records,
+        proposed=revision is not None,
+        stale=revision is not None and revision.stale,
     )
     return ReviewOffer(participant, actions, refusals)
 
@@ -238,10 +263,11 @@ def review_choice(
     facts: ItemFacts | None,
     row: RowFacts,
     records: Sequence[ReviewRecord],
+    revision: ProposedRevisionOut | None = None,
 ) -> ReviewChoice:
     """`review_offer`, with the sentence of each refusal naming only the caller's own
-    emails (`aliases`), and the action of the caller's own standing review: their mark on
-    a rejected decision, else their confirmation."""
+    emails (`aliases`) and the item's own kind and source, and the action of the caller's
+    own standing review: their mark on a rejected decision, else their confirmation."""
     offer = review_offer(
         caller=caller,
         aliases=aliases,
@@ -251,6 +277,7 @@ def review_choice(
         facts=facts,
         row=row,
         records=records,
+        revision=revision,
     )
     mine = (
         own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
@@ -260,7 +287,14 @@ def review_choice(
         offer.actions,
         offer.refusals,
         {
-            a: refusal_text(a, why, origin=origin, participant=offer.participant, emails=aliases)
+            a: refusal_text(
+                a,
+                why,
+                origin=origin,
+                participant=offer.participant,
+                emails=aliases,
+                source=facts.source_name if facts is not None else "",
+            )
             for a, why in offer.refusals.items()
         },
         offer.participant,
@@ -570,12 +604,14 @@ class _Reviews(NamedTuple):
 
 
 async def caller_aliases(org: str, actor: str) -> list[str]:
-    """A person's lower-cased spellings, their handle and each verified email the directory
-    ties to their account, as a participant is matched; [] for any other actor. Raises
+    """A person's lower-cased spellings, as a participant is matched: their handle, each
+    verified email the directory ties to their account and each verified alias of them,
+    read past a link or release another process just made; [] for any other actor. Raises
     when the directory cannot be read: the handle alone would refuse a participant."""
     if not actor.startswith(trust.HUMAN_PREFIX):
         return []
-    return auth_aliases.lowered(await auth_aliases.aliases_of(org, trust.subject_of(actor)))
+    tied, _held = await auth_aliases.verified_tie(org, trust.subject_of(actor))
+    return auth_aliases.lowered(tied)
 
 
 async def trust_fields(
@@ -597,9 +633,10 @@ async def trust_fields(
     records themselves, with a correction's texts; `with_actions` serves the review
     actions the caller may take, reading the cited documents' facts (a namespace the
     caller cannot read only for its participant emails), the caller's spellings and
-    their write role. `timeout_s` bounds the read round: past it a read counts as
-    failed, and an extractor row with no edge read is left out, since the fallback read
-    is not made. Never raises."""
+    their write role, and the kinds each decision waits for with its pending proposed
+    revision. `timeout_s` bounds the read round: past it a read counts as failed, and an
+    extractor row with no edge read is left out, since the fallback read is not made.
+    Never raises."""
     decisions = [r for r in rows if _field(r, "memory_type") == "decision"]
     wanted = TRUST_WIRE if want is None else (TRUST_WIRE | PEOPLE_WIRE) & want
     if not decisions or not wanted:
@@ -611,8 +648,9 @@ async def trust_fields(
     }
     page = {str(_field(r, "namespace")) for r in decisions}
     reviewed = bool(wanted & REVIEW_WIRE)
+    people_wanted = bool(wanted & PEOPLE_WIRE)
     # A page of recorded decisions reads their review records alone.
-    (edges, docs), reviews, people = await asyncio.gather(
+    (edges, docs), reviews, active, proposals = await asyncio.gather(
         _read_round(
             org,
             mined,
@@ -629,7 +667,10 @@ async def trust_fields(
         )
         if reviewed
         else skipped(None),
-        _people_round(org, decisions, timeout_s=timeout_s) if wanted & PEOPLE_WIRE else skipped({}),
+        _people_round(org, decisions, timeout_s=timeout_s)
+        if people_wanted or actions
+        else skipped({}),
+        _proposal_round(org, decisions, timeout_s=timeout_s) if actions else skipped({}),
     )
     own = {mid: own_edge(mid, edges.get(_key(r), [])) for mid, r in mined.items()}
     # A row whose citation was not read is left out rather than read as a document.
@@ -650,8 +691,10 @@ async def trust_fields(
             out[mid].lineage_folded = folded_count(edges.get(_key(mined[mid]), ()))
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
-        if mid in out:
-            out[mid].people = people.get(mid)
+        held = active.get(mid)
+        if mid in out and held is not None:
+            out[mid].people = held.people if people_wanted else None
+            out[mid].lead = people_lead(held.people)
     # Each mined decision's cited document's facts, for whether the caller took part;
     # absent where they could not be read.
     row_docs = (
@@ -663,10 +706,14 @@ async def trust_fields(
         if actions
         else None
     )
+    if actions:
+        await _set_revisions(org, out, decisions, proposals, active, edges, page)
     if reviews is not None:
         await _apply_reviews(
             org, out, decisions, reviews, with_reviews=with_reviews, row_docs=row_docs
         )
+    if actions and reviews is not None and reviews.records is not None:
+        await _set_kinds(org, out, decisions, reviews)
     if "check_flags" in wanted:
         for mid, edge in own.items():
             if edge is not None and mid in out:
@@ -676,14 +723,23 @@ async def trust_fields(
     return out
 
 
+class ActiveRecord(NamedTuple):
+    """A decision's active record, its writer's: its id, its fields and its people fields
+    as `read_people` serves them."""
+
+    record_id: str
+    record: dict[str, Any]
+    people: People
+    writer_agent: str
+
+
 async def _people_round(
     org: str, decisions: Sequence[Row], *, timeout_s: float | None
-) -> dict[str, People]:
-    """memory_id -> the people fields of each decision's active record, its writer's, as
-    `read_people` serves them: one record read per namespace, side by side, each under
-    `timeout_s`. A decision whose record was not found is absent. A read that fails, or
-    runs past its bound, leaves the page's people unset and names
-    `decision_trust: people_unread` in `degraded`."""
+) -> dict[str, ActiveRecord]:
+    """memory_id -> each decision's active record, its writer's: one record read per
+    namespace, side by side, each under `timeout_s`. A decision whose record was not
+    found is absent. A read that fails, or runs past its bound, leaves the page's people
+    unset and names `decision_trust: people_unread` in `degraded`."""
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
     for r in decisions:
         ns, agent, user_id, session_id, key = _key(r)
@@ -702,15 +758,203 @@ async def _people_round(
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "people_unread", e)
         return {}
-    out: dict[str, People] = {}
+    out: dict[str, ActiveRecord] = {}
     for ns, records in zip(names, found, strict=True):
         for rec in records:
             mid = by_ns[ns].get((*rec.identity, rec.memory_key))
             if mid is not None:
-                out[mid] = read_people(
-                    parse_record_json(rec.record_json), writer_agent=rec.identity[0]
-                )
+                fields = parse_record_json(rec.record_json)
+                agent = rec.identity[0]
+                people = read_people(fields, writer_agent=agent)
+                out[mid] = ActiveRecord(str(rec.record_id), fields, people, agent)
     return out
+
+
+async def _proposal_round(
+    org: str, decisions: Sequence[Row], *, timeout_s: float | None
+) -> dict[str, Proposal]:
+    """memory_id -> the pending proposed revision of each decision, its own identity's,
+    the latest said: one read per namespace, side by side, each under `timeout_s`. A read
+    that fails leaves every revision out and names `decision_trust: proposals_unread` in
+    `degraded`."""
+    by_ns: dict[str, dict[MemoryKey, str]] = {}
+    for r in decisions:
+        by_ns.setdefault(str(_field(r, "namespace")), {})[_key(r)] = str(_field(r, "memory_id"))
+    names = sorted(by_ns)
+    try:
+        found = await asyncio.gather(
+            *(
+                _bounded(
+                    decision_proposals.pending_of(org, ns, sorted({k[4] for k in by_ns[ns]})),
+                    timeout_s,
+                )
+                for ns in names
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "proposals_unread", e)
+        return {}
+    out: dict[str, Proposal] = {}
+    for ns, pending in zip(names, found, strict=True):
+        for proposals in pending.values():
+            for p in proposals:
+                mid = by_ns[ns].get(p.key)
+                if mid is not None and mid not in out:
+                    out[mid] = p
+    return out
+
+
+class RevisionDoc(NamedTuple):
+    """The document that stated a proposed revision: its origin, and its facts where they
+    were read and the caller may read it."""
+
+    origin: str
+    facts: ItemFacts | None
+
+
+async def revision_docs(
+    org: str,
+    proposals: Iterable[Proposal],
+    edges: Mapping[MemoryKey, Sequence[LineageEdge]],
+    page: set[str],
+) -> dict[DocAddress, RevisionDoc]:
+    """The documents that stated `proposals`, by address: each one's origin from an edge
+    of the decision at its address, else from its head (`fallback_origins`), and its
+    facts in a namespace the caller reads (those of `page` included). A read that fails
+    leaves the facts out, named in `degraded`."""
+    addresses = {(p.doc_namespace, p.source_uri) for p in proposals}
+    if not addresses:
+        return {}
+    known = {e.address: e.origin for held in edges.values() for e in held}
+    cited: dict[str, set[str]] = {}
+    for ns, uri in addresses:
+        cited.setdefault(ns, set()).add(uri)
+    unknown = {f"{ns}\n{uri}": (ns, [uri]) for ns, uri in addresses if (ns, uri) not in known}
+    try:
+        docs, origins = await asyncio.gather(
+            cited_documents(org, cited, page, with_facts=True, for_emails=False),
+            fallback_origins(org, unknown) if unknown else skipped({}),
+        )
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "item_facts_unread", e)
+        docs, origins = CitedDocs(set(), {}, set(cited)), {}
+    return {
+        (ns, uri): RevisionDoc(
+            known.get((ns, uri)) or origins.get(f"{ns}\n{uri}", "document"),
+            docs.facts.get((ns, uri)) if ns in docs.readable else None,
+        )
+        for ns, uri in addresses
+    }
+
+
+def revision_out(
+    p: Proposal, active: ActiveRecord | None, doc: RevisionDoc | None
+) -> ProposedRevisionOut:
+    """The served form of the pending proposed revision `p` of a decision whose active
+    record is `active`: stale when that record is no longer the one it was proposed over
+    (or was not read), with its changes against that record and its document's title, link
+    and quotes where the caller reads it."""
+    facts = doc.facts if doc is not None else None
+    origin = doc.origin if doc is not None else "document"
+    current = active.record if active is not None else {}
+    agent = active.writer_agent if active is not None else p.key[1]
+    changes = revision_changes(current, parse_record_json(p.record_json), writer_agent=agent)
+    return ProposedRevisionOut(
+        proposed_revision_id=p.proposal_id,
+        base_record_id=p.base_record_id,
+        said_at=p.said_at,
+        stale=active is None or active.record_id != p.base_record_id,
+        source=RevisionSource(
+            title=facts.title if facts is not None else "",
+            origin=cast(Origin, origin if origin in MINED_ORIGINS else "document"),
+            link=(facts.recording_link or facts.source_link) if facts is not None else "",
+        ),
+        quotes=[quote_out(origin, "", q, facts, doc_readable=facts is not None) for q in p.quotes],
+        changes=[
+            RevisionChange(field=cast(RevisionField, f), current=a, proposed=b)
+            for f, a, b in changes
+        ],
+    )
+
+
+def masked_revision(rev: ProposedRevisionOut | None) -> ProposedRevisionOut | None:
+    """`rev` as an answer that serves no words of the decision shows it: the changed
+    fields named with no text, and each quote with no text."""
+    if rev is None:
+        return None
+    return rev.model_copy(
+        update={
+            "changes": [c.model_copy(update={"current": "", "proposed": ""}) for c in rev.changes],
+            "quotes": [q.model_copy(update={"text": ""}) for q in rev.quotes],
+        }
+    )
+
+
+async def _set_revisions(
+    org: str,
+    out: Mapping[str, TrustFields],
+    decisions: Sequence[Row],
+    proposals: Mapping[str, Proposal],
+    active: Mapping[str, ActiveRecord],
+    edges: Mapping[MemoryKey, Sequence[LineageEdge]],
+    page: set[str],
+) -> None:
+    """Each served decision's pending proposed revision (`revision_out`)."""
+    held = {mid: p for mid, p in proposals.items() if mid in out}
+    docs = await revision_docs(org, held.values(), edges, page)
+    for r in decisions:
+        mid = str(_field(r, "memory_id"))
+        p = held.get(mid)
+        if p is not None:
+            doc = docs.get((p.doc_namespace, p.source_uri))
+            out[mid].proposed_revision = revision_out(p, active.get(mid), doc)
+
+
+async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
+    """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
+    decision whose owner's account was deactivated or removed: a row carrying an owner tag
+    of a departed person's key. The directory is read only when a row carries an owner tag;
+    a read that fails answers none, named in `degraded`."""
+    owned = {
+        str(_field(r, "memory_id")): set(_field(r, "tags") or ())
+        for r in rows
+        if any(str(t).startswith(OWNER_TAG) for t in _field(r, "tags") or ())
+    }
+    if not owned:
+        return set()
+    try:
+        left = set((await decision_owners.inactive_keys(org)).owner_tags)
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "owners_unread", e)
+        return set()
+    return {mid for mid, tags in owned.items() if tags & left}
+
+
+async def _set_kinds(
+    org: str, out: Mapping[str, TrustFields], decisions: Sequence[Row], reviews: _Reviews
+) -> None:
+    """Each served decision's review kinds, where its records were read: a mined one no
+    person confirmed, a people lead, a pending proposed revision, and an open decision
+    whose owner left."""
+    left = await owners_left(org, decisions)
+    for r in decisions:
+        mid = str(_field(r, "memory_id"))
+        t = out.get(mid)
+        if t is None or mid not in reviews.facts:
+            continue
+        status = reviews.facts[mid].status
+        t.review_kinds = (
+            list(
+                row_kinds(
+                    unconfirmed=unconfirmed_kind(t.origin, t.confirmation.state) != "",
+                    lead=t.lead,
+                    proposed=t.proposed_revision is not None,
+                    owner_inactive=mid in left,
+                )
+            )
+            if status == "active"
+            else []
+        )
 
 
 async def skipped[T](value: T) -> T:
@@ -826,8 +1070,8 @@ async def _apply_reviews(
     each mined decision's cited document's facts, absent where they went unread) the
     review actions the caller may take. An unread or over-cap read leaves the decision
     unconfirmed and offering nothing, and names itself in `degraded`, never read as a
-    fact; a meeting or chat decision whose document's facts went unread, or a read of the
-    caller's roles or spellings that failed, offers nothing too."""
+    fact; a mined decision whose document's facts went unread, or a read of the caller's
+    roles or spellings that failed, offers nothing too."""
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -854,7 +1098,7 @@ async def _apply_reviews(
         if (
             row_docs is not None
             and reviews.roles_read
-            and (mid in row_docs or t.origin not in DISCUSSION_ORIGINS)
+            and (mid in row_docs or t.origin not in MINED_ORIGINS)
         ):
             _offer(
                 t,
@@ -879,7 +1123,7 @@ def _offer(
 ) -> None:
     """Set the review actions `reviews.caller` may take on the decision `t` serves, with
     the sentence of each refusal naming only the caller's own emails, and the caller's
-    own standing review."""
+    own standing review; accept and decline while it holds a proposed revision."""
     choice = review_choice(
         caller=reviews.caller,
         aliases=reviews.aliases,
@@ -889,6 +1133,7 @@ def _offer(
         facts=facts,
         row=row,
         records=records,
+        revision=t.proposed_revision,
     )
     t.review_actions, t.review_refusals = choice.actions, choice.refusals
     t.review_refusal_text = choice.refusal_text
@@ -1069,6 +1314,7 @@ def facts_of(t: TrustFields | None) -> DiscussionFacts | None:
         unconfirmed=unconfirmed_kind(t.origin, state) != "",
         flags_open=bool(t.check_flags) and state not in ("confirmed", "corrected"),
         source_gone=t.source_gone,
+        people_unconfirmed=t.lead,
     )
 
 
@@ -1145,8 +1391,8 @@ async def decision_guidance(
 ) -> dict[str, UseGuidance]:
     """memory_id -> how to use each decision among `rows` (MemoryRows or head dicts),
     decided with its trust fields (`trust`, by memory_id): a lead to validate while no
-    person confirmed a meeting or chat decision, and no source to recheck once its
-    document is gone. A search hit's guidance also reads a dispute and the row's upstream
+    person confirmed a mined decision, and no source to recheck once its document is
+    gone. A search hit's guidance also reads a dispute and the row's upstream
     state; these rows read neither (the review queue's page; a row read alone adds the
     upstream state its answer read, `RowTrust.guidance`). Never raises."""
     heads = [guidance_head(r) for r in rows if _field(r, "memory_type") == "decision"]
@@ -1202,10 +1448,12 @@ def row_trust(
     *,
     with_reviews: bool = False,
     guidance_op: str = "",
+    people: bool = False,
 ) -> Coroutine[Any, Any, RowTrust]:
-    """The read of the trust fields a `fields` whitelist serves (all without one) of a row
-    read alone (memory.get, memory.get_by_id), with the cited document's facts and the
-    review actions the caller may take, and with `with_reviews` its review records; with
+    """The read of the trust fields a `fields` whitelist serves (all without one, and with
+    `people` the people fields too) of a row read alone (memory.get, memory.get_by_id),
+    with the cited document's facts and the review actions the caller may take, and with
+    `with_reviews` its review records; with
     `guidance_op`, the op name, the reads its use guidance is decided from too
     (`RowTrust.guidance`) when `fields` names it or is unset, run beside them. Nothing
     for a row that is no decision or a read that wants none of them. The request is
@@ -1213,6 +1461,8 @@ def row_trust(
     noted inside a task `asyncio.gather` makes is lost to the request, so this is no
     coroutine function."""
     want = wanted_trust_fields(fields)
+    if want is None and people:
+        want = TRUST_WIRE | PEOPLE_WIRE
     if fields and "use_guidance" not in fields:
         guidance_op = ""
     if guidance_op and want is not None:

@@ -22,39 +22,67 @@ from server.memory.domain.review_state import (
     MARKED_WRONG,
     NO_CHANGE,
     NO_PARTICIPANT_EMAILS,
+    NO_PENDING_REVISION,
     NOT_A_DECISION,
     NOT_PARTICIPANT,
     NOTHING_TO_WITHDRAW,
     PERSON_REQUIRED,
+    PROPOSED_REVISION_STALE,
     REASON,
     REVIEW_HISTORY_FULL,
+    REVISION_ID,
     USE_DECISION_REVIEW,
     WRITER_REQUIRED,
 )
 
 
 class OriginWords(NamedTuple):
-    on_list: str  # where a participant's email is looked for
-    took_part: str  # what a participant did
-    no_emails: str  # the item records no participant email
+    place: str  # the item a mined decision came from, as a sentence names it
+    on_list: str  # where a participant's email is looked for, around {place}
+    took_part: str  # what a participant did, around {place}
+    no_emails: str  # the item records no participant email, around {place} or {Place}
 
 
-# The words review copy uses for a discussion decision's source. `chat` covers Slack
-# threads and channel-days alike, so it names neither.
+# The words review copy uses for each mined origin's item. Each names the kind of item and,
+# when known, the source it came from ("this email thread in Support mail"), never a
+# product's name: `chat` covers every chat source, threads and channel-days alike.
 ORIGIN_WORDS: Final[dict[str, OriginWords]] = {
     "meeting": OriginWords(
-        on_list="on this meeting's attendee list",
-        took_part="attended this meeting",
-        no_emails="This meeting has no attendee emails",
+        place="this meeting",
+        on_list="on the attendee list of {place}",
+        took_part="attended {place}",
+        no_emails="{Place} has no attendee emails",
     ),
     "chat": OriginWords(
-        on_list="among the people of this Slack conversation",
-        took_part="took part in this Slack conversation",
-        no_emails="Loom has no emails for the people of this Slack conversation",
+        place="this chat conversation",
+        on_list="among the people of {place}",
+        took_part="took part in {place}",
+        no_emails="Loom has no emails for the people of {place}",
+    ),
+    "email": OriginWords(
+        place="this email thread",
+        on_list="among the people of {place}",
+        took_part="took part in {place}",
+        no_emails="Loom has no emails for the people of {place}",
+    ),
+    "issue": OriginWords(
+        place="this issue",
+        on_list="among the people of {place}",
+        took_part="took part in {place}",
+        no_emails="Loom has no emails for the people of {place}",
+    ),
+    "document": OriginWords(
+        place="this document",
+        on_list="among the people {place} names",
+        took_part="took part in {place}",
+        no_emails="Loom has no emails for the people of {place}",
     ),
 }
 _ASK_A_WRITER = "Ask someone with write access to this namespace to confirm it."
 _EDIT_NEEDS_WRITE = "Editing or marking a decision wrong needs write access to this namespace."
+_DECIDE_NEEDS_WRITE = (
+    "Accepting or declining a proposed revision needs write access to this namespace."
+)
 # (action, reason) -> the sentence, with {on_list} and {no_emails} from ORIGIN_WORDS and
 # {as_emails} naming the caller's own verified emails. Every pair allowed_actions returns,
 # plus (action, person_required) for each action decision.review takes: a call with no
@@ -81,6 +109,14 @@ REFUSAL_COPY: Final[dict[tuple[str, str], str]] = {
         "Another person confirmed, edited or pinned this decision, so marking it wrong needs "
         "a namespace admin."
     ),
+    ("accept", WRITER_REQUIRED): _DECIDE_NEEDS_WRITE,
+    ("decline", WRITER_REQUIRED): _DECIDE_NEEDS_WRITE,
+    ("accept", PERSON_REQUIRED): "Only a person accepts a proposed revision.",
+    ("decline", PERSON_REQUIRED): "Only a person declines a proposed revision.",
+    ("accept", PROPOSED_REVISION_STALE): (
+        "The decision changed after this revision was proposed, so it can't be accepted as "
+        "it is. Decline it, or make the change by correcting the decision."
+    ),
 }
 _SEND_THE_LINK = (
     "You {took_part}, but fixing this decision needs write access to this namespace. Send "
@@ -88,8 +124,8 @@ _SEND_THE_LINK = (
 )
 # The sentence for a caller who took part, where it differs from REFUSAL_COPY's.
 PARTICIPANT_COPY: Final[dict[tuple[str, str], str]] = {
-    ("correct", WRITER_REQUIRED): _SEND_THE_LINK,
-    ("reject", WRITER_REQUIRED): _SEND_THE_LINK,
+    (action, WRITER_REQUIRED): _SEND_THE_LINK
+    for action in ("correct", "reject", "accept", "decline")
 }
 # decision.review_queue's sentence for each action in HASHED_ACTIONS on a decision whose
 # sensitivity is high (reason SENSITIVE): the list leaves out its text and content hash.
@@ -111,7 +147,8 @@ ERROR_COPY: Final[dict[str, str]] = {
     ),
     NOTHING_TO_WITHDRAW: "You have no confirmation or mark on this decision to withdraw.",
     NO_CHANGE: (
-        "The correction changes nothing: send the outcome, reasoning or alternatives you changed."
+        "The correction changes nothing: send the outcome, reasoning, alternatives, owner, "
+        "due date or decision maker you changed."
     ),
     KEY_CHANGE: (
         "A correction keeps the decision's category and scenario. To change them, record a "
@@ -120,7 +157,7 @@ ERROR_COPY: Final[dict[str, str]] = {
     FIELDS: "fields is taken only with action correct.",
     REASON: "reason is taken only with action reject.",
     USE_DECISION_REVIEW: (
-        "A decision mined from a meeting, chat or document is marked wrong with "
+        "A decision mined from a source's documents is marked wrong with "
         "decision.review (Mark as wrong… on the decision in the dashboard, or loom review "
         "reject), which records who marked it and keeps it from being mined again."
     ),
@@ -128,6 +165,12 @@ ERROR_COPY: Final[dict[str, str]] = {
         "This decision holds more review records than Loom reads for one decision, so it "
         "takes no further review; record it again with decision.record to review it."
     ),
+    PROPOSED_REVISION_STALE: REFUSAL_COPY[("accept", PROPOSED_REVISION_STALE)],
+    NO_PENDING_REVISION: (
+        "This decision has no pending revision with that id: someone accepted or declined it, "
+        "or a later statement replaced it. Read the decision again."
+    ),
+    REVISION_ID: "proposed_revision_id is taken, and needed, only with action accept or decline.",
 }
 # decision.review's 409: the decision holds other content than the hash the caller read.
 CHANGED: Final = "Someone changed this decision since you opened it"
@@ -150,14 +193,16 @@ def refusal_text(
     origin: str,
     participant: bool = False,
     emails: Sequence[str] = (),
+    source: str = "",
 ) -> str:
     """The sentence shown beside a refused action. `participant`: the caller took part in
-    the meeting or chat, which words a refused edit as whom to send it to. `emails`: the
-    caller's own spellings (lower-cased aliases); those holding "@" are named, and with
-    none the not_participant sentence says the caller has no verified email. Without
-    `emails` (decision.review's error message) no email is named. KeyError for a pair not
-    in REFUSAL_COPY, or one whose sentence needs words `origin` has none of: a refusal
-    without copy fails its test, never a person."""
+    the item the decision was mined from, which words a refused edit as whom to send it to.
+    `emails`: the caller's own spellings (lower-cased aliases); those holding "@" are named,
+    and with none the not_participant sentence says the caller has no verified email.
+    Without `emails` (decision.review's error message) no email is named. `source`: the
+    name of the source the item came from, which the sentence names beside the item's kind.
+    KeyError for a pair not in REFUSAL_COPY, or one whose sentence needs words `origin` has
+    none of: a refusal without copy fails its test, never a person."""
     template = REFUSAL_COPY[(action, reason)]
     if participant and origin in ORIGIN_WORDS:
         template = PARTICIPANT_COPY.get((action, reason), template)
@@ -166,8 +211,18 @@ def refusal_text(
         as_emails = _as_emails(emails)
         if not as_emails and reason == NOT_PARTICIPANT:
             template = NO_VERIFIED_EMAIL
-    words = ORIGIN_WORDS[origin]._asdict() if origin in ORIGIN_WORDS else {}
-    return template.format_map({**words, "as_emails": as_emails})
+    return template.format_map({**origin_words(origin, source), "as_emails": as_emails})
+
+
+def origin_words(origin: str, source: str = "") -> dict[str, str]:
+    """The words of `origin`'s item for a sentence, naming `source` when given; none for
+    an origin with no item (a recorded decision)."""
+    words = ORIGIN_WORDS.get(origin)
+    if words is None:
+        return {}
+    place = words.place + (f" in {source}" if source else "")
+    named = {"place": place, "Place": place[:1].upper() + place[1:]}
+    return {k: v.format_map(named) for k, v in words._asdict().items() if k != "place"}
 
 
 __all__ = [
@@ -179,5 +234,6 @@ __all__ = [
     "PARTICIPANT_COPY",
     "REFUSAL_COPY",
     "OriginWords",
+    "origin_words",
     "refusal_text",
 ]

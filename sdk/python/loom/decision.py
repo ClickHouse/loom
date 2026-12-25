@@ -9,6 +9,7 @@ d = await agent.decision.record(
 prior = await agent.decision.precedents("rollback vs hotfix on a bad image", category="deploy")
 await agent.decision.outcome(d["memory_key"], "rollback took 90s; no user impact", success=True)
 await agent.decision.review(memory_id, "confirm", if_match_sha256=content_sha256)
+await agent.decision.review(memory_id, "decline", proposed_revision_id=revision_id)
 waiting = await agent.decision.review_queue(origin="meeting", participant_mine=True)
 """
 
@@ -23,6 +24,10 @@ from loom.run import current_run_id
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+
+# The actions `review` sends.
+REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw", "accept", "decline")
 
 
 class DecisionClient:
@@ -216,43 +221,51 @@ class DecisionClient:
     async def review(
         self,
         memory_id: str,
-        action: Literal["confirm", "correct", "reject", "withdraw"],
+        action: Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"],
         *,
         if_match_sha256: str = "",
         outcome: str | None = None,
         reasoning: str | None = None,
         alternatives: Sequence[str] | None = None,
+        owner: str | None = None,
+        due: date | Literal[""] | None = None,
+        decision_maker: str | None = None,
         reason: str = "",
         note: str = "",
+        proposed_revision_id: str = "",
     ) -> dict[str, Any]:
-        """Confirm, correct, mark wrong or withdraw a decision. The decision `memory_id` is
-        found by its id in whichever namespace you read that holds it; the agent's
-        namespace is only where you work. Only a person confirms, corrects, marks wrong or
-        withdraws; a service account's confirm is recorded as checked by a process.
-        `confirm`, `correct` and `reject` name the `content_sha256` you read
-        (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the text
-        changed since. Writers of the decision's namespace confirm any decision; a person
-        whose verified email is on the meeting's or Slack conversation's participant list
-        confirms with read access.
+        """Confirm, correct, mark wrong or withdraw a decision, or accept or decline its
+        proposed revision. The decision `memory_id` is found by its id in whichever
+        namespace you read that holds it; the agent's namespace is only where you work.
+        Only a person reviews; a service account's confirm is recorded as checked by a
+        process. `confirm`, `correct`, `reject` and `accept` name the `content_sha256` you
+        read (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the
+        text changed since. Writers of the decision's namespace confirm any decision; a
+        person whose verified email or verified alias is among the people of the item it
+        was mined from confirms with read access. A confirm also confirms the owner and
+        decision maker it names.
 
-        `correct` writes the `outcome`, `reasoning` or `alternatives` you give as a new
-        version under the same key and confirms it; the category and scenario stay.
-        `reject` marks the decision wrong: it leaves search and is not mined again from
-        its quote; `reason` (up to 500 characters) is kept on the record, never on the
-        memory. Marking wrong a decision another person confirmed or edited, or a pinned
-        one, needs a namespace admin. `withdraw` undoes your own confirmation, or your own
+        `correct` writes the `outcome`, `reasoning`, `alternatives`, `owner`, `due` or
+        `decision_maker` you give as a new version under the same key and confirms it
+        ('' clears a person or the due date); the category and scenario stay. `reject`
+        marks the decision wrong: it leaves search and is not mined again from its quote;
+        `reason` (up to 500 characters) is kept on the record, never on the memory.
+        Marking wrong a decision another person confirmed or edited, or a pinned one,
+        needs a namespace admin. `withdraw` undoes your own confirmation, or your own
         mark, which reopens the decision; a namespace admin's withdraw reopens a decision
-        another person marked wrong. Writers correct and mark wrong. `note`: up to 500
+        another person marked wrong. `accept` makes the pending revision
+        `proposed_revision_id` (decision.review_queue, memory.get_by_id) the current
+        version, confirmed as written; `decline` drops it and leaves the decision as it
+        is. Writers correct, mark wrong, accept and decline. `note`: up to 500
         characters, kept on the record.
 
         Returns {changed, memory_id, namespace, version, content_sha256, status,
         confirmation, review_id, actor, check_flags_reviewed, sha256_before,
-        participant, reopened, as_admin}; `changed` is false for a repeat, which writes no
-        record, and `actor` is who the record names."""
-        if action not in ("confirm", "correct", "reject", "withdraw"):
-            raise ValueError(
-                f"action is 'confirm', 'correct', 'reject' or 'withdraw', not {action!r}"
-            )
+        participant, reopened, as_admin, people}; `changed` is false for a repeat, which
+        writes no record, `actor` is who the record names, and `people` the stored owner,
+        decision maker and due date after a confirm, correct or accept."""
+        if action not in REVIEW_ACTIONS:
+            raise ValueError(f"action is one of {', '.join(REVIEW_ACTIONS)}, not {action!r}")
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -261,14 +274,17 @@ class DecisionClient:
         }
         if if_match_sha256:
             payload["if_match_sha256"] = if_match_sha256
-        fields: dict[str, Any] = {}
-        if outcome is not None:
-            fields["outcome"] = outcome
-        if reasoning is not None:
-            fields["reasoning"] = reasoning
-        if alternatives is not None:
-            fields["alternatives"] = list(alternatives)
-        if fields:
+        if proposed_revision_id:
+            payload["proposed_revision_id"] = proposed_revision_id
+        given = {
+            "outcome": outcome,
+            "reasoning": reasoning,
+            "alternatives": None if alternatives is None else list(alternatives),
+            "owner": owner,
+            "due": due.isoformat() if isinstance(due, date) else due,
+            "decision_maker": decision_maker,
+        }
+        if fields := {k: v for k, v in given.items() if v is not None}:
             payload["fields"] = fields
         if reason:
             payload["reason"] = reason
@@ -279,7 +295,9 @@ class DecisionClient:
     async def review_queue(
         self,
         *,
-        origin: Literal["meeting", "chat"] | None = None,
+        origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None,
+        kind: Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
+        | None = None,
         source: str = "",
         has_check_flags: bool | None = None,
         needs_evidence: bool | None = None,
@@ -292,21 +310,26 @@ class DecisionClient:
         limit: int = 20,
         cursor: str = "",
     ) -> dict[str, Any]:
-        """The meeting and Slack decisions of the agent's namespace that wait for a person,
-        newest meeting or conversation first. `origin` keeps one kind; `source` one
-        source's items; `source_uri` one meeting or conversation; `memory_key` one
-        decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
-        without (False) words to check or a request for evidence; `participant_mine` keeps
-        the items you took part in. `window_days` (0: every date) bounds the item's date.
-        `marked_wrong` lists the decisions whose mark stands instead, newest mark first,
-        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's
-        other supporting quotes. Pass the answer's `next_cursor` back with the same
-        filters for the next page.
+        """The decisions of the agent's namespace that wait for a person, newest said
+        first: a revision a later statement proposed, a decision mined from a meeting, a
+        chat conversation, an email thread, an issue or a document that no person
+        confirmed, and an owner or decision maker no person confirmed. `kind` keeps one
+        of those (`proposed_revision`, `unconfirmed`, `people_lead`) or lists the open
+        decisions whose owner left (`owner_inactive`, at every date). `origin` keeps one
+        kind of source; `source` one source's items; `source_uri` one item; `memory_key`
+        one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
+        without (False) words to check or a request for evidence; `participant_mine`
+        keeps the items you took part in. `window_days` (0: every date) bounds when each
+        decision was said. `marked_wrong` lists the decisions whose mark stands instead,
+        newest mark first, filtered by `origin` or `memory_key` only. `include_quotes`
+        serves each row's other supporting quotes. Pass the answer's `next_cursor` back
+        with the same filters for the next page.
 
         Returns {rows, total, participant_items, older_total, next_cursor, degraded};
         each row has the decision's memory_id, content_sha256 (what `review` names),
-        outcome, item, quote, confirmation, check_flags and the review actions it offers
-        you. `total` is an upper bound: a page drops the rows its reviews settle."""
+        outcome, kind and kinds, item, quote, confirmation, check_flags, its
+        proposed_revision when one waits, and the review actions it offers you. `total`
+        is an upper bound: a page drops the rows its reviews settle."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -319,6 +342,7 @@ class DecisionClient:
             payload["needs_evidence"] = needs_evidence
         optional: dict[str, Any] = {
             "origin": origin,
+            "kind": kind,
             "source": source,
             "participant_mine": participant_mine,
             "source_uri": source_uri,

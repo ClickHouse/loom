@@ -958,7 +958,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                        |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, decisions that wait for review, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                    |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
@@ -1131,7 +1131,8 @@ and
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
-recorded from a meeting or a chat that wait for a person to confirm them
+that wait for a reviewer: a proposed revision, a mined decision no person confirmed, or
+an owner or decision maker no person confirmed
 ([below](#meeting-and-chat-decisions-in-the-worklist)), the `decision_owner_inactive`
 kind the open decisions whose owner's account was deactivated or removed
 ([below](#decisions-whose-owner-left-in-the-worklist)), the `learning` kind the
@@ -1166,7 +1167,7 @@ rejects with `memory.suggestion_decide`
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
-verifications, reviews, meeting and chat decisions, decisions whose owner left,
+verifications, reviews, decisions that wait for review, decisions whose owner left,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
 document drafts, suite drafts, channels waiting for their notice, questions, then
 corrections, so
@@ -1314,27 +1315,31 @@ and the other kinds answer.
 
 #### Meeting and chat decisions in the worklist
 
-The `discussion_decision` kind lists the decisions mined from a meeting or a chat
-conversation in the last 30 days that no person confirmed yet, as
+The `discussion_decision` kind lists the decisions of the last 30 days that wait for a
+reviewer, as
 [`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
-them by default, newest meeting or conversation first. Readers are served such a decision
-as unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
-the decision's key, `ref` its memory id, which `decision.review` takes, `agent`
-`loom-decisions`, as the queue lists only the extractor's rows, `state` `meeting` or
-`chat` and `revision` null. `waiting_since` is the time of the meeting or conversation.
-An entry carries no quote and no outcome.
+them by default, newest first: a decision with a pending proposed revision, a decision
+mined from a meeting, a chat conversation, an email thread, an issue or a document that
+no person confirmed yet, and a decision whose owner or decision maker no person confirmed,
+recorded ones included. Readers are served a mined decision no person confirmed as
+unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
+the decision's key, `ref` its memory id, which `decision.review` takes, `agent` its
+writer (`loom-decisions` for a mined one), `state` the first kind it waits for
+(`proposed_revision`, `unconfirmed` or `people_lead`) and `revision` null.
+`waiting_since` is when it was said: the item's time, the revision's statement or the
+version's. An entry carries no quote and no outcome.
 
-`total` counts every decision that waits in the 30 days, whoever took part in its
-conversation: it is the op's `total` with no filter, before the op's review records drop
-from its page a decision a review confirmed moments ago, so it can hold such a decision.
-The kind is listed to every viewer and matches no caller's conversations, so every
-caller is answered the same. The dashboard's Meetings and chat tab opens on the decisions
-from conversations the caller took part in when any wait, and once none of those is left
-says how many others wait. A writer
-confirms a decision, corrects it or marks it wrong (`settle_op: decision.review`,
-`settle_role: writer`), and a person who took part in the conversation confirms it with
-read access. While a replica runs a build that reads no review record, the kind is in
-`not_listed` with `cause: unavailable` and `OVERLOADED`, as the op answers.
+`total` counts every decision that waits in the 30 days, whoever took part in its item:
+it is the op's `total` with no filter, before the op's reads drop from its page a
+decision a review settled moments ago, so it can hold such a decision. The kind is
+listed to every viewer and matches no caller's items, so every caller is answered the
+same. The dashboard's Meetings and chat tab opens on the decisions from conversations
+the caller took part in when any wait, and once none of those is left says how many
+others wait. A writer confirms a decision, corrects it, marks it wrong, or accepts or
+declines its revision (`settle_op: decision.review`, `settle_role: writer`), and a person
+who took part in the item confirms it with read access. While a replica runs a build that
+reads no review record, the kind is in `not_listed` with `cause: unavailable` and
+`OVERLOADED`, as the op answers.
 
 #### Decisions whose owner left in the worklist
 
@@ -1352,10 +1357,12 @@ that the directory held more deactivated people than one read takes (10,000).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader
 below it is not shown who left, and it counts only the decisions the caller's labels let
-it read. A writer reviews each decision with `decision.review` (`settle_role: writer`).
-A decision stops counting once its own row names another owner, as when the writer that
-recorded it records it again with its new owner as the same agent, user and session, or
-once it is superseded, rejected, deleted or has a known outcome; a decision of the same
+it read. A writer reviews each decision with `decision.review` (`settle_role: writer`),
+whose `correct` sets the new owner; `decision.review_queue` with `kind: owner_inactive`,
+and `loom review list --kind owner_inactive`, list the decisions themselves. A decision
+stops counting once its own row names another owner, as when a correction or the writer
+that recorded it records it again with its new owner as the same agent, user and session,
+or once it is superseded, rejected, deleted or has a known outcome; a decision of the same
 key another writer records is a row of its own and leaves it counted. When the directory
 cannot be read the kind is in `not_listed` with `cause: unavailable`. After each
 `decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open

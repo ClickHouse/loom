@@ -1026,6 +1026,21 @@ active record on an edge that names none) and, on an edge left with no quote or 
 no other version, the speaker and its person keys; an edge the stamp would not change is not
 rewritten.
 
+A writer settles a key's pending proposal with `decision.review`
+(`server/memory/app/decision_review.py`), under the decision's review lease, and only
+while every live server runs the lineage migration. An `accept` names the proposal and the
+`content_sha256` of the head the caller read, and is refused `proposed_revision_stale`
+unless the proposal's `base_record_id` is still the active record. It names the base
+version on each of the key's edges that names none (`decision_sources.pin_edges`), writes
+the proposed record as the next version under the writer's identity through
+`rewrite_decision`, said at the proposal's `said_at`, with its people fields `reviewed`,
+records a `correct` review naming the fields it changed, and turns the proposal
+`accepted`. A `decline` writes no version and no review record. Either stores the deciding
+actor and time on the proposal (`decided_by`, `decided_at`), and the audit row names the
+proposal. A correction stores each people field it sends as `reviewed`, and a confirm
+restamps an owner or decision maker stored `field` or `asserted` as `reviewed` through
+`restamp_records`, naming those fields in its review record's `fields`.
+
 ## Versions and scopes
 
 A mined decision is one record per scope: today a scope is the namespace its rows live in,

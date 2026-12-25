@@ -1,9 +1,11 @@
-"""`loom review`: list the meeting and Slack decisions that wait for a person, read a
-decision with the quote it was mined from, its confirmation and its review history, and
-confirm, edit or mark it wrong, or withdraw your confirmation or mark.
+"""`loom review`: list the decisions that wait for a person, read a decision with the
+quote it was mined from, its people, its proposed revision, its confirmation and its
+review history, and confirm, edit or mark it wrong, accept or decline its proposed
+revision, or withdraw your confirmation or mark.
 
   loom review list --namespace eng --mine
-  loom review list --namespace eng --origin meeting --all-dates
+  loom review list --namespace eng --origin email --all-dates
+  loom review list --namespace eng --kind proposed_revision
   loom review list --namespace eng --marked-wrong
   loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
   loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --history
@@ -12,27 +14,43 @@ confirm, edit or mark it wrong, or withdraw your confirmation or mark.
   loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
   loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
       --outcome "Keep the in-process cache at 80 MB" --sha256 <content_sha256> --apply
+  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --owner "Ana Diaz" --due 2026-12-01 --sha256 <content_sha256> --apply
   loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
       --reason "Not decided in this meeting" --sha256 <content_sha256> --apply
+  loom review accept 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --revision <proposed_revision_id> --sha256 <content_sha256> --apply
+  loom review decline 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --revision <proposed_revision_id> --apply
 
-`list` sends decision.review_queue and prints two lines per decision, newest meeting or
-conversation first. The first line holds six fields separated by two spaces: the
-memory_id, the confirmation state, the origin, the item's title and date, the speaker
-with where in the recording, and the open check flags; an empty field prints `-`, and so
-do a sensitive decision's check flags. The second, indented, holds the outcome, or for a
-sensitive decision the `show` command that reads it. `--mine` keeps the meetings and
-Slack conversations you took part in; `--window-days D` (default 30) bounds the item's
-date and `--all-dates` lists every date; `--source-uri` keeps one meeting or
-conversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark
-stands instead, newest mark first, at every date. The content_sha256 a confirm names is
-printed by `show` and in `--json` only. When more rows wait, the last line is the
-command for the next page.
+`list` sends decision.review_queue and prints a block per decision, newest said first.
+Its first line holds six fields separated by two spaces: the memory_id, what the decision
+waits for, the origin, the item's title and date, the speaker with where in the
+recording, and the open check flags; an empty field prints `-`, and so do a sensitive
+decision's check flags. What it waits for is one or more of `revision proposed` (a later
+statement changed a decision a person confirmed), `unconfirmed` (no person confirmed a
+mined decision), `people unconfirmed` (no person confirmed its owner or decision maker)
+and `owner left`. The second line, indented, holds the outcome, or for a sensitive
+decision the `show` command that reads it. A decision whose people wait adds a line with
+its owner, decision maker and due date; a proposed revision adds its id, its source and
+one line per field it changes, `field: current -> proposed` (for a sensitive decision,
+the changed fields' names only). `--kind K` lists one of proposed_revision, unconfirmed,
+people_lead or owner_inactive (the open decisions whose owner left, at every date); the
+list holds the first three without it. `--origin` keeps the decisions mined from one kind
+of source: meeting, chat, email, issue or document; without it the list also holds
+recorded decisions. `--mine` keeps the items you took part in; `--window-days D`
+(default 30) bounds when each decision was said and `--all-dates` lists every date;
+`--source-uri` keeps one item, `--key` one decision. `--marked-wrong` lists the decisions
+whose mark stands instead, newest mark first, at every date. The content_sha256 a review
+names is printed by `show` and in `--json` only. When more rows wait, the last line is
+the command for the next page.
 
-`show` reads the decision with memory.get_by_id and prints it, its origin, the quote with
-its speaker, offset and UTC time, its confirmation, one `Check …` line for each word of a
+`show` reads the decision with memory.get_by_id and prints it, its origin, what it waits
+for, its owner, decision maker and due date with how each is known, the quote with its
+speaker, offset and UTC time, its confirmation, one `Check …` line for each word of a
 meeting decision no person checked yet (where to listen in which recording file, as the
-server serves it), and the full content_sha256. `--save FILE` writes {memory_id,
-namespace, content_sha256}.
+server serves it), its proposed revision (its id, source, changes and quotes), and the
+full content_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.
 `--history` adds the review records, oldest first: who confirmed, corrected, marked it
 wrong or withdrew, when, and for a correction the text before and after it. A reject's
 reason and a reviewer's note are printed to writers of the namespace only. When the
@@ -43,19 +61,24 @@ a review is closed to you, why. `--json` prints the server's answer.
 Without --apply nothing is sent: the command prints the operation's arguments. At a
 terminal you may leave the hash out: the command reads the decision, prints it with its
 full content_sha256 and asks before it sends that hash. Off a terminal a hash is
-required. A confirm of a meeting or Slack decision says the conversation decided it, as
-written; it does not say you agree. A confirm of a document or recorded decision says it
-is right, as written. `withdraw` undoes your own confirmation; the text stays as it is.
-Writers of the namespace confirm any decision; a person whose verified email is on the
-meeting's attendee list, or among the people of the Slack conversation, confirms with
-read access.
+required. A confirm of a decision mined from a discussion (a meeting, a chat
+conversation, an email thread or an issue) says the discussion decided it, as written; it
+does not say you agree. A confirm of a document or recorded decision says it is right, as
+written. A confirm also confirms the owner and decision maker it names. `withdraw` undoes
+your own confirmation; the text stays as it is. Writers of the namespace confirm any
+decision; a person whose verified email or verified alias is among the people of the item
+the decision was mined from confirms with read access.
 
-`correct` writes the outcome, reasoning or alternatives you give (--alternative once per
-alternative) as the decision's new text and confirms it; its category and scenario stay.
-`reject` marks it wrong: it leaves search and is not mined again from its quote; the
-reason is kept on the review record only. Writers of the namespace correct and mark
-wrong; marking wrong a decision another person confirmed or edited, or a pinned one,
-needs a namespace admin. `correct` and `reject` take the hash as `confirm` does, and at
+`correct` writes the outcome, reasoning, alternatives (--alternative once per
+alternative), owner, due date or decision maker you give as the decision's new version
+and confirms it; an empty --owner, --due or --decision-maker clears it, and its category
+and scenario stay. `reject` marks it wrong: it leaves search and is not mined again from
+its quote; the reason is kept on the review record only. `accept` makes the proposed
+revision --revision the current version, confirmed as written; `decline` drops it and
+leaves the decision as it is. A revision proposed before the decision changed again can
+only be declined. Writers of the namespace correct, mark wrong, accept and decline;
+marking wrong a decision another person confirmed or edited, or a pinned one, needs a
+namespace admin. `correct`, `reject` and `accept` take the hash as `confirm` does, and at
 a terminal may leave it out the same way: the command prints the decision with its full
 content_sha256 and asks. `withdraw` also undoes your own mark, which reopens the
 decision; a namespace admin's withdraw reopens a decision another person marked wrong.
@@ -63,11 +86,11 @@ decision; a namespace admin's withdraw reopens a decision another person marked 
 Exit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the
 read or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision
 with that id can be read, 2 when the server refused the read or could not be reached. Of
-`confirm`, `correct`, `reject` and `withdraw`: 0 for a review sent, or without --apply
-its arguments printed; 1 when the server answered the review with an error, nothing was
-sent, no decision with that id can be read at a terminal, or --from FILE holds no hash;
-2 when the server refused the read or could not be reached, or a review naming a hash
-is sent off a terminal without one.
+`confirm`, `correct`, `reject`, `accept`, `decline` and `withdraw`: 0 for a review sent,
+or without --apply its arguments printed; 1 when the server answered the review with an
+error, nothing was sent, no decision with that id can be read at a terminal, or --from
+FILE holds no hash; 2 when the server refused the read or could not be reached, or a
+review naming a hash is sent off a terminal without one.
 """
 
 from __future__ import annotations
@@ -77,7 +100,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -97,12 +120,20 @@ REVIEW = "decision.review"
 # Read for a correction's current fields, which memory.get_by_id does not serve.
 CHAIN = "memory.chain"
 QUEUE = "decision.review_queue"
-# The actions that send a review; those naming the text they review take its hash.
-REVIEWS = ("confirm", "correct", "reject", "withdraw")
-HASHED = ("confirm", "correct", "reject")
+# The actions that send a review; those naming the text they review take its hash, and
+# those settling a proposed revision name it.
+REVIEWS = ("confirm", "correct", "reject", "withdraw", "accept", "decline")
+HASHED = ("confirm", "correct", "reject", "accept")
+REVISED = ("accept", "decline")
+# decision.review_queue's origins and kinds.
+ORIGINS = ("meeting", "chat", "email", "issue", "document")
+KINDS = ("proposed_revision", "unconfirmed", "people_lead", "owner_inactive")
+# The people fields `correct` takes, by flag.
+PEOPLE_FIELDS = ("owner", "due", "decision_maker")
 _YES = ("y", "yes")
 NOTHING_SENT = "Nothing was sent."
 WITHDRAWN = "Confirmation withdrawn. The decision's text stays as it is."
+DECLINED = "Revision declined. The decision stays as it is."
 REOPENED_TEXT = "Decision reopened."
 REOPENED_AS_ADMIN = "Decision reopened as namespace admin."
 UNREAD_FIELD = "(could not be read)"
@@ -110,9 +141,32 @@ UNREAD_FIELD = "(could not be read)"
 ORIGIN_WORDS: Mapping[str, str] = {
     "meeting": "From a meeting transcript",
     "chat": "From Slack",
+    "email": "From an email thread",
+    "issue": "From an issue thread",
     "document": "From a document",
     "recorded": "Recorded",
 }
+# What a decision waits for, by decision.review_queue's kind.
+KIND_WORDS: Mapping[str, str] = {
+    "proposed_revision": "revision proposed",
+    "unconfirmed": "unconfirmed",
+    "people_lead": "people unconfirmed",
+    "owner_inactive": "owner left",
+}
+# How a people field is known, by its basis; '' adds nothing.
+BASIS_WORDS: Mapping[str, str] = {
+    "stated": "stated in a quote",
+    "field": "unconfirmed",
+    "asserted": "unconfirmed",
+    "reviewed": "confirmed",
+    "self": "",
+}
+PEOPLE_WORDS: Mapping[str, str] = {
+    "owner": "owner",
+    "decision_maker": "decision maker",
+    "due": "due",
+}
+STALE_REVISION = "the decision changed since: decline it, or correct the decision"
 # What each review record did, as its history line words it.
 ACTION_WORDS: Mapping[str, str] = {
     "confirm": "confirmed",
@@ -141,14 +195,26 @@ HISTORY_UNREAD = "The review history could not be read."
 _UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: review_records_over_cap")
 # What `list` prints for an empty page, by --origin; with --mine, for the caller's items.
 EMPTY: Mapping[str, str] = {
-    "": "No meeting or Slack decisions wait for review.",
+    "": "No decisions wait for review.",
     "meeting": "No meeting decisions wait for review.",
     "chat": "No Slack decisions wait for review.",
+    "email": "No email decisions wait for review.",
+    "issue": "No issue decisions wait for review.",
+    "document": "No document decisions wait for review.",
 }
 EMPTY_MINE: Mapping[str, str] = {
-    "": "Nothing from conversations you were in.",
+    "": "Nothing from items you took part in.",
     "meeting": "Nothing from meetings you attended.",
     "chat": "Nothing from Slack conversations you were in.",
+    "email": "Nothing from email threads you were on.",
+    "issue": "Nothing from issue threads you took part in.",
+    "document": "Nothing from documents you took part in.",
+}
+# What `list --kind K` prints for an empty page, where the origin's words do not say it.
+EMPTY_KIND: Mapping[str, str] = {
+    "proposed_revision": "No proposed revision waits for review.",
+    "people_lead": "No owner or decision maker waits for confirmation.",
+    "owner_inactive": "No open decision's owner has left.",
 }
 NONE_MARKED = "No decision is marked wrong."
 # A sensitive decision's second line: the list leaves its text out, and `show` reads it.
@@ -166,8 +232,9 @@ _EMPTY_FIELD = "-"
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "review",
-        help="list the meeting and chat decisions that wait for a person, read one with its"
-        " quote, and confirm, edit or mark it wrong, or withdraw your confirmation or mark",
+        help="list the decisions that wait for a person, read one with its quote, and"
+        " confirm, edit or mark it wrong, accept or decline its proposed revision, or"
+        " withdraw your confirmation or mark",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -175,7 +242,8 @@ def add_parser(sub: Any) -> None:
     _add_list(actions)
     show = actions.add_parser(
         "show",
-        help="print a decision with its quote, check flags, confirmation and content_sha256",
+        help="print a decision with its quote, people, check flags, proposed revision,"
+        " confirmation and content_sha256",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -197,8 +265,8 @@ def add_parser(sub: Any) -> None:
     )
     correct = actions.add_parser(
         "correct",
-        help="edit a decision's outcome, reasoning or alternatives and confirm it, by the"
-        " hash of the text you read",
+        help="edit a decision's outcome, reasoning, alternatives, owner, due date or decision"
+        " maker and confirm it, by the hash of the text you read",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -210,6 +278,13 @@ def add_parser(sub: Any) -> None:
         action="append",
         metavar="TEXT",
         help="a rejected alternative; once per alternative, replacing the decision's list",
+    )
+    correct.add_argument("--owner", metavar="NAME", help="who carries it out; '' clears it")
+    correct.add_argument(
+        "--due", type=_due, metavar="YYYY-MM-DD", help="the date it is due; '' clears it"
+    )
+    correct.add_argument(
+        "--decision-maker", dest="decision_maker", metavar="NAME", help="who decided; '' clears it"
     )
     reject = actions.add_parser(
         "reject",
@@ -225,10 +300,30 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    for p_action in (confirm, correct, reject, withdraw):
+    accept = actions.add_parser(
+        "accept",
+        help="make a decision's proposed revision its current version, confirmed as written,"
+        " by the hash of the text you read",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    decline = actions.add_parser(
+        "decline",
+        help="decline a decision's proposed revision; the decision stays as it is",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    for p_action in (confirm, correct, reject, withdraw, accept, decline):
         p_action.add_argument("memory_id", metavar="ID", help="the decision's memory_id")
         p_action.add_argument("--namespace", required=True, help="its namespace")
-        if p_action is not withdraw:
+        if p_action in (accept, decline):
+            p_action.add_argument(
+                "--revision",
+                required=True,
+                metavar="ID",
+                help="the proposed_revision_id (loom review list or show)",
+            )
+        if p_action not in (withdraw, decline):
             given = p_action.add_mutually_exclusive_group()
             given.add_argument(
                 "--sha256", help="the content_sha256 of the text you read (loom review show)"
@@ -248,20 +343,28 @@ def add_parser(sub: Any) -> None:
 def _add_list(actions: Any) -> None:
     ls = actions.add_parser(
         "list",
-        help="list the meeting and Slack decisions that wait for a person, newest first",
+        help="list the decisions that wait for a person, newest first",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ls.add_argument("--namespace", help="the namespace (default: the token's)")
-    ls.add_argument("--origin", choices=("meeting", "chat"), help="only meetings or only Slack")
+    ls.add_argument(
+        "--origin", choices=ORIGINS, help="only the decisions mined from one kind of source"
+    )
+    ls.add_argument(
+        "--kind",
+        choices=KINDS,
+        help="only the decisions that wait for this (default: proposed_revision, unconfirmed"
+        " and people_lead)",
+    )
     ls.add_argument("--source", default="", metavar="NAME", help="only one source's items")
     ls.add_argument(
-        "--source-uri", default="", metavar="URI", help="only one meeting or conversation"
+        "--source-uri", default="", metavar="URI", help="only the decisions of one item"
     )
     ls.add_argument(
         "--key", default="", metavar="KEY", help="only the decision with this memory_key"
     )
-    ls.add_argument("--mine", action="store_true", help="only the conversations you took part in")
+    ls.add_argument("--mine", action="store_true", help="only the items you took part in")
     ls.add_argument(
         "--with-check-flags", action="store_true", help="only decisions with words to check"
     )
@@ -307,6 +410,7 @@ def queue_body(args: argparse.Namespace) -> dict[str, Any]:
         body["window_days"] = 0 if args.all_dates else args.window_days
     given = {
         "origin": args.origin,
+        "kind": args.kind,
         "source": args.source,
         "source_uri": args.source_uri,
         "memory_key": args.key,
@@ -361,6 +465,8 @@ def render_list(
     for row in rows:
         out.append(_SEPARATOR.join(_marked_fields(row) if args.marked_wrong else _fields(row)))
         out.append("    " + _outcome_text(row, args, namespace))
+        if not args.marked_wrong:
+            out.extend("    " + t for t in waiting_lines(row))
     if not rows:
         out.append(_empty_line(answer, args, namespace=namespace, others=others))
     if any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
@@ -385,11 +491,80 @@ def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: s
     return SENSITIVE_OUTCOME.format(command=printed_command(words, session_words(args)))
 
 
+def waiting_lines(row: Mapping[str, Any]) -> list[str]:
+    """A waiting row's lines after its outcome: its people when they wait, then its
+    proposed revision's id and source and the fields it changes, by name alone for a
+    sensitive decision, whose list serves none of their words."""
+    out = []
+    if {"people_lead", "owner_inactive"} & set(_kinds(row)) and (people := people_text(row)):
+        out.append(people)
+    revision = row.get("proposed_revision")
+    if isinstance(revision, Mapping):
+        out.append(revision_head(revision))
+        if row.get("sensitivity") == "high":
+            names = [str(c.get("field") or "") for c in _changes(revision)]
+            out.append("  changes " + ", ".join(names))
+        else:
+            out.extend("  " + t for t in revision_changes(revision))
+    return out
+
+
+def _kinds(row: Mapping[str, Any]) -> list[str]:
+    kinds = row.get("kinds") or row.get("review_kinds")
+    return [str(k) for k in kinds] if isinstance(kinds, list) else []
+
+
+def _waits(row: Mapping[str, Any]) -> str:
+    """What a waiting row waits for, in words; a server a release behind serves no kinds,
+    and its confirmation state stands in."""
+    if kinds := _kinds(row):
+        return ", ".join(KIND_WORDS.get(k, k) for k in kinds)
+    confirmation = row.get("confirmation")
+    return str(confirmation.get("state") or "") if isinstance(confirmation, Mapping) else ""
+
+
+def people_text(row: Mapping[str, Any]) -> str:
+    """`owner Ana (unconfirmed), decision maker Ben (confirmed), due 2026-12-01` for the
+    people fields the row holds, each with how it is known; '' for none."""
+    parts = []
+    for name, word in PEOPLE_WORDS.items():
+        if not (value := _one_line(str(row.get(name) or ""))):
+            continue
+        how = BASIS_WORDS.get(str(row.get(f"{name}_basis") or ""), "")
+        parts.append(f"{word} {value}" + (f" ({how})" if how else ""))
+    return ", ".join(parts)
+
+
+def revision_head(revision: Mapping[str, Any]) -> str:
+    """`revision <id>: <its source's title> <date>`, the source's origin in words when its
+    title is not served, and why only a decline settles a stale one."""
+    source = revision.get("source")
+    source = source if isinstance(source, Mapping) else {}
+    origin = str(source.get("origin") or "")
+    where = _one_line(str(source.get("title") or "")) or ORIGIN_WORDS.get(origin, origin)
+    said = " ".join(p for p in (where, _date(revision.get("said_at"))) if p)
+    head = f"revision {revision.get('proposed_revision_id') or ''}: {said or _EMPTY_FIELD}"
+    return head + (f" ({STALE_REVISION})" if revision.get("stale") else "")
+
+
+def _changes(revision: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    changes = revision.get("changes")
+    return [c for c in changes if isinstance(c, Mapping)] if isinstance(changes, list) else []
+
+
+def revision_changes(revision: Mapping[str, Any]) -> list[str]:
+    """One `<field>: <current> -> <proposed>` line per field the revision changes."""
+    return [
+        f"{c.get('field') or ''}: {_field_text(_one_line(str(c.get('current') or '')))}"
+        f" -> {_field_text(_one_line(str(c.get('proposed') or '')))}"
+        for c in _changes(revision)
+    ]
+
+
 def _fields(row: Mapping[str, Any]) -> list[str]:
     """The six fields of a waiting row's first line; a sensitive decision's check flags,
     which the list leaves out, print `-`."""
-    confirmation = row.get("confirmation")
-    state = confirmation.get("state") if isinstance(confirmation, Mapping) else ""
+    state = _waits(row)
     quote = row.get("quote")
     said = ""
     if isinstance(quote, Mapping):
@@ -509,7 +684,7 @@ def _empty_line(
         wide = list_command(args, namespace, all_dates=True)
         noun = "older decision waits" if older == 1 else "older decisions wait"
         return f"None from the last {days} days. {older} {noun}: {wide}"
-    return EMPTY[origin]
+    return EMPTY_KIND.get(args.kind or "") or EMPTY[origin]
 
 
 def list_command(
@@ -525,6 +700,7 @@ def list_command(
     words = ["loom", "review", "list", *option("--namespace", namespace)]
     flags = (
         ("--origin", args.origin),
+        ("--kind", args.kind),
         ("--source", args.source),
         ("--source-uri", args.source_uri),
         ("--key", args.key),
@@ -604,11 +780,14 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
     body: dict[str, Any] = {"memory_id": args.memory_id, "action": args.action}
     if args.note:
         body["note"] = args.note
+    if args.action in REVISED:
+        body["proposed_revision_id"] = args.revision
     if args.action == "correct":
         fields = corrected(args)
         if not fields:
             print(
-                "loom review: `correct` needs --outcome, --reasoning or --alternative",
+                "loom review: `correct` needs --outcome, --reasoning, --alternative, --owner,"
+                " --due or --decision-maker",
                 file=sys.stderr,
             )
             return 2
@@ -637,13 +816,26 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 def corrected(args: argparse.Namespace) -> dict[str, Any]:
-    """The fields a `correct` sends: those its flags give."""
+    """The fields a `correct` sends: those its flags give, an empty person or due date
+    included, which clears it."""
     fields: dict[str, Any] = {}
-    for name in ("outcome", "reasoning", "alternatives"):
+    for name in ("outcome", "reasoning", "alternatives", *PEOPLE_FIELDS):
         value = getattr(args, name, None)
         if value is not None:
             fields[name] = value
     return fields
+
+
+def _due(text: str) -> str:
+    """--due's value: '' or a YYYY-MM-DD date."""
+    if text:
+        try:
+            if len(text) != 10:
+                raise ValueError(text)
+            date.fromisoformat(text)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}") from e
+    return text
 
 
 def _given_hash(args: argparse.Namespace) -> str | int:
@@ -697,7 +889,7 @@ async def _asked(args: argparse.Namespace, base_url: str | None, body: dict[str,
                 print(line("\n".join(render_show(answer))))
             if "fields" in body:
                 current = await _current_fields(agent, answer)
-                print(line("\n".join(change_lines(current, body["fields"]))))
+                print(line("\n".join(change_lines(current, body["fields"], people=answer))))
             if not _yes(f"Send {args.action} for this text? [y/N] "):
                 print(NOTHING_SENT, file=sys.stderr)
                 return 1
@@ -718,11 +910,21 @@ async def _current_fields(agent: Agent, answer: Mapping[str, Any]) -> Mapping[st
     return seed if isinstance(seed, Mapping) else None
 
 
-def change_lines(current: Mapping[str, Any] | None, fields: Mapping[str, Any]) -> list[str]:
-    """One `<field>: <old> -> <new>` line per field a correction sends."""
+def change_lines(
+    current: Mapping[str, Any] | None,
+    fields: Mapping[str, Any],
+    *,
+    people: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """One `<field>: <old> -> <new>` line per field a correction sends: a text field's old
+    value as `current` (the record) holds it, a people field's as `people` (the read of
+    the decision) serves it, where an absent one is none."""
     out = []
     for name, new in fields.items():
-        old = current.get(name) if current is not None else None
+        if name in PEOPLE_FIELDS and people is not None:
+            old: object = people.get(name) or ""
+        else:
+            old = current.get(name) if current is not None else None
         out.append(f"{name}: {_field_text(old)} -> {_field_text(new)}")
     return out
 
@@ -732,7 +934,7 @@ def _field_text(value: object) -> str:
         return UNREAD_FIELD
     if isinstance(value, list):
         return "; ".join(str(v) for v in value) or "(none)"
-    return str(value)
+    return str(value) or "(none)"
 
 
 def _yes(question: str) -> bool:
@@ -773,10 +975,13 @@ async def _sent(args: argparse.Namespace, agent: Agent, body: dict[str, Any]) ->
 def review_text(
     action: str, answer: Mapping[str, Any], *, namespace: str = "", session: Sequence[str]
 ) -> str:
-    """What a sent review did, in words: who the confirm or correction is recorded under
-    and the check flags it marked as checked, that the decision was marked wrong and how
-    to withdraw the mark (a command with the run's `session` options), that it was
-    reopened, or that the confirmation was withdrawn."""
+    """What a sent review did, in words: who the confirm, correction or accepted revision
+    is recorded under, the check flags it marked as checked and the people it stored as a
+    name alone, that the decision was marked wrong and how to withdraw the mark (a command
+    with the run's `session` options), that it was reopened, that the confirmation was
+    withdrawn, or that the revision was declined."""
+    if action == "decline":
+        return DECLINED
     if action == "withdraw":
         if answer.get("reopened"):
             return REOPENED_AS_ADMIN if answer.get("as_admin") else REOPENED_TEXT
@@ -790,14 +995,26 @@ def review_text(
     if actor.startswith("process:"):
         return f"Checked by {actor_text(actor)}."
     who = actor_text(actor) + (" (participant)" if answer.get("participant") else "")
-    if action == "correct":
+    if action in ("correct", "accept"):
         sha = str(answer.get("content_sha256") or "")
-        return f"Edited and confirmed by {who}. content_sha256 {sha}"
+        done = "Edited" if action == "correct" else "Revision accepted"
+        return f"{done} and confirmed by {who}. content_sha256 {sha}" + unlinked_text(answer)
     out = f"Confirmed by {who}." if actor else "Confirmed."
     flags = int(answer.get("check_flags_reviewed") or 0)
     if flags:
         out += f" {flags} check flag{'s' if flags != 1 else ''} marked as checked."
     return out
+
+
+def unlinked_text(answer: Mapping[str, Any]) -> str:
+    """` Stored as a name, linked to no person: owner.` for the people fields a review
+    stored that name no person; '' for none."""
+    people = answer.get("people")
+    unlinked = people.get("unlinked") if isinstance(people, Mapping) else None
+    if not isinstance(unlinked, list) or not unlinked:
+        return ""
+    names = [PEOPLE_WORDS.get(str(n), str(n)) for n in unlinked]
+    return f" Stored as a name, linked to no person: {_joined(names)}."
 
 
 def render_show(answer: Mapping[str, Any], *, history: bool = False) -> list[str]:
@@ -810,12 +1027,19 @@ def render_show(answer: Mapping[str, Any], *, history: bool = False) -> list[str
     refusals = answer.get("review_refusal_text")
     if isinstance(refusals, Mapping):
         out.extend(dict.fromkeys(str(t) for t in refusals.values() if t))
+    if kinds := _kinds(answer):
+        out.append("Waits for: " + ", ".join(KIND_WORDS.get(k, k) for k in kinds))
+    if people := people_text(answer):
+        out.append(f"People: {people}")
     quote = answer.get("quote")
     if isinstance(quote, Mapping):
         out.extend(_quote_lines(quote))
     if answer.get("source_gone"):
         out.append("Its source was removed: the quote can no longer be checked.")
     out.extend(check_lines(answer.get("check_flags")))
+    revision = answer.get("proposed_revision")
+    if isinstance(revision, Mapping):
+        out.extend(revision_lines(revision))
     if sha := answer.get("content_sha256"):
         out.append(f"content_sha256 {sha}")
     if history:
@@ -872,7 +1096,21 @@ def _joined(names: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def _quote_lines(quote: Mapping[str, Any]) -> list[str]:
+def revision_lines(revision: Mapping[str, Any]) -> list[str]:
+    """A proposed revision as `show` prints it: its id, source and date, a line per field
+    it changes, its source's link, then each quote it rests on."""
+    out = [f"Proposed {revision_head(revision)}"]
+    out.extend("  " + t for t in revision_changes(revision))
+    source = revision.get("source")
+    if isinstance(source, Mapping) and source.get("link"):
+        out.append(f"Source: {source['link']}")
+    for quote in revision.get("quotes") or ():
+        if isinstance(quote, Mapping):
+            out.extend(_quote_lines(quote, label="Revision quote"))
+    return out
+
+
+def _quote_lines(quote: Mapping[str, Any], *, label: str = "Quote") -> list[str]:
     """The quote's heading (speaker, offset as served, UTC time), its words indented, and
     its link; a recording link opens the recording at its start."""
     head = [
@@ -884,7 +1122,7 @@ def _quote_lines(quote: Mapping[str, Any]) -> list[str]:
         )
         if p
     ]
-    out = [("Quote, " + " · ".join(head) if head else "Quote") + ":"]
+    out = [(f"{label}, " + " · ".join(head) if head else label) + ":"]
     out.extend(f"  {t}" for t in str(quote.get("text") or "").splitlines() or [""])
     if link := quote.get("link"):
         start = " (opens at the start)" if quote.get("link_kind") == "recording" else ""

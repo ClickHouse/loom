@@ -9854,6 +9854,7 @@ class UseGuidance(TypedDict, total=False):
                 "stage_undecided",
                 "document_replaced",
                 "discussion_unconfirmed",
+                "people_unconfirmed",
                 "check_flags_open",
                 "source_removed",
                 "source_archived",
@@ -16529,11 +16530,12 @@ class DecisionReviewInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
-    action: Required[Literal["confirm", "correct", "reject", "withdraw"]]
+    action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
+    proposed_revision_id: NotRequired[str]
 
 
 class CorrectFields(TypedDict, total=False):
@@ -16542,17 +16544,21 @@ class CorrectFields(TypedDict, total=False):
     alternatives: NotRequired[Optional[list[str]]]
     category: NotRequired[Optional[str]]
     scenario: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    due: NotRequired[Union[str, Literal[""], None]]
+    decision_maker: NotRequired[Optional[str]]
 
 
 class DecisionReviewBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
-    action: Required[Literal["confirm", "correct", "reject", "withdraw"]]
+    action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
+    proposed_revision_id: NotRequired[str]
 
 
 class DecisionReviewOutput(TypedDict, total=False):
@@ -16570,6 +16576,21 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
+    people: NotRequired[Optional["DecisionPeopleAnswer"]]
+
+
+class DecisionPeopleAnswer(TypedDict, total=False):
+    "The people fields a review stored, and which of them name no person."
+
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    unlinked: NotRequired[list[Literal["decision_maker", "owner"]]]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
@@ -16577,7 +16598,10 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
-    origin: NotRequired[Optional[Literal["meeting", "chat"]]]
+    origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
+    kind: NotRequired[
+        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+    ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
     needs_evidence: NotRequired[Optional[bool]]
@@ -16596,7 +16620,10 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    origin: NotRequired[Optional[Literal["meeting", "chat"]]]
+    origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
+    kind: NotRequired[
+        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+    ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
     needs_evidence: NotRequired[Optional[bool]]
@@ -16651,6 +16678,9 @@ class QueueRow(TypedDict, total=False):
     caller_participant: NotRequired[bool]
     caller_review: NotRequired[Literal["", "confirm", "correct", "reject"]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    kind: NotRequired[str]
+    kinds: NotRequired[list[str]]
+    proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
 
 
 class QueueItem(TypedDict, total=False):
@@ -16681,6 +16711,36 @@ class QueueQuote(TypedDict, total=False):
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
     turn_before: NotRequired[str]
     turn_after: NotRequired[str]
+
+
+class ProposedRevisionOut(TypedDict, total=False):
+    "A version of a confirmed decision that a later statement made, waiting for a writer"
+
+    proposed_revision_id: Required[str]
+    base_record_id: Required[str]
+    said_at: NotRequired[Optional[str]]
+    stale: NotRequired[bool]
+    source: NotRequired["RevisionSource"]
+    quotes: NotRequired[list["QuoteOut"]]
+    changes: NotRequired[list["RevisionChange"]]
+
+
+class RevisionSource(TypedDict, total=False):
+    "The document whose statement proposed a revision."
+
+    title: NotRequired[str]
+    origin: NotRequired[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    link: NotRequired[str]
+
+
+class RevisionChange(TypedDict, total=False):
+    "One field a proposed revision changes, as display text."
+
+    field: Required[
+        Literal["outcome", "reasoning", "alternatives", "decision_maker", "owner", "due"]
+    ]
+    current: NotRequired[str]
+    proposed: NotRequired[str]
 
 
 class DelegationConsentLinkInput(TypedDict, total=False):
@@ -27616,6 +27676,8 @@ class MemoryGetOutput(TypedDict, total=False):
     source_gone: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
+    review_kinds: NotRequired[Optional[list[str]]]
+    proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
     review_refusals: NotRequired[Optional[dict[str, str]]]
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]
@@ -29360,6 +29422,14 @@ class MemoryGetByIdBody(TypedDict, total=False):
 class MemoryGetByIdOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[
         Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     ]
@@ -29425,6 +29495,8 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     source_gone: NotRequired[bool]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
+    review_kinds: NotRequired[Optional[list[str]]]
+    proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
     review_refusals: NotRequired[Optional[dict[str, str]]]
     review_refusal_text: NotRequired[Optional[dict[str, str]]]
     caller_participant: NotRequired[Optional[bool]]

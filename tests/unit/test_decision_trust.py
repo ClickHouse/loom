@@ -185,6 +185,8 @@ def reads(monkeypatch):
         records={},
         record_calls=[],
         head_rows={},
+        active=[],
+        proposals={},
     )
 
     async def edges_of_decisions(org, keys):
@@ -220,9 +222,17 @@ def reads(monkeypatch):
     async def guidance_heads(keys):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
+    async def active_decision_records(org, ns, keys, **kw):
+        return [r for r in state.active if r.memory_key in keys]
+
+    async def pending_of(org, ns, keys, **kw):
+        return {k: list(v) for k, v in state.proposals.items() if k in keys}
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
+    monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_trust.decision_proposals, "pending_of", pending_of)
     return state
 
 

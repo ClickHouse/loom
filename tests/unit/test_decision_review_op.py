@@ -325,7 +325,8 @@ async def test_a_meetings_participant_confirms_with_read_access(op: _Op) -> None
         ("meeting", ("dan@acme.com",), "not_participant"),
         ("chat", ("dan@acme.com",), "not_participant"),
         ("meeting", (), "no_participant_emails"),
-        ("document", ("ana@acme.com",), "writer_required"),
+        ("email", ("dan@acme.com",), "not_participant"),
+        ("document", (), "no_participant_emails"),
     ],
 )
 async def test_a_reader_who_took_no_part_is_refused_without_naming_an_email(

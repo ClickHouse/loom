@@ -212,11 +212,13 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DISCUSSION_DECISION,
         reason=(
-            "A decision mined from a meeting or a chat conversation in the last 30 days waits "
-            "for a person: readers are served it as unconfirmed. A writer of the namespace "
-            "confirms it, corrects it or marks it wrong, and a person who took part in the "
-            "conversation confirms it with read access. The count can hold a decision a "
-            "review confirmed moments ago."
+            "A decision of the last 30 days waits for a person: a later statement proposed a "
+            "revision of it, it was mined from a source and no person confirmed it (readers "
+            "are served it as unconfirmed), or no person confirmed its owner or decision "
+            "maker. A writer of the namespace confirms it, corrects it, marks it wrong or "
+            "accepts or declines its revision, and a person who took part in the item it "
+            "was mined from confirms it with read access. The count can hold a decision a "
+            "review settled moments ago."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.

@@ -57,8 +57,10 @@ Reason = Literal[
     "stage_undecided",
     # A live document replaces this one: read that one instead.
     "document_replaced",
-    # Mined from a meeting or chat and confirmed by no person: a lead to check.
+    # Mined from a source's documents and confirmed by no person: a lead to check.
     "discussion_unconfirmed",
+    # An owner or decision maker no person confirmed: check who before relying on it.
+    "people_unconfirmed",
     # A word of a meeting decision to check against the recording that nobody checked.
     "check_flags_open",
     # The document a decision was mined from was removed, and a person keeps the decision.
@@ -173,9 +175,11 @@ class DiscussionFacts:
     (`decision_trust.facts_of`). Each fact names its own reason, so a guidance decided
     again reads them back from its reasons (`_discussion_in`)."""
 
-    unconfirmed: bool  # mined from a meeting or chat, and no person stands behind it
+    unconfirmed: bool  # mined from a source's documents, and no person stands behind it
     flags_open: bool  # a check flag that no confirm or edit reviewed
     source_gone: bool  # its document left through a removal the cascade recorded
+    # an owner or decision maker known only from a source's field or as sent, unconfirmed
+    people_unconfirmed: bool = False
 
 
 class UseGuidance(BaseModel):
@@ -372,6 +376,7 @@ def _discussion_in(reasons: list[Reason]) -> DiscussionFacts:
         unconfirmed="discussion_unconfirmed" in reasons,
         flags_open="check_flags_open" in reasons,
         source_gone="source_removed" in reasons,
+        people_unconfirmed="people_unconfirmed" in reasons,
     )
 
 
@@ -450,9 +455,9 @@ def _decided(
     set-aside row (`pursuit`) is read, never followed. A decision whose document the
     cascade recorded as removed (`discussion.source_gone`) has no source to recheck, so
     the later rules decide its step: a person's review at its current content follows it,
-    and a changed code link or event still asks for a recheck. An unconfirmed meeting or
-    chat decision, one with open check flags and one whose document is gone say so after
-    the rules' reasons."""
+    and a changed code link or event still asks for a recheck. An unconfirmed mined
+    decision, one whose owner or decision maker no person confirmed, one with open check
+    flags and one whose document is gone say so after the rules' reasons."""
     status, proc = lifecycle.status, lifecycle.procedure_status
     removed = discussion is not None and discussion.source_gone
     rules: list[tuple[bool, NextStep, Reason]] = [
@@ -508,6 +513,8 @@ def _decided(
     if discussion is not None:
         if discussion.unconfirmed:
             reasons.append("discussion_unconfirmed")
+        if discussion.people_unconfirmed:
+            reasons.append("people_unconfirmed")
         if discussion.flags_open:
             reasons.append("check_flags_open")
         if discussion.source_gone:

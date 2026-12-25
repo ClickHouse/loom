@@ -2471,6 +2471,36 @@ fn memory_get_by_id() {
         "memory.get_by_id:kind_state"
     );
     assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_basis"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due_basis"
+    );
+    assert_eq!(
         encoded["origin"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:origin"
@@ -2719,6 +2749,16 @@ fn memory_get_by_id() {
         encoded["review_actions"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:review_actions"
+    );
+    assert_eq!(
+        encoded["review_kinds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_kinds"
+    );
+    assert_eq!(
+        encoded["proposed_revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:proposed_revision"
     );
     assert_eq!(
         encoded["review_refusals"],
@@ -10858,6 +10898,11 @@ fn decision_review() {
         encoded["as_admin"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "decision.review:as_admin"
+    );
+    assert_eq!(
+        encoded["people"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "decision.review:people"
     );
 }
 #[test]

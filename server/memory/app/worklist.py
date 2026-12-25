@@ -80,9 +80,8 @@ from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_chan
 from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
-from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
-from server.memory.domain.review_state import DISCUSSION_ORIGINS
+from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
@@ -317,21 +316,24 @@ _DISCUSSION_WINDOW_DAYS = DecisionReviewQueueInput.model_fields["window_days"].d
 async def _discussion_decisions(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
-    """The meeting and chat decisions no person confirmed, as `decision.review_queue`'s
-    default view lists them: every one of the last 30 days, its key page's count and rows,
-    newest meeting or conversation first. The count is the op's `total`, an upper bound:
-    the key page judges a decision by its row's attestation, and the op then drops from
-    its page a row its review records read as confirmed, or whose head moved, which this
-    count and these entries keep. No caller's conversations are matched: every caller is
-    answered the same. While a replica runs a build that reads no review record
-    the kind is unavailable, as the op is."""
+    """The decisions that wait for a reviewer, as `decision.review_queue`'s default view
+    lists them: every one of the last 30 days with a pending proposed revision, mined from
+    any source and confirmed by no person, or holding an owner or decision maker no person
+    confirmed, its key page's count and rows, newest first. The count is the op's `total`,
+    an upper bound: the key page judges a decision by its row's attestation, its records
+    and its proposals as stored, and the op then drops from its page a row its reads find
+    waiting for nothing, or whose head moved, which this count and these entries keep. No
+    caller's items are matched: every caller is answered the same. While a replica runs a
+    build that reads no review record the kind is unavailable, as the op is."""
     if not await review_fleet_ready():
         raise OverloadedError("not every replica reads decision reviews yet", retry_after_s=30)
     since = utc_now() - timedelta(days=_DISCUSSION_WINDOW_DAYS)
     page = await decision_queue.queue_keys(
         org,
         namespace,
-        decision_queue.QueueFilters(origins=DISCUSSION_ORIGINS, since=since),
+        decision_queue.QueueFilters(
+            origins=(*MINED_ORIGINS, "recorded"), since=since, kinds=DEFAULT_KINDS
+        ),
         aliases=(),
         after=None,
         limit=limit,
@@ -341,13 +343,13 @@ async def _discussion_decisions(
             kind=DISCUSSION_DECISION,
             target_kind="memory",
             target_key=k.memory_key,
-            # The queue lists only the extractor's rows, written under no user or session.
-            agent=EXTRACTOR_AGENT,
+            # The decision's writer: the extractor for a mined one.
+            agent=k.agent,
             # The row decision.review takes.
             ref=k.memory_id,
             revision=None,
-            # `meeting` or `chat`.
-            state=k.origin,
+            # What it waits for first: proposed_revision, unconfirmed or people_lead.
+            state=k.kinds[0] if k.kinds else "",
             label=k.memory_key,
             waiting_since=to_naive_utc(k.item_time),
         )

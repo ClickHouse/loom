@@ -57,7 +57,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import graph_write_marks, labels, past_time, pg_admission, webhooks
-from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.decision_trust import apply_row_trust, masked_revision, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -2386,7 +2386,11 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
         row_trust(
-            input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
+            input.org,
+            row,
+            with_reviews=input.include_reviews,
+            guidance_op="memory.get_by_id",
+            people=True,
         ),
     )
     out = _by_id_output(
@@ -2398,4 +2402,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes_more=upstream_read.more,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if omit_value:
+        # A proposed revision's changes and quotes hold the decision's words.
+        out.proposed_revision = masked_revision(out.proposed_revision)
     return out

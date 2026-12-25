@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 
 from server.core.content_tag import CONTENT
 from server.memory.api.models_kinds import without_unset_kind
-from server.memory.domain.decision_people import People
+from server.memory.domain.decision_people import People, PersonRef
 from server.memory.domain.decision_schema import Basis
 from server.memory.domain.quote_turns import LinkKind
 
@@ -156,6 +156,61 @@ class ReviewEntry(BaseModel):
         )
 
 
+# A field a proposed revision changes, as its display text compares.
+RevisionField = Literal["outcome", "reasoning", "alternatives", "decision_maker", "owner", "due"]
+
+
+class RevisionSource(BaseModel):
+    """The document whose statement proposed a revision."""
+
+    # Its title; '' when you cannot read the namespace that holds it.
+    title: str = ""
+    # Where it came from: meeting, chat, email, issue or document.
+    origin: Origin = "document"
+    # The recording's share link, else the document's own link; '' when none is known or
+    # you cannot read it.
+    link: str = ""
+
+
+class RevisionChange(BaseModel):
+    """One field a proposed revision changes, as display text."""
+
+    field: RevisionField
+    # The field as the current version holds it; '' when empty, and on a list that serves
+    # no words of the decision (its sensitivity is high).
+    current: Annotated[str, CONTENT] = ""
+    # The field as the revision would hold it; '' as `current`.
+    proposed: Annotated[str, CONTENT] = ""
+
+
+class ProposedRevisionOut(BaseModel):
+    """A version of a confirmed decision that a later statement made, waiting for a writer
+    to accept (it becomes the current version, confirmed as written) or decline it."""
+
+    @model_serializer(mode="wrap")
+    def _omit_fresh(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.stale:
+            data.pop("stale", None)
+        return data
+
+    # The id decision.review's accept and decline take.
+    proposed_revision_id: str
+    # The version it would replace.
+    base_record_id: str
+    # When its statement was said, UTC; null when unknown.
+    said_at: datetime | None = None
+    # True when the decision changed after it was proposed: it can only be declined, and a
+    # change it holds is made by correcting the decision. Left out when false.
+    stale: bool = False
+    # The document that stated it.
+    source: RevisionSource = Field(default_factory=RevisionSource)
+    # The quotes it rests on; each `text` '' where the read serves no words of the decision.
+    quotes: list[QuoteOut] = Field(default_factory=list)
+    # The fields it changes against the current version, in a fixed order.
+    changes: list[RevisionChange] = Field(default_factory=list)
+
+
 # The people fields a decision row serves beside `decision_maker`, each left out of the
 # answer when it holds nothing.
 PEOPLE_OMITTED_WHEN_EMPTY: Final = (
@@ -221,6 +276,28 @@ class DecisionPeopleOut(BaseModel):
             setattr(self, name, value)
 
 
+# A people field that names a person.
+PersonField = Literal["decision_maker", "owner"]
+
+
+class DecisionPeopleAnswer(DecisionPeopleOut):
+    """The people fields a review stored, and which of them name no person."""
+
+    # The people fields stored as a name alone, linked to no person: neither an email of
+    # someone with a Loom account nor a person's address named them.
+    unlinked: list[PersonField] = Field(default_factory=list)
+
+    def set_people(self, people: People) -> None:
+        super().set_people(people)
+        named: tuple[tuple[PersonField, PersonRef | None], ...] = (
+            ("decision_maker", people.decision_maker),
+            ("owner", people.owner),
+        )
+        self.unlinked = [
+            name for name, ref in named if ref is not None and not ref.keys and not ref.group
+        ]
+
+
 class DecisionTrustOut(DecisionPeopleOut):
     """The fields every decision row carries."""
 
@@ -244,6 +321,8 @@ DECISION_TRUST_FIELDS = ("origin", "confirmation", "check_flags")
 _ASKED_FOR = (
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",

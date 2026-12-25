@@ -21,7 +21,12 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
 from server.memory.domain.lineage import EXTRACTOR_ACTORS, EXTRACTOR_AGENT
-from server.memory.domain.review_state import AS_ADMIN, CORRECTABLE_FIELDS, ReviewRecord
+from server.memory.domain.review_state import (
+    AS_ADMIN,
+    CORRECTABLE_FIELDS,
+    PEOPLE_FIELDS,
+    ReviewRecord,
+)
 from server.memory.store.sql import attested_sql
 
 log = logging.getLogger(__name__)
@@ -92,9 +97,11 @@ def record_row(
     session_id and memory_key. `fields` holds names only, never text: ValueError for any
     other value. The actor is stored case-folded (or ERASED), since the user scrub's
     `label_actors` and every fold compare folded strings."""
-    allowed: tuple[str, ...] = (
-        CORRECTABLE_FIELDS if action == "correct" else (AS_ADMIN,) if action == "withdraw" else ()
-    )
+    allowed: tuple[str, ...] = {
+        "correct": CORRECTABLE_FIELDS,
+        "confirm": PEOPLE_FIELDS,
+        "withdraw": (AS_ADMIN,),
+    }.get(action, ())
     if not set(fields) <= set(allowed):
         raise ValueError(f"a {action} record names no field {sorted(set(fields) - set(allowed))}")
     return {
