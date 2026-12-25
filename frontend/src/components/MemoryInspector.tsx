@@ -110,6 +110,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { cancelReceiptOpen } from "../flows/confirmMemoryWrite";
 import { ProposeToNamespaceDialog } from "../flows/ProposeToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
@@ -1470,6 +1471,7 @@ export function MemoryInspector({
 
   const onStartEdit = () => {
     if (!detail || setReason) return;
+    cancelReceiptOpen();
     formSession.current += 1;
     setEditFrom(null);
     setDraft(formatValue(detail.value));
@@ -1868,6 +1870,7 @@ export function MemoryInspector({
             icon: "arrow-right",
             reason: moveReason,
             onSelect: handOff(() => {
+              cancelReceiptOpen();
               formSession.current += 1;
               setRenameSession(formSession.current);
               setRenaming(true);

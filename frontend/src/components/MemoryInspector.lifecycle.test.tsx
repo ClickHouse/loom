@@ -9,6 +9,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
 import { MemoryInspector, SelectedMemory } from "./MemoryInspector";
+import { confirmMemoryWrite } from "../flows/confirmMemoryWrite";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -46,6 +47,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     deleteMemory: vi.fn(async () => ({ tombstoned: true, version: 4 })),
     verifyMemory: vi.fn(),
@@ -794,6 +796,42 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.type(within(dialog).getByLabelText("Reason"), "legal hold");
     await userEvent.click(within(dialog).getByRole("button", { name: "Lock" }));
     await waitFor(() => expect(lc.lockMemory).toHaveBeenCalledWith(row, "coffee_pref", "no_delete", "legal hold"));
+  });
+
+  it.each(["Edit", "Rename"])("keeps a new %s draft over a delayed receipt", async (action) => {
+    await open("writer");
+    const inspect = vi.spyOn(useStore.getState(), "inspect");
+    try {
+      let finish!: (result: api.MemoryById) => void;
+      vi.mocked(api.getMemoryById).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      confirmMemoryWrite(
+        identity.org,
+        "other",
+        "drink",
+        { memory_id: "retained", conflict_verdict: "merge" },
+        "propose",
+      );
+      const pending = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action?.run();
+      expect(api.getMemoryById).toHaveBeenCalled();
+      if (action === "Edit") {
+        await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+        expect(await screen.findByRole("button", { name: "Save new version" })).toBeVisible();
+      } else {
+        await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
+        expect(await screen.findByTestId("rename-form")).toBeVisible();
+      }
+      await act(async () => {
+        finish({ ...LIVE, namespace: "other", memory_key: "drink", memory_id: "retained" } as api.MemoryById);
+        await pending;
+      });
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      inspect.mockRestore();
+    }
   });
 
   it("closes an open edit when a read only lock lands, and says so", async () => {

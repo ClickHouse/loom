@@ -7,6 +7,11 @@ import { openProposals } from "./openProposals";
 
 let latestOpen = 0;
 
+/** A draft in the current drawer takes precedence over an earlier receipt. */
+export function cancelReceiptOpen() {
+  latestOpen += 1;
+}
+
 /** A restatement can name a key that the server never wrote. Look up the actual
  *  writer by ID, then keep that ID on the drawer in case its key is reused. */
 function openSavedMemory(org: string, namespace: string, memoryId: string, label: string): ToastAction {
@@ -58,11 +63,11 @@ function openSavedMemory(org: string, namespace: string, memoryId: string, label
 export function proposalRefusal(e: unknown, namespace: string, key: string): string {
   if (!(e instanceof ApiError)) return humanizeError(e);
   if (e.code === "KEY_HOLDS_FACT")
-    return `${namespace} already holds an accepted memory under ${key}, and a proposal cannot replace it. Edit that memory in ${namespace} instead.`;
+    return `${namespace} already has an accepted memory under ${key}. Ask a namespace admin to review a correction. Use a different key for a separate fact.`;
   if (e.code === "PRECONDITION_FAILED")
     return `${key} is already in use in ${namespace}. Check Proposals for a pending decision or use a different key for a separate memory.`;
   if (e.code === "PINNED_CONFLICT")
-    return `${namespace} holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ${namespace} instead, or unpin it there first.`;
+    return `This proposal conflicts with a pinned memory in ${namespace}. Ask a namespace admin to review the pinned memory before proposing a change.`;
   if (e.code === "LOCKED") {
     const by = typeof e.detail.locked_by === "string" && e.detail.locked_by ? ` by ${e.detail.locked_by}` : "";
     return `${key} is locked in ${namespace}${by}, and a proposal cannot change it. An administrator of ${namespace} can unlock it before you propose again.`;

@@ -220,7 +220,7 @@ describe("ProposeToNamespaceDialog", () => {
   it.each([
     [
       new ApiError({ status: 409, code: "KEY_HOLDS_FACT", message: "already holds an accepted fact" }),
-      "ops already holds an accepted memory under deploy/freeze, and a proposal cannot replace it. Edit that memory in ops instead.",
+      "ops already has an accepted memory under deploy/freeze. Ask a namespace admin to review a correction. Use a different key for a separate fact.",
     ],
     [
       new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "if_match_sha256 does not match" }),
@@ -233,7 +233,7 @@ describe("ProposeToNamespaceDialog", () => {
         message: "memory.set: 'deploy/freeze' is pinned; Change it with memory.update (keeps the pin)",
         detail: { code: "PINNED_CONFLICT", pinned_blocker_id: "m1", memory_key: "deploy/freeze" },
       }),
-      "ops holds a pinned memory this proposal would replace, and a proposal never replaces a pinned memory. Edit that memory in ops instead, or unpin it there first.",
+      "This proposal conflicts with a pinned memory in ops. Ask a namespace admin to review the pinned memory before proposing a change.",
     ],
     [
       new ApiError({

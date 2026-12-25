@@ -211,8 +211,9 @@ describe("AddMemoryDialog", () => {
     },
   );
 
-  it("falls back when checking review settings stalls", async () => {
+  it.each([false, true])("falls back when checking review settings stalls, timeout only %j", async (only) => {
     const limit = new AbortController();
+    if (only) vi.stubGlobal("AbortSignal", { timeout: () => limit.signal });
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
     try {
       vi.mocked(getNamespace).mockImplementationOnce(
@@ -232,6 +233,7 @@ describe("AddMemoryDialog", () => {
       expect(setMemory).not.toHaveBeenCalled();
     } finally {
       timeout.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 

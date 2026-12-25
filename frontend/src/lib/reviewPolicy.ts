@@ -8,7 +8,21 @@ export const GUIDE_NEEDS_A_PERSON = "This namespace requires independent review:
 
 /** Don't leave the form waiting indefinitely for its review settings. */
 export function reviewReadSignal(cancel: AbortSignal): AbortSignal {
-  return AbortSignal.any([cancel, AbortSignal.timeout(10_000)]);
+  if (cancel.aborted) return cancel;
+  // A browser can support a deadline without AbortSignal.any.
+  const deadline = AbortSignal.timeout?.(10_000);
+  if (deadline) return AbortSignal.any?.([cancel, deadline]) ?? deadline;
+  const read = new AbortController();
+  const timer = setTimeout(() => read.abort(), 10_000);
+  cancel.addEventListener(
+    "abort",
+    () => {
+      clearTimeout(timer);
+      read.abort(cancel.reason);
+    },
+    { once: true, signal: read.signal },
+  );
+  return read.signal;
 }
 
 /** Whether a stored rule is on: every word but `off`. A row that serves none reads as off. */
