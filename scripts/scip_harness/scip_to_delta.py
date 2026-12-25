@@ -1781,7 +1781,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # TypeScript only: (edge kind, line, column, symbol)
     held_refs: list[tuple[str, int, int, str]] = []
     # A qualified type can have several occurrences for one factory invocation.
-    factory_refs: dict[tuple[int, int], str] = {}
+    factory_refs: dict[tuple[int, int], None] = {}
     factory_types: dict[tuple[int, int], str | None] = {}
     seen_defs: set[str] = set()
     scan_factories = run.is_cxx and (bool(ctors) or not run.ctors_complete)
@@ -1806,13 +1806,13 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 factory_types[key] = None
             if factory_match := _factory_type_ref(factory_lines, occ.range):
                 # Start at the factory token even when the type is itself a template.
-                factory_refs[line, factory_match.start()] = qname
+                factory_refs[line, factory_match.start()] = None
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
                 factory = _factory_type_ref_span(factory_lines, occ.range, factory_ends)
                 if factory is not None:
-                    factory_refs[factory[0] + 1, factory[1] - 1] = qname
+                    factory_refs[factory[0] + 1, factory[1] - 1] = None
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
             all_defs.append((line, _col_of(occ.range)))
             if occ.symbol in seen_defs:
@@ -1956,27 +1956,24 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # no arity), so a class with several constructors gets one edge per
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
-    for (line, col), cls in factory_refs.items():
-        if cpp_sites is not None:
+    if cpp_sites is not None:
+        for line, col in factory_refs:
             # A qualifier can have its own compiler occurrence and constructor.
             target = cpp_sites.factory_type(line, col)
-            if target is None or not (actual := factory_types.get(target)):
+            if target is None or not (cls := factory_types.get(target)):
                 continue
-            cls = actual
             encl = cpp_sites.caller(line, col, factory=True)
-        else:
-            encl = _enclosing(line, col)
-        if encl is None:
-            continue
-        overloads = ctors.get(cls, [])
-        for ctor_name, tsig in overloads:
-            if (ctor_name, tsig) == encl:
+            if encl is None:
                 continue
-            edge = _edge("calls", encl, ctor_name, tsig, line)
-            if len(overloads) > 1:
-                edge["confidence"] = 0.8
-            edges.append(edge)
-            run.factory_edges += 1
+            overloads = ctors.get(cls, [])
+            for ctor_name, tsig in overloads:
+                if (ctor_name, tsig) == encl:
+                    continue
+                edge = _edge("calls", encl, ctor_name, tsig, line)
+                if len(overloads) > 1:
+                    edge["confidence"] = 0.8
+                edges.append(edge)
+                run.factory_edges += 1
     # the relationship edges (overrides / inherits) hang off the
     # implementer's definition line in this document
     def_lines: dict[str, int] = {}
