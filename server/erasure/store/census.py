@@ -1390,8 +1390,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # scrubbed to its number and its older versions deleted; an active hold outlives the
     # erasure by design, is marked erased_at and is written scrubbed when it is released.
     "legal_holds.release_erased": ("loom.legal_holds",),
-    # Addresses of held documents an erasure skipped, with the ledger's own scope values:
-    # written by this step, kept while a hold keeps the documents (counting them would
+    # Addresses of held documents an erasure skipped, with the ledger's own scope values and
+    # reference: written by this step, kept while a hold keeps the documents (counting them would
     # fail the census of every erasure a hold outlives), finished by the release leg's
     # run_released and deleted with every version by hold_waits.delete_done 90 days after
     # they finished, once the ledger row they extend has expired; the audit row

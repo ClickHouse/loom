@@ -4549,18 +4549,29 @@ def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter
 @pytest.mark.legal_holds
 @pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES)
 @pytest.mark.parametrize("done", [None, [_RECORD]])
+@pytest.mark.parametrize("reference", ["", "req-made-up-1"])
 def test_a_clickhouse_replay_records_the_held_documents_again(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, done: list[str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    done: list[str] | None,
+    reference: str,
 ) -> None:
     """A replay after a ClickHouse restore, which restored `loom.erasure_hold_waits`
     too, writes one `waiting` row of the erasure for the held document, whatever the
-    restored checkpoint names. The pending row it writes first does not list the record
-    among the steps done, and its completed row names it."""
+    restored checkpoint names. The row carries the reference of the entry the replay
+    runs. The pending row it writes first does not list the record among the steps
+    done, and its completed row names it."""
     written = _holds(monkeypatch)
     order: list[str] = []
     _steps(monkeypatch, order)
     status, checkpoints = _recorded_replay(
-        monkeypatch, "clickhouse", done=done, scope_type=scope_type, scope_value=scope_value
+        monkeypatch,
+        "clickhouse",
+        done=done,
+        scope_type=scope_type,
+        scope_value=scope_value,
+        reference=reference,
     )
     assert status == "completed"
     (row,) = written
@@ -4568,6 +4579,7 @@ def test_a_clickhouse_replay_records_the_held_documents_again(
     assert str(row["erasure_id"]) == _open([])["id"] and row["hold_ids"] == [1]
     assert row["scope_type"] == scope_type and row["source_name"] == "plans"
     assert row["user_id"] == ("u" if scope_type == "user_id" else "-")
+    assert row["reference"] == reference
     assert checkpoints[0]["status"] == "failed"
     assert _RECORD not in checkpoints[0]["steps_completed"]
     assert checkpoints[-1]["status"] == "completed"
@@ -5019,7 +5031,9 @@ def test_a_clickhouse_replay_passes_its_bound_to_the_read_of_the_owed_held_heads
     assert [row["source_uri"] for row in written] == ["doc://same-second"]
 
     written.clear()
-    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    record = saga_steps.record_held_waits(
+        "o", scope_type, scope_value, erasure_id=_REPLAYED, reference=""
+    )
     assert asyncio.run(record) == 2
     assert sorted(row["source_uri"] for row in written) == [
         "doc://next-second",
@@ -5180,7 +5194,9 @@ def test_a_clickhouse_replay_gives_its_bound_to_each_read_of_the_heads_its_erasu
     assert [c for c in calls if "read" in c] == [asked] * (len(steps) + 1)
 
     calls.clear()
-    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    record = saga_steps.record_held_waits(
+        "o", scope_type, scope_value, erasure_id=_REPLAYED, reference=""
+    )
     assert asyncio.run(record) == 0
     assert calls == [{"read": kind, "before": None, "in_force_from": None}]
 

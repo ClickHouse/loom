@@ -2226,9 +2226,10 @@ document of another namespace, labelled with an erased name or carrying a remova
 that a hold of that namespace covers, and takes it once the hold is released: the versions
 it would have taken, never a version written during the hold. A labelled document is kept
 by every hold of the namespace it is stored under a label for, and counts under that
-namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`,
-and a document's `waiting_erasure` in `get`, name the erasures waiting on it; a release's
-`would_run.erasures` names those it lets finish.
+namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
+names the erasures waiting on it, each by its id and the reference it was requested with,
+and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when it
+was requested with none; a release's `would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until
 it has, `knowledge.move` answers `erased` for the document unless a hold refuses the call
