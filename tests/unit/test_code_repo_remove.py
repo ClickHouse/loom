@@ -104,7 +104,7 @@ async def test_the_scan_names_a_mapped_table_spelled_with_the_configured_databas
     """`analytics.alt_chunks`, where Loom's database is `analytics`, is the schema's table
     `alt_chunks`: the scan asks for it by database and name and lists it as Loom names it, and
     so do the tables a pin and a freeing read, once."""
-    from server.code.app.index import store_sweep
+    from server.code.store.index import content_store
     from server.core.vectors import code_tables
     from server.settings import settings
 
@@ -129,7 +129,7 @@ async def test_the_scan_names_a_mapped_table_spelled_with_the_configured_databas
     try:
         assert await retire.code_tables_keyed_by_namespace(_Analytics()) == ["loom.alt_chunks"]
         assert asked == [[("analytics", "code_chunks"), ("analytics", "alt_chunks")]]
-        assert await store_sweep.store_tables(_Analytics()) == [
+        assert await content_store.store_tables(_Analytics()) == [
             "loom.alt_chunks",
             "loom.code_chunks",
         ]

@@ -445,7 +445,7 @@ async def test_a_pin_copy_in_a_mapped_table_is_purged_with_its_namespace(
         await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
         assert await content_store.own_chunk_rows(repo, ORG, A, table, STORE) == 1
         assert table in await retire.code_tables_keyed_by_namespace(repo._ch)
-        assert table in await store_sweep.store_tables(repo._ch)
+        assert table in await content_store.store_tables(repo._ch)
     finally:
         code_tables.reset()
         await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
