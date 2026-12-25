@@ -514,7 +514,7 @@ table. Requirements, as the module meets them:
     scrubbed job stays claimable during the wait, so a run may save the scope's content
     again: its index row stays, the residue census counts it, and the saga runs the step
     again.
-  - _Session erasure._ Its two Postgres steps run first, under the Postgres authority alone.
+  - _Session erasure._ Its first three steps run under the Postgres authority alone.
     `pg_cell_jobs.delete` deletes the session's extraction jobs whatever their state, found
     by `jobs_by_session`: fenced in id order, the leases of the replays under way waited
     out, then deleted, and the step marked, in one transaction
@@ -529,8 +529,10 @@ table. Requirements, as the module meets them:
     by another erasure, or failed) plus the insert bound, then deletes the jobs it
     cancelled. Only that read uses the partial index `jobs_by_thread` on
     `(org, kind, namespace, payload->>'thread_id')`, one probe however many jobs a kind
-    holds. `conversations.tombstone` runs next and finds every projection row those jobs
-    could land. The saga's census counts the thread head and the extraction jobs.
+    holds. `pg_conversation_states.delete` then deletes the session's message heads and
+    fences their publications, and `conversations.tombstone`, which runs next, finds every
+    projection row those jobs could land. The saga's census counts the thread head and the
+    extraction jobs.
   - _Redaction._ Scrubs the redacted text from the jobs that name the memory, matched by
     namespace and id, since a memory id is not unique within an org, in `pg_memory.redact`'s
     transaction. It waits with its deliveries' leases and keeps the index rows, so a retry
