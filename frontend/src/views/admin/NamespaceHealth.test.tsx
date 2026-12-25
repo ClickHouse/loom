@@ -1,10 +1,13 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { post } from "../../api";
+import { ApiError, post } from "../../api";
+import { decisionSample } from "../../api/decisionStrata";
 import * as api from "../../api/maintenance";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
 import { axeViolations, unlabeledControls } from "../../test/axe";
+import { NO_SAMPLE_DRAWN, REPORTED, sample } from "../../test/decisionStrata";
+import { SAMPLES_ABSENT } from "./DecisionSample";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 
 const HEALTH_PATH = "/v1/memory.health";
@@ -83,6 +86,12 @@ vi.mock("../../api/maintenance", async (importOriginal) => {
     })),
   };
 });
+
+// The Decision quality card's read.
+vi.mock("../../api/decisionStrata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisionStrata")>()),
+  decisionSample: vi.fn(),
+}));
 
 /** The bodies the page sent to memory.health, oldest first. */
 function healthRequests(): unknown[] {
@@ -370,5 +379,68 @@ describe("NamespaceHealthPanel", () => {
     expect(screen.getByLabelText("Window")).toHaveTextContent("30 days");
     expect(unlabeledControls(container)).toEqual([]);
     expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+// Fails when the card computes a report (a `report` call writes the namespace's stored
+// one), reads for a role below admin, or says the wrong thing in one of its states.
+describe("the Decision quality card", () => {
+  const card = () => screen.findByRole("region", { name: "Decision quality" });
+  const asAdmin = () =>
+    useStore.setState({ myNamespaces: [{ namespace: "team", role: "admin", status: "active" } as never] });
+
+  it("shows the stored report's decision precision and recall per origin, read once with get", async () => {
+    asAdmin();
+    vi.mocked(decisionSample).mockResolvedValue(REPORTED);
+    const { container } = render(<NamespaceHealthPanel />);
+    const table = await within(await card()).findByRole("table", { name: "Decision quality by origin" });
+    const meetings = within(table).getByText("Meetings").closest("[role=row], tr") as HTMLElement;
+    for (const text of ["82%", "69%–90%", "Pass", "50%", "35%–65%", "Below the gate"])
+      expect(within(meetings).getByText(text)).toBeInTheDocument();
+    expect(within(await card()).getByText(/^Reported/)).toBeInTheDocument();
+    expect(vi.mocked(decisionSample).mock.calls.map((c) => c[1])).toEqual(["get"]);
+    expect(vi.mocked(decisionSample).mock.calls[0][2]?.taskId).toBeUndefined();
+    await screen.findByText("25%");
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(within(await card()).getByRole("button", { name: "Open Decision labelling" }));
+    expect(useStore.getState().view).toBe("admin:suites");
+    expect(new URLSearchParams(window.location.search).get("suites_tab")).toBe("decision_labelling");
+    expect(new URLSearchParams(window.location.search).get("suites_of")).toBeNull();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("with no sample names the origins Loom's public stratum passed", async () => {
+    asAdmin();
+    vi.mocked(decisionSample).mockResolvedValue({ ...NO_SAMPLE_DRAWN, public_default_origins: ["meeting", "chat"] });
+    render(<NamespaceHealthPanel />);
+    expect(
+      await within(await card()).findByText("No deployment stratum. Loom's public stratum passed: Meetings, Chat."),
+    ).toBeInTheDocument();
+  });
+
+  it("with a task not reported yet says so and links to Decision labelling", async () => {
+    asAdmin();
+    vi.mocked(decisionSample).mockResolvedValue(sample());
+    render(<NamespaceHealthPanel />);
+    expect(await within(await card()).findByText("No report yet.")).toBeInTheDocument();
+    expect(within(await card()).getByRole("button", { name: "Open Decision labelling" })).toBeInTheDocument();
+    expect(vi.mocked(decisionSample).mock.calls.map((c) => c[1])).toEqual(["get"]);
+  });
+
+  it("says once that the server lacks the op", async () => {
+    asAdmin();
+    vi.mocked(decisionSample).mockRejectedValue(new ApiError({ status: 400, code: "UNKNOWN_OP", message: "x" }));
+    render(<NamespaceHealthPanel />);
+    expect(await within(await card()).findByText(SAMPLES_ABSENT)).toBeInTheDocument();
+    expect(within(await card()).queryByRole("button")).toBeNull();
+  });
+
+  it("tells a role below admin what it needs, and reads nothing", async () => {
+    render(<NamespaceHealthPanel />);
+    expect(
+      await within(await card()).findByText("Needs admin on team. An admin of it can grant that."),
+    ).toBeInTheDocument();
+    await screen.findByText("25%");
+    expect(decisionSample).not.toHaveBeenCalled();
   });
 });

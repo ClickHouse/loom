@@ -279,6 +279,51 @@ describe("LibraryCollections", () => {
     });
   });
 
+  describe("the Decision labelling item", () => {
+    const before = useStore.getState();
+    const pick = (current: CollectionEntry) => {
+      window.history.replaceState(null, "", `/documents?collection=${current.namespace}`);
+      useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" }, view: "knowledge" });
+      render(
+        <Picker org="acme" namespace={null} collections={read(ROWS)} current={current} onPick={() => undefined} />,
+      );
+    };
+    afterEach(() => {
+      useStore.setState({ identity: before.identity, view: before.view });
+      window.history.replaceState(null, "", "/");
+    });
+
+    // Fails if a writer of a shared collection cannot reach its decision sample's labelling
+    // from the Library, the page opens on Suites or on the picked namespace, or a viewer
+    // is offered a page whose every write the server refuses.
+    it("a writer of the collection opens its decision labelling", async () => {
+      pick(entry("col-q3", { role: "writer" }));
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+      const item = await screen.findByRole("menuitem", { name: "Decision labelling" });
+      expect(item).not.toHaveAttribute("aria-disabled");
+      const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
+      expect(names.indexOf("Decision labelling")).toBe(names.indexOf("Regression suites") + 1);
+      // The suites themselves stay the collection's admin's.
+      expect(screen.getByRole("menuitem", { name: "Regression suites" })).toHaveAttribute("aria-disabled", "true");
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("admin:suites");
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("suites_of")).toBe("col-q3");
+      expect(address.get("suites_tab")).toBe("decision_labelling");
+      expect(address.get("collection")).toBeNull();
+    });
+
+    it("a viewer of the collection sees it unavailable with the writer role", async () => {
+      pick(ROWS[0]!);
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+      const item = await screen.findByRole("menuitem", { name: "Decision labelling" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription("Needs writer on col-plans. An admin of it can grant that.");
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("knowledge");
+    });
+  });
+
   it("offers Take it up for a collection not taken up, and not once it is", async () => {
     const onTakeUp = vi.fn();
     const sent = { ...ROWS[0], in_sessions: false };

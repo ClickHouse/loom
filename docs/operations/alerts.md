@@ -1242,7 +1242,11 @@ operation](../reference/cli.md#calling-an-operation)):
 loom call knowledge.suites.decision_sample action=get --namespace <namespace>
 ```
 
-`action=report` computes a fresh one. In the answer:
+`action=report` computes a fresh one. Their admins see the same report on the Health
+page, under **Decision quality**, and on the Regression suites page's **Decision
+labelling** tab, whose **Report** computes a fresh one
+([in the dashboard](../features/memory/decision-strata.md#in-the-dashboard)). In the
+answer:
 
 - `figures` gives each figure of each drawn origin with its counts (`hits` of `n`), its
   value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the

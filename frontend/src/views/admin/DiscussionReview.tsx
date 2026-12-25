@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { ApiError, type DecisionQuote } from "../../api";
@@ -15,17 +15,22 @@ import { DecisionReviewActions } from "../../components/DecisionReviewActions";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Chip } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { toastError } from "../../components/Toast";
 import { type FlagSpan, flagSpans } from "../../lib/checkFlags";
 import { listTimeTitle, SENSITIVE_LABEL, utcDate } from "../../lib/format";
 import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect } from "../../lib/hooks";
 import { setViewParam, useIdentity, useStore } from "../../lib/state";
+import { SAMPLE_OF, type SuitesScope, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
 import { useUrlParam } from "../../lib/useUrlParam";
+import type { LabelItem } from "../../api/decisionStrata";
+import { DecisionSampleMode } from "./DecisionSample";
 
 // The Review queue's Meetings and chat tab: the meeting and Slack decisions that wait for a
 // person (decision.review_queue), newest meeting or conversation first, and in the Marked
 // wrong view the decisions whose mark stands. Every filter is the server's: the list is never
-// filtered here, so a page, its count and its cursor agree.
+// filtered here, so a page, its count and its cursor agree. Its Sample mode is a decision
+// sample's precision half (DecisionSample.tsx), whose decisions open as this tab's rows.
 
 const PAGE = 20;
 /** The default window, in days: the server's. */
@@ -82,11 +87,72 @@ interface Listed {
 
 export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this version.";
 
-/** The Meetings and chat tab: its count read first (`limit: 1`, default filters), then the
- *  list, and the count read again after each review. A fleet mid-upgrade (503 OVERLOADED)
- *  shows the tab closed; another failed count opens the list with none. `marked` opens it
- *  on the decisions marked wrong, as Browse does while nothing waits. */
+/** The key of the address that opens the tab in Sample mode (`?decisions_mode=sample`). */
+export const DECISIONS_MODE = "decisions_mode";
+const MODES = [
+  { value: "queue", label: "Queue" },
+  { value: "sample", label: "Sample" },
+];
+
+/** The Meetings and chat tab, in one of two modes: Queue, the decisions that wait for a
+ *  person, read on the header's namespace; Sample, a namespace's decision sample, read on
+ *  the shared collection `sample_of` names, else the header's namespace. Sample is
+ *  unavailable to a role that cannot label there. Switching to Queue drops `sample_of`. */
 export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
+  const scope = useSampleScope();
+  const reason = useSuitesReason("knowledge.suites.decision_label", scope);
+  const reasonId = useId();
+  const mode = useUrlParam(DECISIONS_MODE) === "sample" ? "sample" : "queue";
+  // The mode is the address's; rewriting it in place draws nothing, so a switch draws.
+  const [, setSwitches] = useState(0);
+  // A `?sample_of=` that names no shared collection leaves the address: the mode reads the
+  // picked namespace.
+  const of = useUrlParam(SAMPLE_OF);
+  useEffect(() => {
+    if (of !== null && scope.collection === null) setViewParam(SAMPLE_OF, null);
+  }, [of, scope.collection]);
+  const pick = (value: string) => {
+    if (value === mode || (value === "sample" && reason)) return;
+    setViewParam(DECISIONS_MODE, value === "sample" ? "sample" : null);
+    // The queue reads the header's namespace.
+    if (value === "queue") setViewParam(SAMPLE_OF, null);
+    setSwitches((n) => n + 1);
+  };
+  return (
+    <div className="space-y-4">
+      <div>
+        <ButtonGroup
+          aria-label="Decisions"
+          options={MODES.map((m) =>
+            m.value === "sample" && reason ? { ...m, "aria-disabled": true, "aria-describedby": reasonId } : m,
+          )}
+          selected={mode}
+          onClick={pick}
+        />
+        {reason && (
+          <p id={reasonId} className="m-0 mt-1 text-xs text-text-muted">
+            {reason}
+          </p>
+        )}
+      </div>
+      {mode === "sample" ? (
+        <DecisionSampleMode
+          render={(item, sampleScope, reviewed) => (
+            <SampledDecision item={item} scope={sampleScope} onReviewed={reviewed} />
+          )}
+        />
+      ) : (
+        <QueueMode marked={marked} onReviewed={onReviewed} />
+      )}
+    </div>
+  );
+}
+
+/** Queue mode: its count read first (`limit: 1`, default filters), then the list, and the
+ *  count read again after each review. A fleet mid-upgrade (503 OVERLOADED) shows the tab
+ *  closed; another failed count opens the list with none. `marked` opens it on the
+ *  decisions marked wrong, as Browse does while nothing waits. */
+function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
   const identity = useIdentity();
   const [reviews, setReviews] = useState(0);
   const [probe, setProbe] = useState<{ total: number; participant_items: number } | "unavailable" | null>(null);
@@ -323,6 +389,7 @@ export function DiscussionReviewPanel({
                 <QueueRowView
                   key={row.memory_id}
                   row={row}
+                  scope={identity}
                   marked={marked}
                   degraded={listed.degraded}
                   onReviewed={reviewed}
@@ -375,21 +442,23 @@ function EmptyLine({
 }
 
 /** One decision: where it came from and when, its outcome, the quote with the turns around
- *  it, its confirmation and the review actions it offers the caller. */
+ *  it, its confirmation and the review actions it offers the caller. `scope` is the one its
+ *  list was read with. */
 function QueueRowView({
   row,
+  scope,
   marked,
   degraded,
   onReviewed,
   onShowAll,
 }: {
   row: QueueRow;
+  scope: { org: string; namespace: string };
   marked: boolean;
   degraded: string[];
   onReviewed: () => void;
   onShowAll: ((sourceUri: string) => void) | null;
 }) {
-  const identity = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const mark = row.confirmation.marked_wrong;
   const when = marked ? (mark?.at ?? null) : row.item.item_time;
@@ -431,7 +500,7 @@ function QueueRowView({
           <QuoteView row={row} quote={row.quote} spans={spans} quoteId={ids.quote} />
         ))}
       <CheckFlagChips flags={row.check_flags} spans={spans} quoteId={ids.quote} />
-      <MoreQuotes row={row} marked={marked} />
+      <MoreQuotes row={row} scope={scope} marked={marked} />
       {onShowAll && uri && (
         <Button type="secondary" htmlType="button" className="mt-2" onClick={() => onShowAll(uri)}>
           {showAllLabel(row)}
@@ -448,7 +517,7 @@ function QueueRowView({
       </div>
       <DecisionReviewActions
         compact
-        org={identity.org}
+        org={scope.org}
         namespace={row.namespace}
         memoryId={row.memory_id}
         memoryKey={row.memory_key}
@@ -488,10 +557,17 @@ function QuoteView({
   );
 }
 
-/** "Show 3 more quotes": reads this row alone with its other quotes, so the list's filters
- *  and cursor stay as they are. */
-function MoreQuotes({ row, marked }: { row: QueueRow; marked: boolean }) {
-  const identity = useIdentity();
+/** "Show 3 more quotes": reads this row alone with its other quotes, on the scope its list
+ *  was read with, so the list's filters and cursor stay as they are. */
+function MoreQuotes({
+  row,
+  scope,
+  marked,
+}: {
+  row: QueueRow;
+  scope: { org: string; namespace: string };
+  marked: boolean;
+}) {
   const [quotes, setQuotes] = useState<DecisionQuote[] | null>(null);
   const [busy, setBusy] = useState(false);
   const n = row.more_quotes_count;
@@ -515,7 +591,7 @@ function MoreQuotes({ row, marked }: { row: QueueRow; marked: boolean }) {
       onClick={() => {
         setBusy(true);
         const one = { memoryKey: row.memory_key, includeQuotes: true, limit: 1 };
-        listReviewQueue(identity, marked ? { ...one, markedWrong: true } : { ...one, windowDays: 0 })
+        listReviewQueue(scope, marked ? { ...one, markedWrong: true } : { ...one, windowDays: 0 })
           .then((p) => setQuotes(p.rows[0]?.more_quotes ?? []))
           .catch(() => setQuotes([]))
           .finally(() => setBusy(false));
@@ -523,5 +599,45 @@ function MoreQuotes({ row, marked }: { row: QueueRow; marked: boolean }) {
     >
       {n === 1 ? "Show 1 more quote" : `Show ${n} more quotes`}
     </Button>
+  );
+}
+
+/** A sampled decision in Sample mode: **Open decision** reads it as the tab's own row, by
+ *  its key at every date on the mode's scope, with its review actions; each review made
+ *  there reads the sample again. */
+function SampledDecision({ item, scope, onReviewed }: { item: LabelItem; scope: SuitesScope; onReviewed: () => void }) {
+  const [read, setRead] = useState<{ row: QueueRow | null; degraded: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (read === null)
+    return (
+      <Button
+        type="secondary"
+        htmlType="button"
+        className="mt-2"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          listReviewQueue(scope, { memoryKey: item.memory_key, windowDays: 0, limit: 1 })
+            .then((p) => setRead({ row: p.rows[0] ?? null, degraded: p.degraded ?? [] }))
+            .catch((e) => toastError("Couldn't open the decision", e, { read: true }))
+            .finally(() => setBusy(false));
+        }}
+      >
+        Open decision
+      </Button>
+    );
+  if (read.row === null)
+    return <p className="m-0 mt-2 text-sm text-text-muted">This decision does not wait for a review here now.</p>;
+  return (
+    <ul className="m-0 mt-2 list-none p-0">
+      <QueueRowView
+        row={read.row}
+        scope={scope}
+        marked={false}
+        degraded={read.degraded}
+        onReviewed={onReviewed}
+        onShowAll={null}
+      />
+    </ul>
   );
 }

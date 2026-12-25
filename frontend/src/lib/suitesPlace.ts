@@ -2,6 +2,8 @@
 // the shared collection its address names (`?suites_of=<col-…>`). A collection is never
 // the header's namespace, so the address names it under a key of its own. Under lib/, as
 // the notice of a hold and the Library's menu build the page's address without the page.
+// The Review queue's decision sample reads its task by the same rule under its own key
+// (`?sample_of=<col-…>`), so both halves of a task on a collection read the same place.
 import { isCollectionName, isPersonalCollection } from "./namespace";
 import { useIdentity } from "./state";
 import { useOpReason } from "./useOpReason";
@@ -30,8 +32,28 @@ export interface SuitesScope {
 
 /** The page's scope: the shared collection its address names, else the picked namespace. */
 export function useSuitesScope(): SuitesScope {
+  return useScopeOf(SUITES_OF);
+}
+
+/** The key of the Review queue's address that names the shared collection whose decision
+ *  sample the Decisions tab's Sample mode reads. */
+export const SAMPLE_OF = "sample_of";
+
+/** The Review queue's query for `rest`, with the collection first when Sample mode reads
+ *  one. */
+export function sampleQuery(collection: string | null, rest: Record<string, string> = {}): Record<string, string> {
+  return collection === null ? rest : { [SAMPLE_OF]: collection, ...rest };
+}
+
+/** Sample mode's scope: the shared collection the address names, else the picked
+ *  namespace. */
+export function useSampleScope(): SuitesScope {
+  return useScopeOf(SAMPLE_OF);
+}
+
+function useScopeOf(key: string): SuitesScope {
   const identity = useIdentity();
-  const collection = suitesCollection(useUrlParam(SUITES_OF));
+  const collection = suitesCollection(useUrlParam(key));
   return { org: identity.org, namespace: collection ?? identity.namespace, collection };
 }
 
@@ -39,7 +61,11 @@ export function useSuitesScope(): SuitesScope {
  *  holds no reason of its own: the dashboard's role read holds no role reached through a
  *  parent, a group or everyone, so the page sends the read and the server decides. */
 export function useSuitesReason(
-  op: "knowledge.suites.list" | "knowledge.suites.get",
+  op:
+    | "knowledge.suites.list"
+    | "knowledge.suites.get"
+    | "knowledge.suites.decision_sample"
+    | "knowledge.suites.decision_label",
   scope: SuitesScope,
 ): string | null {
   const reason = useOpReason(op, scope.namespace);

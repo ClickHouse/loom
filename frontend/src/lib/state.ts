@@ -159,6 +159,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // that tab, `key` names one decision. That item's agent is `target_agent`: Runs owns
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
+  // `decisions_mode=sample` opens that tab in Sample mode, and `sample_of` names the shared
+  // collection whose decision sample Sample mode reads in place of the namespace's.
   "admin:review_queue": [
     "tab",
     "key",
@@ -171,6 +173,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "term",
     "check_state",
     "upstream",
+    "decisions_mode",
+    "sample_of",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -223,9 +227,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
   // The regression suite whose page is open, the past revision of it on screen
-  // (`?revision=`; without it the page shows the current one), and the shared collection
-  // whose suites the page reads in place of the namespace's (`?suites_of=`).
-  "admin:suites": ["suite", "revision", "suites_of"],
+  // (`?revision=`; without it the page shows the current one), the shared collection
+  // whose suites the page reads in place of the namespace's (`?suites_of=`), and the open
+  // tab (`?suites_tab=decision_labelling`; none is Suites): other pages own `tab`.
+  "admin:suites": ["suite", "revision", "suites_of", "suites_tab"],
   // Holds and erasures carries its open tab (`?tab=erasures`), the hold open on its Legal
   // holds tab, by its namespace and id (hold numbers restart in each namespace), and whether
   // that tab lists every namespace (`all=1`).
@@ -451,9 +456,10 @@ export const SWITCH_CLEARS = [
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
-// and only the person's own switch of namespace leaves it, in the Library (`collection`)
-// and on the Regression suites page (`suites_of`).
-const PICK_CLEARS = [...SWITCH_CLEARS, "collection", "suites_of"];
+// and only the person's own switch of namespace leaves it, in the Library (`collection`),
+// on the Regression suites page (`suites_of`) and in the Review queue's Sample mode
+// (`sample_of`).
+const PICK_CLEARS = [...SWITCH_CLEARS, "collection", "suites_of", "sample_of"];
 
 /** The namespace the current history entry was made in: the app's stamp, else the one its
  *  address names (the entry a link opened, which boot rewrites and never stamps). */
@@ -861,7 +867,7 @@ export const useStore = create<AppState>((set, get) => ({
     }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`, `?suites_of=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`, `?suites_of=`, `?sample_of=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.

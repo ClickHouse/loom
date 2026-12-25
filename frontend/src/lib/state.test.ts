@@ -1,6 +1,7 @@
 import { renderHook } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
+import { sampleQuery, suitesQuery } from "./suitesPlace";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
   loadHref,
@@ -182,6 +183,35 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(window.location.pathname + window.location.search).toBe(
       "/admin/suites?suite=finance&suites_of=col-handbook",
     );
+  });
+
+  // Fails if a key of one page rides into the other (Sample mode's collection into the
+  // suites page, which would read the header's namespace beside it, or the suites page's
+  // tab into the Review queue), or a link between the two drops the collection.
+  it("Sample mode and Decision labelling each own their keys, and their links pass the collection", () => {
+    setLocation("/admin/review_queue?sample_of=col-handbook&tab=meetings_chat&decisions_mode=sample");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=meetings_chat&decisions_mode=sample&sample_of=col-handbook",
+    );
+    expect(navigationHref("admin:suites")).toBe("/admin/suites");
+    expect(navigationHref("admin:suites", suitesQuery("col-handbook", { suites_tab: "decision_labelling" }))).toBe(
+      "/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling",
+    );
+    useStore.getState().bootView("admin:review_queue");
+    expect(new URLSearchParams(window.location.search).get("sample_of")).toBe("col-handbook");
+    expect(new URLSearchParams(window.location.search).get("decisions_mode")).toBe("sample");
+
+    setLocation("/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue");
+    expect(
+      navigationHref(
+        "admin:review_queue",
+        sampleQuery("col-handbook", { tab: "meetings_chat", decisions_mode: "sample" }),
+      ),
+    ).toBe("/admin/review_queue?sample_of=col-handbook&tab=meetings_chat&decisions_mode=sample");
+    useStore.getState().bootView("admin:suites");
+    expect(new URLSearchParams(window.location.search).get("suites_tab")).toBe("decision_labelling");
   });
 
   it("shortens links to the default Settings tab", () => {
@@ -780,6 +810,29 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(left.get("term")).toBeNull();
     expect(left.get("tab")).toBe("definitions");
     expect(left.get("namespace")).toBe("other");
+  });
+
+  // Fails when the person's own switch keeps the collection Sample mode or Decision
+  // labelling read (the page would go on reading it under the new namespace's header), or
+  // drops the page's own tab, which names its shape and no namespace's object.
+  it("a person's own switch drops sample_of and suites_of and keeps the pages' tabs", () => {
+    for (const [view, address, kept, dropped] of [
+      [
+        "admin:review_queue",
+        "/admin/review_queue?tab=meetings_chat&decisions_mode=sample&sample_of=col-a",
+        "decisions_mode",
+        "sample_of",
+      ],
+      ["admin:suites", "/admin/suites?suites_tab=decision_labelling&suites_of=col-a", "suites_tab", "suites_of"],
+    ] as const) {
+      useStore.setState({ view, identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+      history.replaceState(null, "", address);
+      useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+      const left = new URLSearchParams(window.location.search);
+      expect(left.get(dropped)).toBeNull();
+      expect(left.get(kept)).not.toBeNull();
+      expect(left.get("namespace")).toBe("other");
+    }
   });
 
   // Fails when a namespace switch closes the Library's Sources panel or leaves its tab:

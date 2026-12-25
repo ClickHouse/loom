@@ -419,6 +419,21 @@ export function LibraryCollections({
             : NO_NAMESPACE_PICKED,
       onSelect: () => navigate("admin:suites", { query: suitesQuery(collection.namespace) }),
     });
+    // Its decision sample's labelling, on the same page: for a writer of the collection.
+    items.push({
+      label: "Decision labelling",
+      icon: "pencil",
+      reason:
+        collection.role !== "admin" && collection.role !== "writer"
+          ? needsRole("writer", collectionTitle(collection), whoami, collection.role)
+          : picked
+            ? null
+            : NO_NAMESPACE_PICKED,
+      onSelect: () =>
+        navigate("admin:suites", {
+          query: suitesQuery(collection.namespace, { suites_tab: "decision_labelling" }),
+        }),
+    });
     // Every member reads the rules; only an admin who is a person changes them.
     items.push({ label: docsText("ui.review.menu_rules"), icon: "lock", onSelect: () => setRuling(collection) });
     items.push({

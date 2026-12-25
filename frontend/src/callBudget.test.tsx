@@ -21,6 +21,9 @@ import { Tasks } from "./views/Tasks";
 import { TaskInboxBell } from "./components/TaskInboxBell";
 import { ReviewQueue } from "./views/admin/ReviewQueue";
 import { OtherDecisionsPanel } from "./views/admin/OtherDecisions";
+import { DiscussionReviewTab } from "./views/admin/DiscussionReview";
+import { DecisionQuality } from "./views/admin/NamespaceHealth";
+import { Suites } from "./views/admin/Suites";
 import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 
@@ -93,6 +96,11 @@ const GENERIC = {
 };
 
 const memoryRow = (namespace: string): MyNamespaceEntry => ({ ...mine[0], namespace });
+// A person with no admin claim who writes the namespace.
+const writer: WhoAmI = { ...whoami, roles: ["USER"] };
+const writing: MyNamespaceEntry[] = [{ ...mine[0], role: "writer" }];
+const SAMPLE_MODE = "/admin/review_queue?tab=meetings_chat&decisions_mode=sample";
+const LABELLING = "/admin/suites?suites_tab=decision_labelling";
 // The same body with one question inbox: the page reads its open and closed questions apart.
 const QUESTION_INBOX = { ...GENERIC, inboxes: [{ ...GENERIC.inboxes[0], inbox: "questions-team" }] };
 
@@ -142,10 +150,10 @@ function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   return () => calls;
 }
 
-function seed(view: View, namespaces: MyNamespaceEntry[] = mine) {
+function seed(view: View, namespaces: MyNamespaceEntry[] = mine, who: WhoAmI = whoami) {
   useStore.setState({
     authed: true,
-    whoami,
+    whoami: who,
     myNamespaces: namespaces,
     identity: { org: ORG, namespace: NS, agent: "loom-ui" },
     view,
@@ -174,6 +182,10 @@ const BUDGET: Record<
     body?: object;
     /** The membership list, when not `mine`. */
     mine?: MyNamespaceEntry[];
+    /** The signed-in person, when not `whoami`. */
+    who?: WhoAmI;
+    /** The address the page opens at, when its keys shape what it reads. */
+    at?: string;
   }
 > = {
   Setup: {
@@ -292,6 +304,68 @@ const BUDGET: Record<
     body: QUESTIONS_WAITING,
     allow: { "/v1/namespace.worklist": 1, "/v1/task.list": 1 },
   },
+  // Sample mode and Decision labelling read the task once: a writer its own part, an admin
+  // the task too. On a shared collection the dashboard knows no role, so both reads go
+  // out, with the collections' list for the collection's title.
+  "Review queue's Sample mode, writer": {
+    render: () => <DiscussionReviewTab />,
+    view: "admin:review_queue",
+    who: writer,
+    mine: writing,
+    at: SAMPLE_MODE,
+    allow: { "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Review queue's Sample mode, admin": {
+    render: () => <DiscussionReviewTab />,
+    view: "admin:review_queue",
+    at: SAMPLE_MODE,
+    allow: { "/v1/knowledge.suites.decision_sample": 1, "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Review queue's Sample mode on a collection": {
+    render: () => <DiscussionReviewTab />,
+    view: "admin:review_queue",
+    who: writer,
+    mine: writing,
+    at: `${SAMPLE_MODE}&sample_of=col-handbook`,
+    allow: {
+      "/v1/knowledge.suites.decision_sample": 1,
+      "/v1/knowledge.suites.decision_label": 1,
+      "/v1/collection.list": 1,
+    },
+  },
+  "Decision labelling, writer": {
+    render: () => <Suites />,
+    view: "admin:suites",
+    who: writer,
+    mine: writing,
+    at: LABELLING,
+    allow: { "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Decision labelling, admin": {
+    render: () => <Suites />,
+    view: "admin:suites",
+    at: LABELLING,
+    allow: { "/v1/knowledge.suites.decision_sample": 1, "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Decision labelling on a collection": {
+    render: () => <Suites />,
+    view: "admin:suites",
+    who: writer,
+    mine: writing,
+    at: `${LABELLING}&suites_of=col-handbook`,
+    allow: {
+      "/v1/knowledge.suites.decision_sample": 1,
+      "/v1/knowledge.suites.decision_label": 1,
+      "/v1/collection.list": 1,
+    },
+  },
+  // Namespace health's Decision quality card reads the stored report once, and never
+  // computes one.
+  "Decision quality card": {
+    render: () => <DecisionQuality />,
+    view: "admin:health",
+    allow: { "/v1/knowledge.suites.decision_sample": 1 },
+  },
   "Sidebar + Header (every page)": {
     render: () => (
       <>
@@ -373,9 +447,11 @@ describe("call budget: each page asks each question once on load", () => {
   for (const [page, spec] of Object.entries(BUDGET)) {
     it(`${page}`, async () => {
       const calls = stubNetwork(spec.body);
-      seed(spec.view, spec.mine);
+      seed(spec.view, spec.mine, spec.who);
+      window.history.replaceState(null, "", spec.at ?? "/");
       render(spec.render());
       await settle();
+      window.history.replaceState(null, "", "/");
       const seen = Object.fromEntries(Array.from(calls().entries()).filter(([p]) => p.startsWith("/v1/")));
       const over: string[] = [];
       for (const [path, n] of Object.entries(seen)) {

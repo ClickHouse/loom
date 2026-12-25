@@ -479,6 +479,16 @@ body {
     border-color: transparent;
     color: inherit;
   }
+  /* An unavailable tab (a Tabs.Trigger inside components/ui/Unavailable) keeps the tab's
+     own look, its bottom stroke included, with the disabled text of an empty button. */
+  [role="tab"][data-unavailable]:not(:disabled) {
+    background: var(--click-tabs-basic-color-background-default);
+    border-color: var(--click-tabs-basic-color-stroke-default);
+    color: var(--click-button-basic-color-empty-text-disabled);
+  }
+  [role="tab"][data-unavailable][data-state="active"]:not(:disabled) {
+    border-color: var(--click-tabs-basic-color-stroke-active);
+  }
   /* An unavailable ChoiceGroup option (components/ui/ChoiceGroup): Click UI's radio and
      label disabled look, which Click UI keys on Radix's `data-disabled`. */
   [role="radio"][aria-disabled="true"]:not([data-disabled]) {

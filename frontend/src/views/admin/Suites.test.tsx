@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type CollectionEntry, listCollections, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { decisionLabel, decisionSample } from "../../api/decisionStrata";
 import { getSuiteAt } from "../../api/suiteResults";
 import {
   dismissDrafts,
@@ -44,6 +45,13 @@ vi.mock("../../api/suites", async (importOriginal) => ({
   retireSuite: vi.fn(),
   publishSuite: vi.fn(),
   dismissDrafts: vi.fn(),
+}));
+
+// The Decision labelling tab's reads: a writer arriving below admin opens on it.
+vi.mock("../../api/decisionStrata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisionStrata")>()),
+  decisionSample: vi.fn(),
+  decisionLabel: vi.fn(),
 }));
 
 vi.mock("../../api/suiteResults", async (importOriginal) => ({
@@ -300,6 +308,9 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
     vi.mocked(listCollections).mockResolvedValue({ collections: [HANDBOOK], next_cursor: null });
+    vi.mocked(decisionLabel).mockReset();
+    vi.mocked(decisionLabel).mockResolvedValue({ task_id: "", task_state: "none", items: [], none_left: false });
+    vi.mocked(decisionSample).mockReset();
     at(HOME);
   });
   afterEach(() => {
@@ -499,12 +510,26 @@ describe("Suites", () => {
 
   // Fails if a writer or a viewer who opens the address triggers a refused request, sees
   // rows, or sees an error in place of the role the page needs.
+  // Fails if a role below admin reads a suite, loses the reason, or is left on a tab it
+  // cannot use: the page opens on Decision labelling, where a writer labels and a viewer
+  // reads the writer role it needs.
   it("a role below admin sees the reason and sends nothing", async () => {
     for (const role of ["writer", "viewer"] as const) {
       seed(role);
       const { container } = page();
-      expect(await screen.findByText("Needs admin on team. An admin of it can grant that.")).toBeVisible();
+      const suites = await screen.findByRole("tab", { name: "Suites" });
+      expect(suites).toHaveAttribute("aria-disabled", "true");
+      expect(suites).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+      const labelling = screen.getByRole("tab", { name: "Decision labelling" });
+      expect(labelling).toHaveAttribute("aria-selected", "true");
       expect(screen.getByRole("heading", { level: 1, name: "Regression suites" })).toBeInTheDocument();
+      if (role === "viewer") {
+        expect(labelling).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+        expect(screen.getByRole("tabpanel")).toHaveTextContent("Needs writer on team.");
+      } else expect(await screen.findByText("No sample is open. An admin of team draws one.")).toBeInTheDocument();
+      // A pick of the unavailable tab is refused.
+      await userEvent.click(suites);
+      expect(labelling).toHaveAttribute("aria-selected", "true");
       expect(screen.queryByRole("table")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
       expect(await axeViolations(container)).toEqual([]);
@@ -519,6 +544,9 @@ describe("Suites", () => {
     expect(vi.mocked(listSuites)).not.toHaveBeenCalled();
     expect(vi.mocked(getSuite)).not.toHaveBeenCalled();
     expect(vi.mocked(retireSuite)).not.toHaveBeenCalled();
+    // The writer read its own part, once a visit; the admin's read is never sent below admin.
+    expect(vi.mocked(decisionLabel).mock.calls.map((c) => c[1])).toEqual(["list"]);
+    expect(vi.mocked(decisionSample)).not.toHaveBeenCalled();
   });
 
   // Fails if a server of the build before this one, which serves no suite operation, draws

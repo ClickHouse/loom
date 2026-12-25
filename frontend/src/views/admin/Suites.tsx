@@ -8,7 +8,10 @@
 // (`?suite=<name>&revision=<n>`), where it is read and nothing is edited. The page reads
 // the namespace the header picked, or the shared collection its address names
 // (`?suites_of=<col-…>`), which the page then says and every call and address of it keeps.
-// Every name, count and revision shown is the server's.
+// Every name, count and revision shown is the server's. Without a suite open the page has
+// two tabs, Suites and Decision labelling (`?suites_tab=decision_labelling`), where
+// writers label a decision sample: a known role below admin on the picked namespace opens
+// on it, with Suites unavailable.
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -17,6 +20,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
+import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { getSuiteAt } from "../../api/suiteResults";
 import {
   documentsIgnored,
@@ -46,6 +50,7 @@ import { asSentence, errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
+import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { focusViewHeading, keyedTarget, readBackLabel } from "../../lib/place";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
@@ -69,6 +74,7 @@ import { SUITES_OF, type SuitesScope, suitesQuery, useSuitesReason, useSuitesSco
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
+import { DecisionLabelling } from "./DecisionLabelling";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
 import {
   DRIFTED,
@@ -205,6 +211,60 @@ export function Suites() {
   return <SuiteRevision key={`${place}/${name}/${asked}`} name={name} revision={asked} onCurrent={toCurrent} />;
 }
 
+/** The key of the address that names the page's open tab; absent, Suites. */
+const SUITES_TAB = "suites_tab";
+const LABELLING = "decision_labelling";
+type SuitesTab = "suites" | typeof LABELLING;
+
+interface TabState {
+  open: SuitesTab;
+  pick: (value: string) => void;
+  /** Why each tab is unavailable, or null. */
+  suitesShut: string | null;
+  labellingShut: string | null;
+}
+
+/** The page's open tab: the address's, else Decision labelling for a role below admin
+ *  once the role is read (`suitesReason`, null on a collection, where the server decides),
+ *  else Suites. A tab with a reason is not opened by a pick. */
+function useSuitesTab(scope: SuitesScope, suitesReason: string | null): TabState {
+  const whoami = useStore((s) => s.whoami);
+  const { loading } = useNamespaceRoleRead(scope.namespace);
+  const labellingShut = useSuitesReason("knowledge.suites.decision_label", scope);
+  const asked = useUrlParam(SUITES_TAB);
+  // The tab is the address's; rewriting it in place draws nothing, so a pick draws.
+  const [, setPicks] = useState(0);
+  const suitesShut = whoami !== null && !loading ? suitesReason : null;
+  const open: SuitesTab = asked === LABELLING || suitesShut !== null ? LABELLING : "suites";
+  const pick = (value: string) => {
+    const next: SuitesTab = value === LABELLING ? LABELLING : "suites";
+    if (next === open || (next === LABELLING ? labellingShut : suitesShut)) return;
+    setViewParam(SUITES_TAB, next === LABELLING ? LABELLING : null);
+    setPicks((n) => n + 1);
+  };
+  return { open, pick, suitesShut, labellingShut };
+}
+
+/** The page's two tabs around the Suites tab's content. */
+function SuitesTabs({ tab, scope, children }: { tab: TabState; scope: SuitesScope; children: ReactNode }) {
+  return (
+    <Tabs value={tab.open} onValueChange={tab.pick}>
+      <Tabs.TriggersList className="mb-5" aria-label={PAGE}>
+        <Unavailable reason={tab.suitesShut}>
+          <Tabs.Trigger value="suites">Suites</Tabs.Trigger>
+        </Unavailable>
+        <Unavailable reason={tab.labellingShut}>
+          <Tabs.Trigger value={LABELLING}>Decision labelling</Tabs.Trigger>
+        </Unavailable>
+      </Tabs.TriggersList>
+      <Tabs.Content value="suites">{children}</Tabs.Content>
+      <Tabs.Content value={LABELLING}>
+        <DecisionLabelling scope={scope} />
+      </Tabs.Content>
+    </Tabs>
+  );
+}
+
 /** The list's answer, or its failure, with the read it answers. */
 interface ListRead {
   at: number;
@@ -239,6 +299,8 @@ function SuiteList() {
   const navigate = useStore((s) => s.navigate);
   // Why the caller cannot read the list; with a reason the page says it and reads nothing.
   const reason = useSuitesReason("knowledge.suites.list", scope);
+  const tab = useSuitesTab(scope, reason);
+  const onSuites = tab.open === "suites";
   const [reload, setReload] = useState(0);
   const [read, setRead] = useState<ListRead | null>(null);
   // The suite a publish refused as stale, until the next Retire.
@@ -251,7 +313,7 @@ function SuiteList() {
 
   useAbortableEffect(
     async (signal, live) => {
-      if (reason) return;
+      if (reason || !onSuites) return;
       try {
         const answer = await listSuites(scope, { signal });
         if (live()) setRead({ at: reload, suites: answer.suites ?? [], error: null });
@@ -259,7 +321,7 @@ function SuiteList() {
         if (live()) setRead({ at: reload, suites: [], error: e });
       }
     },
-    [scope.org, scope.namespace, reload, reason],
+    [scope.org, scope.namespace, reload, reason, onSuites],
   );
 
   const retire = async (row: SuiteHead) => {
@@ -294,11 +356,12 @@ function SuiteList() {
 
   // New suite is the header's action once the list has rows; the empty list offers it
   // in the rows' place, and a list that could not be read offers neither.
-  const listed = !reason && read !== null && read.error == null && read.suites.length > 0;
+  const listed = onSuites && !reason && read !== null && read.error == null && read.suites.length > 0;
   const header = (
     <>
       <PageHeader
         title={PAGE}
+        tab={onSuites ? undefined : "Decision labelling"}
         actions={
           listed && (
             <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setCreating(true)}>
@@ -316,7 +379,9 @@ function SuiteList() {
     return (
       <PageContainer>
         {header}
-        {reason ? <p className={MUTED_LINE}>{reason}</p> : <NotServed />}
+        <SuitesTabs tab={tab} scope={scope}>
+          {reason ? <p className={MUTED_LINE}>{reason}</p> : <NotServed />}
+        </SuitesTabs>
       </PageContainer>
     );
   }
@@ -326,158 +391,162 @@ function SuiteList() {
   return (
     <PageContainer>
       {header}
-      {creating && (
-        <NewSuiteDialog
-          onClose={() => setCreating(false)}
-          onCreated={(suite, revision, ignored) => {
-            const made = `${suite} created at revision ${fmtInt(revision)}`;
-            if (ignored) {
-              // The suite's page opens without the documents typed here: the line says
-              // why, and stays long enough to be read.
-              const line = `${made} without its documents: this server runs a release that does not hold a document selection. Add them on the suite's page once the server is upgraded.`;
-              toast(line, "info", { durationMs: errorToastMs(line) });
-            } else toast(made);
-            open(suite);
-          }}
-        />
-      )}
-      {changed !== null && (
-        <Alert
-          role="alert"
-          state="warning"
-          className="mb-3"
-          text={`${changed} changed since this list was read, so it was not retired.`}
-        />
-      )}
-      {kept !== null && (
-        <Alert
-          role="alert"
-          state="warning"
-          className="mb-3"
-          text={`${kept} still covers its documents. This server did not take the document selection: it runs a release that does not hold one. Retire it again once the server is upgraded.`}
-        />
-      )}
-      {read?.error != null ? (
-        <ListState
-          kind="error"
-          things="regression suites"
-          error={read.error}
-          onRetry={() => {
-            // The failed read is dropped, so the read in flight shows in its place.
-            setRead(null);
-            setReload((n) => n + 1);
-          }}
-        />
-      ) : read?.suites.length === 0 ? (
-        <ListState
-          kind="empty"
-          icon="double-check"
-          title="No regression suites"
-          description="A regression suite holds the cases a change to this namespace's memory must not break. Create one here, or publish it from a file."
-          action={{ label: "New suite", onClick: () => setCreating(true) }}
-        >
-          <div className="mt-2 text-sm">
-            <ExternalLink href={docsUrl("features/regression-suites.md", "maintain-a-suite-from-a-file")}>
-              Publish a suite from a file
-            </ExternalLink>
-          </div>
-        </ListState>
-      ) : (
-        <div ref={rowNav}>
-          <Table
-            aria-label={PAGE}
-            aria-busy={read === null || read.at !== reload || undefined}
-            noDataMessage={read === null ? <TableSkeleton label="Loading regression suites" /> : undefined}
-            size="sm"
-            headers={HEADERS}
-            rows={(read?.suites ?? []).map((row) => {
-              const retired = coversNothing(row);
-              return {
-                id: row.suite,
-                items: [
-                  {
-                    label: (
-                      <div className="min-w-0">
-                        <Link
-                          component="button"
-                          type="button"
-                          data-row-open=""
-                          // Back from the suite puts the focus on this row again.
-                          data-focus-key={`suite:${row.suite}`}
-                          size="sm"
-                          weight="mono"
-                          className="min-w-0 max-w-full break-all text-left"
-                          onClick={() => open(row.suite)}
-                        >
-                          {row.suite}
-                        </Link>
-                        {retired && <div className="text-xs text-text-muted">Covers nothing</div>}
-                        {row.required && <div className="text-xs text-text-muted">Required</div>}
-                      </div>
-                    ),
-                    overflowMode: "wrap",
-                  },
-                  {
-                    label: retired ? (
-                      DASH
-                    ) : (
-                      <div className="min-w-0 text-xs">
-                        <Names label="Keys" names={row.memory_keys} />
-                        <Names label="Prefixes" names={row.memory_key_prefixes} />
-                        <Names label="Documents" names={row.source_uris ?? []} />
-                        <Names label="Document prefixes" names={row.source_uri_prefixes ?? []} />
-                      </div>
-                    ),
-                    overflowMode: "wrap",
-                  },
-                  {
-                    label: (
-                      <div className="min-w-0">
-                        {casesByKind(row.case_counts) || DASH}
-                        {(row.pending_drafts ?? 0) > 0 && (
-                          <div className="text-xs text-text-muted">{plural(row.pending_drafts ?? 0, "draft case")}</div>
-                        )}
-                      </div>
-                    ),
-                    overflowMode: "wrap" as const,
-                  },
-                  { label: <span className="tabular">{fmtInt(row.revision)}</span> },
-                  {
-                    label: (
-                      <div className="min-w-0">
-                        <ListTime time={row.written_at} quiet />
-                        {/* A flex box, so a long name is cut at the cell's width. */}
-                        {row.written_by && (
-                          <div className="flex min-w-0">
-                            <NameBadge name={row.written_by} quiet />
-                          </div>
-                        )}
-                      </div>
-                    ),
-                    overflowMode: "wrap",
-                  },
-                  {
-                    label: (
-                      <RowMenu
-                        name={row.suite}
-                        items={[
-                          {
-                            label: "Retire…",
-                            danger: true,
-                            disabled: retiring,
-                            reason: retired ? "This suite already covers nothing." : null,
-                            onSelect: () => void retire(row),
-                          },
-                        ]}
-                      />
-                    ),
-                  },
-                ],
-              };
-            })}
+      <SuitesTabs tab={tab} scope={scope}>
+        {creating && (
+          <NewSuiteDialog
+            onClose={() => setCreating(false)}
+            onCreated={(suite, revision, ignored) => {
+              const made = `${suite} created at revision ${fmtInt(revision)}`;
+              if (ignored) {
+                // The suite's page opens without the documents typed here: the line says
+                // why, and stays long enough to be read.
+                const line = `${made} without its documents: this server runs a release that does not hold a document selection. Add them on the suite's page once the server is upgraded.`;
+                toast(line, "info", { durationMs: errorToastMs(line) });
+              } else toast(made);
+              open(suite);
+            }}
           />
-        </div>
-      )}
+        )}
+        {changed !== null && (
+          <Alert
+            role="alert"
+            state="warning"
+            className="mb-3"
+            text={`${changed} changed since this list was read, so it was not retired.`}
+          />
+        )}
+        {kept !== null && (
+          <Alert
+            role="alert"
+            state="warning"
+            className="mb-3"
+            text={`${kept} still covers its documents. This server did not take the document selection: it runs a release that does not hold one. Retire it again once the server is upgraded.`}
+          />
+        )}
+        {read?.error != null ? (
+          <ListState
+            kind="error"
+            things="regression suites"
+            error={read.error}
+            onRetry={() => {
+              // The failed read is dropped, so the read in flight shows in its place.
+              setRead(null);
+              setReload((n) => n + 1);
+            }}
+          />
+        ) : read?.suites.length === 0 ? (
+          <ListState
+            kind="empty"
+            icon="double-check"
+            title="No regression suites"
+            description="A regression suite holds the cases a change to this namespace's memory must not break. Create one here, or publish it from a file."
+            action={{ label: "New suite", onClick: () => setCreating(true) }}
+          >
+            <div className="mt-2 text-sm">
+              <ExternalLink href={docsUrl("features/regression-suites.md", "maintain-a-suite-from-a-file")}>
+                Publish a suite from a file
+              </ExternalLink>
+            </div>
+          </ListState>
+        ) : (
+          <div ref={rowNav}>
+            <Table
+              aria-label={PAGE}
+              aria-busy={read === null || read.at !== reload || undefined}
+              noDataMessage={read === null ? <TableSkeleton label="Loading regression suites" /> : undefined}
+              size="sm"
+              headers={HEADERS}
+              rows={(read?.suites ?? []).map((row) => {
+                const retired = coversNothing(row);
+                return {
+                  id: row.suite,
+                  items: [
+                    {
+                      label: (
+                        <div className="min-w-0">
+                          <Link
+                            component="button"
+                            type="button"
+                            data-row-open=""
+                            // Back from the suite puts the focus on this row again.
+                            data-focus-key={`suite:${row.suite}`}
+                            size="sm"
+                            weight="mono"
+                            className="min-w-0 max-w-full break-all text-left"
+                            onClick={() => open(row.suite)}
+                          >
+                            {row.suite}
+                          </Link>
+                          {retired && <div className="text-xs text-text-muted">Covers nothing</div>}
+                          {row.required && <div className="text-xs text-text-muted">Required</div>}
+                        </div>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    {
+                      label: retired ? (
+                        DASH
+                      ) : (
+                        <div className="min-w-0 text-xs">
+                          <Names label="Keys" names={row.memory_keys} />
+                          <Names label="Prefixes" names={row.memory_key_prefixes} />
+                          <Names label="Documents" names={row.source_uris ?? []} />
+                          <Names label="Document prefixes" names={row.source_uri_prefixes ?? []} />
+                        </div>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    {
+                      label: (
+                        <div className="min-w-0">
+                          {casesByKind(row.case_counts) || DASH}
+                          {(row.pending_drafts ?? 0) > 0 && (
+                            <div className="text-xs text-text-muted">
+                              {plural(row.pending_drafts ?? 0, "draft case")}
+                            </div>
+                          )}
+                        </div>
+                      ),
+                      overflowMode: "wrap" as const,
+                    },
+                    { label: <span className="tabular">{fmtInt(row.revision)}</span> },
+                    {
+                      label: (
+                        <div className="min-w-0">
+                          <ListTime time={row.written_at} quiet />
+                          {/* A flex box, so a long name is cut at the cell's width. */}
+                          {row.written_by && (
+                            <div className="flex min-w-0">
+                              <NameBadge name={row.written_by} quiet />
+                            </div>
+                          )}
+                        </div>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    {
+                      label: (
+                        <RowMenu
+                          name={row.suite}
+                          items={[
+                            {
+                              label: "Retire…",
+                              danger: true,
+                              disabled: retiring,
+                              reason: retired ? "This suite already covers nothing." : null,
+                              onSelect: () => void retire(row),
+                            },
+                          ]}
+                        />
+                      ),
+                    },
+                  ],
+                };
+              })}
+            />
+          </div>
+        )}
+      </SuitesTabs>
     </PageContainer>
   );
 }

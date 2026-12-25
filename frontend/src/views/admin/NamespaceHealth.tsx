@@ -16,6 +16,7 @@ import {
   type UserCorrectionEvent,
   type UserCorrectionRate,
 } from "../../api/maintenance";
+import { type DecisionSample, decisionSample } from "../../api/decisionStrata";
 import { useIdentity, useStore } from "../../lib/state";
 import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
@@ -27,6 +28,9 @@ import { ListState } from "../../components/ui/ListState";
 import { batchStatus } from "../../lib/maintenanceWords";
 import { Loading, MetaList, MetaRow, Panel, SectionHeading, Stat, TextClamp } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { originName, SAMPLES_ABSENT } from "./DecisionSample";
+import { FigureCell, publicPassed, reportedOrigins } from "./DecisionStrataReport";
 
 // What each calibration tier is, for the caption over the gates.
 const CALIBRATION_FROM: Record<string, string> = {
@@ -60,8 +64,9 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
  * One namespace's own health: how much of what it stores is recalled within the window
  * picked above the report (memory.health), its weekly user-correction rate (from the same
  * read) and the caller's own corrections (memory.user_corrections.list), the similarity
- * gates calibration gives it (calibration.get), and its newest extraction batches
- * (memory.extraction_status).
+ * gates calibration gives it (calibration.get), its newest extraction batches
+ * (memory.extraction_status), and for an admin the decision sample's stored report
+ * (knowledge.suites.decision_sample).
  */
 export function NamespaceHealthPanel() {
   const identity = useIdentity();
@@ -107,7 +112,86 @@ export function NamespaceHealthPanel() {
       {section(batches, "extraction batches", rereadBatches, (b) => (
         <Extractions batches={b} />
       ))}
+      <DecisionQuality />
     </div>
+  );
+}
+
+/** An admin's card of the namespace's decision quality: the stored latest report of its
+ *  decision sample, read once with `get` and never computed here, as decision precision
+ *  and recall per origin with their intervals and gate states, linking to Decision
+ *  labelling, where the report is computed again. */
+export function DecisionQuality() {
+  const identity = useIdentity();
+  const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  const reason = callReason("knowledge.suites.decision_sample", roleRead, whoami, identity.namespace);
+  const [read, reread] = useRead<DecisionSample | null>(
+    (signal) => (reason ? Promise.resolve(null) : decisionSample(identity, "get", { signal })),
+    [identity.org, identity.namespace, reason],
+  );
+  const open = (
+    <Button
+      type="secondary"
+      htmlType="button"
+      onClick={() => navigate("admin:suites", { query: { suites_tab: "decision_labelling" } })}
+    >
+      Open Decision labelling
+    </Button>
+  );
+  const body = () => {
+    if (reason) return <p className="m-0 text-sm text-text-muted">{reason}</p>;
+    if (read !== null && "error" in read && isOpAbsent(read.error))
+      return <p className="m-0 text-sm text-text-muted">{SAMPLES_ABSENT}</p>;
+    return section(read, "decision quality", reread, (sample) => {
+      if (!sample || sample.state === "none")
+        return (
+          <p className="m-0 text-sm text-text-muted">
+            {`No deployment stratum. ${publicPassed(sample?.public_default_origins ?? [])}`}
+          </p>
+        );
+      if (!sample.reported_at)
+        return (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="m-0 text-sm text-text-muted">No report yet.</p>
+            {open}
+          </div>
+        );
+      return (
+        <div className="space-y-3">
+          <Table
+            aria-label="Decision quality by origin"
+            size="sm"
+            headers={[{ label: "Origin" }, { label: "Decision precision" }, { label: "Decision recall" }]}
+            rows={reportedOrigins(sample.figures).map((origin) => ({
+              id: origin,
+              items: [
+                { label: originName(origin) },
+                { label: <FigureCell figure={sample.figures[origin].decision_precision} /> },
+                { label: <FigureCell figure={sample.figures[origin].decision_recall} /> },
+              ],
+            }))}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="m-0 text-sm text-text-muted">
+              Reported <ListTime time={sample.reported_at} />
+            </p>
+            {open}
+          </div>
+        </div>
+      );
+    });
+  };
+  return (
+    <section aria-label="Decision quality">
+      <SectionHeading
+        label="Decision quality"
+        level={3}
+        caption="How often the decisions mined here are right and found, from the latest report of the namespace's decision sample."
+      />
+      {body()}
+    </section>
   );
 }
 

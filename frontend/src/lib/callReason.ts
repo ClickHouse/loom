@@ -225,6 +225,11 @@ export const PAGE_OP_MIN_ROLE = {
   // A proposal's review reads its suite checks when it opens.
   "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
+  // The decision sample: an admin draws, reads, reports on and closes it (the Review
+  // queue's Sample mode, Regression suites' Decision labelling, Health's Decision quality
+  // card); a writer claims and labels its items there.
+  "knowledge.suites.decision_sample": "admin",
+  "knowledge.suites.decision_label": "writer",
   "skill.save": "writer",
   "skill.fork": "writer",
   "skill.delete": "admin",

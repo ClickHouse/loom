@@ -338,14 +338,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
-        "knowledge.suites.decision_label": (
-            f"{NOT_YET_IN_DASHBOARD}: Regression suites → Decision labelling; `loom call` "
-            "claims, labels and adjudicates sampled items meanwhile"
-        ),
-        "knowledge.suites.decision_sample": (
-            f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom call` draws, "
-            "reads, reports on and closes a sample meanwhile"
-        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
