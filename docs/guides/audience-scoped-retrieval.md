@@ -140,12 +140,12 @@ the table is a convention of the host, not a disclosure guarantee of the server:
 
 ## Refusals and the rollout
 
-| Answer                               | When                                                                                                                                            | What the host does                                                                        |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 422 `audience_unresolved`            | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words             | Post nothing to that audience; check the spelling                                         |
-| 403 `audience_user_rows`             | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user                                        | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
-| 403 `audience_unsupported`           | The op or route cannot keep its answer to an audience: an op such as `live.query`, or a route outside the op endpoint called with a bound token | Send it without the audience, or read through an op that takes one                        |
-| 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, for any audience, while `ops.capabilities.assistant_audience` reads `unsupported`                            | Ask without one, or again once that field reads `enforced`                                |
+| Answer                     | When                                                                                                                                            | What the host does                                                                        |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 422 `audience_unresolved`  | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words             | Post nothing to that audience; check the spelling                                         |
+| 403 `audience_user_rows`   | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user                                        | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
+| 403 `audience_unsupported` | The op or route cannot keep its answer to an audience: an op such as `live.query`, or a route outside the op endpoint called with a bound token | Send it without the audience, or read through an op that takes one                        |
+| 503 `rollout_incomplete`   | `assistant.ask` or the chat route under an audience, while a live replica does not read an audience-bound token                                 | Ask again after `retry_after_s`, or without the audience                                  |
 
 `ops.capabilities.audience` reads `pending` until every live server process narrows a
 read by its audience, then `enforced`. While it reads `pending`, a replica of the

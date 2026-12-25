@@ -414,26 +414,29 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	Audience  Optional[string]    `json:"audience,omitempty"`
-	Org       string              `json:"org"`
-	Namespace string              `json:"namespace"`
-	Question  string              `json:"question"`
-	History   *[]AssistantMessage `json:"history,omitempty"`
+	Audience   Optional[string]    `json:"audience,omitempty"`
+	Namespaces Optional[[]string]  `json:"namespaces,omitempty"`
+	Org        string              `json:"org"`
+	Namespace  string              `json:"namespace"`
+	Question   string              `json:"question"`
+	History    *[]AssistantMessage `json:"history,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput struct {
-	IgnoredArgs  *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                `json:"mirrored,omitempty"`
-	Degraded     *[]string            `json:"degraded,omitempty"`
-	Audience     Optional[string]     `json:"audience,omitempty"`
-	Answer       *string              `json:"answer,omitempty"`
-	RunID        *string              `json:"run_id,omitempty"`
-	Model        *string              `json:"model,omitempty"`
-	Citations    *[]AssistantCitation `json:"citations,omitempty"`
-	Support      *string              `json:"support,omitempty"`
-	UnknownNames *[]string            `json:"unknown_names,omitempty"`
+	IgnoredArgs           *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                `json:"mirrored,omitempty"`
+	Degraded              *[]string            `json:"degraded,omitempty"`
+	Audience              Optional[string]     `json:"audience,omitempty"`
+	Answer                *string              `json:"answer,omitempty"`
+	RunID                 *string              `json:"run_id,omitempty"`
+	Model                 *string              `json:"model,omitempty"`
+	Citations             *[]AssistantCitation `json:"citations,omitempty"`
+	Support               *string              `json:"support,omitempty"`
+	UnknownNames          *[]string            `json:"unknown_names,omitempty"`
+	NamespacesRead        Optional[[]string]   `json:"namespaces_read,omitempty"`
+	NamespacesUnreadCount Optional[int64]      `json:"namespaces_unread_count,omitempty"`
 }
 
 // AssistantCitation is a model used by Loom operations.

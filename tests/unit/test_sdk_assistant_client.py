@@ -15,7 +15,13 @@ import httpx
 import pytest
 from loom import AssistantAnswer, AssistantCitation, AssistantStep, AssistantText
 from loom.agent import Agent
-from loom.errors import AuthInsufficient, BackendUnavailable, LoomError, RateLimited
+from loom.errors import (
+    AuthInsufficient,
+    BackendUnavailable,
+    LoomError,
+    NotAppliedError,
+    RateLimited,
+)
 from loom.sync import SyncAgent
 
 HELP = "[help:guides/tokens-and-grants.md § Tokens and grants > Mint a token]"
@@ -440,3 +446,56 @@ def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:
 def test_a_citation_with_a_locator_stays_hashable() -> None:
     (cited,) = _cited(SHOWN)
     assert {cited, cited} == {cited}
+
+
+def _over_set(**echo: Any) -> bytes:
+    """An answer whose last event echoes `echo`, what it read."""
+    event = {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **echo}
+    return _sse(_chunk("Seven."), event)
+
+
+def test_the_named_namespaces_and_audience_ride_the_loom_object_and_come_back() -> None:
+    sent: list[httpx.Request] = []
+    echo = {"namespaces_read": ["handbook", "docs"], "namespaces_unread_count": 1}
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=_over_set(**echo, audience="group:support"))
+
+    a = _agent(handler)
+    answer = _collect(a, namespaces=["docs", "elsewhere"], audience="group:support")[-1]
+    assert json.loads(sent[0].content)["loom"] == {
+        "namespaces": ["docs", "elsewhere"],
+        "audience": "group:support",
+    }
+    assert answer.namespaces_read == ("handbook", "docs")
+    assert (answer.namespaces_unread_count, answer.audience) == (1, "group:support")
+    # Nothing named: no `loom` object, and the answer still says what it read.
+    sent.clear()
+    plain = asyncio.run(a.assistant.ask("q"))
+    assert "loom" not in json.loads(sent[0].content)
+    assert (plain.namespaces_read, plain.audience) == (("handbook", "docs"), "group:support")
+
+
+@pytest.mark.parametrize(
+    ("kw", "echo", "unapplied"),
+    [
+        ({"namespaces": ["docs"]}, {}, ("namespaces",)),
+        ({"audience": "public"}, {"namespaces_read": ["handbook"]}, ("audience",)),
+        ({"namespaces": ["docs"], "audience": "public"}, {}, ("namespaces", "audience")),
+    ],
+)
+def test_a_server_that_did_not_apply_what_was_named_raises_in_place_of_the_answer(
+    kw: dict[str, Any], echo: dict[str, Any], unapplied: tuple[str, ...]
+) -> None:
+    seen: list[Any] = []
+
+    async def run() -> None:
+        a = _agent(lambda r: httpx.Response(200, content=_over_set(**echo)))
+        async for event in a.assistant.stream("q", **kw):
+            seen.append(event)
+
+    with pytest.raises(NotAppliedError) as refused:
+        asyncio.run(run())
+    assert refused.value.fields == unapplied and not refused.value.stored
+    assert seen == [AssistantText("Seven.")]

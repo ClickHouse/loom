@@ -8221,7 +8221,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"audience": "audience"},
+    "assistant.ask": {"namespaces": "namespaces_read", "audience": "audience"},
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
     "blacklist.list": {"audience": "audience"},
     "code.agent_use": {"audience": "audience"},
@@ -8827,6 +8827,7 @@ class ConnectedAgent(TypedDict, total=False):
 
 class AssistantAskInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    namespaces: NotRequired[Optional[list[str]]]
     org: Required[str]
     namespace: Required[str]
     question: Required[str]
@@ -8840,6 +8841,7 @@ class AssistantMessage(TypedDict, total=False):
 
 class AssistantAskBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    namespaces: NotRequired[Optional[list[str]]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     question: Required[str]
@@ -8855,6 +8857,8 @@ class AssistantAskOutput(TypedDict, total=False):
     citations: NotRequired[list["AssistantCitation"]]
     support: NotRequired[str]
     unknown_names: NotRequired[list[str]]
+    namespaces_read: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
 
 
 class AssistantCitation(TypedDict, total=False):

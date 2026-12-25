@@ -218,8 +218,8 @@ class OpsCapabilitiesOutput(BaseModel):
     # and reads `public` as the public principal; `pending` before, or when that is unread.
     # An audience-bound token and a grant to `public` wait for `enforced`.
     audience: Literal["pending", "enforced"] = "pending"
-    # Whether the assistant answers under an audience; until enforced, assistant.ask and
-    # the chat route refuse one 403 assistant_audience_unsupported.
+    # Whether the assistant answers under an audience: `enforced` from the release that
+    # enforces it; an audience is answered once `audience` also reads `enforced`.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
     # Additive: `enforced` once every live process labels a write with the namespaces its
     # caller read and serves labelled rows only to readers of them; `pending` before.

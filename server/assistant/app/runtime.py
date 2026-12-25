@@ -2,10 +2,14 @@
 
 A request is admitted only when the caller may read the namespace, the org makes model
 calls, the namespace's assistant share of its daily model cost cap is not spent, and this
-web process runs fewer than its limit of answers there. The answer runs under a token
-delegated from the caller's for that answer alone (`viewer` on the namespace, consumer
-`loom-assistant`, ended with the caller's token, subject or sign-in session),
-presented to Loom on every native tool call (docs/architecture/assistant.md).
+web process runs fewer than its limit of answers there. The answer reads its answer set:
+that home namespace, then the namespaces the request names that the caller's gate admits
+under the request's reach and its audience (docs/architecture/answer-sets.md). It runs
+under a token delegated from the caller's for that answer alone (`viewer` on each
+namespace of the set, the audience when one narrows it, consumer `loom-assistant`, ended
+with the caller's token, subject or sign-in session), presented to Loom on every native
+tool call (docs/architecture/assistant.md). Spend, slots and the ledger row stay on the
+home namespace.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -24,6 +28,8 @@ import httpx
 
 from server.assistant.api.models import AssistantCitation
 from server.assistant.app import agent, citation_rows, citations, evidence, outcomes, service
+from server.assistant.app import answer_set as answer_set_app
+from server.assistant.domain.answer_set import AnswerSet, HomeLeftOut, assemble
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.steps import steps_of
 from server.assistant.domain.support import UNCHECKED
@@ -91,9 +97,19 @@ class Ticket:
     # before the supplied history.
     asker: str
     mirrored: bool = False
-    # Whether its token reads the namespace's mirrors: a `mirrored` answer under the
-    # caller's session protection (`answer_token`).
+    # Whether its token reads the set's mirrors: a `mirrored` answer under the caller's
+    # session protection (`answer_token`).
     reads_mirrors: bool = False
+    # The namespaces it reads, `namespace` first: exactly its token's claims. None reads
+    # `namespace` alone.
+    answer_set: AnswerSet | None = None
+    # The request's reach, its audience included; None outside a bound request.
+    answer_reach: reach.Reach | None = None
+
+    @property
+    def members(self) -> tuple[str, ...]:
+        """The namespaces the answer reads, its home namespace first."""
+        return self.answer_set.namespaces if self.answer_set else (self.namespace,)
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
@@ -116,6 +132,26 @@ class Answer:
     support: str = UNCHECKED
     # The op and LOOM_* names it wrote that the build neither serves nor documents.
     unknown_names: list[str] = field(default_factory=list)
+    # The namespaces it read and how many requested ones it left out (`Ticket.answer_set`).
+    answer_set: AnswerSet | None = None
+    # The audience it was read for, as the request sent it; None for the caller alone.
+    audience: str | None = None
+
+
+def read_echo(answer: Answer) -> dict[str, Any]:
+    """What a chat answer echoes of what it read: its set, home first, and how many named
+    namespaces it left out; the audience as sent, only when one was. Empty for an answer
+    with no set."""
+    sets = answer.answer_set
+    if sets is None:
+        return {}
+    echo: dict[str, Any] = {
+        "namespaces_read": list(sets.namespaces),
+        "namespaces_unread_count": sets.unread_count,
+    }
+    if answer.audience is not None:
+        echo["audience"] = answer.audience
+    return echo
 
 
 def admitted_messages(messages: Any) -> list[dict[str, str]]:
@@ -175,15 +211,17 @@ def single_user(auth: AuthInfo) -> bool:
     return not auth.token_id and not settings.auth_actually_required()
 
 
-def _answer_claims(auth: AuthInfo, org: str, namespace: str) -> AuthInfo:
-    """The single user's answer token as the gate reads it: `viewer` on the namespace
-    alone, in `org`, scoped so a grant above viewer never raises it (`authz`)."""
+def _answer_claims(auth: AuthInfo, org: str, namespaces: tuple[str, ...]) -> AuthInfo:
+    """The single user's answer token as the gate reads it: `viewer` on each of
+    `namespaces` alone, in `org`, scoped so a grant above viewer never raises it
+    (`authz`)."""
+    viewer = Role.VIEWER.name.lower()
     return replace(
         auth,
         org=org,
-        namespaces=(namespace,),
+        namespaces=namespaces,
         roles=(Role.VIEWER,),
-        ns_roles=((namespace, Role.VIEWER.name.lower()),),
+        ns_roles=tuple((ns, viewer) for ns in namespaces),
     )
 
 
@@ -203,22 +241,15 @@ def refuse_self_call(auth: AuthInfo) -> None:
         raise AssistantSelfCallError("an assistant answer's token cannot ask the assistant")
 
 
-async def authorize(auth: AuthInfo, org: str, namespace: str, *, audience_header: str = "") -> None:
+async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
     """The refusals that need no model spend read: no assistant here, a token that may
-    not ask, an audience, a caller without `viewer`. A caller's rate-limit buckets are
-    drawn after these, and the cost checks after them (`open_answer`).
-    `audience_header`: the chat route's `X-Loom-Audience`, which binds no reach."""
+    not ask, a caller without `viewer` on the home namespace under the request's bound
+    reach (its audience included). A caller's rate-limit buckets are drawn after these,
+    and the cost checks after them (`open_answer`)."""
     if not settings.assistant_enabled:
         raise AssistantUnavailableError("the native assistant is disabled", reason="not_configured")
     refuse_org_wide(auth)
     refuse_self_call(auth)
-    if reach.narrowed() or auth.aud_principal or audience_header.strip():
-        # An answer's tool calls do not yet keep to an audience, so none is taken.
-        raise AuthInsufficientError(
-            "this server does not answer the assistant under an audience yet; "
-            "ops.capabilities reports assistant_audience",
-            reason="assistant_audience_unsupported",
-        )
     if request_read_narrowed(auth):
         raise AuthInsufficientError(
             "a token whose reads are narrower than its namespace cannot ask the assistant",
@@ -235,7 +266,7 @@ async def authorize(auth: AuthInfo, org: str, namespace: str, *, audience_header
             )
     # The single user needs no token, but the answer's tool calls present one: the gate
     # decides that token, so an ask is admitted where its answer can read.
-    gated = _answer_claims(auth, org, namespace) if single_user(auth) else auth
+    gated = _answer_claims(auth, org, (namespace,)) if single_user(auth) else auth
     try:
         await check_authorized(gated, Role.VIEWER, org, namespace)
     except PermissionError as e:
@@ -353,20 +384,34 @@ async def _afford(org: str, namespace: str) -> None:
         )
 
 
-async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bool = False) -> str:
-    """The token one answer's tool calls read under: delegated from the caller's,
-    `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
-    with the caller's token, subject or sign-in session. The auth-off single user has no
-    token to delegate from: its answer's token is minted with the same role, namespace
-    and lifetime (`_answer_claims`). Either token carries the answer's traffic class, so
-    its tool calls run in the class the answer was classed in."""
+async def answer_token(
+    auth: AuthInfo,
+    org: str,
+    candidates: tuple[str, ...],
+    readable: Sequence[str],
+    *,
+    mirrored: bool = False,
+    answer_reach: reach.Reach | None = None,
+) -> tuple[str, AnswerSet]:
+    """The token one answer's tool calls read under, and the set it holds: delegated from
+    the caller's, `viewer` on each `readable` candidate the delegation carries and on
+    nothing else, no longer-lived than an answer may run, and ended with the caller's
+    token, subject or sign-in session. A candidate the delegation cannot carry is left
+    out and counted, as an unreadable one is; the home namespace (`candidates[0]`) left
+    out refuses, `no_read`. Under a narrowed audience the token carries it, so every
+    tool read is answered for it. The auth-off single user has no token to delegate from:
+    its answer's token is minted with the same roles, namespaces and lifetime
+    (`_answer_claims`). Either token carries the answer's traffic class, so its tool
+    calls run in the class the answer was classed in."""
+    audience = answer_reach.audience.wire() if answer_reach and answer_reach.narrowed else ""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
     # The asking credential's kind: an answer's writes follow its asker's label rules.
     kind = run_reads.credential_kind(auth)
     if single_user(auth):
-        claims = _answer_claims(auth, org, namespace)
-        return mint_token(
+        sets = assemble(candidates, readable, audience=audience)
+        claims = _answer_claims(auth, org, sets.namespaces)
+        token = mint_token(
             claims.subject,
             claims.org,
             list(claims.namespaces),
@@ -379,21 +424,34 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
             session_protection=protected_for(auth),
             traffic_class=claimed,
             credential_kind=kind,
+            aud_principal=audience,
         )
+        return token, sets
     delegated = await delegate(
         auth,
         org=org,
-        requested={namespace: "viewer"},
+        requested=dict.fromkeys(readable, "viewer"),
         scoped=True,
         ttl_seconds=int(settings.assistant_answer_ttl_s),
         is_service_account=auth.is_service_account,
         credential_kind=kind,
         ends_with_session=True,
+        skip_refused=True,
     )
+    try:
+        sets = assemble(candidates, delegated.namespaces, audience=audience)
+    except HomeLeftOut:
+        raise AuthInsufficientError(
+            f"the caller cannot read {quoted_name(candidates[0])} in {quoted_name(org)}",
+            reason="no_read",
+        ) from None
+    if audience:
+        # A token bound to its parent's audience keeps it: that is the audience resolved.
+        delegated = replace(delegated, aud_principal=audience)
     from server.auth.reader_identity import reader_subject
 
     reader = reader_subject(auth)
-    return delegated.mint(
+    token = delegated.mint(
         auth.subject,
         consumer=ASSISTANT_CONSUMER,
         jti=jti,
@@ -402,6 +460,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
         answer_mirrors=mirrored and protected_for(auth),
         traffic_class=claimed,
     )
+    return token, sets
 
 
 def _take_slot(org: str, namespace: str) -> int:
@@ -418,37 +477,63 @@ def _take_slot(org: str, namespace: str) -> int:
     return slot
 
 
-async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
-    """After `authorize` and the caller's rate-limit buckets: the org's vector-scan
-    admission, the cost refusals, the answer's slot, its token and its asker line, run
-    before anything streams, so a refused request is an HTTP error and pays for no line.
-    The stream gives the slot back; so does `Ticket.release` on a refusal after this."""
+async def open_answer(
+    auth: AuthInfo,
+    org: str,
+    namespace: str,
+    *,
+    declared: Sequence[str] | None = None,
+    answer_reach: reach.Reach | None = None,
+) -> Ticket:
+    """After `authorize` and the caller's rate-limit buckets: the audience's fleet gate,
+    the answer set over `declared` under the request's bound reach `answer_reach`, the
+    org's vector-scan admission, the cost refusals, the answer's slot, its token and its
+    asker line, run before anything streams, so a refused request is an HTTP error and
+    pays for no line. The stream gives the slot back; so does `Ticket.release` on a
+    refusal after this."""
+    await answer_set_app.admit_audience(answer_reach)
+    candidates = answer_set_app.candidates(auth, org, namespace, declared)
+    # The single user's names are gated as its answer token is, as `authorize` gates home.
+    gate = _answer_claims(auth, org, candidates) if single_user(auth) else auth
+    readable = await answer_set_app.readable(gate, org, candidates)
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
-    mirrored = await _mirror_admission(org, namespace)
+    # A narrowed audience reads no mirror (`reach`), so there is no mirrored answer to fix.
+    narrowed = bool(answer_reach and answer_reach.narrowed)
+    mirrored = False if narrowed else await _mirror_admission(org, readable)
     # Whether the answer's token reads the mirrors: minted from this, the token never
     # reads more than the ticket says.
     reads_mirrors = mirrored and protected_for(auth)
     with private_work() if mirrored else contextlib.nullcontext():
-        await _afford(org, namespace)
+        await _afford(org, namespace)  # spend stays on the home namespace's share
         slot = _take_slot(org, namespace)
         try:
-            token = await answer_token(auth, org, namespace, mirrored=reads_mirrors)
+            token, sets = await answer_token(
+                auth,
+                org,
+                candidates,
+                readable,
+                mirrored=reads_mirrors,
+                answer_reach=answer_reach,
+            )
             asker = await asker_line(auth, org, namespace)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
-    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors)
+    log.debug("assistant answer set: %d read, %d left out", len(sets.namespaces), sets.unread_count)
+    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors, sets, answer_reach)
 
 
-async def _mirror_admission(org: str, namespace: str) -> bool:
-    """Fix the answer's privacy before model work, without reading private evidence."""
+async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
+    """Fix the answer's privacy before model work, without reading private evidence: one
+    read over every readable candidate, a superset of the set the token holds, so the
+    admission never under-reports."""
     if not settings.auth_actually_required():
         return False  # mirror reads require authenticated serving
     set_query_tag("assistant.mirror.admission")
     try:
-        sources = await source_access.has_active_mirrored_sources(org, namespace)
+        sources = await source_access.has_active_mirrored_sources(org, namespaces)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
         request_work.mark_mirrored()
         with private_work():
@@ -492,7 +577,8 @@ async def stream(
     live: bool = False,
 ) -> AsyncIterator[bytes]:
     """Provisional native output, then checked citations and the terminal marker."""
-    answer.mirrored = ticket.mirrored
+    answer.mirrored, answer.answer_set = ticket.mirrored, ticket.answer_set
+    answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
     chunks = _stream(ticket, messages, answer, live=live)
@@ -538,6 +624,7 @@ async def _stream(
         messages,
         state,
         reads_mirrors=ticket.reads_mirrors,
+        members=ticket.members,
     )
     try:
         async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):
@@ -617,7 +704,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         receipts = answer.state.receipts if answer.state else []
         spans = answer.state.spans if answer.state else []
         answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
-        await citation_rows.fill(ticket.org, ticket.namespace, answer.citations)
+        await citation_rows.fill(ticket.org, ticket.members, answer.citations)
         answer.unknown_names = await citations.unknown_names(text)
         answer.support = evidence.support(
             text, receipts, answer.citations, unknown_names=answer.unknown_names
@@ -631,6 +718,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         citations=[c.model_dump() for c in answer.citations],
         support=answer.support,
         unknown_names=answer.unknown_names,
+        **read_echo(answer),
         **steps,
     )
 
@@ -645,11 +733,20 @@ def error_event(e: LoomServerError) -> bytes:
     return f"data: {json.dumps({'error': detail})}\n\n".encode()
 
 
-async def ask(auth: AuthInfo, org: str, namespace: str, messages: Any) -> Answer:
-    """One whole answer, for `assistant.ask`."""
+async def ask(
+    auth: AuthInfo,
+    org: str,
+    namespace: str,
+    messages: Any,
+    *,
+    declared: Sequence[str] | None = None,
+    answer_reach: reach.Reach | None = None,
+) -> Answer:
+    """One whole answer, for `assistant.ask`, over the `declared` namespaces besides
+    `namespace` under the request's bound reach `answer_reach`."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
-    ticket = await open_answer(auth, org, namespace)
+    ticket = await open_answer(auth, org, namespace, declared=declared, answer_reach=answer_reach)
     answer = Answer(mirrored=ticket.mirrored)
     with request_tail.publication_group() as publication:
         try:
@@ -675,5 +772,6 @@ __all__ = [
     "ask",
     "error_event",
     "open_answer",
+    "read_echo",
     "stream",
 ]

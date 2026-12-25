@@ -74,7 +74,7 @@ def test_the_caller_alone_reads_as_before() -> None:
     assert _call(user_id="alice", bound=reach.Reach(org=ORG)).user_id == "alice"
 
 
-def test_the_assistant_passes_the_scope_to_refuse_the_audience_itself() -> None:
-    """The assistant names its own refusal and next step (`assistant_audience_unsupported`),
-    so the scope gate leaves it to the assistant rather than refusing in its own words."""
+def test_the_assistant_passes_the_scope_to_keep_the_audience_itself() -> None:
+    """The assistant's answer token carries the audience to every read it makes, so the
+    scope gate leaves the audience to it rather than refusing the op."""
     assert _call(OPERATIONS_BY_NAME["assistant.ask"]).user_id == "-"

@@ -127,13 +127,15 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> Reads:
     return reads
 
 
-def _checked(text: str, receipts: list[Receipt]) -> tuple[list[AssistantCitation], list[str]]:
-    """The citations of `text` as an answer ends them: verified against `receipts`, then
-    completed; and the degradations the completion noted."""
+def _checked(
+    text: str, receipts: list[Receipt], members: tuple[str, ...] = (HOME,)
+) -> tuple[list[AssistantCitation], list[str]]:
+    """The citations of `text` as an answer over `members` ends them: verified against
+    `receipts`, then completed; and the degradations the completion noted."""
 
     async def run() -> tuple[list[AssistantCitation], list[str]]:
         cited = evidence.verify(text, receipts)
-        await citation_rows.fill("acme", HOME, cited)
+        await citation_rows.fill("acme", members, cited)
         return cited, degradations.current()
 
     return asyncio.run(run())
@@ -257,6 +259,20 @@ def test_a_row_outside_the_answer_namespace_is_never_read(reads: Reads) -> None:
     (cited,), _ = _checked("[doc:handbook/oncall.md]", [_grep(("other", "handbook/oncall.md"))])
     assert cited.verified and cited.namespace == "other" and cited.title == ""
     assert reads.row_reads == []
+
+
+def test_a_row_of_another_namespace_of_the_answers_set_is_read_where_it_was_found(
+    reads: Reads,
+) -> None:
+    """Each citation is completed from the namespace it was read in, in one read; a
+    namespace outside the set is never read."""
+    reads.rows = [_row("handbook/oncall.md", namespace="docs-public")]
+    text = "[doc:handbook/oncall.md] [doc:handbook/deploys.md]"
+    receipts = [_grep(("docs-public", "handbook/oncall.md"), ("other", "handbook/deploys.md"))]
+    public, other = _checked(text, receipts, (HOME, "docs-public"))[0]
+    assert (public.namespace, public.title) == ("docs-public", "Title of handbook/oncall.md")
+    assert (other.namespace, other.title) == ("other", "")
+    assert reads.row_reads == [[("docs-public", "handbook/oncall.md")]]
 
 
 def test_an_unverified_citation_carries_no_field_even_beside_a_verified_one_of_its_document(

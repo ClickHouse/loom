@@ -4,7 +4,9 @@
  * `POST /v1/assistant/chat/completions`;
  * the server checks each citation the answer writes against Loom, as the caller, when
  * the answer ends. An answer that began is never resent: asking again is a new answer,
- * with its own spend.
+ * with its own spend. `namespaces` names more namespaces for the answer to read beside its
+ * own, and `audience` the reader it is written for: the answer reads only what that reader
+ * may also read.
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -20,6 +22,7 @@ import {
   NETWORK_ERROR_CODE,
   TimeoutError,
 } from "./errors.js";
+import { missingFields, notAppliedError } from "./not-applied.js";
 import { type SessionCapture, SessionProtectionUnavailable } from "./session-protection.js";
 import type { Transport } from "./transport.js";
 
@@ -27,6 +30,9 @@ export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 /** How long one read of an answer waits by default: the answer is silent while one tool
  * call runs, and Node's fetch cuts a body read that waits longer than this anyway. */
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;
+/** The fields of the request's `loom` object, each with the field of the answer only a
+ *  server that applied it sends. */
+const APPLIED: Readonly<Record<string, string>> = { namespaces: "namespaces_read", audience: "audience" };
 
 /** One citation the answer wrote, whether Loom verified it, and why not. A verified
  *  citation also carries what the item of the read it matched holds; each such field is
@@ -105,6 +111,13 @@ export interface AssistantAnswer {
   steps: AssistantStep[];
   /** The run held more ledger rows than one read takes (200), so `steps` is a part of it. */
   stepsCut: boolean;
+  /** The namespaces it read: its own first, then each named one its caller (and its
+   *  audience) may read; [] from an older server. */
+  namespacesRead: string[];
+  /** How many named namespaces it left out, never which. */
+  namespacesUnreadCount: number;
+  /** The audience it was written for, as sent; '' for none. */
+  audience: string;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -120,6 +133,14 @@ export interface AskInput {
   question: string;
   /** The earlier turns, oldest first. */
   history?: AssistantTurn[];
+  /** More namespaces to read beside `namespace`; one the caller cannot read is left out
+   *  and counted. A server that did not read them throws `NotAppliedError` once the
+   *  answer ends, in place of the answer. */
+  namespaces?: string[];
+  /** The reader the answer is written for (`user:<id>`, `group:<name>`,
+   *  `service_account:<id>` or `public`): it reads only what that reader may read too. A
+   *  server that did not apply it throws `NotAppliedError` once the answer ends. */
+  audience?: string;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -135,7 +156,14 @@ export interface AssistantChat {
 
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
-    const body = { stream: true, messages: [...(input.history ?? []), { role: "user", content: input.question }] };
+    const options: Record<string, unknown> = {};
+    if (input.namespaces !== undefined) options.namespaces = [...input.namespaces];
+    if (input.audience) options.audience = input.audience;
+    const body: Record<string, unknown> = {
+      stream: true,
+      messages: [...(input.history ?? []), { role: "user", content: input.question }],
+    };
+    if (Object.keys(options).length) body.loom = options;
     const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
     // One signal for the request: the caller's abort, or no data for `ms`.
     const ms = input.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
@@ -188,7 +216,12 @@ export function assistantChat(transport: Transport): AssistantChat {
         unknownNames: [],
         steps: [],
         stepsCut: false,
+        namespacesRead: [],
+        namespacesUnreadCount: 0,
+        audience: "",
       };
+      // What the answer echoed of what it read, as the server sent it.
+      const echo: Record<string, unknown> = {};
       let complete = false;
       try {
         for await (const data of events(res, transport.baseUrl, requestId, cut.signal, touch)) {
@@ -204,7 +237,7 @@ export function assistantChat(transport: Transport): AssistantChat {
             // A build that sent no status: the answer failed upstream, as a 503.
             throw errorFromResponse(ASSISTANT_ROUTE, count(error.status) || 503, { detail: error }, requestId);
           }
-          const text = fold(event, answer);
+          const text = fold(event, answer, echo);
           if (text) {
             pause();
             yield { type: "text", text };
@@ -217,6 +250,8 @@ export function assistantChat(transport: Transport): AssistantChat {
       if (!answer.runId)
         throw new LoomError(`${ASSISTANT_ROUTE}: the stream ended before the answer began`, { requestId });
       if (!complete) throw new LoomError(`${ASSISTANT_ROUTE}: the stream ended before completion`, { requestId });
+      const missing = missingFields(APPLIED, options, echo, false);
+      if (missing.length) throw notAppliedError(ASSISTANT_ROUTE, missing, false, { requestId });
       pause();
       yield { type: "answer", answer };
     } finally {
@@ -352,8 +387,9 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
   };
 }
 
-/** Fold one chunk into `answer`; the text it adds. */
-function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
+/** Fold one chunk into `answer`, and what it echoes of what it read into `echo`; the text
+ *  it adds. */
+function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Record<string, unknown>): string {
   if (event.object === "loom.citations") {
     answer.citations = (Array.isArray(event.citations) ? event.citations : []).filter(isObject).map(citationOf);
     answer.support = supportOf(event.support);
@@ -364,6 +400,11 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
       ok: s.ok === true,
     }));
     answer.stepsCut = event.steps_cut === true;
+    for (const key of ["namespaces_read", "namespaces_unread_count", "audience"])
+      if (key in event) echo[key] = event[key];
+    answer.namespacesRead = (Array.isArray(event.namespaces_read) ? event.namespaces_read : []).map(String);
+    answer.namespacesUnreadCount = count(event.namespaces_unread_count);
+    answer.audience = String(event.audience ?? "");
     return "";
   }
   // The steps so far, while the answer streams: the answer carries them once it ends.

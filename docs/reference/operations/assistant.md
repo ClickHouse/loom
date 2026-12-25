@@ -17,6 +17,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `namespaces` | `list[str] \| None` | `None` | Namespaces the answer reads besides the home namespace, in order; `@me` is your personal collection. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |
@@ -32,5 +33,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `citations` | `list[AssistantCitation]` | Each citation in `answer`, checked when the answer ended. |
 | `support` | `str` | How far the answer rests on what Loom holds: supported, unsupported, unchecked or none (no claim, such as a greeting or an abstention); default unchecked. |
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
+| `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
+| `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
 
 <!-- prettier-ignore-end -->

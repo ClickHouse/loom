@@ -2881,7 +2881,10 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
 /// sends (empty when `ignored_args` alone tells). A field of each `entries` item is
 /// written `entries[].<name>`.
 pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
-    ("assistant.ask", &[("audience", "audience")]),
+    (
+        "assistant.ask",
+        &[("namespaces", "namespaces_read"), ("audience", "audience")],
+    ),
     (
         "audit.list",
         &[
@@ -12578,6 +12581,10 @@ pub struct AssistantAskOutput {
     pub support: String,
     #[serde(default = "default_assistant_ask_output_unknown_names")]
     pub unknown_names: Vec<String>,
+    #[serde(default = "default_assistant_ask_output_namespaces_read")]
+    pub namespaces_read: Option<Vec<String>>,
+    #[serde(default = "default_assistant_ask_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12616,6 +12623,12 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -12637,6 +12650,7 @@ impl AssistantAskInput {
     pub fn new(question: impl Into<String>) -> Self {
         Self {
             audience: None,
+            namespaces: None,
             org: None,
             namespace: None,
             question: question.into(),
@@ -12649,6 +12663,14 @@ impl AssistantAskInput {
     }
     pub fn audience_null(mut self) -> Self {
         self.audience = Some(None);
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(Some(namespaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn namespaces_null(mut self) -> Self {
+        self.namespaces = Some(None);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -121108,6 +121130,12 @@ fn default_assistant_ask_output_support() -> String {
 }
 fn default_assistant_ask_output_unknown_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_ask_output_namespaces_read() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

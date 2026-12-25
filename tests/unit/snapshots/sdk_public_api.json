@@ -163,12 +163,16 @@
           "question",
           "history",
           "namespace",
+          "namespaces",
+          "audience",
           "read_timeout_s"
         ],
         "stream": [
           "question",
           "history",
           "namespace",
+          "namespaces",
+          "audience",
           "read_timeout_s"
         ]
       }

@@ -85,7 +85,9 @@ class ValidationError(LoomServerError):
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters. `delegation.grant` answers it with `reason`
+    for a question over 20,000 characters, and `namespaces_over_limit` (with `count` and
+    `limit`) for a request naming more namespaces, the home namespace included, than
+    `assistant_max_namespaces`. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
     was written; `delegation.consent_link` with `field` `return_url` and `reason`
     `link_too_long` for a `platform_user_hint`, return URL and client state that make a
@@ -557,9 +559,7 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
     answer to an audience, and a route outside the op endpoint called with an
     audience-bound token, answer `reason: audience_unsupported`: send it without an
-    audience, or read through an op that takes one. `assistant.ask` and the chat route
-    answer `reason: assistant_audience_unsupported` for any audience while
-    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
+    audience, or read through an op that takes one.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1586,7 +1586,9 @@ class OverloadedError(LoomServerError):
     written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
     held its claim past the 5 s wait (`retry_after_s` 1; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
-    (`reason: "answer_slots"`, `retry_after_s` 5); the fleet
+    (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
+    runs a build that does not read an answer token's audience (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); the fleet
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
@@ -2175,6 +2177,8 @@ UpstreamReason = Literal[
     # A tool call or the model failed.
     "tool_failed",
     "model_failed",
+    # A tool call named a namespace outside what the answer may read with that tool.
+    "namespace_not_in_set",
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
@@ -2197,8 +2201,9 @@ class AssistantUpstreamError(LoomServerError):
     `context_bound`, `output_bound`, `output_token_cap`, `result_bound`), the answer ran
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
-    (`tool_failed`, `model_failed`), or the model provider refused the request itself
-    (`provider_refused`). `retryable` follows the reason: false for a bound and for a
+    (`tool_failed`, `model_failed`), a tool call named a namespace outside what the answer
+    reads with that tool (`namespace_not_in_set`), or the model provider refused the
+    request itself (`provider_refused`). `retryable` follows the reason: false for a bound and for a
     provider's refusal (category `configuration`), true otherwise, with `retry_after_s` 5.
     Each answer spends model budget, so clients ask again explicitly rather than retrying
     it."""

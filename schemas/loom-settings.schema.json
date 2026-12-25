@@ -127,6 +127,13 @@
           "type": "integer",
           "description": "UTF-8 bytes of the complete context, tools and messages included."
         },
+        "assistant_max_namespaces": {
+          "default": 16,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut."
+        },
         "assistant_max_output_chars": {
           "default": 20000,
           "maximum": 100000,

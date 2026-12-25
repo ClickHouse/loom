@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, Field
 
@@ -10,6 +10,10 @@ from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_C
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+
+# not a setting: the wire's bound on `namespaces`, the most `assistant_max_namespaces` allows
+MAX_NAMESPACES: Final = 100
+NamespaceName = Annotated[str, Field(min_length=1, max_length=256)]
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
@@ -25,7 +29,24 @@ class AssistantMessage(BaseModel):
     )
 
 
-class AssistantAskInput(AudienceInput):
+class AskOptions(BaseModel):
+    """What an answer reads: `assistant.ask` takes these as fields, the chat route in its
+    `loom` body object. The audience is no option: the op takes it as its `audience` field
+    and the chat route as `loom.audience`, each read once by the request's reach."""
+
+    namespaces: list[NamespaceName] | None = Field(
+        default=None,
+        max_length=MAX_NAMESPACES,
+        description=(
+            "Namespaces the answer reads besides the home namespace, in order; `@me` is your "
+            "personal collection. Omitted or [] reads the home namespace only. Names you "
+            "cannot read are left out and counted in namespaces_unread_count; more than "
+            "assistant_max_namespaces, the home namespace included, is refused."
+        ),
+    )
+
+
+class AssistantAskInput(AskOptions, AudienceInput):
     org: str
     namespace: str
     question: str = Field(
@@ -139,3 +160,9 @@ class AssistantAskOutput(AudienceEcho):
     # Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this
     # build neither serves nor documents: names it may have invented.
     unknown_names: list[str] = Field(default_factory=list)
+    # The namespaces this answer read, the home namespace first: exactly what its token
+    # holds. Null from a build that reads the home namespace alone.
+    namespaces_read: list[str] | None = None
+    # The requested namespaces left out: unknown, unreadable, outside the audience or not
+    # delegable, counted together and never named.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)

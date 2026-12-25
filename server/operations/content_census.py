@@ -8,6 +8,7 @@ tagged `Annotated[..., CONTENT]` in its model instead.
 """
 
 NOT_CONTENT: dict[str, str] = {
+    "server.assistant.api.models:AssistantAskOutput.namespaces_read": "id",
     "server.assistant.api.models:AssistantAskOutput.support": "enum",
     "server.assistant.api.models:AssistantCitation.anchor": "address",
     "server.assistant.api.models:AssistantCitation.authority": "enum",

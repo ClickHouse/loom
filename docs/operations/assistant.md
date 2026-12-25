@@ -91,8 +91,11 @@ streaming tool contract; an incompatible endpoint fails closed.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
-The namespace's assistant share and concurrency limit still apply. Real model
-verification spends budget and needs its owner's authorization.
+The namespace's assistant share and concurrency limit still apply, on the home namespace
+of an answer that reads several. `LOOM_ASSISTANT_MAX_NAMESPACES` bounds how many
+namespaces one answer reads, the home namespace included; a request over it is refused,
+never cut ([answer sets](../architecture/answer-sets.md)). Real model verification
+spends budget and needs its owner's authorization.
 
 Helm's `assistant.nativeEnabled: true` sets the server switch. Put provider credentials in
 the existing release Secret and model settings in `env` or `settingsFile`. Compose

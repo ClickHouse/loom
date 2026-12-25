@@ -32,7 +32,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
 | `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; registering a read-only, grants-only or strict bot waits for `enforced`. |
 | `audience` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process narrows a content read to its audience and reads `public` as the public principal; `pending` before, or when that is unread. |
-| `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience; until enforced, assistant.ask and the chat route refuse one 403 assistant_audience_unsupported. |
+| `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience: `enforced` from the release that enforces it; an audience is answered once `audience` also reads `enforced`. |
 | `write_labels` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process labels a write with the namespaces its caller read and serves labelled rows only to readers of them; `pending` before. |
 
 ## `ops.health`

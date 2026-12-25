@@ -8,7 +8,7 @@ import {
   type AssistantTurn,
 } from "./assistant.js";
 import { LoomClient } from "./client.js";
-import { AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
+import { AuthError, BackendUnavailable, LoomError, NotAppliedError, RateLimited, TimeoutError } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
 import { Transport } from "./transport.js";
 
@@ -125,6 +125,9 @@ describe("loom.assistant.stream", () => {
         unknownNames: ["memory.frobnicate"],
         steps: [],
         stepsCut: false,
+        namespacesRead: [],
+        namespacesUnreadCount: 0,
+        audience: "",
       },
     });
     expect(out).toHaveLength(3);
@@ -138,6 +141,50 @@ describe("loom.assistant.stream", () => {
       messages: [...history, { role: "user", content: "q" }],
     });
   });
+
+  it("sends the named namespaces and audience in the loom object and reads what the answer read", async () => {
+    const echo = { namespaces_read: ["handbook", "docs"], namespaces_unread_count: 1, audience: "group:support" };
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], ...echo });
+    const { loom, sent } = client(() => new Response(body(stream)));
+    const input = {
+      namespace: "handbook",
+      question: "q",
+      namespaces: ["docs", "elsewhere"],
+      audience: "group:support",
+    };
+    const last = (await collect(loom, input)).at(-1);
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({
+      namespaces: ["docs", "elsewhere"],
+      audience: "group:support",
+    });
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect([answer?.namespacesRead, answer?.namespacesUnreadCount, answer?.audience]).toEqual([
+      ["handbook", "docs"],
+      1,
+      "group:support",
+    ]);
+    await collect(loom);
+    expect(JSON.parse(String(sent[1].init.body))).not.toHaveProperty("loom");
+  });
+
+  it.each([
+    [{ namespaces: ["docs"] }, {}, ["namespaces"]],
+    [{ audience: "public" }, { namespaces_read: ["handbook"] }, ["audience"]],
+    [{ namespaces: ["docs"], audience: "public" }, {}, ["namespaces", "audience"]],
+  ])(
+    "throws NotAppliedError in place of the answer from a server that did not apply %j",
+    async (named, echo, fields) => {
+      const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], ...echo });
+      const { loom } = client(() => new Response(body(stream)));
+      const out: AssistantEvent[] = [];
+      const refused = await (async () => {
+        for await (const e of loom.assistant.stream({ namespace: "handbook", question: "q", ...named })) out.push(e);
+      })().catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(NotAppliedError);
+      expect([(refused as NotAppliedError).fields, (refused as NotAppliedError).stored]).toEqual([fields, false]);
+      expect(out).toEqual([{ type: "text", text: "Seven." }]);
+    },
+  );
 
   it("carries the steps on the answer and yields nothing for a step or end-of-text event", async () => {
     const step = { op: "namespace.audit", text: "Read the audit", ok: true };

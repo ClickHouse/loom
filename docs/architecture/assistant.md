@@ -12,7 +12,11 @@ its MCP tool and both SDKs use the same runtime. The chat route accepts OpenAI-s
 user and assistant messages, with streaming or whole responses. The op accepts a question
 and history. Callers provide history; Loom stores no conversation for these interfaces.
 A system message, file, tool result or model supplied by a client cannot override the
-server's runtime. The namespace header and existing op identity tuple keep their meaning.
+server's runtime. The namespace header and existing op identity tuple keep their meaning:
+they name the answer's home namespace. A request may name more namespaces to read, and
+an audience the answer is written for; the answer then reads its
+[answer set](answer-sets.md), each namespace only where the asker and the audience may
+read it.
 The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
 does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
 row, its log lines and the route's ClickHouse statements carry it, and every response
@@ -36,15 +40,15 @@ flowchart LR
 Admission checks the caller's viewer role, narrowed reads, expiry, org model-call
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
-asker's own subject, for this namespace and answer lifetime, ending with the caller's
+asker's own subject, for the answer's set and lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call. Either
 answer token, delegated or minted with auth off, carries the answer's traffic class, so
 its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
-from, so the answer's token is minted for it with the same role, namespace and
-lifetime, and a tool call still cannot write. Admission gates that token, not the
+from, so the answer's token is minted for it with the same role, set and lifetime,
+and a tool call still cannot write. Admission gates that token, not the
 user: the user reaches every namespace without a token, but the answer's tool calls
 present one, which a restricted namespace or a collection admits only where the user
 holds a grant. An ask is admitted where its answer can read, and refused before any
@@ -53,7 +57,7 @@ open mode MCP serves a request whose bearer fails verification as one with no to
 but it refuses an answer token or one delegated from one: served with no token, a tool
 call would read any namespace it names.
 
-The namespace's active mirrored-source registrations mark the answer before budget,
+The active mirrored-source registrations of the namespaces it may read mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
@@ -894,6 +898,7 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 ## Source entry points
 
 - `server/assistant/app/runtime.py`: admission, mirror marking and publication.
+- `server/assistant/app/answer_set.py`: the namespaces an answer reads.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
@@ -911,6 +916,7 @@ resume queue is created. No operator data is deleted as part of runtime replacem
 
 ## Related
 
+- [Answer sets](answer-sets.md)
 - [Storage authority](storage-authority.md)
 - [Rolling upgrades](rolling-upgrades.md)
 - [LLM architecture](llm-architecture.md)

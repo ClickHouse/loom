@@ -533,6 +533,13 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     },
 }
 
+# An answer that reads several namespaces (its answer set, home first): the ops a call may
+# point at one namespace of the set by `namespace`, and the search that reads the whole
+# set in one call, through its `namespaces` field. Every other op reads the home
+# namespace (`server.assistant.app.tools.Tools.allowed`).
+ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
+ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search"})
+
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
 # a worklist call lists one kind's rows.
 ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds": 1}}
