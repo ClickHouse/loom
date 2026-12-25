@@ -10,7 +10,7 @@ The tests import the worker package, which is installed beside the server:
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -18,8 +18,9 @@ from typing import Any
 
 import pytest
 from loom_source_worker._startup import read_token
-from loom_source_worker.loom_client import HttpLoom
+from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
+from loom_source_worker.sync import PUT_BATCH
 
 from tests.fixtures import unfurl_host
 from tests.integration._resources import unique_org
@@ -35,6 +36,18 @@ NAME = "ferry-notes"
 def host() -> Iterator[unfurl_host.UnfurlHost]:
     with unfurl_host.serve() as served:
         yield served
+
+
+class _SinglePuts(HttpLoom):
+    """Run the worker against the same server using its single-document upload op."""
+
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
+        # The worker chooses put when the claim does not advertise put_batch.
+        answer["server_features"] = [f for f in answer.get("server_features", []) if f != PUT_BATCH]
+        return answer
 
 
 class _Resent(_Site):
@@ -67,6 +80,7 @@ async def _synced(
     tmp_path: Path,
     *,
     unfurl: dict[str, Any],
+    batch: bool = True,
 ) -> _Synced:
     """`pages` assigned as a worker's source of `org`, its unfurl option set to `unfurl`
     by a namespace admin, and synced once."""
@@ -109,7 +123,8 @@ async def _synced(
     token.chmod(0o400)
 
     async def turn() -> None:
-        loom = HttpLoom(origin=base, org=org, token=partial(read_token, token))
+        client = HttpLoom if batch else _SinglePuts
+        loom = client(origin=base, org=org, token=partial(read_token, token))
         try:
             await _until_idle(loom, backend)
         finally:
@@ -119,7 +134,15 @@ async def _synced(
     reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
 
     def search(query: str, **narrowed: Any) -> list[dict[str, Any]]:
-        asked = {"org": org, "namespace": DOCS, "query": query, "top_k": 10, **narrowed}
+        # The item and both quotes can share one heading. Only the item names its source.
+        asked = {
+            "org": org,
+            "namespace": DOCS,
+            "query": query,
+            "top_k": 10,
+            "collapse_sections": False,
+            **narrowed,
+        }
         found = _post(base, reader, "knowledge.search", asked)
         assert found.status_code == 200, found.text[:300]
         return list(found.json()["results"])
@@ -313,15 +336,17 @@ async def test_a_secret_in_a_fetched_page_is_screened(
     assert block.rstrip().endswith("from the vault.")
 
 
-async def test_a_put_of_the_text_a_copy_holds_requests_no_page_again(
+@pytest.mark.parametrize("batch", [False, True], ids=["put", "put_batch"])
+async def test_a_new_revision_of_the_same_text_keeps_or_refreshes_the_quote(
+    batch: bool,
     control_plane_url: str,
     mint_test_token: Any,
     worker_source_org: Any,
     host: unfurl_host.UnfurlHost,
     tmp_path: Path,
 ) -> None:
-    """Fails when a put whose item text is its copy's, at a new revision, requests a
-    quoted page again, or when the copy loses its sections or their text."""
+    """A single put keeps the chunk and its quote. A batch rewrites the document and
+    fetches the page once more. Both must store the new revision and serve the quote."""
     org = worker_source_org(unique_org("unfurl-unchanged"))
     synced = await _synced(
         control_plane_url,
@@ -330,11 +355,22 @@ async def test_a_put_of_the_text_a_copy_holds_requests_no_page_again(
         {"ferry": _item("Ferry", host.url("/text"))},
         tmp_path,
         unfurl={"hosts": ["127.0.0.1"]},
+        batch=batch,
     )
     before = synced.get("ferry")
     assert host.requests == ["/text"]
     await synced.again()
     after = synced.get("ferry")
-    assert host.requests == ["/text"]
-    assert after["unfurled"] == before["unfurled"]
-    assert after["content"] == before["content"]
+    assert after["metadata"]["source_revision"] != before["metadata"]["source_revision"]
+    if batch:
+        assert host.requests == ["/text", "/text"]
+        (section,) = after["unfurled"]["sections"]
+        assert section["url"] == host.url("/text")
+        assert (
+            unfurl_host.TEXT
+            in after["content"][section["range"]["start"] : section["range"]["end"]]
+        )
+    else:
+        assert host.requests == ["/text"]
+        assert after["unfurled"] == before["unfurled"]
+        assert after["content"] == before["content"]

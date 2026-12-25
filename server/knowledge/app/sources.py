@@ -2085,30 +2085,16 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     await _fill_governance(found, entries, views, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
-    figures_shown = mirror_figures_shown()
-    # One read of the mirror for the progress and the unread record.
-    side = await source_passes.mirror_side(
-        input.org, input.namespace, found, mirror_figures_shown=figures_shown
-    )
     await _fill_coverage(
         input.org,
         input.namespace,
         found,
         entries,
         sync_details,
-        op="knowledge.source.list",
-        mirror_figures_shown=figures_shown,
-        sync_block_shown=synced,
-        side=side,
-    )
-    await _fill_unread(
-        found,
-        entries,
-        sync_details,
         viewer,
-        mirror_figures_shown=figures_shown,
-        side=side,
         op="knowledge.source.list",
+        mirror_figures_shown=mirror_figures_shown(),
+        sync_block_shown=synced,
     )
     applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
@@ -2307,51 +2293,25 @@ async def _fill_derivations(
             entry.derivation = item_derive.shown(held[1], counts=s.name in counted)
 
 
-async def _fill_unread(
-    found: Sequence[KnowledgeSource],
-    entries: Sequence[Any],
-    details: Mapping[str, dict[str, Any]],
-    viewer: _WorkerViewer,
-    *,
-    mirror_figures_shown: bool,
-    side: source_passes.MirrorSide,
-    op: str,
-    rows: bool = False,
-) -> None:
-    """Each entry's `unread` (`source_unread.answers`), from the sources' sync states
-    `details` by name and the mirror's (`side`), to a caller who administers their
-    namespace, shown a mirrored source's figures (`mirror_figures_shown`) or not; with
-    `rows` (inspect) the sampled items too."""
-    answered = await source_unread.answers(
-        found,
-        details,
-        admin=viewer.admin,
-        # An administrator's request is never narrowed: shown the figures is platform admin.
-        platform_admin=mirror_figures_shown,
-        side=side,
-        op=op,
-        rows=rows,
-    )
-    for src, entry in zip(found, entries, strict=True):
-        entry.unread = answered.get(src.name)
-
-
 async def _fill_coverage(
     org: str,
     namespace: str,
     found: list[KnowledgeSource],
     entries: Sequence[Any],
     details: Mapping[str, dict[str, Any]],
+    viewer: _WorkerViewer,
     *,
     op: str,
     mirror_figures_shown: bool,
     sync_block_shown: Container[str],
-    side: source_passes.MirrorSide,
+    include_samples: bool = False,
 ) -> None:
-    """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
-    sources' sync states `details` by name and the mirror's (`side`), for a caller shown
-    a mirrored source's figures (`mirror_figures_shown`) or not; the last good passes
-    only of the sources `sync_block_shown` names (`_sync_block_shown`)."""
+    """Read the mirror once for progress, last good passes and unread items.
+    Only sources in `sync_block_shown` show their last good pass. Only inspect asks
+    for sampled items. The viewer must administer the namespace to see unread counts."""
+    side = await source_passes.mirror_side(
+        org, namespace, found, mirror_figures_shown=mirror_figures_shown
+    )
     covered = await source_passes.coverage(
         org,
         namespace,
@@ -2362,7 +2322,18 @@ async def _fill_coverage(
         sync_block_shown=sync_block_shown,
         side=side,
     )
+    unread = await source_unread.answers(
+        found,
+        details,
+        admin=viewer.admin,
+        # An administrator's request is never narrowed: shown the figures is platform admin.
+        platform_admin=mirror_figures_shown,
+        side=side,
+        op=op,
+        rows=include_samples,
+    )
     for src, entry in zip(found, entries, strict=True):
+        entry.unread = unread.get(src.name)
         shown = covered[src.name]
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
 
@@ -2827,29 +2798,17 @@ async def _fill_inspected_coverage(
         if reread:
             states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             detail = _state_detail(states.get(src.name))
-        side = await source_passes.mirror_side(
-            src.org, src.namespace, [src], mirror_figures_shown=figures_shown
-        )
         await _fill_coverage(
             src.org,
             src.namespace,
             [src],
             [output],
             {src.name: detail},
+            viewer,
             op="knowledge.source.inspect",
             mirror_figures_shown=figures_shown,
             sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
-            side=side,
-        )
-        await _fill_unread(
-            [src],
-            [output],
-            {src.name: detail},
-            viewer,
-            mirror_figures_shown=figures_shown,
-            side=side,
-            op="knowledge.source.inspect",
-            rows=True,
+            include_samples=True,
         )
 
 
