@@ -2811,12 +2811,13 @@ def test_a_memory_copied_from_outside_loom_is_fenced(source_class: str) -> None:
     assert text.startswith(UNTRUSTED_NOTE) and "<<data value " in text
 
 
-# A class stored before rows stored one (''), one this build does not know, and one of
-# text written in Loom, with the class each memory read names for it.
+# A class stored before rows stored one (''), one this build does not know, one of text
+# copied from outside Loom and one of text written in Loom, with the class each memory read
+# names for it.
 _UNCLASSED: Final = pytest.mark.parametrize(
     ("stored", "named"),
-    [("", "imported"), ("legacy", "imported"), ("asserted", "asserted")],
-    ids=["unclassed", "unknown", "asserted"],
+    [("", "imported"), ("legacy", "imported"), ("imported", "imported"), ("asserted", "asserted")],
+    ids=["unclassed", "unknown", "copied", "asserted"],
 )
 
 
@@ -2855,6 +2856,76 @@ def _fences(answer: Mapping[str, Any], named: str, field: str, text: str) -> Non
         assert (fenced, count) == (answer, 0)
     else:
         assert fenced[field] == _fenced(field, text)
+
+
+def _wired(leg_hit: Any) -> dict[str, Any]:
+    """`leg_hit`, a vector leg's hit, as the `memory.search` wire hit it becomes."""
+    from types import SimpleNamespace
+
+    from server.memory.app.search.vector_legs import _wire_hit
+
+    ctx: Any = SimpleNamespace(input=SimpleNamespace(search_mode="semantic"))
+    hit = _wire_hit(ctx, "n", leg_hit, rank_score=0.8, score_components={}, include_tags=False)
+    dumped: dict[str, Any] = hit.model_dump(mode="json")
+    return dumped
+
+
+# A stored memory row as a search leg's statement reads it, `source_class` aside.
+_LEG_ROW: Final = {
+    "memory_key": "deploy/order",
+    "memory_type": "semantic",
+    "content_excerpt": _SAID,
+    "similarity": 0.9,
+    "strength": 1.0,
+    "agent": "a",
+    "user_id": "-",
+    "session_id": "s1",
+    "version": 1,
+}
+
+
+class _SelectedColumnsCH:
+    """A ClickHouse that answers a statement with the columns of `row` it selects
+    (`AS <column>`, or a bare `<column>,` in its list), as a server does, and the key-match
+    pre-check with a key that may qualify."""
+
+    def __init__(self, row: Mapping[str, Any]) -> None:
+        self.row = dict(row)
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "any_key" in sql:
+            return [{"any_key": 1}]
+        selected = {c: v for c, v in self.row.items() if re.search(rf"\bAS {c}\b|[\s,]{c},", sql)}
+        return [selected]
+
+
+def _leg_ctx(**over: Any) -> Any:
+    """The search context the anchor pool, the key-match arm and the descent read."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchInput
+
+    base: dict[str, Any] = {
+        "input": MemorySearchInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            query="what is the user's task worktree path",
+            key_match_mode="always",
+            search_mode="semantic",
+        ),
+        "all_hits": [],
+        "actual_work": {},
+        "namespaces": ["n"],
+        "effective_entity_filter": ["alice"],
+        "entity_filter_by_ns": {},
+        "resolved_dates": [],
+        "query_vec": [0.1],
+        "embedder": SimpleNamespace(model_name="m"),
+        "endpoint": None,
+        "query_shape": "",
+    }
+    return SimpleNamespace(**(base | over))
 
 
 @_UNCLASSED
@@ -2901,24 +2972,55 @@ def test_a_search_hit_names_imported_for_a_row_that_names_no_class(stored: str, 
     stores, and `imported` for one that stores none or a class Loom does not know
     (`provenance.fenced_class`), so its excerpt is fenced as copied text. A chunk keeps no
     class and names none, as before. Fails when an unclassed row's hit names `""`."""
-    from types import SimpleNamespace
-
-    from server.memory.app.search.vector_legs import _wire_hit
     from server.memory.domain.search_types import SearchHit
 
-    ctx: Any = SimpleNamespace(input=SimpleNamespace(search_mode="semantic"))
-
-    def wire(leg_hit: SearchHit) -> dict[str, Any]:
-        hit = _wire_hit(ctx, "n", leg_hit, rank_score=0.8, score_components={}, include_tags=False)
-        dumped: dict[str, Any] = hit.model_dump(mode="json")
-        return dumped
-
     fact = SearchHit("deploy/order", "semantic", _SAID, 0.2, source_class=stored)
-    sent = wire(fact)
+    sent = _wired(fact)
     assert sent["source_class"] == named
     _fences(sent, named, "content_excerpt", _SAID)
     chunk = SearchHit("chunk:s:1", "episodic", _SAID, 0.2, source="chunk")
-    assert wire(chunk)["source_class"] == ""
+    assert _wired(chunk)["source_class"] == ""
+
+
+@_UNCLASSED
+def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named: str) -> None:
+    """A `memory.set` chunk whose row is not pooled becomes that row's hit
+    (`fold_set_chunks`), with the class `_set_chunk_rows` read for the row, so the wire hit
+    names it as any row's: `imported` for one that stores none or a class Loom does not
+    know. Under shared scope the promoted row is not read and its class is unknown, so such
+    a hit is fenced as copied. Fails when the fold drops the row's class: the hit of a row
+    written in Loom is then labelled copied."""
+    from server.memory.app.retrieval.pool import (
+        ChunkId,
+        SetChunkRow,
+        fold_set_chunks,
+        fold_shared_set_chunks,
+    )
+    from server.memory.domain.search_types import SearchHit
+
+    sha = "5" * 64
+    chunk = SearchHit(
+        "chunk:memory.set:deploy/order:0",
+        "semantic",
+        _SAID,
+        0.2,
+        source="chunk",
+        parent_memory_key="deploy/order",
+        identity=("a", "u", "memory.set:deploy/order"),
+        session_id="memory.set:deploy/order",
+        chunk_sha256=sha,
+    )
+    row = SetChunkRow(("a", "u", "s1"), 7, (), stored)
+    (hit,) = fold_set_chunks([chunk], {ChunkId("a", "u", "deploy/order", 0, sha): row})
+    sent = _wired(hit)
+    assert (sent["memory_key"], sent["source"], sent["source_class"]) == (
+        "deploy/order",
+        "fact",
+        named,
+    )
+    _fences(sent, named, "content_excerpt", _SAID)
+    (shared,) = fold_shared_set_chunks([chunk])
+    assert _wired(shared)["source_class"] == "imported"
 
 
 @pytest.mark.asyncio
@@ -2929,32 +3031,15 @@ async def test_a_descended_row_names_the_class_its_statement_selects(
     """The digest descent, which built its hits with no class, selects the row's class and
     names it, `imported` for a row that stores none or a class Loom does not know, so a
     copied or unclassed descended row's excerpt is fenced and a row written in Loom is not
-    labelled copied. Fails when the statement leaves the class out: the hit then names
-    `""` and its text reaches a model unfenced."""
+    labelled copied. Fails when the statement leaves the class out, which labels every
+    descended row copied, or the hit drops it, which serves a copied row's text unfenced."""
     from types import SimpleNamespace
 
     import server.core.ch as ch_mod
-    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search.digest_descent import _run_digest_descent
 
-    stored_row = {
-        "memory_key": "deploy/order",
-        "memory_type": "semantic",
-        "content_excerpt": _SAID,
-        "similarity": 0.9,
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "s1",
-        "version": 1,
-        "source_class": stored,
-    }
-
-    class _CH:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            selected = sql.split("FROM", 1)[0]
-            return [{c: v for c, v in stored_row.items() if re.search(rf"\b{c}\b", selected)}]
-
-    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    stored_row = {**_LEG_ROW, "source_class": stored}
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _SelectedColumnsCH(stored_row))
     digest = SimpleNamespace(
         namespace="n",
         memory_key="summary:s1",
@@ -2962,13 +3047,7 @@ async def test_a_descended_row_names_the_class_its_statement_selects(
         rank_score=0.9,
         score_components={"summary_cosine": 0.9},
     )
-    ctx: Any = SimpleNamespace(
-        input=MemorySearchInput(org="o", namespace="n", agent="a", query="q"),
-        all_hits=[digest],
-        actual_work={},
-        query_vec=[0.1],
-        embedder=SimpleNamespace(model_name="m"),
-    )
+    ctx = _leg_ctx(all_hits=[digest])
     await _run_digest_descent(ctx)
     (hit,) = ctx.all_hits[1:]
     sent = hit.model_dump(mode="json")
@@ -2976,23 +3055,70 @@ async def test_a_descended_row_names_the_class_its_statement_selects(
     _fences(sent, named, "content_excerpt", _SAID)
 
 
-@pytest.mark.parametrize("codes", [False, True], ids=["exact", "codes_first"])
-def test_the_anchor_and_key_match_statements_select_the_row_s_class(
-    monkeypatch: pytest.MonkeyPatch, codes: bool
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("leg", "codes"),
+    [("anchor", False), ("anchor", True), ("key_match", False)],
+    ids=["anchor_exact", "anchor_codes_first", "key_match"],
+)
+@_UNCLASSED
+async def test_an_anchor_or_key_matched_row_names_the_class_its_statement_selects(
+    monkeypatch: pytest.MonkeyPatch, leg: str, codes: bool, stored: str, named: str
 ) -> None:
-    """The anchor pool, the key-match arm and the descent build their hits from the rows
-    their statements read, so each selects the row's class, the anchor pool's codes-first
-    read too. Fails when one leaves it out: its hits then name `imported` for every row."""
-    from server.memory.app.search import sql
+    """The anchor pool, its codes-first read too, and the key-match arm build their hits
+    from the rows their statements read, so each selects the row's class and names it,
+    `imported` for a row that stores none or a class Loom does not know: a copied or
+    unclassed row's excerpt is fenced and a row written in Loom is not labelled copied.
+    Fails when a statement leaves the class out or the hit drops it: a copied row's text
+    then reaches a model unfenced."""
+    import server.core.ch as ch_mod
+    from server.memory.app.search.anchor_pool import _run_anchor_pool
+    from server.memory.app.search.key_match import _run_key_match_pool
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", codes)
-    for statement in (
-        sql.anchor_pool_sql("1", 10),
-        sql.key_match_sql("1", "1"),
-        sql.digest_descent_sql("1"),
-    ):
-        assert re.search(r"\bsource_class\b", statement)
+    stored_row = {**_LEG_ROW, "source_class": stored}
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _SelectedColumnsCH(stored_row))
+    ctx = _leg_ctx()
+    await (_run_anchor_pool if leg == "anchor" else _run_key_match_pool)(ctx)
+    (hit,) = ctx.all_hits
+    sent = hit.model_dump(mode="json")
+    assert sent["source_class"] == named
+    _fences(sent, named, "content_excerpt", _SAID)
+
+
+@pytest.mark.asyncio
+@_UNCLASSED
+async def test_a_tier_row_names_the_class_its_row_stores(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """`anchor_first` and `recent_first` place a run's rows, read whole
+    (`list_by_namespace`), ahead of the similarity hits; each names the class its row
+    stores, `imported` for one that stores none or a class Loom does not know, so a copied
+    or unclassed row placed first is fenced. Fails when the tier names no class: such a
+    row's text then reaches a model unfenced."""
+    from types import SimpleNamespace
+
+    from server.memory.app.search import pg_validation, tiers
+
+    async def _rows(*_: object, **__: object) -> list[object]:
+        return [_stored_row(stored)]
+
+    async def _served(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+        return [False] * len(hits)
+
+    async def _annotate(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
+    monkeypatch.setattr(tiers, "request_scope", lambda: None)
+    monkeypatch.setattr(pg_validation, "stale_flags", _served)
+    monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
+    inp = SimpleNamespace(org="o", namespace="n", top_k=5, run_id="", anchor_first=1)
+    (hit,), _ = await tiers._prepend_tier([], inp, "anchor_first", {}, work={})
+    sent = hit.model_dump(mode="json")
+    assert sent["source_class"] == named
+    _fences(sent, named, "content_excerpt", _SAID)
 
 
 def test_loom_search_fences_a_copied_memory_in_its_text_and_structure() -> None:

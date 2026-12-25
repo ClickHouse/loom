@@ -15,6 +15,7 @@ from server.memory.app.read_receipts import note_row
 from server.memory.app.search import pg_validation
 from server.memory.app.search.context import StaleVersions
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_sql import hard_tag_filter
 from server.observability import degradations
 
@@ -119,6 +120,8 @@ async def _prepend_tier(
                 similarity=0.0,
                 rank_score=0.0,
                 created_at=str(getattr(r, "created_at", "") or ""),
+                # the class the fence reads the row's text by
+                source_class=fenced_class(str(getattr(r, "source_class", "") or "")),
                 score_components={tier: 1.0},
             )
         except Exception as exc:  # noqa: BLE001 — a row the hit model refuses is left out
