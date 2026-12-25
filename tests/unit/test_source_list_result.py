@@ -36,6 +36,7 @@ def world(monkeypatch):
             "namespace": "team",
             "source_uri": uri,
             "title": uri,
+            "source_class": "",
             "description": uri + " description",
             "tags": [],
             "ingested_at": now + timedelta(seconds=stamp),

@@ -48,21 +48,8 @@ def asgi_meter_provider(inner: Any) -> Any:
             super().__init__(name, version, schema_url)
             self._meter = meter
 
-        def create_histogram(
-            self,
-            name: str,
-            unit: str = "",
-            description: str = "",
-            explicit_bucket_boundaries_advisory: Any = None,
-        ) -> Any:
-            return PublicHistogram(
-                self._meter.create_histogram(
-                    name,
-                    unit=unit,
-                    description=description,
-                    explicit_bucket_boundaries_advisory=explicit_bucket_boundaries_advisory,
-                )
-            )
+        def create_histogram(self, *args: Any, **kwargs: Any) -> Histogram:
+            return PublicHistogram(self._meter.create_histogram(*args, **kwargs))
 
         def create_counter(self, *args: Any, **kwargs: Any) -> Any:
             return self._meter.create_counter(*args, **kwargs)
@@ -89,8 +76,9 @@ def asgi_meter_provider(inner: Any) -> Any:
             version: str | None = None,
             schema_url: str | None = None,
             attributes: Any = None,
+            **kwargs: Any,
         ) -> Any:
-            meter = inner.get_meter(name, version, schema_url, attributes)
+            meter = inner.get_meter(name, version, schema_url, attributes, **kwargs)
             return ASGIMeter(meter, name, version, schema_url)
 
     return ASGIMeterProvider()

@@ -884,7 +884,7 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
     now = {"at": start}
     purges: list[tuple[list[str], dict[str, int], str]] = []
 
-    async def fleet_at(_ch: Any, migration: int) -> bool:
+    async def fleet_at_cached(migration: int) -> bool:
         return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
 
     async def stored(org: str, mirror: str, tag: str) -> list[dict[str, str]]:
@@ -939,7 +939,7 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
         reuse.append(kw["reuse_vectors"])
         return await upsert(inp, *a, **kw)
 
-    monkeypatch.setattr(sync.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(sync.machines, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", recorded)
     monkeypatch.setattr(documents, "get_one", prior)
     monkeypatch.setattr(documents, "insert_one", insert_again)
@@ -981,3 +981,61 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
     uri = written["source_uri"]
     assert json.loads(world.document_writes[-1]["metadata"])["derived_at"] == now["at"].isoformat()
     assert purges == [([uri], {uri: 2}, "window")]
+
+
+async def test_a_strict_crawl_turn_skips_a_removed_revision_before_its_checkout(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a strict crawl source checks out a Drive token for, or fetches, the
+    revision whose copy the governance pass removed at its window's end, keeps the record
+    of a file its complete union no longer lists, or never fetches a file listed at
+    another revision."""
+    start = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    checkouts: list[str] = []
+    drive = crawl_authority.Authority.drive
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
+
+    async def counted(self: crawl_authority.Authority, person: Any) -> Any:
+        checkouts.append(person.id)
+        return await drive(self, person)
+
+    monkeypatch.setattr(sync.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(sync, "utc_now", lambda: start + timedelta(days=30))
+    monkeypatch.setattr(crawl_authority.Authority, "drive", counted)
+    await _register(world)
+    assert world.source is not None
+    world.source = dataclasses.replace(world.source, kind_options={"rolling_rederive": False})
+    revision = _file()["modifiedTime"]
+
+    def stored(removed: dict[str, str]) -> None:
+        assert world.source is not None
+        key = sync.store.state_key(world.source.source_id)
+        world.states = [r for r in world.states if r["state_key"] != key]
+        detail = {"rolling_since": start.isoformat(), "rolling_expired": removed}
+        world.states.append(
+            {
+                "org": "team",
+                "namespace": _MIRROR,
+                "state_key": key,
+                "state_value": "",
+                "detail": json.dumps(detail),
+            }
+        )
+
+    def exports() -> int:
+        return sum(r.url.path.endswith("/export") for r in world.native_requests)
+
+    stored({"file": revision, "gone": revision})
+    skipped, _ = await _work(world)
+    listing = len(checkouts)  # the union's own checkouts, one a person listed
+    assert (skipped.status, skipped.skipped, skipped.changed) == ("ok", 1, 0)
+    assert exports() == 0 and world.document_writes == []
+    assert skipped.kind_state["rolling_expired"] == {"file": revision}
+    # Listed at another revision: the record goes and the file is fetched.
+    stored({"file": "2025-12-01T00:00:00.000Z"})
+    checkouts.clear()
+    fetched, _ = await _work(world)
+    assert (fetched.status, fetched.changed) == ("ok", 1) and exports() == 1
+    assert len(checkouts) == listing + 1 and fetched.kind_state["rolling_expired"] == {}

@@ -333,7 +333,7 @@ async def test_entity_extractor_records_parse_failures(monkeypatch: pytest.Monke
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _apply)
     monkeypatch.setattr(ee, "_extract", _garbled)
     monkeypatch.setattr(ee, "namespaces_over_cap", _under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     ee._parse_fail_streaks.clear()
     for _ in range(settings.memory_entity_extract_parse_fail_max):
         await ee.run_pass(ee.EntityExtractorConfig())

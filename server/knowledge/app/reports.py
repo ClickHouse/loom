@@ -24,12 +24,12 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from server.auth import machines
-from server.core import ch, pg
+from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -56,11 +56,13 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateOutput,
     KnowledgeReportTarget,
     ResolutionActionWire,
+    TargetDiscussionWire,
 )
-from server.knowledge.app import record_writes, report_refs
+from server.knowledge.app import document_state, record_writes, report_refs
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -214,14 +216,25 @@ async def _target_now(
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:
+    """Whether a report's target is no longer what was reported: gone, or holding
+    another revision or hash. A memory row whose hash the report holds has changed when
+    it holds another hash, or when it was stored again since the report and its status
+    is outside `SERVED_STATUSES`. A copy of a served row with the text it had (an entity
+    pass, a touch, a pin) moves its version alone: readers are served the reported
+    text. A row superseded, rejected or marked a duplicate keeps its text and its hash,
+    and readers are not served it. A row that was not served when it was reported has
+    not changed while it is at the version the report holds."""
     if not row["target_kind"]:
         return False
     if now is None:
         return True
+    held = row["target_sha256"]
+    if row["target_kind"] == "memory" and held:
+        served = now.row is not None and now.row.status in SERVED_STATUSES
+        stored_again = int(row["target_version"]) != now.version
+        return bool(held != now.sha256) or (stored_again and not served)
     # A legacy document is at revision 0 with no hash until its first numbered revision.
-    return int(row["target_version"]) != now.version or bool(
-        row["target_sha256"] and row["target_sha256"] != now.sha256
-    )
+    return int(row["target_version"]) != now.version or bool(held and held != now.sha256)
 
 
 async def _known_documents(
@@ -259,9 +272,37 @@ def _is_reporter(row: dict[str, Any], person: str) -> bool:
     return not person or row["reporter"] == person
 
 
-def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
+def _removal_document(row: dict[str, Any], known: bool) -> str:
+    """The namespace's own document a removal request is about, when the response serves
+    its address (`known`); '' for a decision, a mirrored copy or another report."""
+    own = row["kind"] == "remove" and row["target_kind"] == "document" and not row["target_copy"]
+    return row["target_key"] if known and own else ""
+
+
+async def _discussions(
+    org: str, namespace: str, items: Sequence[tuple[dict[str, Any], str]]
+) -> list[TargetDiscussionWire]:
+    """What each removal request's document (a row and the address `_removal_document` or
+    a decision's citation gives it, '' for none) is, `meeting`, `chat` or `page`: as the
+    action that took it out recorded it, which still names it once it is purged, else as
+    the namespace's newest stored row at the address says, deleted or not
+    (`rules.removal_item`), all such addresses in one read. '' for a purged document no
+    action recorded."""
+    recorded = [rules.recorded_discussion(row["resolution_action"], at) for row, at in items]
+    unread = {at for (_, at), kind in zip(items, recorded, strict=True) if at and not kind}
+    heads = await document_state.head_facts(org, namespace, unread) if unread else {}
+    return [
+        kind or (rules.removal_item(heads[at].metadata) if at in heads else "")
+        for (_, at), kind in zip(items, recorded, strict=True)
+    ]
+
+
+def _summary(
+    row: dict[str, Any], *, known: bool = True, discussion: TargetDiscussionWire = ""
+) -> KnowledgeReport:
     """A report's row; `known` False leaves out its document's address and revision, which
-    a caller who may not know of the document does not read (`known_documents`)."""
+    a caller who may not know of the document does not read (`known_documents`).
+    `discussion`: what a removal request's document is (`_discussions`)."""
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
@@ -276,6 +317,7 @@ def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
         updated_at=row["updated_at"],
         remove_what=row["remove_what"],
         resolution_action=served_action(row["resolution_action"]),
+        target_discussion=discussion,
     )
 
 
@@ -527,6 +569,7 @@ def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
         "written_by": "",
         "created_at": now,
         "updated_at": now,
+        **label_scope.head_defaults(),
     }
 
 
@@ -818,7 +861,7 @@ async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportR
         if not await record_writes.maintainer(org, namespace):
             raise
         person = None
-    row = await reports_store.latest(org, namespace, report_id)
+    row = await report_refs.served_report(org, namespace, report_id)
     if row is None:
         return None
     mine = person is not None and _is_reporter(row, person)
@@ -924,10 +967,13 @@ async def handle_knowledge_reports_get(
             admin = await record_writes.maintainer(input.org, input.namespace)
         if admin:
             requester_email, cited_document = await removal_requests.admin_fields(row)
+    # A decision's item is the document it cites, which only the namespace's admins read.
+    document = _removal_document(row, known) or cited_document
+    [discussion] = await _discussions(input.org, input.namespace, [(row, document)])
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
-        **_summary(row, known=known).model_dump(),
+        **_summary(row, known=known, discussion=discussion).model_dump(),
         target_changed=changed,
         problem=row["problem"] if mine or quotable else "",
         suggested_correction=row["suggested_correction"] if mine or quotable else "",
@@ -1027,8 +1073,14 @@ async def handle_knowledge_reports_list(
         return KnowledgeReportsListOutput(
             targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
         )
+    items = [(r, _removal_document(r, _addressed(r, known))) for r in rows]
+    discussions = await _discussions(input.org, input.namespace, items)
     return KnowledgeReportsListOutput(
-        reports=[_summary(r, known=_addressed(r, known)) for r in rows], truncated=truncated
+        reports=[
+            _summary(r, known=_addressed(r, known), discussion=discussion)
+            for r, discussion in zip(rows, discussions, strict=True)
+        ],
+        truncated=truncated,
     )
 
 

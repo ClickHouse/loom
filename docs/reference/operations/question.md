@@ -16,6 +16,7 @@ Answer a question as a writer of the namespace its inbox belongs to; send that n
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -27,6 +28,7 @@ Answer a question as a writer of the namespace its inbox belongs to; send that n
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `question_id` | `str` | The question answered. |
 | `status` | `Literal['answered']` | Always `answered`: an answer to a closed question is refused. |
 | `answer` | `QuestionAnswer` | The answer as recorded. |
@@ -41,6 +43,7 @@ Ask, or with `question_id` read a question asked before and wait for its answer.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -61,6 +64,7 @@ Ask, or with `question_id` read a question asked before and wait for its answer.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `question_id` | `str` | The question's id: poll with it. |
 | `inbox` | `str` | The inbox the question waits in; send it as `to` when you poll. |
 | `run_id` | `str` | The asking run. |

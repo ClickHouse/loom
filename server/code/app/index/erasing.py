@@ -99,6 +99,10 @@ async def _pass_begun_before(recorded: datetime) -> str:
     process: there, the pass a restarted supervisor is running may be on a pod this
     process cannot see, and only a deployment that runs every worker in this process can
     rule it out, so the row keeps the deadline hold until that deadline is past.
+    A worker held for an LLM (`needs_llm` under LOOM_LLM_PROVIDER=none, as this process
+    reads it) holds nothing, row or no row: no supervisor that reads `none` starts a pass
+    of it. A pass begun before `none`, or one another process starts once it has applied
+    an LLM configuration this process has not, is left to `verify.residue`.
     A status store that cannot be read refuses, retryably, since nothing is then known."""
     from server.workers import registry, status_store
 
@@ -122,9 +126,10 @@ async def _pass_begun_before(recorded: datetime) -> str:
         running = set(registry.enabled_worker_names())
         newest = {name: row for name, row in newest.items() if name in running}
     now, by = _now(), recorded + timedelta(seconds=1)  # recorded before `by`
+    skipped = _ENTRY_LOCKED | registry.llm_held_worker_names()
     stale: set[str] = set()
     for name, row in sorted(newest.items()):
-        if not name.startswith("code_") or name in _ENTRY_LOCKED or not row["pass_finished"]:
+        if not name.startswith("code_") or name in skipped or not row["pass_finished"]:
             continue
         rest = row.get("interval_s") if row.get("status") in ("ok", "idle", "partial") else 0
         began_by = datetime.fromisoformat(row["pass_finished"]) + timedelta(seconds=rest or 0)
@@ -155,7 +160,7 @@ async def _pass_begun_before(recorded: datetime) -> str:
     # with no row.
     finished = {n for n, r in newest.items() if r.get("pass_finished") and n not in stale}
     for spec in registry.enabled_workers():
-        if spec.name.startswith("code_") and spec.name not in _ENTRY_LOCKED | finished:
+        if spec.name.startswith("code_") and spec.name not in skipped | finished:
             if now < by + timedelta(seconds=spec.deadline_seconds()):
                 return spec.name
     return ""
@@ -221,7 +226,7 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
         if await leases.has_live_holder(entry_lease_name(org, ns)):
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
-            return f"a code.refresh pass is indexing {ns!r}"
+            return f"the refresh lease of {ns!r} is held"
     landed_by = recorded + timedelta(seconds=1 + PART_LEASE_TTL_S + LEDGER_CLOCK_MARGIN_S)
     if shipped and _now() < landed_by:
         ns = min(shipped)

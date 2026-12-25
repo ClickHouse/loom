@@ -7,6 +7,7 @@ the erasure of a live run's namespaces over a fake client."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import json
 import math
@@ -48,7 +49,7 @@ def test_fixture_holds_every_stratum_and_lane() -> None:
     # unrelated one, which the follow cannot tell from a removal beside an addition.
     for lane in ("sql", "proto", "prisma", "graphql", "markdown"):
         assert {"renamed", "unresolved"} <= {
-            c["expect"] for c in FIXTURE.drift if c["lane"] == lane
+            c.get("expect") for c in FIXTURE.drift if c["lane"] == lane
         }
     governed = {g for q in FIXTURE.questions if q.stratum == "governed" for g in q.gold}
     by_id = {arms.entry_id(e): e for e in FIXTURE.entries}
@@ -632,24 +633,84 @@ def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
     assert steps[-1].members_before == ("pause_billing", "renew")
 
 
-def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    no_tpr = tmp_path / "calibration.json"
-    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
+def test_usage_errors_exit_2() -> None:
     for argv in (
         ["--base-url", "http://10.0.0.5:7777"],
         ["--repeats", "0", "--dry"],
         ["--agent"],
         ["--dry", "--gate-failure-limit", "1.5"],
-        # A calibration the paid arm's gate could not read: not a spec, a file without
-        # `tpr`, a directory.
-        ["--dry", "--judge-calibration", "nope"],
-        ["--dry", "--judge-calibration", str(no_tpr)],
-        ["--dry", "--judge-calibration", str(tmp_path)],
+        # The paid arm prints its verdict on every run, as the block for a published pair
+        # and as the reason for a withheld one, so `--gate` is no flag here.
+        ["--dry", "--gate"],
     ):
         with pytest.raises(SystemExit) as e:
             cli.main(argv)
         assert e.value.code == 2
-    assert "--judge-calibration: IsADirectoryError" in capsys.readouterr().err
+
+
+def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_once(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def file(name: str, text: str) -> Path:
+        f = tmp_path / name
+        f.write_text(text, encoding="utf-8")
+        return f
+
+    no_tpr = file("no_tpr.json", '{"fpr": 0.1, "n_pos": 50, "n_neg": 50}')
+    null_tpr = file("null_tpr.json", '{"tpr": null, "fpr": 0.1, "n_pos": 50, "n_neg": 50}')
+    array = file("array.json", "[]")
+    huge = file("huge.json", '{"tpr": 0.9, "fpr": 0.1, "n_pos": 1e999, "n_neg": 50}')
+    empty = file("empty.json", "")
+    # A file the parser cannot read is named, with the fields it wants.
+    unread = "cannot be read as a calibration file (tpr, fpr, n_pos, n_neg):"
+    for spec, why in (
+        ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
+        ("nope", "'nope' is neither a file nor tpr,fpr,n_pos,n_neg"),
+        (
+            "0.9,x,50,50",
+            "'0.9,x,50,50' is not tpr,fpr,n_pos,n_neg: could not convert string to float: 'x'",
+        ),
+        (
+            "0.9,0.1,50.5,50",
+            "'0.9,0.1,50.5,50' is not tpr,fpr,n_pos,n_neg: "
+            "invalid literal for int() with base 10: '50.5'",
+        ),
+        (str(no_tpr), f"{no_tpr} {unread} no 'tpr'"),
+        (
+            str(null_tpr),
+            f"{null_tpr} {unread} float() argument must be a string or a real number, "
+            "not 'NoneType'",
+        ),
+        (str(array), f"{array} {unread} list indices must be integers or slices, not str"),
+        (str(huge), f"{huge} {unread} cannot convert float infinity to integer"),
+        (str(empty), f"{empty} {unread} Expecting value: line 1 column 1 (char 0)"),
+        (str(tmp_path), f"{tmp_path} {unread} Is a directory"),
+    ):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["--dry", "--judge-calibration", spec])
+        assert e.value.code == 2
+        said = capsys.readouterr().err.splitlines()[-1]
+        assert said == f"bench.vocabulary_delivery: error: --judge-calibration: {why}"
+        # One flag name and no exception class in a usage message.
+        assert said.count("--judge-calibration") == 1 and "Error" not in said
+
+
+def test_a_calibration_path_it_cannot_stat_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `Path.exists` raises for a path in a directory the user may not enter. A patch stands
+    # in for chmod, which a test run as root would not feel.
+    def denied(self: Path, *, follow_symlinks: bool = True) -> bool:
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "exists", denied)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--dry", "--judge-calibration", "/locked/cal.json"])
+    assert e.value.code == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "bench.vocabulary_delivery: error: --judge-calibration: /locked/cal.json cannot be "
+        "read as a calibration file (tpr, fpr, n_pos, n_neg): Permission denied"
+    )
 
 
 def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1112,6 +1173,8 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
     # The paired verdict, its interval and run health are part of the report.
     gate = summary["gate"]
     assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
+    # It sets the exit code, so a published pair prints its block on every run.
+    assert lines[-1] == f"  VERDICT PASS — {gate['reason']}"
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
     # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.
     small = gate["small_sample"]
@@ -1216,6 +1279,35 @@ def test_a_paid_runs_exit_code_follows_its_paired_verdict(
     assert json.loads(out.read_text())["agent"]["gate"]["verdict"] == verdict
     said = capsys.readouterr().err
     assert (f"the paid arm's gate reads {verdict}" in said) == bool(code)
+
+
+@pytest.mark.parametrize(
+    ("min_delta", "verdict", "code", "few_clusters"),
+    [
+        # `on` gains 100 pp: short of 150 a fail, and at 100 an interval on the threshold.
+        ("150", "FAIL", 1, "sign-flip p="),
+        ("100", "UNRESOLVED", 3, "no pass or fail for a sign-flip test to confirm"),
+    ],
+)
+def test_a_paid_run_prints_the_verdict_it_exits_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    min_delta: str,
+    verdict: str,
+    code: int,
+    few_clusters: str,
+) -> None:
+    monkeypatch.setattr(agent, "ProviderComplete", FakeComplete)
+    monkeypatch.setattr(cli, "live", cli.dry)
+    out = tmp_path / "r.json"
+    argv = ["--agent", "--max-usd", "5", "--repeats", "1", "--gate-min-delta", min_delta]
+    assert cli.main([*argv, "--out", str(out)]) == code
+    gate = json.loads(out.read_text())["agent"]["gate"]
+    printed = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("  accuracy A 0.00  B 100.00  delta +100.00 pp") for line in printed)
+    assert any(line.startswith("  few clusters (G=") and few_clusters in line for line in printed)
+    assert printed[-1] == f"  VERDICT {verdict} — {gate['reason']}"
 
 
 def test_the_paid_arm_does_not_start_after_a_free_gate_failed(

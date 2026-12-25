@@ -108,20 +108,31 @@ async def test_scrub_events_by_user_no_final_clause() -> None:
     ch = StubCH()
     # Each stream's count; the spend rollup holds no row of the user.
     ch.query_one_returns.extend([{"n": 7}, {"n": 3}])
-    assert await memory_steps.scrub_events_by_user("clickhouse", "alice", ch=ch) == 10
+    spellings = ["alice", "alice@example.com"]
+    assert await memory_steps.scrub_events_by_user("clickhouse", "alice", spellings, ch=ch) == 10
     *mutations, (wait, _) = ch.execute_calls
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
-    for table, (sel_sql, _), (mut_sql, _) in zip(
+    audience = (
+        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+    )
+    for table, (sel_sql, sel_params), (mut_sql, mut_params) in zip(
         ("loom.agent_events", "loom.agent_events_private"),
         ch.query_one_calls[:2],
         mutations,
         strict=True,
     ):
         assert f"FROM {table}" in sel_sql and "FINAL" not in sel_sql
-        assert " ".join(mut_sql.split()).startswith(
+        mut_sql = " ".join(mut_sql.split())
+        assert mut_sql.startswith(
             f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} "
             "OR subject = {p:String}, '<erased>', user_id)"
         )
+        # The audience is matched under every spelling, in the count and the mutation.
+        assert f"OR subject = {{p:String}} OR {audience})" in sel_sql
+        assert f"audience = if({audience}, '<erased>', audience)" in mut_sql
+        assert f"OR subject = {{p:String}} OR {audience})" in mut_sql
+        for params in (sel_params, mut_params):
+            assert (params["p"], params["spellings"]) == ("user:alice", spellings)
 
 
 @pytest.mark.asyncio
@@ -686,7 +697,7 @@ async def test_events_scrub_erases_the_audience_that_names_the_user(
 
     # The spend rollup's step needs its refreshable view.
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
-    assert await memory_steps.scrub_events_by_user("o", "ana", ch=kept) == 3  # type: ignore[arg-type]
+    assert await memory_steps.scrub_events_by_user("o", "ana", ["ana"], ch=kept) == 3  # type: ignore[arg-type]
     columns = "request_id, user_id, subject, audience, memory_key"
     rows = await kept.query_all(
         f"SELECT * FROM (SELECT {columns} FROM loom.agent_events UNION ALL "
@@ -698,4 +709,50 @@ async def test_events_scrub_erases_the_audience_that_names_the_user(
         ("marked", "bo", "user:bo", "<erased>", ""),
         ("to-ana", "bo", "user:bo", "<erased>", "<erased>"),
         ("to-cy", "bo", "user:bo", "user:cy", "k2"),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spellings(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read records a person audience under their login handle (`user:ana`): the
+    erasure of that person under their email takes it, in any case, and leaves the
+    audience of another person whose handle only starts the same."""
+    from server.auth import aliases
+    from server.erasure.app import saga_steps
+    from tests.fixtures.ledger_rows import event_row, insert_sql
+
+    bo = {"org": "o", "user_id": "bo", "subject": "user:bo"}
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(
+        insert_sql(
+            "loom.agent_events",
+            [
+                event_row(request_id="handle", audience="user:ana", **bo),
+                event_row(request_id="cased", audience="user:Ana", **bo),
+                event_row(request_id="address", audience="user:ana@example.com", **bo),
+                event_row(request_id="other", audience="user:anabel", **bo),
+            ],
+        ),
+    )
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return [user_id, user_id.lower(), "ana"]
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    monkeypatch.setattr(aliases, "spellings", spellings)
+    monkeypatch.setattr(memory_steps, "_default_client", lambda: kept)
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+    assert await saga_steps._step_scrub_events_by_user("o", "Ana@Example.com") == 3
+    rows = await kept.query_all(
+        "SELECT request_id, user_id, subject, audience FROM loom.agent_events ORDER BY request_id"
+    )
+    assert [tuple(r.values()) for r in rows] == [
+        ("address", "bo", "user:bo", "<erased>"),
+        ("cased", "bo", "user:bo", "<erased>"),
+        ("handle", "bo", "user:bo", "<erased>"),
+        ("other", "bo", "user:bo", "user:anabel"),
     ]

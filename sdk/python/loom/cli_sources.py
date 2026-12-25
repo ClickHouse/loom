@@ -56,6 +56,7 @@ KIND_NOUNS: Final[Mapping[str, str]] = MappingProxyType(
         "gdrive": "Google Drive",
         "notion": "Notion",
         "linear": "Linear",
+        "github": "GitHub issues",
     }
 )
 # Item types as a count names them: (one, many).
@@ -64,6 +65,7 @@ TYPE_NOUNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "meeting_transcript": ("meeting transcript", "meeting transcripts"),
         "slack_thread": ("Slack thread", "Slack threads"),
         "slack_channel_day": ("Slack channel day", "Slack channel days"),
+        "issue_thread": ("issue", "issues"),
         "other_document": ("document", "documents"),
     }
 )
@@ -77,6 +79,7 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "slack": "while Slack has them",
         "notion": "while Notion has them",
         "linear": "while Linear has them",
+        "github": "while GitHub has them",
     }
 )
 # What a recording source that follows the store keeps, after "kept".
@@ -313,8 +316,8 @@ def _change_counts(change: Mapping[str, Any], kind: str) -> str:
 
 def retention_clause(days: object, scope: object, kind: str) -> str:
     """`30 days after the meeting`, or `none`: counted from the kind's item time, a
-    meeting's start on a recording source and a file's or page's last change elsewhere
-    (a Meet transcript in Drive included)."""
+    meeting's start on a recording source, an issue's last change on a GitHub one and a
+    file's or page's last change elsewhere (a Meet transcript in Drive included)."""
     if not isinstance(days, int) or days <= 0:
         return "none"
     span = _plural(days, "day")
@@ -322,6 +325,8 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
         return f"{span} after the meeting"
     if kind == "slack":
         return f"{span} after the conversation"
+    if kind == "github":
+        return f"{span} after the issue's last change"
     if scope == "discussions":
         return f"{span} after each document's last change, for meeting transcripts"
     return f"{span} after each document's last change"
@@ -835,14 +840,34 @@ def _secrets_line(answer: Mapping[str, Any]) -> str:
 def _follow_lines(
     answer: Mapping[str, Any], namespace: str, name: str, args: argparse.Namespace
 ) -> list[str]:
-    """A recording source's follow-the-store switch, then its store check when served."""
+    """A recording source's follow-the-store switch, the deletions held while it is on,
+    then its store check when served."""
     following = answer.get("follow_store") is True
     lines = [f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}."]
+    sync = answer.get("sync")
+    held = sync.get("store_deleted_held") if isinstance(sync, Mapping) else None
+    if following and isinstance(held, int) and held > 0:
+        lines += held_lines(held, namespace, name, args)
     check = answer.get("store_check")
     if isinstance(check, Mapping):
         if line := store_check_line(check, namespace, name, args, following=following):
             lines.append(line)
     return lines
+
+
+def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
+    """The copies Zoom deleted that Loom holds, more than it removes at once, and the
+    three commands out of the hold."""
+    off = command(namespace, name, args, "--no-follow-store")
+    check = command(namespace, name, args, "--check-store")
+    on = command(namespace, name, args, "--follow-store", "--dry-run")
+    return [
+        f"  Zoom deleted {_plural(held, 'copy', 'copies')} at once, more than Loom removes "
+        "on its own: none was removed.",
+        f"  To remove them, turn it off: {off}",
+        f"  then check Zoom: {check}",
+        f"  then turn it on again and confirm what the check found: {on}",
+    ]
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:

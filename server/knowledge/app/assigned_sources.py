@@ -28,10 +28,19 @@ assignment through `set_paused`, and sets its `discover_org_wide` through
 `set_discovery`, under the rule a re-sent assignment has.
 
 The contract fields (`contract_admin.CONTRACT_FIELDS`) are checked as
-knowledge.source.update checks them, against the source as the assignment leaves it: a
-new profile digest has no qualification report, so only `none` is proven until one is
-stored. They are written to the source's card under the same lease, after the registry
-row (`catalog_admin.write_changes`).
+knowledge.source.update checks them, against the source as the assignment leaves it.
+They are written to the source's card under the same lease, after the registry row
+(`catalog_admin.write_changes`).
+
+A new profile digest on an assigned source approves a revision of its spec: it is
+refused until the revision qualified under its own digest on a worker that holds both
+(`conformance.revision_refusal`) and its record proves each rung an admin chose on the
+card for a data set the revision declares, and each rung sent (`contract_admin.changes`
+with `kept_rungs`). A rung no admin chose is computed from the proven words, so it
+follows the revision's. After the registry row, the assignment writes the revision's
+report, declared contract and link pattern as the assigned spec's into the sync state,
+read again there so it keeps the full turn an access switch asked for
+(`conformance.approved`).
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
@@ -42,7 +51,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hmac
 import uuid
 from collections.abc import Mapping
 from datetime import timedelta
@@ -59,7 +67,6 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
-    PreconditionFailedError,
     SourceReplacedError,
     SourceRetiringError,
     SourceWorkerNamespaceSharedError,
@@ -78,6 +85,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    conformance,
     contract_admin,
     contract_view,
     copy_freshness,
@@ -99,9 +107,16 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     default_bound_s,
     encode_assigned_source,
-    with_discovery,
+    with_options,
+    with_reads_as,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    DEFAULT_IDENTITY_KIND,
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    GroupEvidence,
+    KnowledgeSource,
+)
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
@@ -268,6 +283,8 @@ def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
         ),
         items=request.items,
         discover_org_wide=sent.discover_org_wide,
+        identity_stream=sent.identity_stream,
+        identity_kind=sent.identity_kind,
     )
 
 
@@ -296,7 +313,7 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
         getattr(was, field) != getattr(now, field) for field in _FIXED
     ):
         raise replaced
-    same = (was, was_items, held.discover_org_wide) == (now, now_items, row.discover_org_wide)
+    same = (was, was_items, _options(held)) == (now, now_items, _options(row))
     if held.access == row.access and same:
         return None
     # The same registration: its id and creation carry on, so its copies stay its own.
@@ -305,12 +322,18 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     )
 
 
+def _options(row: KnowledgeSource) -> tuple[bool, bool, str, GroupEvidence]:
+    """The options an assignment, or its registrant's `knowledge.source.update`, sets
+    beside its registration."""
+    return (row.discover_org_wide, row.identity_stream, row.identity_kind, row.group_evidence)
+
+
 @dataclasses.dataclass(frozen=True)
 class _Request:
     """An assignment as sent, checked before any read: the worker subject's trust, the
     source's name, the configuration, its items and the row it encodes to, and whether
-    the call sent `access` and `discover_org_wide` (a row of a call that did not reads
-    `namespace` and off until `_planned` reads the held source)."""
+    the call sent `access`, `discover_org_wide`, `identity_stream` and `identity_kind` (a
+    row of a call that did not reads the default until `_planned` reads the held source)."""
 
     trust: str
     name: str
@@ -319,6 +342,8 @@ class _Request:
     row: KnowledgeSource
     access_sent: bool
     discovery_sent: bool
+    identity_stream_sent: bool
+    identity_kind_sent: bool
     contract: Mapping[str, Any]  # the contract fields sent, by name
 
 
@@ -348,6 +373,9 @@ class _Plan:
     card_changes: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     card: CardRow | None = None
     detail: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    # The digest of the revision of the source's spec the assignment approves; '' for
+    # none. `detail` is then the sync detail the approval leaves.
+    approves: str = ""
 
 
 def _request(input: WorkerAssignFields) -> _Request:
@@ -381,6 +409,8 @@ def _request(input: WorkerAssignFields) -> _Request:
             config=config,
             items=items,
             discover_org_wide=bool(input.discover_org_wide),
+            identity_stream=bool(input.identity_stream),
+            identity_kind=input.identity_kind or DEFAULT_IDENTITY_KIND,
         )
     except AssignedSourceRefused:
         raise BadConfigError(
@@ -394,6 +424,8 @@ def _request(input: WorkerAssignFields) -> _Request:
         row=row,
         access_sent=input.access is not None,
         discovery_sent=input.discover_org_wide is not None,
+        identity_stream_sent=input.identity_stream is not None,
+        identity_kind_sent=input.identity_kind is not None,
         contract=catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS),
     )
 
@@ -409,8 +441,28 @@ async def _planned(request: _Request) -> _Plan:
     assigned = held if held is not None and domain.is_assigned(held) else None
     if assigned is not None and not request.access_sent:
         row = _kept(request, assigned)
-    if assigned is not None and not request.discovery_sent:
-        row = with_discovery(row, assigned.discover_org_wide)
+    if assigned is not None:
+        # An option the call left out keeps the held source's value.
+        row = with_options(
+            row,
+            discover_org_wide=None if request.discovery_sent else assigned.discover_org_wide,
+            identity_stream=None if request.identity_stream_sent else assigned.identity_stream,
+            identity_kind=None if request.identity_kind_sent else assigned.identity_kind,
+            # Set by other calls (`org.set_identity_source`, `knowledge.source.update`),
+            # which an assignment never changes.
+            org_identity=assigned.org_identity,
+            group_evidence=assigned.group_evidence,
+        )
+        # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
+        # switch to namespace access drops it, since only a mirrored source holds one.
+        row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
+        if row.org_identity and not row.identity_stream:
+            # Its turns are what keeps the org's memberships within their bound.
+            raise ValidationError(
+                f"source {request.name!r} is the org's identity source; clear that with "
+                "org.set_identity_source before turning its identity stream off",
+                reason="org_identity_source",
+            )
     # Before the fleet gates on what the assignment asks for (access lists, discovery, an
     # access switch): a change the held source refuses is refused for good, never answered
     # with one of their retries. The gate above answers first, before the held row is read.
@@ -443,6 +495,9 @@ async def _planned(request: _Request) -> _Plan:
     plan = _Plan(
         request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
     )
+    # `_change` refused a held row this build does not decode.
+    if decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest:
+        return await _approval(request, plan, assigned)
     return await _with_contract(request, plan, held=assigned)
 
 
@@ -459,6 +514,47 @@ async def _with_contract(
     detail = await source_ops.sync_detail(held) if held is not None else {}
     changes = contract_admin.changes(CardContext(plan.row, card, detail=detail), request.contract)
     return dataclasses.replace(plan, card_changes=changes, card=card, detail=detail)
+
+
+async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _Plan:
+    """`plan` approving the revision of `held`'s spec the call's digest names: refused
+    with the revision's own reason (`conformance.revision_refusal`), then for the first
+    rung the revision's record does not prove of those an admin chose on the card for a
+    data set it declares and those the call sends (`contract_admin.changes`); otherwise
+    with the card columns the call's contract fields change and the sync detail the
+    approval leaves."""
+    digest = request.config.profile_digest
+    if request.contract:
+        await catalog_admin.require_cards_fleet()
+    detail = await source_ops.sync_detail(held)
+    if (refused := conformance.revision_refusal(detail, digest)) is not None:
+        raise BadConfigError(str(refused), reason=refused.reason, **refused.extra)
+    carried = conformance.approved(detail, digest)
+    card = await catalog_admin.stored_card(held)
+    changes = contract_admin.changes(
+        CardContext(plan.row, card, detail=carried), request.contract, kept_rungs=True
+    )
+    return dataclasses.replace(
+        plan, card_changes=changes, card=card, detail=carried, approves=digest
+    )
+
+
+async def _approve(row: KnowledgeSource, digest: str) -> dict[str, Any]:
+    """Write the approval of the revision `digest` of `row`'s spec into its sync state,
+    read again under the sources lease the caller holds, so it keeps what the call wrote
+    before it, the full turn an access switch asks for among them
+    (`conformance.approved`); the detail written."""
+    state = await source_ops._read_state(row)
+    detail = conformance.approved(domain.json_object(state.get("detail", "")), digest)
+    await store.write_state(
+        row.org,
+        row.namespace,
+        row.name,
+        source_id=row.source_id,
+        state_value=state.get("state_value", ""),
+        detail=detail,
+    )
+    return detail
 
 
 def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str, str]]) -> str:
@@ -489,21 +585,15 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
     switch = plan.switch
     if switch is None or switch.way != "widen":
         return
-    if not sent:
-        raise PreconditionFailedError(
-            "widening a source to every reader of the namespace needs the preview_sha256 "
-            "of knowledge.source.worker_assign_preview for the switch",
-            reason="preview_required",
-        )
     held = switch.held
-    grants = await direct_roles.namespace_grants(held.org, held.namespace)
-    # The field's pattern holds `sent` to lower-case hex, as the hash is written.
-    if not hmac.compare_digest(sent, _hash_of(held, plan.row, grants)):
-        raise PreconditionFailedError(
-            "what the change does has changed since its preview; preview it again and "
-            "confirm the new preview_sha256",
-            reason="preview_changed",
-        )
+    # A confirm sent without the hash is refused before anything is read.
+    grants = await direct_roles.namespace_grants(held.org, held.namespace) if sent else []
+    widening.require_preview(
+        sent,
+        _hash_of(held, plan.row, grants),
+        needs="widening a source to every reader of the namespace needs the preview_sha256 "
+        "of knowledge.source.worker_assign_preview for the switch",
+    )
 
 
 async def handle_knowledge_source_worker_assign(
@@ -530,6 +620,11 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
+        detail = plan.detail
+        if plan.approves:
+            # After the row: a write that fails leaves the new digest with no report,
+            # which proves nothing, never the revision's report on the replaced spec.
+            detail = await _approve(plan.row, plan.approves)
         written = await catalog_admin.write_changes(plan.row, plan.card, plan.card_changes)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
@@ -538,11 +633,11 @@ async def handle_knowledge_source_worker_assign(
     contract = (
         contract_view.view(
             plan.row,
-            plan.detail,
+            detail,
             contract_choice.card_contract(written or plan.card),
             admin=True,
         )
-        if request.contract
+        if request.contract or plan.approves
         else None
     )
     return KnowledgeSourceWorkerAssignOutput(
@@ -681,12 +776,17 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             config=config.model_copy(update={"paused": paused}),
             items=items,
             discover_org_wide=held.discover_org_wide,
+            reads_as=held.reads_as,
+            identity_stream=held.identity_stream,
+            identity_kind=held.identity_kind,
+            org_identity=held.org_identity,
+            group_evidence=held.group_evidence,
         )
         changed = _change(held, row, registrant)
         if not paused:
             # A resume restarts the worker subject's writes, so it needs the role a
             # re-sent assignment needs, whatever the flag holds now.
-            await source_ops._require_source_admin(held.org, held.namespace)
+            await source_ops.require_source_admin(held.org, held.namespace)
         if changed is not None:
             await store.insert_assigned_source(changed)
         if not paused:
@@ -715,19 +815,42 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
     has (`_change`), so only the subject that assigned it changes it and a value it
     already holds writes nothing. The caller checks the role and, to turn it on, the
     fleet."""
-    registrant, _org = current_caller()
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             await _require_fleet()
-        held = await source_ops._fresh_under_lease(src, "knowledge.source.update")
-        try:
-            decode_assigned_source(held)
-        except AssignedSourceRefused:
-            # A worker row this build does not read as an assignment is not changed.
-            source_ops._require_native(held)
-            raise
-        if (changed := _change(held, with_discovery(held, on), registrant)) is not None:
+        held = await source_ops.fresh_under_lease(src, "knowledge.source.update")
+        changed = registrant_change(held, discover_org_wide=on)
+        if changed is not None:
             await store.insert_assigned_source(changed)
+
+
+async def set_reads_as(held: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> None:
+    """Store `mapping` as the assigned source `held`'s `reads_as`, in its history options,
+    for `knowledge.source.update`. The caller holds the sources lease, read `held` under
+    it and checked the namespace administrator role: any administrator of the namespace
+    maps, not only the subject that assigned it, since the mapping is no part of the
+    assignment that subject sends."""
+    try:
+        decode_assigned_source(held)
+    except AssignedSourceRefused:
+        # A worker row this build does not read as an assignment is not changed.
+        source_ops._require_native(held)
+        raise
+    await store.insert_assigned_source(with_reads_as(held, mapping))
+
+
+def registrant_change(held: KnowledgeSource, **options: Any) -> KnowledgeSource | None:
+    """The version row that sets `options` (`with_options`) on the assigned source `held`,
+    read under the sources lease the caller holds, under the rule a re-sent assignment has
+    (`_change`): only the subject that assigned it changes it, and None when it already
+    holds them. A worker row this build does not read as an assignment is not changed."""
+    registrant, _org = current_caller()
+    try:
+        decode_assigned_source(held)
+    except AssignedSourceRefused:
+        source_ops._require_native(held)
+        raise
+    return _change(held, with_options(held, **options), registrant)
 
 
 async def holds_assigned_source(org: str, namespace: str) -> bool:
@@ -741,13 +864,20 @@ def worker_assign_audit_subject(
     input: KnowledgeSourceWorkerAssignInput, response: Any
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
-    the connection stay in the registry. `access`, `permission_lag_bound_s` and
-    `discover_org_wide` are named only when the call sent them: a call that leaves one out
-    keeps the held source's value, which the registry holds. A switch of the source's
-    access is named, and whether a `preview_sha256` was sent, never its value."""
+    the connection stay in the registry. `access`, `permission_lag_bound_s`,
+    `discover_org_wide`, `identity_stream` and `identity_kind` are named only when the
+    call sent them: a call that leaves one out keeps the held source's value, which the
+    registry holds. A switch of the source's access is named, and whether a
+    `preview_sha256` was sent, never its value."""
     sent = {
         field: value
-        for field in ("access", "permission_lag_bound_s", "discover_org_wide")
+        for field in (
+            "access",
+            "permission_lag_bound_s",
+            "discover_org_wide",
+            "identity_stream",
+            "identity_kind",
+        )
         if (value := getattr(input, field)) is not None
     }
     # The contract values an admin set; of the terms' note, only whether one was sent.
@@ -774,7 +904,9 @@ __all__ = [
     "handle_knowledge_source_worker_assign",
     "handle_knowledge_source_worker_assign_preview",
     "holds_assigned_source",
+    "registrant_change",
     "set_discovery",
     "set_paused",
+    "set_reads_as",
     "worker_assign_audit_subject",
 ]

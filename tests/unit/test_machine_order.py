@@ -14,6 +14,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import knowledge_search, repo_docs
 from server.knowledge.app.knowledge_search import machine_order
 from server.knowledge.domain.search_cursor import PageEdge
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 
 def _hit(n: int, kind: str = "", *, created: str | None = None) -> _SearchHit:
@@ -87,8 +88,9 @@ def _served(
         skipped=[],
         marked=False,
         document_fields=True,
+        fusion=DEFAULT_FUSION,
     )
-    top, cursor, no_created_at = renderer._served_page(hits, PageEdge(), {}, None, frozenset())
+    top, _, cursor, no_created_at = renderer._served_page(hits, PageEdge(), {}, None, frozenset())
     assert cursor is None
     return top, no_created_at
 

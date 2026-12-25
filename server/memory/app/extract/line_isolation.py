@@ -22,6 +22,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
 from server.auth.machines import fleet_at_cached
+from server.core.ascii_case import ascii_lower
 from server.core.ch import get_client
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.memory.app.pipeline_state import WorkflowState
@@ -44,7 +45,7 @@ def capture_line(state: WorkflowState) -> ServeLine:
     person = fact_scope.person_tag(state.org, owner) if owner else ""
     return ServeLine(
         lineage=fact_scope.tag_value(tags, fact_scope.LINEAGE_PREFIX)
-        or fact_scope.ascii_lower(state.session_id),
+        or ascii_lower(state.session_id),
         repo=fact_scope.tag_value(tags, fact_scope.REPO_PREFIX),
         branch=fact_scope.tag_value(tags, fact_scope.BRANCH_PREFIX),
         person=person[len(fact_scope.PERSON_PREFIX) :],

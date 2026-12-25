@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
+from server.memory.api.models_labels import LabelFields, LabelReply
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 DEFAULT_CHAR_LIMIT = 4096
 MAX_CHAR_LIMIT = 16384
 
 
-class WorkingMemorySetInput(_Identity):
+class WorkingMemorySetInput(_Identity, LabelFields):
     """Overwrite one working-memory block."""
 
     # The block to write, within the caller's (agent, user, session, run) scope.
@@ -27,18 +29,18 @@ class WorkingMemorySetInput(_Identity):
     char_limit: int = Field(default=DEFAULT_CHAR_LIMIT, ge=1, le=MAX_CHAR_LIMIT)
 
 
-class WorkingMemoryAppendInput(_Identity):
+class WorkingMemoryAppendInput(_Identity, LabelFields):
     """Append text to a working-memory block, creating it when missing."""
 
     # The block to append to; a missing block is created with the default size cap.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
     # Text added at the end of the block.
     addition: str = Field(..., min_length=1, max_length=MAX_CHAR_LIMIT)
-    # Put between the existing text and `addition`; unused when the block is new.
+    # Put between the existing text and `addition`; unused when either is empty.
     separator: str = "\n"
 
 
-class WorkingMemoryReplaceInput(_Identity):
+class WorkingMemoryReplaceInput(_Identity, LabelFields):
     # The block to edit; a missing block is a 404.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
     # Text to find; every occurrence is replaced, and absent text is a 422.
@@ -47,7 +49,7 @@ class WorkingMemoryReplaceInput(_Identity):
     new: str = ""
 
 
-class WorkingMemoryGetInput(_Identity, ReplyChars, PerItemInput):
+class WorkingMemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The block to read, within the caller's (agent, user, session, run) scope.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
 
@@ -57,7 +59,7 @@ class WorkingMemoryDeleteInput(_Identity):
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
 
 
-class WorkingMemoryRenderInput(_Identity, ReplyChars, PerItemInput):
+class WorkingMemoryRenderInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Only these blocks (at most 20); empty = every live block in the scope.
     block_keys: list[str] = Field(default_factory=list, max_length=20)
     # `xml` wraps each block in a `<working-memory block=...>` tag;
@@ -73,9 +75,13 @@ class WorkingMemoryBlock(BaseModel):
     char_limit: int
     version: int
     updated_at: datetime | None = None
+    # The stored row the block was read from: a reader whose answer carries the block notes
+    # its namespace and label columns for the run's record (`scratchpad.note_served_blocks`).
+    # Private, never on the wire.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class WorkingMemoryGetOutput(BaseModel):
+class WorkingMemoryGetOutput(AudienceEcho):
     # False when the scope holds no live block under this key; the rest is then defaults.
     found: bool
     # Echo of the block's key.
@@ -94,7 +100,7 @@ class WorkingMemoryGetOutput(BaseModel):
     fill_ratio: float = 0.0
 
 
-class WorkingMemoryMutationOutput(BaseModel):
+class WorkingMemoryMutationOutput(LabelReply):
     # The block that was written.
     block_key: str
     # Version of the row this write created (a nanosecond timestamp).
@@ -114,7 +120,7 @@ class WorkingMemoryDeleteOutput(BaseModel):
     block_key: str
 
 
-class WorkingMemoryRenderOutput(BaseModel):
+class WorkingMemoryRenderOutput(AudienceEcho):
     # The blocks as one text in the chosen `format`; empty when the scope has none.
     rendered: Annotated[str, CONTENT]
     # The rendered blocks with their size caps and versions, in `block_key` order.

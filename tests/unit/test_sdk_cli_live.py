@@ -181,7 +181,11 @@ def test_check_prints_each_failed_check_and_exits_1_while_one_fails(
     ]
     assert _source(capsys, "check")[:2] == (0, "events: ready\n")
     assert _source(capsys, "check")[:2] == (0, "events: ready\n")
-    assert _source(capsys, "check")[1] == ("events: stale; check expired at 2026-12-01 10:00 UTC\n")
+    # A stale source whose checks passed reads stale, as the broker treats it, and exits 0.
+    assert _source(capsys, "check")[:2] == (
+        0,
+        "events: stale; check expired at 2026-12-01 10:00 UTC\n",
+    )
 
 
 def test_an_approval_whose_check_failed_prints_the_failed_check_and_exits_1(
@@ -223,10 +227,32 @@ def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_comman
     spec = tmp_path / "spec.json"
     spec.write_text("{}", encoding="utf-8")
     answered = {"name": "events", "digest": DIGEST, "state": "pending"}
+    latency = {
+        "id": "latency",
+        "change": "changed",
+        "fields": ["sql", "audience"],
+        "before": {"sql": "SELECT 1", "audience": ["role:admin"]},
+        "after": {"sql": "SELECT n\nFROM logs.events", "audience": []},
+        "widens_audience": True,
+    }
+    errors = {
+        "id": "errors",
+        "change": "added",
+        "fields": ["id", "audience"],
+        "after": {"id": "errors", "audience": ["role:writer", "subject:ana"]},
+    }
+    old = {"id": "old", "change": "removed", "fields": [], "before": {"id": "old"}}
+    header = {
+        "fields": ["description"],
+        "before": {"description": "a"},
+        "after": {"description": "b"},
+    }
     changes = {
         "added": ["errors"],
         "changed": ["latency"],
-        "changes": [{"id": "latency", "change": "changed", "widens_audience": True}],
+        "removed": ["old"],
+        "changes": [errors, latency, old],
+        "header": header,
         "hosts_added": ["a.example", "b.example"],
     }
     wired(
@@ -242,13 +268,23 @@ def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_comman
     code, out, _ = _source(capsys, "set-spec", "--spec-file", str(spec))
     assert code == 0
     lines = out.splitlines()
-    assert lines[:4] == [
+    assert lines[:-1] == [
         f"spec stored for events, waiting for approval; digest {DIGEST}",
-        "  added: errors",
-        "  changed: latency (widens its audience)",
-        "Approving this spec lets the live broker reach: a.example, b.example",
+        "  errors: new operation",
+        "    audience: Writers and admins; Subject ana",
+        "  latency: changed, widens audience",
+        "    audience: Admins -> Every reader of this namespace",
+        "    sql before:",
+        "      SELECT 1",
+        "    sql after:",
+        "      SELECT n",
+        "      FROM logs.events",
+        "  old: removed",
+        "  header: description",
+        "    description: a -> b",
+        "Approving lets this live source reach these hosts: a.example, b.example",
     ]
-    approve = lines[4].removeprefix("approve it with `").removesuffix("`")
+    approve = lines[-1].removeprefix("approve it with `").removesuffix("`")
     args = parsed(approve)
     assert (args.cmd, args.live_cmd, args.source_cmd) == ("live", "source", "approve")
     assert (args.namespace, args.name, args.digest, args.org) == (
@@ -257,15 +293,42 @@ def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_comman
         DIGEST,
         "acme",
     )
-    assert len(lines) == 5
     code, out, _ = _source(capsys, "set-spec", "--spec-file", str(spec))
     assert out.splitlines() == [
         f"events: this spec is already active; digest {DIGEST}",
-        "Approving this spec lets the live broker reach: a.example",
+        "Approving lets this live source reach these hosts: a.example",
     ]
     for _ in range(2):
         out = _source(capsys, "set-spec", "--spec-file", str(spec))[1]
         assert "reach" not in out and "approve it with" in out
+
+
+def test_cli_audience_words_match_the_tab() -> None:
+    """The CLI names an audience in the Live tab's words, so the two read the same."""
+    tab = (Path(__file__).parents[2] / "frontend/src/lib/liveSources.ts").read_text("utf-8")
+    for words in (cli_live.EVERY_READER, *cli_live.AUDIENCE_LABELS.values()):
+        assert f'"{words}"' in tab, words
+    for entry in cli_live.AUDIENCE_LABELS:
+        assert f'"{entry}"' in tab, entry
+    assert cli_live.HOSTS_LINE.removesuffix(": {hosts}") + "." in tab
+
+
+def test_a_key_on_one_side_of_a_change_prints_a_dash() -> None:
+    """A changed operation's key that one side lacks prints `-`, where the tab shows a
+    dash, never `null`."""
+    change = {
+        "id": "latency",
+        "change": "changed",
+        "fields": ["params", "endpoint"],
+        "before": {"params": [{"name": "service", "type": "string"}]},
+        "after": {"endpoint": "/api/v1/query"},
+        "widens_audience": False,
+    }
+    assert cli_live.diff_lines({"changes": [change]}) == [
+        "  latency: changed",
+        "    endpoint: - -> /api/v1/query",
+        '    params: [{"name":"service","type":"string"}] -> -',
+    ]
 
 
 def test_remove_is_a_dry_run_until_confirmed_by_the_name(
@@ -301,9 +364,10 @@ def test_remove_is_a_dry_run_until_confirmed_by_the_name(
         1,
         "No live source named events in analytics.\n",
     )
+    # The summary is the server's sentence, printed as it is; none prints a dash.
     code, out, _ = _source(capsys, "remove")
     assert code == 0
-    assert out.splitlines()[0] == "events: would be removed, with its stored credential"
+    assert out.splitlines()[0] == "-"
     assert _sent(server, "live.source.remove") == [
         {"name": "events"},
         {"name": "events", "apply": True},
@@ -315,24 +379,118 @@ def test_remove_is_a_dry_run_until_confirmed_by_the_name(
     assert len(server.sent("live.source.remove")) == 4
 
 
-def test_list_prints_each_source_its_connection_and_its_operations(
+def test_remove_of_a_name_no_source_holds_retires_the_cards_left_under_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = "No live source named events in analytics"
+    gone = {"removed": False, "name": "events", "operations": 0}
+    wired(
+        ScriptedServer(
+            live_source_remove=[
+                {
+                    **gone,
+                    "dry_run": True,
+                    "cards_retired": 2,
+                    "summary": f"{missing}; the schema cards left under its name would be "
+                    "retired from search.",
+                },
+                {
+                    **gone,
+                    "dry_run": False,
+                    "cards_retired": 2,
+                    "summary": f"{missing}; the schema cards left under its name were "
+                    "retired from search.",
+                },
+                {
+                    **gone,
+                    "dry_run": True,
+                    "cards_kept": 1,
+                    "summary": f"{missing}; no schema card left under its name would be "
+                    "retired from search: 1 kept while the legal holds could not be read.",
+                },
+                {
+                    **gone,
+                    "dry_run": False,
+                    "cards_kept": 1,
+                    "summary": f"{missing}; no schema card left under its name was retired "
+                    "from search: 1 kept while the legal holds could not be read.",
+                },
+            ]
+        )
+    )
+    # The dry run offers the remove that retires them, which exits 0 once it did.
+    code, out, _ = _source(capsys, "remove")
+    summary, confirm = out.splitlines()
+    assert code == 0 and summary.endswith("would be retired from search.")
+    assert parsed(confirm.removeprefix("confirm with `").removesuffix("`")).confirm == "events"
+    code, out, _ = _source(capsys, "remove", "--confirm", "events")
+    assert (code, out) == (
+        0,
+        f"{missing}; the schema cards left under its name were retired from search.\n",
+    )
+    # Cards a remove would keep offer no remove, which would retire none, and one sent
+    # anyway that retired none exits 1.
+    code, out, _ = _source(capsys, "remove")
+    assert code == 1 and out.endswith("could not be read.\n") and "confirm" not in out
+    code, out, _ = _source(capsys, "remove", "--confirm", "events")
+    assert code == 1 and out.endswith("could not be read.\n")
+
+
+def test_list_prints_each_source_its_connection_its_operations_and_its_pending_spec(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
     ops_ = [{"address": ADDRESS, "probe_state": "failing"}]
+    change = {"id": "errors", "change": "added", "fields": ["sql"], "after": {"sql": "SELECT 1"}}
+    pending = {
+        "digest": DIGEST,
+        "diff": {"added": ["errors"], "changes": [change]},
+        "hosts_added": ["a.example"],
+        "set_by": "ana",
+        "set_at": "2026-12-01T10:00:00Z",
+    }
+    moved = {"digest": "e" * 64, "diff": {}, "set_by": "", "set_at": None}
     rows = [
-        _row(checked_at="2026-12-01T10:00:00Z", host="db.example.com", login="r", operations=ops_),
-        _row(name="other", serving="pending"),
+        _row(
+            check_ok_at="2026-12-01T10:00:00Z",
+            host="db.example.com",
+            login="r",
+            operations=ops_,
+            pending=pending,
+        ),
+        _row(name="other", serving="pending", engine=None),
+        _row(name="old", serving="stale", check_expires_at="2026-12-01T10:00:00Z"),
+        _row(name="moved", active_spec="e" * 64, pending=moved),
     ]
     wired(ScriptedServer(live_source_list=[{"sources": rows}, {"sources": []}]))
     code, out, _ = _source(capsys, "list")
     assert code == 0
-    assert out.splitlines() == [
-        "events  clickhouse  ready  checked 3h ago",
+    lines = out.splitlines()
+    approvals = [i for i, line in enumerate(lines) if "approve it with" in line]
+    assert [line for i, line in enumerate(lines) if i not in approvals] == [
+        "events  clickhouse  ready  last passing check 3h ago",
         "  db.example.com  r",
         f"  {ADDRESS}  probe failing",
-        "other  clickhouse  pending  never checked",
+        f"  pending spec {DIGEST[:12]}, set by ana at 2026-12-01 10:00 UTC:",
+        "    errors: new operation",
+        "      sql after:",
+        "        SELECT 1",
+        "    Approving lets this live source reach these hosts: a.example",
+        "other  -  pending  last passing check -",
+        "old  clickhouse  stale  check expired at 2026-12-01 10:00 UTC",
+        "moved  clickhouse  ready  last passing check -",
+        f"  pending spec {'e' * 12}, set by - at -:",
+        f"    {cli_live.REAPPROVE_LINE.format(digest='e' * 12)}",
     ]
+    for at, name, digest in zip(approvals, ("events", "moved"), (DIGEST, "e" * 64), strict=True):
+        command = lines[at].strip().removeprefix("approve it with `").removesuffix("`")
+        args = parsed(command)
+        assert (args.source_cmd, args.namespace, args.name, args.digest) == (
+            "approve",
+            "analytics",
+            name,
+            digest,
+        )
     assert _source(capsys, "list")[1] == "No live sources.\n"
 
 
@@ -383,6 +541,57 @@ def test_estimate_only_sends_it_in_the_one_request_and_prints_no_rows(
     assert out.startswith("estimate: counts withheld (table not attested); refused above 500")
     # A run whose source gave no estimate prints its rows alone.
     assert _live(capsys, "query", ADDRESS)[1].startswith("service")
+    assert len(server.sent("live.query")) == 3
+
+
+def test_estimate_only_prints_the_estimate_alone_whatever_the_answer_holds(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an estimate-only run prints rows an answer carries, or a full run prints
+    the line of a source that gives no estimate, as on a refusal with no rows."""
+    unestimated = {"ceiling": 500, "estimable": False}
+    refused = _call(
+        status="refused",
+        reason="estimate_over_budget",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=unestimated,
+        rewrite={"text": "Narrow the window.", "params": {}},
+    )
+    wired(ScriptedServer(live_query=[_answer(_call()), _answer(refused)]))
+    code, out, _ = _live(capsys, "query", ADDRESS, "--estimate-only")
+    assert (code, out) == (
+        0,
+        "estimate: 8192 rows, 1 marks, 1 parts; refused above 1000000 estimated rows\n",
+    )
+    code, out, err = _live(capsys, "query", ADDRESS)
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom live query: refused (estimate_over_budget)",
+        "Narrow the window.",
+    ]
+    assert "bytes" not in out + err and "at most" not in out + err
+
+
+def test_a_promql_estimate_prints_its_points_per_series(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a PromQL call's estimate reads as rows, or a full run leaves it out."""
+    points = {"ceiling": 11000, "estimable": True, "points": 61}
+    wired(
+        ScriptedServer(
+            live_query=[
+                _answer(_call(columns=None, rows=None, row_count=0, estimate=points)),
+                _answer(_call(estimate=points)),
+            ]
+        )
+    )
+    line = "estimate: 61 points per series; refused above 11000 points per series"
+    assert _live(capsys, "query", ADDRESS, "--estimate-only")[:2] == (0, line + "\n")
+    code, out, _ = _live(capsys, "query", ADDRESS, "start=now-1h", "end=now", "step=60s")
+    assert code == 0 and out.splitlines()[0] == line
+    assert "rows" not in out.splitlines()[0]
 
 
 def test_a_refused_call_prints_the_servers_fix_and_exits_1(
@@ -407,6 +616,75 @@ def test_a_refused_call_prints_the_servers_fix_and_exits_1(
     assert code == 1
     assert err.splitlines() == ["loom live query: rate_limited", "Wait.", "retry after 2.5 s"]
     assert len(server.sent("live.query")) == 2
+
+
+def test_a_param_refusal_prints_its_text_and_with_json_the_answer_first(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refused parameter prints the rewrite's JSON instead of its sentence,
+    or `--json` leaves the answer off standard output or exits 0."""
+    text = "Parameter since is required: a time such as 2026-01-01T00:00:00Z."
+    rewrite = {"param": "since", "schema": {"type": "datetime"}, "value": None, "text": text}
+    refused = _call(
+        status="refused",
+        reason="param_invalid",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=None,
+        rewrite=rewrite,
+    )
+    server = wired(ScriptedServer(live_query=[_answer(refused), _answer(refused)]))
+    code, out, err = _live(capsys, "query", ADDRESS, "service=api")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == ["loom live query: refused (param_invalid)", text]
+    code, out, err = _live(capsys, "query", ADDRESS, "service=api", "--json")
+    assert code == 1
+    assert json.loads(out)["calls"][0]["rewrite"] == rewrite
+    assert err.splitlines() == ["loom live query: refused (param_invalid)", text]
+    assert len(server.sent("live.query")) == 2
+
+
+def test_an_unknown_operation_prints_each_suggestion_as_a_command_that_runs(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a suggested operation is not printed as a `loom live query` that parses
+    back to its address and its example's parameters, a typed value as `name:=json`."""
+    near = "analytics/events/errors_by_services"
+    # A text a terminal would show escaped, or that `name=@file` would read as a file,
+    # goes as JSON, so the command sends the example's text as printed.
+    params = {"service": "check out", "limit": 10, "tags": ["a"], "note": "a\tb", "path": "@x"}
+    example = {"op": near, "params": params}
+    suggestion = {"op": near, "title": "Errors by service", "params": [], "example": example}
+    text = f"No operation {ADDRESS} that you can read. Close matches: {near}."
+    unknown = _call(
+        status="not_found",
+        reason="unknown_operation",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=None,
+        rewrite={"operations": [suggestion], "text": text},
+    )
+    wired(ScriptedServer(live_query=[_answer(unknown)]))
+    code, out, err = _live(capsys, "query", ADDRESS)
+    assert (code, out) == (1, "")
+    lines = err.splitlines()
+    assert lines[:2] == ["loom live query: not_found (unknown_operation)", text]
+    assert len(lines) == 3 and lines[2].startswith("  try: loom live query ")
+    args = parsed(lines[2].removeprefix("  try: "))
+    assert (args.live_cmd, args.address, args.org) == ("query", near, "acme")
+    assert cli_live.parse_params(args.params) == example["params"]
+
+
+def test_suggested_command_needs_an_operation() -> None:
+    for entry in (None, {"op": "a/b/c"}, {"example": {"params": {"a": 1}}}):
+        assert cli_live.suggested_command(entry) is None
+    assert cli_live.suggested_command({"example": {"op": "a/b/c"}}) == "loom live query a/b/c"
+    entry = {"example": {"op": "a/b/c", "params": {"n": 2}}}
+    assert cli_live.suggested_command(entry, ["--org", "x"]) == (
+        "loom live query a/b/c n:=2 --org x"
+    )
 
 
 @pytest.mark.parametrize(
@@ -538,17 +816,32 @@ def test_notes_of_fields_not_sent_print_after_the_output(
     assert _source(capsys, "check") == (0, "events: ready\n", NOTES)
 
 
+# A server that predates the op: the route miss of a framework, with no code, and one the
+# server answers itself, with `UNKNOWN_OP`.
+_UNKNOWN_OP = {
+    "code": "UNKNOWN_OP",
+    "message": "no operation {op}; GET /v1/operations lists them",
+    "did_you_mean": [],
+}
+
+
+@pytest.mark.parametrize("unknown_op", [False, True], ids=["no-code", "unknown-op"])
 @pytest.mark.parametrize(
     ("args", "op"),
     [(["query", ADDRESS], "live.query"), (["source", "list"], "live.source.list")],
 )
 def test_a_server_without_the_op_exits_1_saying_so(
-    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str, unknown_op: bool
 ) -> None:
-    wired(ScriptedServer())
+    """Fails when either 404 of a server without the op is printed as a refusal of the
+    call instead of the line that says the server does not serve it."""
+    detail = {**_UNKNOWN_OP, "message": _UNKNOWN_OP["message"].format(op=op)}
+    replies = [(404, {"detail": detail})] if unknown_op else []
+    wired(ScriptedServer(**{op.replace(".", "_"): replies}))
     code, out, err = _live(capsys, *args)
     assert (code, out) == (1, "")
-    assert f"this server does not support {op}; nothing was read" in err
+    assert err.endswith(f": this server does not support {op}; nothing was read\n"), err
+    assert "UNKNOWN_OP" not in err and len(err.splitlines()) == 1
 
 
 def test_a_refusal_prints_the_servers_words_and_with_json_its_detail(
@@ -604,13 +897,18 @@ def test_field_names_match_the_generated_ops() -> None:
     assert {live.DIGEST_FIELD, live.HOSTS_FIELD, "state", "added", "changed", "changes"} <= spec
     assert "widens_audience" in _keys("LiveOpChange")
     assert live.APPLY_FIELD in _body("live.source.remove")
-    removed = {live.REMOVED_FIELD, live.DRY_RUN_FIELD, live.SUMMARY_FIELD}
+    removed = {live.REMOVED_FIELD, live.DRY_RUN_FIELD, live.SUMMARY_FIELD, live.CARDS_RETIRED_FIELD}
     assert removed <= _output("live.source.remove")
     row = {live.STATE_FIELD, live.SERVING_FIELD, live.CHECKS_FIELD, live.LOGIN_FIELD}
+    row |= {live.HOST_FIELD, live.EXPIRES_FIELD, live.CHECK_OK_FIELD, "checked_at"}
     for op in ("add", "rotate", "check", "approve"):
-        assert row | {live.HOST_FIELD, "checked_at", "check_expires_at"} <= _output(
-            cli_live.OPS[op]
-        )
+        assert row <= _output(cli_live.OPS[op])
+    assert {live.PENDING_FIELD, "active_spec", "operations"} <= _keys("LiveSourceRow")
+    assert {live.DIGEST_FIELD, live.HOSTS_FIELD, "diff", "set_by", "set_at"} <= _keys(
+        "LivePendingSpec"
+    )
+    assert {"changes", "header"} <= _keys("LiveSpecDiff")
+    assert {"id", "change", "fields", "before", "after"} <= _keys("LiveOpChange")
     item = {live.SENTENCE_FIELD, "item", "ok", "subject", "statement"}
     assert item <= _keys("LiveCheckItem")
     assert {"address", "probe_state"} <= _keys("LiveOperationCard")
@@ -642,3 +940,23 @@ def test_mcp_refusals_name_real_subcommands() -> None:
 def test_the_command_is_in_both_command_lists() -> None:
     assert "live" in cli.COMMANDS and "live" in SDK_COMMANDS
     assert len(SDK_COMMANDS["live"]) <= 200
+
+
+def test_a_promql_change_prints_its_template_then_its_query_kind() -> None:
+    """The order the Live tab and the server share: the statement, then its query kind."""
+    change = {
+        "id": "rate",
+        "change": "changed",
+        "fields": ["params", "query", "promql"],
+        "before": {"promql": "up", "query": "range", "params": "a"},
+        "after": {"promql": 'up{a="b"}', "query": "instant", "params": "b"},
+    }
+    assert cli_live.diff_lines({"changes": [change]}) == [
+        "  rate: changed",
+        "    promql before:",
+        "      up",
+        "    promql after:",
+        '      up{a="b"}',
+        "    query: range -> instant",
+        "    params: a -> b",
+    ]

@@ -16,5 +16,6 @@ export default {
     "maintenance",
     "upgrades",
     "supported-versions",
+    "chat-app",
   ],
 };

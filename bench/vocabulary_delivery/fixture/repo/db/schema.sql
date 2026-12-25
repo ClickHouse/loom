@@ -42,3 +42,8 @@ CREATE TABLE tax_rates (
     region TEXT PRIMARY KEY,
     percent INT NOT NULL
 );
+
+CREATE TABLE price_floors (
+    sku TEXT PRIMARY KEY,
+    floor_cents BIGINT NOT NULL CHECK (floor_cents>-1)
+);

@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from server import embedding
+from server.embedding.bound import fit_search_query
 from server.knowledge.app import hit_documents, pg_serving, search, source_search
 from server.knowledge.app.knowledge_search import not_noise
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
-from server.knowledge.app.search_legs import LegPools
+from server.knowledge.app.search_legs import LegPools, read_fusion
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_ranking import ordinary_families
@@ -76,19 +77,20 @@ async def collect(
     if plan.org != org:
         raise ValueError("document read scope changed")
     embedder = embedding.get_embedder()
-    vector = await embedder.embed(seed)
+    vector = await embedder.embed(await fit_search_query(embedder, seed))
     agent = request_rule_agent(agent)
 
     def query(width: int) -> HybridSearchQuery:
         return HybridSearchQuery(org, (namespace,), embedder.model_name, vector, width)
 
     captured: list[LegPools] = []
+    fusion = read_fusion(1.0)
 
     async def ordinary(width: int) -> list[ChunkHit]:
         async def ranked(size: int) -> list[ChunkHit]:
             actual = query(size)
             hits = await search.hybrid_search(actual)
-            captured[:] = [LegPools(actual, {"semantic": hits}, size, 1.0)]
+            captured[:] = [LegPools(actual, {"semantic": hits}, size, fusion)]
             return hits
 
         return (await pg_serving.served_search(org, ranked, width))[0]
@@ -97,7 +99,7 @@ async def collect(
         legs = captured[0]
         serving, fallback = await legs.serving(fallback)
         await passes.collect(
-            legs.query, serving, legs=("semantic",), fallback=fallback, top_k=width
+            legs.query, serving, legs=("semantic",), fallback=fallback, top_k=width, fusion=fusion
         )
 
     first = await ordinary(top_k)

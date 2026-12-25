@@ -2,7 +2,7 @@
 (`server/erasure/store/steps_pg.py`) and the purge of mined decisions
 (`server/memory/store/pg_memory.py::delete_pg_memory_keys`). A follower table added here
 reaches both, and both keep their evidence alike. A redaction (`pg_memory.redact`) and a
-user erasure's verifier rewrite (`steps_pg.scrub_pg_verifier`) rewrite rows in place: they
+user erasure's principal rewrite (`steps_pg.scrub_pg_principals`) rewrite rows in place: they
 take the same marker and late-row locks and fence the deliveries of those rows alike.
 Pure: statement text only."""
 
@@ -84,7 +84,7 @@ def lock_markers_sql(where_r: str) -> str:
     """The statement locking the unconfirmed markers of the revisions whose journal rows
     `where_r` (aliased `r.`) selects, after the deliveries' lock and before the journal's
     delete (`delete_followers_sql`), a redaction's scrub (`pg_memory.redact`) or a user
-    erasure's verifier rewrite (`steps_pg.scrub_pg_verifier`). A drop
+    erasure's principal rewrite (`steps_pg.scrub_pg_principals`). A drop
     copies a marked revision that has no delivery left under a share lock on its markers
     (`pg_journal._lock_marked`). A copy that commits first is found by the delete or the
     scrub, which reads the journal after this lock. A copy that starts later waits for that
@@ -100,7 +100,7 @@ def lock_late_sql(where_r: str) -> str:
     """The statement locking the journal rows stamped delivered late that `where_r` (aliased
     `r.`) selects, after `lock_markers_sql` and before the journal's delete
     (`delete_followers_sql`), a redaction's scrub (`pg_memory.redact`) or a user erasure's
-    verifier rewrite (`steps_pg.scrub_pg_verifier`). A drop copies a
+    principal rewrite (`steps_pg.scrub_pg_principals`). A drop copies a
     late row, which may have no delivery or marker left, under a share lock on it
     (`pg_journal._lock_late`), so the copy either commits before the delete or the scrub
     reads the journal, which then reaches it too, or waits for that commit and copies what

@@ -10,6 +10,8 @@ import pytest
 from server.core.schema import vector_index_ddl
 from server.insights.domain.provider_rebuild import (
     EMBEDDING_SURFACES,
+    EMPTY_TWIN_TABLES,
+    NO_TWIN_ACTIONS,
     REBUILD_TABLES,
     REEMBED_TABLES,
     EmbeddingSurface,
@@ -76,8 +78,29 @@ def test_a_derive_index_surface_gets_no_twin():
     assert derived == set(vector_index_ddl.INDEX_TABLES)
     assert not derived & set(REBUILD_TABLES)
     assert not derived & set(REEMBED_TABLES)
-    # every other inventoried table but the preserved history still gets its twin
-    assert set(REBUILD_TABLES) == {s.table for s in EMBEDDING_SURFACES} - derived - {"events"}
+    assert set(REBUILD_TABLES) == {s.table for s in EMBEDDING_SURFACES} - derived - {
+        "events",
+        "knowledge_catalog_index",
+    }
+
+
+def test_catalogue_needs_publication_even_when_it_holds_the_only_vectors():
+    table = "knowledge_catalog_index"
+    assert EmbeddingSurface(table, "embedding", "refresh_catalog") in EMBEDDING_SURFACES
+    assert table in REEMBED_TABLES
+    assert table not in REBUILD_TABLES
+
+
+def test_a_derive_copy_surface_gets_an_empty_twin():
+    """The coded copy of the chunks' vectors gets a twin, published empty as the cache's
+    is: it is neither re-embedded nor an index table, and its live rows are of the old
+    model."""
+    assert EmbeddingSurface("chunk_ivf", "embedding", "derive_copy") in EMBEDDING_SURFACES
+    assert "derive_copy" not in NO_TWIN_ACTIONS
+    assert EMPTY_TWIN_TABLES == ("chunk_ivf", "embedding_cache", "vector_centroids")
+    assert set(EMPTY_TWIN_TABLES) <= set(REBUILD_TABLES)
+    assert not set(EMPTY_TWIN_TABLES) & set(REEMBED_TABLES)
+    assert "chunk_ivf" not in vector_index_ddl.INDEX_TABLES
 
 
 TABLES = vector_index_ddl.INDEX_TABLES
@@ -92,7 +115,10 @@ class _IndexCH:
 
     async def query_one(self, sql: str, params=None):
         if sql.startswith("SELECT count()"):
-            assert sql.removeprefix("SELECT count() AS rows FROM loom.") in TABLES
+            assert sql.removeprefix("SELECT count() AS rows FROM loom.") in (
+                *TABLES,
+                "knowledge_catalog_index",
+            )
             return {"rows": self.rows}
         assert params["table"] in TABLES and params["name"] == "embedding_hnsw"
         return None if self.declared is None else {"type_full": self.declared}
@@ -117,7 +143,7 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
             "TYPE vector_similarity('hnsw', 'cosineDistance', 1024, 'i8', 32, 128) "
             "GRANULARITY 100000000",
         )
-    ]
+    ] + [truncate("knowledge_catalog_index")]
     assert TABLES == ("chunk_vectors", "memory_vectors")
 
 
@@ -129,10 +155,11 @@ async def test_an_empty_index_table_at_the_new_width_gets_no_statement():
 
 
 @pytest.mark.asyncio
-async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index():
+async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index(census_guard):
     ch = _IndexCH(rows=2, declared=vector_index_ddl.index_type(3072))
+    census_guard(ch)
     await reset_derived_index(3072, ch=ch)
-    assert ch.executed == [truncate(table) for table in TABLES]
+    assert ch.executed == [truncate(table) for table in (*TABLES, "knowledge_catalog_index")]
 
 
 @pytest.mark.asyncio
@@ -257,3 +284,13 @@ async def test_tables_with_vectors_counts_unknown_row_counts_as_rows():
     ]
     assert await tables_with_vectors(ch=client) == ("code_chunks", "memory_embeddings")
     assert "embedding_cache" not in client.query_all.await_args.args[1]["tables"]
+
+
+def test_the_centroids_get_an_empty_twin():
+    """Centroids trained in the old model's space are worthless in the new one: the
+    table is published empty, never re-embedded, and each `ivf` scope trains again."""
+    assert (
+        EmbeddingSurface("vector_centroids", "centroid", "invalidate_cache") in EMBEDDING_SURFACES
+    )
+    assert "vector_centroids" in REBUILD_TABLES
+    assert "vector_centroids" not in REEMBED_TABLES

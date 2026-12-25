@@ -157,19 +157,23 @@ async def purpose_lines(
 ) -> dict[str, str | None]:
     """Each address's purpose line for an index page: the newest effective-open code
     draft's, else the live document's ('' when it states none); None when the address has
-    neither (not drafted yet). Two reads without text, at most PURPOSE_LINES_MAX
-    addresses, each seeing the caller's own writes: a tree writes its index page in the
-    call that drafted its last modules."""
+    neither (not drafted yet). An address whose newest row the label condition leaves out
+    (`documents.label_hidden`) reads as not drafted yet, none of its drafts read, as
+    `knowledge.get` answers it. Reads without text, at most PURPOSE_LINES_MAX addresses,
+    each seeing the caller's own writes: a tree writes its index page in the call that
+    drafted its last modules."""
     uris = list(dict.fromkeys(source_uris))[:PURPOSE_LINES_MAX]
     if not uris:
         return {}
     since = naive_utc_now_ms() - timedelta(days=drafts.DRAFT_KEEP_DAYS)
     with own_write_reads():
-        rows, heads = await asyncio.gather(
+        rows, heads, hidden = await asyncio.gather(
             draft_store.of_documents(org, namespace, uris, since=since),
             documents_repo.head_labels(org, namespace, uris),
+            documents_repo.label_hidden(org, namespace, uris),
         )
-    lines: dict[str, str | None] = {}
+    # A hidden address stays None: both loops skip an address already answered.
+    lines: dict[str, str | None] = dict.fromkeys(hidden)
     for r in rows:  # newest first, as read
         if r.source_uri in lines or drafts.drafted_from(r) != "code":
             continue

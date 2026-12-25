@@ -1,24 +1,34 @@
 import { useState } from "react";
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  AccessRule,
-  HeldDocument,
-  KnowledgeSourceDetail,
-  KnowledgeSourceExclusion,
-  RuleOut,
-  SourceCaller,
+import {
+  CONTAINER_STATE_WORDS,
+  STUCK_HINT,
+  type AccessRule,
+  type HeldDocument,
+  type KnowledgeSourceDetail,
+  type KnowledgeSourceExclusion,
+  type RuleOut,
+  type SourceCaller,
 } from "../lib/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
+import { readSourceCard, type CatalogCard, type KnowledgeCatalogOutput, type ModeMove } from "../api/catalog";
+import catalogFixture from "../api/catalog.fixture.json";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { ADVICE_UNREAD } from "./sourceDetail/Contract";
+import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
+import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
+import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
+import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../test/renderAsRoles";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -60,7 +70,7 @@ vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: v
 // The card's clocks and items (Overview.test.tsx and SourceCardDialog.test.tsx read them).
 vi.mock("../api/catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/catalog")>()),
-  readCardClocks: vi.fn(async () => null),
+  readSourceCard: vi.fn(async () => null),
   readSourceItems: vi.fn(async () => ({ items: [], cut: false })),
 }));
 
@@ -567,6 +577,7 @@ describe("SourceDetailsDialog", () => {
       items: [
         { type: "folder", id: "abc", recursive: true },
         { type: "filter", name_contains: "Roadmap" },
+        { type: "filter", kinds: ["sheets", "docs"] },
         { type: "shared_drive", id: "0AbC" },
       ],
       include: ["docs", "pdf"],
@@ -584,15 +595,181 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Folder abc (with subfolders)")).toBeInTheDocument();
     expect(screen.getByText("Files matching name contains: Roadmap")).toBeInTheDocument();
+    // A filter's kinds read as the add form's patterns, as the source's file types do.
+    expect(screen.getByText("Files matching file types: *.gdoc, *.gsheet")).toBeInTheDocument();
     expect(screen.getByText("Shared drive 0AbC")).toBeInTheDocument();
-    expect(screen.getByText("docs, pdf")).toBeInTheDocument();
+    // The file types read as the add form names them.
+    expect(screen.getByText("*.gdoc, *.pdf")).toBeInTheDocument();
+    expect(screen.getByText("File types")).toBeInTheDocument();
   });
 
-  it("shows a recording source's config, which answers no items", async () => {
+  it("names a tracker source's teams and its data sets by their words", async () => {
+    const eng = "00000000-0000-4000-8000-000000009001";
+    const lost = "00000000-0000-4000-8000-000000009002";
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "linear",
+      config: {},
+      items: [
+        { type: "team", id: eng, include: ["issues", "documents"] },
+        { type: "team", id: lost },
+      ],
+      include: ["issues", "projects", "project_updates", "documents"],
+      teams: [{ id: eng, key: "ENG", name: "Engineering", status: "ok", private: false }],
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Team Engineering (ENG)")).toBeInTheDocument();
+    // A team its teams do not answer is named by its id, without its data sets.
+    expect(screen.getByText(`Team ${lost}`)).toBeInTheDocument();
+    expect(screen.getByText("Data sets", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Issues and their comments, Projects, Project updates, Project documents",
+    );
+    expect(screen.queryByText("File kinds")).toBeNull();
+  });
+
+  // Fails when a private team loses its lock, a public one gains it, or the read of a team's
+  // members shows as its code rather than in words.
+  it("locks a private team and words how its members were read, to a caller shown it in full", async () => {
+    const team = { status: "ok", documents: 2 };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "linear",
+      config: {},
+      items: [{ type: "workspace" }],
+      teams: [
+        { ...team, id: "t1", key: "ENG", name: "Engineering", private: false },
+        { ...team, id: "t2", key: "SEC", name: "Security", private: true, acl_state: "members_over_limit" },
+        // As a namespace admin the team does not admit is shown it: its name and state alone.
+        { id: "t3", key: "OPS", name: "Operations", status: "ok", private: true, listing_state: "fresh" },
+      ],
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const security = (await screen.findByText("Security")).closest("li") as HTMLElement;
+    expect(within(security).getByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeInTheDocument();
+    expect(security).toHaveTextContent(CONTAINER_STATE_WORDS.members_over_limit);
+    expect(security).not.toHaveTextContent("members_over_limit");
+    const operations = screen.getByText("Operations").closest("li") as HTMLElement;
+    expect(within(operations).getByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeInTheDocument();
+    for (const code of ["ok", "unread", "members_over_limit"])
+      expect(operations).not.toHaveTextContent(CONTAINER_STATE_WORDS[code] ?? code);
+    const engineering = screen.getByText("Engineering").closest("li") as HTMLElement;
+    expect(within(engineering).queryByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a stuck repository reads "No access", loses its stuck line or the hint, or a
+  // repository refused for access stops reading "No access".
+  it("names a stuck repository Stuck, since when, and what to do, and a refused one No access", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "github",
+      config: {},
+      sync: {
+        ...DETAIL.sync,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "no_access",
+            reason: "http_502",
+            stuck_since: "2026-12-14T09:00:00+00:00",
+            stuck_size: 1,
+            reset_at: "",
+            documents: 694,
+          },
+          { repository: "acme/web", status: "no_access", reason: "http_403", reset_at: "", documents: 3 },
+        ],
+      },
+    });
+    const { baseElement } = render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="issues"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const stuck = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
+    expect(stuck).toHaveTextContent("acme/api: Stuck; http_502; 694 copies");
+    expect(stuck).not.toHaveTextContent("No access");
+    expect(
+      within(stuck).getByText("Stuck since Dec 14, 2026, 09:00 UTC: its next page fails at size 1"),
+    ).toBeInTheDocument();
+    expect(within(stuck).getByText(STUCK_HINT)).toBeInTheDocument();
+    const refused = screen.getByText("acme/web").closest("li") as HTMLElement;
+    expect(refused).toHaveTextContent("acme/web: No access; http_403; 3 copies");
+    expect(within(refused).queryByText(STUCK_HINT)).toBeNull();
+    expect(screen.getAllByText(STUCK_HINT)).toHaveLength(1);
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a repository's line leaves out its pull requests or how their reading stands.
+  it("counts a repository's pull requests and says how their reading stands", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "github",
+      config: {},
+      sync: {
+        ...DETAIL.sync,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 12,
+            pull_documents: 5,
+            pulls_status: "backfilling",
+            backfill_stamp: "2026-03-01T10:00:00Z",
+          },
+        ],
+      },
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="issues"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
+    expect(
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a recording source's config, which answers no items, and who reads its copies", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       kind: "recording",
-      config: { provider: "zoom", ids: ["123456789"] },
+      config: { provider: "zoom", ids: ["123456789"], audience: "participants" },
       items: [],
       include: [],
     });
@@ -607,8 +784,10 @@ describe("SourceDetailsDialog", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByText("123456789")).toBeInTheDocument();
-    expect(screen.getByText("zoom")).toBeInTheDocument();
+    expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
+    expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Only attendees",
+    );
   });
 
   const TOKEN =
@@ -663,6 +842,30 @@ describe("SourceDetailsDialog", () => {
       OWNER_LIVE,
     ]);
     expect(screen.queryByText(/read this destination/)).toBeNull();
+  });
+
+  it("lists each label the source's bot mapping reads as, a target that admits nothing marked", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      reads_as: {
+        desk: ["group:support", "user:ann@example.com"],
+        ops: ["user:svc@example.com", "user:desk@example.com"],
+      },
+      reads_as_person: ["user:ann@example.com"],
+      reads_as_unchecked: ["user:desk@example.com"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Bots read as")).toEqual([
+      "desk: group:support, user:ann@example.com (a person: admits nothing)",
+      "ops: user:svc@example.com, user:desk@example.com (couldn't be checked: admits nothing for now)",
+    ]);
+    cleanup();
+    // A source that maps no label, or a reader the server answers no mapping, shows no row.
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
@@ -2168,6 +2371,11 @@ describe("the details' sections by role", () => {
     );
   };
   const sectionHeadings = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");
+  afterEach(() => {
+    // A case that fails halfway leaves no answer and no call for the next one.
+    vi.mocked(readSourceCard).mockReset();
+    vi.mocked(api.updateKnowledgeSource).mockReset();
+  });
 
   // Fails when a viewer is shown a section kept for the place's administrator, or a
   // Coverage control.
@@ -2202,5 +2410,216 @@ describe("the details' sections by role", () => {
     );
     expect(screen.getByRole("region", { name: "Access" })).toHaveTextContent("Who reads");
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when the Contract section reads more than the advice, shows none the card holds,
+  // or an applied move does not read the advice and the Overview's tier again, tell the
+  // list and leave the focus on the section's heading; or when a viewer's details, which
+  // have no Contract, read the advice.
+  it("an admin's Contract shows the card's mode advice, read again once a move is applied", async () => {
+    const admin: KnowledgeCatalogOutput = catalogFixture.admin;
+    const card = { ...admin.sources[0], name: "design-docs" };
+    // The first read of the advice holds the move; the read after Apply, none.
+    let advised = 0;
+    vi.mocked(readSourceCard).mockImplementation(async (_scope, _name, fields) => {
+      if (!fields.includes("mode_advice")) return null;
+      advised += 1;
+      return advised === 1 ? card : { ...card, mode_advice: null };
+    });
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    open(READER);
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(advised).toBe(0);
+    cleanup();
+
+    const onChanged = vi.fn();
+    // The card's source, of a kind with no rolling window, so the move sets its rung.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, kind: card.kind });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+    const user = userEvent.setup();
+    const contract = await screen.findByRole("region", { name: "Contract" });
+    const advice = await within(contract).findByRole("region", { name: "Mode advice" });
+    expect(advice).toHaveTextContent("Move documents from rolling (28 days) to live");
+    expect(readSourceCard).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      ["mode_advice"],
+      expect.anything(),
+    );
+    // The Overview's clocks and tier: read when the details open, and again after Apply.
+    const tierReads = () =>
+      vi.mocked(readSourceCard).mock.calls.filter(([, , fields]) => fields.join() === "clocks,mode").length;
+    const opened = tierReads();
+    await user.click(within(advice).getByRole("button", { name: "Apply" }));
+    await user.click(within(advice).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull());
+    expect(advised).toBe(2);
+    await waitFor(() => expect(tierReads()).toBe(opened + 1));
+    expect(api.updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      { modes: { documents: card.mode_advice?.moves[0].to } },
+    );
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(within(contract).getByRole("heading", { name: "Contract" })).toHaveFocus();
+  });
+
+  // Fails when a Drive source Loom syncs, whose mode is its window, is sent the rung for a
+  // move to a rolling rung, or one a worker syncs, which keeps no window and refuses every
+  // kind option, is sent the window's days.
+  it("an admin's Contract sets the window only of a Drive source Loom syncs", async () => {
+    const move: ModeMove = {
+      data_set: "documents",
+      current: { name: "live", days: null, ttl_s: null },
+      to: { name: "rolling", days: 28, ttl_s: null },
+      reasons: ["reads_high", "latency_over_share"],
+      signals: null,
+      applicable: true,
+    };
+    const card: CatalogCard = catalogFixture.admin.sources[0];
+    const advice = { computed_at: "2026-12-01T09:30:00Z", window_days: 30, moves: [move] };
+    vi.mocked(readSourceCard).mockResolvedValue({ ...card, name: "design-docs", mode_advice: advice });
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ name: "design-docs" } as api.KnowledgeSourceUpdateResult);
+    const user = userEvent.setup();
+    for (const worker_subject of [undefined, "acme-worker"]) {
+      open(ADMIN, { worker_subject });
+      const contract = await screen.findByRole("region", { name: "Contract" });
+      const panel = await within(contract).findByRole("region", { name: "Mode advice" });
+      await user.click(within(panel).getByRole("button", { name: "Apply" }));
+      await user.click(within(panel).getByRole("button", { name: "Confirm" }));
+      await waitFor(() => expect(within(contract).getByRole("heading", { name: "Contract" })).toHaveFocus());
+      cleanup();
+    }
+    expect(vi.mocked(api.updateKnowledgeSource).mock.calls.map(([, , changes]) => changes)).toEqual([
+      { kind_options: { rolling_days: 28 } },
+      { modes: { documents: move.to } },
+    ]);
+  });
+
+  // Fails when a failed read of the advice hides its request id or shows an empty panel,
+  // or a server without the catalogue is shown as a failure.
+  it("an admin's Contract says a failed read of the advice with its request id, and nothing without the op", async () => {
+    vi.mocked(readSourceCard).mockImplementation(async (_scope, _name, fields) => {
+      if (!fields.includes("mode_advice")) return null;
+      throw new ApiError({ status: 500, code: "INTERNAL", requestId: "req-advice" });
+    });
+    open(ADMIN);
+    const contract = await screen.findByRole("region", { name: "Contract" });
+    expect(await within(contract).findByText(ADVICE_UNREAD)).toBeInTheDocument();
+    expect(within(contract).getByText("request id req-advice")).toBeInTheDocument();
+    expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull();
+    cleanup();
+
+    vi.mocked(readSourceCard).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    open(ADMIN);
+    const absent = await screen.findByRole("region", { name: "Contract" });
+    await waitFor(() =>
+      expect(readSourceCard).toHaveBeenCalledWith(expect.anything(), "design-docs", ["mode_advice"], expect.anything()),
+    );
+    expect(within(absent).queryByText(ADVICE_UNREAD)).toBeNull();
+    expect(within(absent).queryByRole("region", { name: "Mode advice" })).toBeNull();
+  });
+
+  // Fails when a running backfill is not in Coverage for every reader, or its Cancel is not
+  // in the administrator's Jobs.
+  it("a running backfill shows in Coverage, and its Cancel in the administrator's Jobs", async () => {
+    const derivation = { profile_version: 3, state: "backfill", done: 1200, total: 5000, unprocessed: {} };
+    open(ADMIN, { derivation });
+    const jobs = await screen.findByRole("region", { name: "Jobs" });
+    expect(within(jobs).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("Re-deriving 1,200 / 5,000");
+    cleanup();
+    open(READER, { derivation: { profile_version: 3, state: "backfill", done: 0, total: 0 } });
+    const coverage = await screen.findByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("Backfill to profile version 3 under way");
+    expect(screen.queryByRole("region", { name: "Jobs" })).toBeNull();
+  });
+});
+
+describe("the Jobs section's history import", () => {
+  afterEach(() => vi.useRealTimers());
+  const RUNNING = ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport;
+  const SLACK: KnowledgeSourceDetail = { ...DETAIL, name: ARCHIVE_FIXTURE.source, kind: "slack", channels: [] };
+  const callerOf = (role: TestRole): SourceCaller => ({
+    subject: `${role}@example.com`,
+    admin: role === "admin",
+    writer: role !== "viewer",
+    platformAdmin: false,
+    closed: false,
+  });
+
+  // Fails when a viewer or a writer sees the Jobs section, a job or a control that stops or
+  // undoes one, or an admin does not see the source's job.
+  it("shows the job and its controls to a namespace admin alone", async () => {
+    for (const role of ["viewer", "writer", "admin"] as const) {
+      // Inspect answers a source's jobs to its namespace's admins, and [] to anyone else.
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+        ...SLACK,
+        archive_imports: role === "admin" ? [RUNNING] : [],
+      });
+      await renderAsRoles(
+        () => (
+          <SourceDetailsDialog
+            org="dev"
+            namespace={ROLE_NAMESPACE}
+            name={SLACK.name}
+            noun="namespace"
+            caller={callerOf(role)}
+            onChanged={() => {}}
+            onClose={() => {}}
+          />
+        ),
+        [role],
+        async (_role, view) => {
+          await view.findByRole("heading", { name: "Overview" });
+          const job = view.queryByRole("group", { name: `History import of ${SLACK.name}` });
+          if (role === "admin") {
+            expect(view.getByRole("region", { name: "Jobs" })).toContainElement(job);
+            expect(view.getByRole("button", { name: "Stop import" })).toBeInTheDocument();
+            return;
+          }
+          expect(view.queryByRole("region", { name: "Jobs" }), role).toBeNull();
+          expect(job, role).toBeNull();
+          expect(view.queryByRole("button", { name: /^(Stop import|Undo import)$/ }), role).toBeNull();
+        },
+      );
+    }
+  });
+
+  // Fails when a read of the details that failed once, such as a poll during a deploy,
+  // leaves its alert after a later read succeeds.
+  it("clears a failed read's alert once a later read of the details succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.inspectKnowledgeSource)
+      .mockClear()
+      .mockResolvedValue({ ...SLACK, archive_imports: [RUNNING] });
+    render(
+      <SourceDetailsDialog
+        org="dev"
+        namespace={ROLE_NAMESPACE}
+        name={SLACK.name}
+        noun="namespace"
+        caller={callerOf("admin")}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("group", { name: `History import of ${SLACK.name}` });
+    vi.mocked(api.inspectKnowledgeSource).mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED" }));
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
   });
 });

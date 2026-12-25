@@ -20,6 +20,7 @@ import {
 import { readIndex } from "./storedIndex";
 import {
   amountOf,
+  coverageOf,
   scopeOf,
   type AnswerScope,
   type Citation,
@@ -28,6 +29,7 @@ import {
   type Support,
 } from "../../api/assistantChat";
 import { isRecord } from "../../lib/guards";
+import type { ReadCoverage } from "../../api/knowledge";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
 
@@ -55,6 +57,9 @@ export interface Turn {
   unknownNames?: string[];
   /** What the answer's searches covered; absent until the answer ends. */
   scope?: AnswerScope;
+  /** What the answer's reads covered; absent until the answer ends, or from a server that
+   *  sends none. */
+  coverage?: ReadCoverage;
   /** What the answer read: the latest list while it streams, then the server's once it ends;
    *  absent from a server that sends none. */
   steps?: Step[];
@@ -176,7 +181,18 @@ export function cutOffTurn(t: Turn): Turn {
 function storedScope(t: Turn): Turn {
   if (t.scope === undefined) return t;
   const { scope, ...rest } = t;
-  return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
+  return isRecord(scope)
+    ? { ...rest, scope: scopeOf(scope.searched, scope.coverage, scope.wrappedUp, scope.notChecked) }
+    : rest;
+}
+
+/** A stored turn with its coverage read as an answer's is: one this dashboard cannot read
+ *  is dropped. */
+function storedCoverage(t: Turn): Turn {
+  if (t.coverage === undefined) return t;
+  const { coverage, ...rest } = t;
+  const read = coverageOf(coverage);
+  return read ? { ...rest, coverage: read } : rest;
 }
 
 /** A stored completion that reads as one, rebuilt from its checked fields alone, else
@@ -194,12 +210,16 @@ function keptCompletion(raw: unknown): Completion | undefined {
   return undefined;
 }
 
-/** A stored turn as it is, its completion only when it reads as one. */
+/** A stored turn as it is, its completion only when it reads as one, and of its steps only
+ *  those with a label: an older build stored steps with none. */
 function keptTurn(t: Turn): Turn {
-  if (t.completion === undefined) return t;
-  const { completion, ...rest } = t;
+  const { completion, steps, ...rest } = t;
   const kept = keptCompletion(completion);
-  return kept ? { ...rest, completion: kept } : rest;
+  return {
+    ...rest,
+    ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
+    ...(kept ? { completion: kept } : {}),
+  };
 }
 
 /** The stored conversation `id`, when it is `owner`'s. */
@@ -222,7 +242,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map(storedScope),
+        .map((t) => storedCoverage(storedScope(t))),
     };
   } catch {
     return null;

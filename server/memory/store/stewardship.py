@@ -23,12 +23,20 @@ async def insert_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> N
     await ch.insert(TABLE, [row], settings={"async_insert": 0, "wait_for_async_insert": 1})
 
 
+# A target's newest assignment, (steward, review_every_days, actor, at), and the targets
+# under stewardship: those it names a review interval for, and the namespace's own row,
+# which names its fallback steward. An instance export counts them by the same rule.
+ASSIGNMENT = (
+    "argMaxIf((steward, review_every_days, actor, at), "
+    "(at, steward, review_every_days, actor), event = 'assign') AS a"
+)
+STEWARDED = "(target_kind = 'namespace' OR tupleElement(a, 2) > 0)"
 # The newest assignment and the newest review of each target of the namespace, for the
 # targets under stewardship and the namespace's own row (its fallback steward). Two
 # calls at once can stamp one millisecond: the tie-break after `at` names every column
 # an `assign` row holds and every column a `review` row holds, as `target_events`
 # orders them, so such rows read the same on every call and in both statements.
-_NAMESPACE_STATE = """
+_NAMESPACE_STATE = f"""
 SELECT target_kind, target_key, agent,
        tupleElement(a, 1) AS steward,
        tupleElement(a, 2) AS review_every_days,
@@ -42,16 +50,15 @@ SELECT target_kind, target_key, agent,
        tupleElement(r, 6) AS target_revision
 FROM (
     SELECT target_kind, target_key, agent,
-           argMaxIf((steward, review_every_days, actor, at),
-                    (at, steward, review_every_days, actor), event = 'assign') AS a,
+           {ASSIGNMENT},
            argMaxIf((toString(result), sha256, target_version, actor, at, target_revision),
                     (at, sha256, actor, toString(result), target_version, target_revision),
                     event = 'review') AS r
     FROM loom.stewardship_events
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
     GROUP BY target_kind, target_key, agent
-    HAVING target_kind = 'namespace' OR tupleElement(a, 2) > 0
-    LIMIT {cap:UInt32}
+    HAVING {STEWARDED}
+    LIMIT {{cap:UInt32}}
 )
 """
 

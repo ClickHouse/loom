@@ -1,8 +1,9 @@
 """The dashboard's `knowledge.catalog` types are the server's: each interface in
 frontend/src/api/catalog.ts names the fields of its server model, and
-`frontend/src/api/catalog.fixture.json`, a viewer's and a namespace admin's page written
-from the server models, type-checks against those interfaces (`catalog.test.ts`) and feeds
-the Catalogue's tests. `LOOM_UPDATE_CATALOG_FIXTURE=1` writes the file again.
+`frontend/src/api/catalog.fixture.json`, a viewer's and a namespace admin's page and a live
+source's card written from the server models, type-checks against those interfaces
+(`catalog.test.ts`) and feeds the Catalogue's tests. `LOOM_UPDATE_CATALOG_FIXTURE=1` writes
+the file again.
 
 The pages' values are picked to exercise each part of a card; what turns on who reads it
 (the admin parts, what a reader is sent of a mirrored source) and the defaults the server
@@ -23,7 +24,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.core.read_envelope import Envelope
+from server.core.read_envelope import AudienceEcho, Envelope, NextCall
 from server.knowledge.api.models_catalog import (
     CardLifecycle,
     CardLintFinding,
@@ -31,6 +32,7 @@ from server.knowledge.api.models_catalog import (
     CatalogItem,
     ClocksView,
     ClockView,
+    CompositeCardView,
     ContractView,
     CostView,
     DataSetView,
@@ -39,18 +41,29 @@ from server.knowledge.api.models_catalog import (
     KnowledgeCatalogOutput,
     KnowledgeSourceRate,
     LagBoundsView,
+    LinkPatternView,
+    LiveCardView,
+    LiveOperationView,
+    LiveParamView,
+    ModeAdvice,
+    ModeMove,
     ModeView,
     PendingItem,
     ProbeView,
     PushedSet,
     QualificationView,
+    RevisionView,
     RungView,
     SourceCardSummary,
     TermsView,
     WordView,
 )
-from server.knowledge.app import catalog
-from server.knowledge.domain.catalog_card import CardExample
+from server.knowledge.app import catalog, composites
+from server.knowledge.domain import composites as composite_dom
+from server.knowledge.domain.catalog_card import CardExample, ExpectedCall, ExpectedProperty
+from server.knowledge.store.composites import CompositeRow
+from server.settings.catalog import COMPOSITE_PARTS_CEILING
+from tests.fixtures.composite_decl import composite_decl
 from tests.unit import test_catalog_cards as world_of
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,7 +81,12 @@ MODE = ModeView(
 )
 EXAMPLES = [
     CardExample(query="Which runbook covers a failed deploy?", tags=["team:platform"]),
-    CardExample(query="Who owns the paging rota?", fields=["label"]),
+    CardExample(
+        query="Who owns the paging rota?",
+        fields=["label"],
+        expected_call=ExpectedCall(op="knowledge.search", arguments={"top_k": 3}),
+        expected_property=ExpectedProperty(min_hits=2, contains="rota"),
+    ),
     CardExample(query="What changed in the release checklist?"),
 ]
 
@@ -77,8 +95,23 @@ def _contract(
     words: dict[str, WordView], mode: ModeView, *, qualified: bool = False
 ) -> ContractView:
     """The contract a card's mode, words and data set are read from; `qualified` fills
-    the qualification report and the waiting request a worker source's contract carries
-    to an admin, so the fixture types every field."""
+    the qualification report, the waiting request, the link pattern and the revision a
+    worker source's contract carries to an admin, so the fixture types every field."""
+    pattern = LinkPatternView(
+        pattern="https://docs.example.com/pages/{id}", proven=True, proven_at=AT
+    )
+    revision = RevisionView(
+        spec_digest="cd" * 32,
+        requested_at=AT,
+        words=words,
+        link_pattern=LinkPatternView(
+            pattern="https://docs.example.com/p/{id}",
+            proven=False,
+            reason="link_pattern:no_match (fixture e0/page-2.json)",
+        ),
+        qualification=QualificationView(stage="live", api_version="v2", ran_at=AT),
+        refusal="link_pattern_failed",
+    )
     return ContractView(
         engine="native",
         words=words,
@@ -94,12 +127,34 @@ def _contract(
             else None
         ),
         qualify_requested_at=AT if qualified else None,
+        link_pattern=pattern if qualified else None,
+        revision=revision if qualified else None,
+    )
+
+
+def _advice(*, admin: bool) -> ModeAdvice:
+    """A move from rolling to live of a copy seldom read at a cost, its figures and the
+    right to apply it an admin's alone."""
+    return ModeAdvice(
+        computed_at=AT,
+        window_days=30,
+        moves=[
+            ModeMove(
+                data_set="documents",
+                current=ROLLING,
+                to=RungView(name="live"),
+                reasons=["reads_low", "cost_high"],
+                signals={"reads_per_week": 0.2, "sync_cost_usd": 6.5} if admin else None,
+                applicable=admin,
+            )
+        ],
     )
 
 
 def _runbooks(*, admin: bool) -> CatalogCard:
     """A source every reader of the namespace reads: every part filled, a probe that found
-    nothing for one example, and to an admin its spend, budget, lint and qualification."""
+    nothing for one example, mode advice, and to an admin its spend, budget, lint,
+    qualification and the advice's figures."""
     words = {
         "listing": WordView(declared=True, proven=True, proven_at=AT),
         "list_changes": WordView(declared=True, proven=False, reason="no_report" if admin else ""),
@@ -160,10 +215,11 @@ def _runbooks(*, admin: bool) -> CatalogCard:
             ran_at=AT,
             failing=True,
             examples=[
-                ExampleResult(example=0, outcome="ok"),
-                ExampleResult(example=1, outcome="no_hit"),
+                ExampleResult(example=0, outcome="ok", card_rank=1),
+                ExampleResult(example=1, outcome="no_hit", reason="min_hits", card_rank=3),
                 ExampleResult(example=2, outcome="unknown", reason="TimeoutError"),
             ],
+            hit_at_1=0.5,
         ),
         missing_fields=["label"],
         rate=(
@@ -183,6 +239,7 @@ def _runbooks(*, admin: bool) -> CatalogCard:
             else None
         ),
         contract=_contract(words, MODE, qualified=admin),
+        mode_advice=_advice(admin=admin),
     )
 
 
@@ -282,10 +339,85 @@ def _page(*, admin: bool) -> KnowledgeCatalogOutput:
     )
 
 
+def _live() -> CatalogCard:
+    """A live source's card, as its provider builds it: one operation, whose parameters
+    fill every field, with its last probe and its call, and its one table's schema card."""
+    live = RungView(name="live")
+    address = f"{NS}/events/errors_by_service"
+    return CatalogCard(
+        type="registration",
+        name="events",
+        namespace=NS,
+        kind="live_clickhouse",
+        engine="native",
+        owner="namespace",
+        state="current",
+        description="Error events of the acme services.",
+        date_kind="event",
+        mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
+        quality_tier="live",
+        live=LiveCardView(
+            source_name="events",
+            engine="clickhouse",
+            active_spec="9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            operations=[
+                LiveOperationView(
+                    id="errors_by_service",
+                    address=address,
+                    kind="query",
+                    title="Errors by service",
+                    description="Error counts of each service over a window.",
+                    params=[
+                        LiveParamView(
+                            name="start",
+                            type="datetime",
+                            required=True,
+                            max_range_s=86400.0,
+                            pair="end",
+                            description="The window's start, included.",
+                        ),
+                        LiveParamView(name="level", type="enum", values=["error", "fatal"]),
+                    ],
+                    columns=[("service", "String"), ("errors", "UInt64")],
+                    probe_state="failing",
+                    probed_at=AT,
+                    probe_reason="TimeoutError",
+                    example=NextCall(
+                        op="live.query",
+                        arguments={"calls": [{"op": address, "params": {"start": "now-1h"}}]},
+                    ),
+                )
+            ],
+            schema_cards=["live-card:events:db.errors"],
+        ),
+    )
+
+
+def _composite() -> CatalogCard:
+    """An approved composite read's card, as its provider builds it: the declaration
+    fixture's parameter, its four parts and its call."""
+    decl = composite_dom.parse(composite_decl(), max_parts=COMPOSITE_PARTS_CEILING)
+    row = CompositeRow(
+        org="acme",
+        namespace=NS,
+        name=decl.name,
+        digest=composite_dom.digest(decl),
+        description=decl.description,
+        declaration=composite_dom.declaration_json(decl),
+        state="approved",
+        set_at=AT,
+        approved_at=AT,
+        version=1,
+    )
+    return composites._card(row, decl)
+
+
 def _written() -> dict[str, Any]:
     return {
         "viewer": _page(admin=False).model_dump(mode="json"),
         "admin": _page(admin=True).model_dump(mode="json"),
+        "live": _live().model_dump(mode="json"),
+        "composite": _composite().model_dump(mode="json"),
     }
 
 
@@ -390,16 +522,26 @@ MIRRORED: dict[str, type[BaseModel]] = {
     "LagBoundsView": LagBoundsView,
     "TermsView": TermsView,
     "QualificationView": QualificationView,
+    "LinkPatternView": LinkPatternView,
+    "RevisionView": RevisionView,
     "ContractView": ContractView,
     "CatalogItem": CatalogItem,
     "PendingItem": PendingItem,
     "ExampleResult": ExampleResult,
     "ProbeView": ProbeView,
     "CardExample": CardExample,
+    "ExpectedCall": ExpectedCall,
+    "ExpectedProperty": ExpectedProperty,
     "CardLifecycle": CardLifecycle,
     "CostView": CostView,
+    "ModeMove": ModeMove,
+    "ModeAdvice": ModeAdvice,
     "CardLintFinding": CardLintFinding,
     "SourceCardSummary": SourceCardSummary,
+    "LiveParamView": LiveParamView,
+    "LiveOperationView": LiveOperationView,
+    "LiveCardView": LiveCardView,
+    "CompositeCardView": CompositeCardView,
     "CatalogCard": CatalogCard,
     "PushedSet": PushedSet,
 }
@@ -426,7 +568,9 @@ def test_each_dashboard_type_names_its_server_models_fields() -> None:
             found: set[str] = set()
             _keys(page, model, found)
             assert found >= set(model.model_fields) - {"continued"}, name
-    # The answer's own fields, less the envelope's the dashboard does not read.
+    # The answer's own fields, less the envelope's and the audience echo's, which the
+    # dashboard does not read.
     output = set(KnowledgeCatalogOutput.model_fields)
+    unread = set(Envelope.model_fields) | set(AudienceEcho.model_fields)
     assert interfaces["KnowledgeCatalogOutput"] <= output
-    assert output - set(Envelope.model_fields) <= interfaces["KnowledgeCatalogOutput"]
+    assert output - unread <= interfaces["KnowledgeCatalogOutput"]

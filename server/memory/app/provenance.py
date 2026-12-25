@@ -5,23 +5,34 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+from datetime import datetime
+from typing import Any
+
 from server.auth.machines import fleet_at_cached
-from server.core.ifc import PROVENANCE_MIGRATION
+from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.memory.domain import trust
+from server.memory.domain.protection import AGENT, pin_mark
+from server.memory.domain.protection import vouched as _vouched
 from server.memory.domain.provenance import (
+    pipeline_actor,
     pipeline_actor_var,
     pipeline_capture_origin_var,
     pipeline_session_owner_var,
 )
+from server.memory.store import protection_gate
 from server.settings import settings
 
 
 def writer_actor(fallback: str = "") -> str:
-    """The writing principal as `kind:subject`, kind from the token; then the
-    pipeline actor of the enclosing stage (`pipeline_actor`); then `fallback`."""
+    """The writing principal as `kind:subject`, kind from the token: `process:` for a
+    program's (`process_caller`: a service account's, a delegation token's, whose subject
+    is the person its bot reads as), `human:` for a person's; then the pipeline actor of
+    the enclosing stage (`pipeline_actor`); then `fallback`."""
     # Lazy: server.auth.context pulls in authz → operations → handlers, and
     # the handlers import this module at load time.
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
 
     auth = current_auth()
     if auth is None:
@@ -29,7 +40,22 @@ def writer_actor(fallback: str = "") -> str:
     subject = str(getattr(auth, "subject", "") or "")
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
-    return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+    return trust.actor_for(subject, is_service_account=process_caller(auth))
+
+
+@contextlib.contextmanager
+def acting_as(actor: str) -> Iterator[None]:
+    """Writes in the block are `actor`'s own (`pipeline_actor`), and no caller's: a token
+    bound to the context, such as that of the request a pass or a removal runs in, would
+    otherwise author them."""
+    from server.auth.context import current_auth_var  # lazy, as in `writer_actor`
+
+    bound = current_auth_var.set(None)
+    try:
+        with pipeline_actor(actor):
+            yield
+    finally:
+        current_auth_var.reset(bound)
 
 
 def others_writer(actor: str) -> str:
@@ -75,6 +101,31 @@ def revision_capture_origin(existing_sha256: str, new_sha256: str) -> str | None
     """The writer's verified origin for a changed value; None for an unchanged one, which
     keeps the row's own (`rows.build_revision_row`)."""
     return capture_origin() if existing_sha256 != new_sha256 else None
+
+
+async def hold_mark() -> str:
+    """What a pin or an attestation the request makes records of who made it (`pinned_by`,
+    `verified_via`): '' for a person's own call and on a server without sign-in, which
+    cannot tell, else `agent`, stored once every live process has the columns. Never read
+    inside a write's fence: the fleet's state may take a statement."""
+    if not settings.auth_actually_required() or protection_gate.own_call():
+        return ""
+    return AGENT if await fleet_at_cached(HOLD_COLUMNS_MIGRATION) else ""
+
+
+async def carried_pin(row: Any) -> str | None:
+    """The `pinned_by` a write records that keeps the pin of the stored `row` and was asked
+    for none: the row's, but this request's where a person's pin ended with the row
+    (`protection.pin_mark`). None for a row that is not pinned."""
+    return pin_mark(row, persons=False, mark=await hold_mark()) if row.pinned else None
+
+
+def vouched(head: Any, sha: str, *, at: datetime) -> dict[str, Any]:
+    """The attestation a version of the text `sha` over `head` stores when the request is a
+    person's own call (`protection.vouched`); {} for any other writer."""
+    if not protection_gate.own_call():
+        return {}
+    return _vouched(head, sha, actor=writer_actor(), at=at)
 
 
 def acting_actor() -> str:

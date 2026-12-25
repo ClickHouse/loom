@@ -50,12 +50,15 @@ PG_SITES: dict[tuple[str, str], str] = {
         "covered by the recount: the pre-copy Postgres serves no write"
     ),
     ("core/authority_copy.py", "forget_summaries"): "the journal floor, no head table",
-    ("erasure/store/steps_pg.py", "scrub_pg_document_people"): (
+    ("erasure/store/steps_pg.py", "_document_heads_page"): (
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
         " and keeps its deleted flag"
     ),
     ("knowledge/store/pg_documents.py", "_purge_by_uris"): (
         "liveness-neutral: a removed document's purge deletes only deleted heads"
+    ),
+    ("knowledge/store/pg_documents.py", "copy_texts"): (
+        "liveness-neutral: the upgrade's copy stores each head without its text"
     ),
     ("core/authority_copy.py", "_batch_sql"): (
         "a deleted org's rows of the pre-copy, which serves no write: covered by the recount"
@@ -114,8 +117,10 @@ def test_every_postgres_head_write_applies_its_usage_change() -> None:
         ("memory/store/pg_memory.py", "_write"),
         ("memory/store/pg_memory.py", "delete_pg_memory_keys"),
         ("knowledge/store/pg_documents.py", "commit"),
+        ("knowledge/store/pg_documents.py", "drop_purged"),
         ("knowledge/store/pg_documents.py", "drop_unbacked"),
         ("knowledge/store/pg_documents.py", "drop_version"),
+        ("knowledge/store/pg_documents.py", "follow_clickhouse"),
         ("erasure/store/steps_pg.py", "_erase_page"),
         ("erasure/store/steps_pg.py", "_erase_knowledge_once"),
     }

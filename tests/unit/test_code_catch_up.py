@@ -480,6 +480,24 @@ async def test_remember_keeps_the_newest_pr_listed(wired) -> None:
     assert wired.noted == [(ORG, TRUNK, "prefix:src/", position, {"past_kept": True})]
 
 
+async def test_the_position_is_kept_only_once_the_reply_may_leave(wired) -> None:
+    """While the transport holds a read for its run's record, the position waits: a list
+    the record refuses moves no position, so the next list from it loses no pull request."""
+    from server.memory.app import read_receipts
+
+    at = NOW - timedelta(days=1)
+    wired.repo.prs = [_pr(812, at)]
+    with read_receipts.holding():
+        refused = await catch_up.handle_code_catch_up(_input(remember=True))
+    assert wired.noted == [] and not refused.remembered
+    with read_receipts.holding() as release:
+        out = await catch_up.handle_code_catch_up(_input(remember=True))
+        assert wired.noted == []
+        await release()
+    assert (out.remembered, out.remember_cause) == (True, "")
+    assert [position for *_, position, _ in wired.noted] == [cu.encode_cursor(at, 812)]
+
+
 @pytest.mark.parametrize("since", ["2026-12-01", "2026-12-01T00:00:00Z#5", COMMIT[:9]])
 async def test_a_list_from_a_date_or_a_commit_has_its_position_checked(wired, since: str) -> None:
     """It can end before the caller's position, which then stays (`already_past`)."""
@@ -540,6 +558,53 @@ async def test_a_pr_without_a_stored_brief_has_no_headline(wired) -> None:
     out = await catch_up.handle_code_catch_up(_input())
     pr = out.groups[0].prs[0]
     assert (pr.headline, pr.brief_stored, pr.callers_changed) == ("", False, [])
+
+
+async def test_a_run_decision_the_pr_lists_is_receipted_at_its_heads_version(wired) -> None:
+    """The handler lists a pull request's runs without their decisions and a run's
+    decision as a `via: run` ref, which carries no version: the answer keeps the version
+    its record was read with, and the ref's read receipt names it."""
+    from server.code.app.read_receipts import catch_up_items
+    from server.memory.domain.read_receipts import MEMORY, Item
+
+    wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
+    decision = {"memory_key": "decision:rounding", "namespace": "team-a", "version": 4}
+    wired.views = LinkedViews({812: [_run(decisions=[{**decision, "scenario": "s"}])]}, 0, ())
+    out = await catch_up.handle_code_catch_up(_input())
+    pr = out.groups[0].prs[0]
+    assert pr.runs[0].decisions is None and [r.via for r in pr.decisions] == ["run"]
+    assert catch_up_items(_input(), out) == [Item(MEMORY, "team-a", "decision:rounding", 4)]
+
+
+@pytest.mark.parametrize("two_prs", [False, True], ids=["one-pr", "two-prs"])
+async def test_a_decision_two_runs_recorded_is_receipted_at_the_printed_refs_version(
+    wired, two_prs: bool
+) -> None:
+    """Two linked runs recorded one decision key, at versions 1 and 2. A pull request lists
+    the key once, from its first run; on two pull requests each lists its own run's. Each
+    printed ref's receipt names the version of the record it printed, never the other
+    run's."""
+    from server.code.app.read_receipts import catch_up_items
+    from server.memory.domain.read_receipts import MEMORY, Item
+
+    def recorded(version: int, line: str) -> dict[str, Any]:
+        key = {"memory_key": "decision:rounding", "namespace": "team-a"}
+        return {**key, "version": version, "scenario": line}
+
+    first = _run(decisions=[recorded(1, "round half up")])
+    second = _run(run_id="run-2", decisions=[recorded(2, "round half to even")])
+    if two_prs:
+        wired.repo.prs = [_pr(812, NOW - timedelta(days=2)), _pr(814, NOW - timedelta(days=1))]
+        wired.views = LinkedViews({812: [first], 814: [{**second, "pr_number": 814}]}, 0, ())
+    else:
+        wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
+        wired.views = LinkedViews({812: [first, second]}, 0, ())
+    out = await catch_up.handle_code_catch_up(_input())
+    printed = [(r.run_id, r.line) for g in out.groups for pr in g.prs for r in pr.decisions]
+    expected = [("run-1", "round half up"), ("run-2", "round half to even")]
+    assert printed == (expected if two_prs else expected[:1])
+    receipted = [Item(MEMORY, "team-a", "decision:rounding", v) for v in (1, 2)]
+    assert catch_up_items(_input(), out) == (receipted if two_prs else receipted[:1])
 
 
 async def test_runs_are_listed_by_goal_with_their_checks_and_decisions_at_the_pr(wired) -> None:

@@ -1,7 +1,7 @@
-"""`public` is a reserved grant subject, kept for writes: no grant is written under it,
-no Loom token carries it, and no sign-up or registration gives a new account that handle.
-Reads are unchanged: a row an older account whose handle is `public` holds is still that
-person's grant, tied to their verified email as on every other path."""
+"""`public` is the public principal, kept for writes: no grant is written under it but a
+public grant on a shared collection, no Loom token carries it, and no sign-up or
+registration gives a new account that handle. A row under `public` is the public
+principal's, never the grant of an older account whose handle is `public`."""
 
 from __future__ import annotations
 
@@ -292,11 +292,12 @@ async def test_no_namespace_is_adopted_by_it(directory: list[dict[str, Any]]) ->
     assert directory == []
 
 
-async def test_reads_keep_the_tie_of_an_account_named_public(
+async def test_a_revoke_of_the_account_named_public_leaves_the_public_rows(
     directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a reader drops the directory's tie between the handle `public` and its
-    verified email: a revoke of the email would then miss the row the gate admits by."""
+    """Fails when a revoke of a person whose older handle is `public` takes the public
+    principal's rows, which every caller reads by. The account keeps its tie to its
+    verified email."""
     live = {"subject": "public", "role": "writer", "status": "active", "revoked_at": None}
 
     async def stored(org: str, namespace: str, spellings: list[str], **_: Any) -> list[str]:
@@ -308,7 +309,7 @@ async def test_reads_keep_the_tie_of_an_account_named_public(
     monkeypatch.setattr(grants_repo, "stored_spellings", stored)
     monkeypatch.setattr(grants_repo, "find_any_grant", find)
     found, unheld = await grants._live_grant_rows("acme", "team", _ADDRESS)
-    assert found == [("public", live)] and unheld is False
+    assert found == [] and unheld is False
     assert "public" in await aliases.subject_aliases("acme", _ADDRESS)
     assert "public" in await aliases.spellings("acme", _ADDRESS)
 
@@ -377,3 +378,28 @@ async def test_a_join_that_writes_nothing_is_answered_over_it(
     joined = await _join("viewer")
     assert (joined.joined, joined.role) == (False, "writer")
     assert ch.inserted == []
+
+
+@pytest.mark.parametrize("subject", ["public", " Public"])
+async def test_a_revoke_of_public_takes_the_public_rows_alone(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, subject: str
+) -> None:
+    """Fails when a revoke of the public principal follows the directory's tie to the
+    person whose older handle is `public` and takes that person's rows too."""
+    live = {
+        spelling: {"subject": spelling, "role": "viewer", "status": "active", "revoked_at": None}
+        for spelling in ("public", _ADDRESS)
+    }
+
+    async def stored(org: str, namespace: str, spellings: list[str], **_: Any) -> list[str]:
+        return [s for s in live if s in {x.lower() for x in spellings}]
+
+    async def find(org: str, namespace: str, subject: str) -> dict[str, Any] | None:
+        return live.get(subject)
+
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored)
+    monkeypatch.setattr(grants_repo, "find_any_grant", find)
+    found, unheld = await grants._live_grant_rows("acme", "team", subject)
+    assert found == [("public", live["public"])] and unheld is False
+    found, _ = await grants._live_grant_rows("acme", "team", _ADDRESS)
+    assert found == [(_ADDRESS, live[_ADDRESS])]

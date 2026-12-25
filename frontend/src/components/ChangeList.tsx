@@ -14,7 +14,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { humanizeError } from "../lib/errorWords";
 import { displayAgent, SENTINEL_AGENTS } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
-import { AGENT, EVERY_AGENT, noChangeLine, showingLine, UNTIL } from "../lib/pastTimeWords";
+import { AGENT, EVERY_AGENT, noChangeLine, showingLine, TEXT_UNCHANGED, UNTIL } from "../lib/pastTimeWords";
 import { setViewParam, useStore } from "../lib/state";
 import { dayBound } from "./DateRange";
 import { MemoryTabs } from "./MemoryTabs";
@@ -65,10 +65,14 @@ const EVERY = "*";
  * The keys that changed after a record time: a filter row that ends the period on a day
  * and keeps the list to one agent, the count of each kind for the whole window as chips
  * that keep the rows to the kinds pressed, then one row a key with its kind, when the
- * change took effect and who wrote it. No row shows a text; a key opens its memory with
- * the change's two versions ticked for a comparison. The coverage sentence says whether the
- * list is whole, and beside Load more a sentence says how many of the changed keys are
- * listed.
+ * change took effect and the writer its newest version stores. A deleted key's row
+ * names the writer of the version that was removed, which is why the name is labelled
+ * `written by`: the audit log names who deleted it. A revised key whose two versions hold
+ * the same text is marked `text unchanged` beside its kind: the row was stored again with
+ * the text it had, or its state alone changed, and without the mark it reads like an edit.
+ * No row shows a text; a key opens its memory with the change's two versions ticked for
+ * a comparison. The coverage sentence says whether the list is whole, and beside Load
+ * more a sentence says how many of the changed keys are listed.
  */
 export function ChangeList({ since, identity }: { since: string; identity: Identity }) {
   const inspect = useStore((s) => s.inspect);
@@ -240,6 +244,9 @@ export function ChangeList({ since, identity }: { since: string; identity: Ident
           <ListRow key={`${c.agent}/${c.user_id}/${c.session_id}/${c.memory_key}`}>
             <div className="flex flex-wrap items-center gap-2">
               <Badge size="sm" state={KINDS.find((k) => k.kind === c.kind)?.state ?? "neutral"} text={c.kind} />
+              {c.kind === "revised" && c.text_changed === false && (
+                <span className="text-xs text-text-muted">{TEXT_UNCHANGED}</span>
+              )}
               <Button
                 type="empty"
                 htmlType="button"
@@ -261,7 +268,7 @@ export function ChangeList({ since, identity }: { since: string; identity: Ident
                 {c.memory_key}
               </Button>
               <span className="text-xs text-text-muted">
-                {`${c.changed_at}${c.actor ? ` · ${c.actor}` : ""}${c.agent ? ` · ${displayAgent(c.agent)}` : ""}`}
+                {`${c.changed_at}${c.actor ? ` · written by ${c.actor}` : ""}${c.agent ? ` · ${displayAgent(c.agent)}` : ""}`}
               </span>
             </div>
           </ListRow>

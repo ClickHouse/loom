@@ -1,0 +1,255 @@
+[
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "The billing export drops cents on large invoices. Fix the rounding in src/billing/export.py and keep the CSV columns in the order that the finance importer reads."
+    }
+  },
+  {
+    "event": "PostToolUse",
+    "tool": "Read",
+    "input": {
+      "file_path": "/home/dev/app/src/billing/export.py"
+    },
+    "fields": {
+      "tool_response": {
+        "type": "text",
+        "file": {
+          "filePath": "/home/dev/app/src/billing/export.py",
+          "content": "def total(lines):\n    return round(sum(float(line.amount) for line in lines), 2)\n"
+        }
+      }
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "continue"
+    }
+  },
+  {
+    "event": "PostToolUse",
+    "tool": "Read",
+    "input": {
+      "file_path": "/home/dev/app/src/billing/money.py"
+    },
+    "fields": {
+      "tool_response": {
+        "type": "text",
+        "file": {
+          "filePath": "/home/dev/app/src/billing/money.py",
+          "content": "def cents(amount):\n    return Decimal(amount).quantize(Decimal('0.01'))\n"
+        }
+      }
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Use the decimal helper there instead of a float sum."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "yes"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Does the header of the CSV stay the same for the finance importer?"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "now run the tests"
+    }
+  },
+  {
+    "event": "PostToolUseFailure",
+    "tool": "Bash",
+    "input": {
+      "command": "pytest -q tests/billing"
+    },
+    "fields": {
+      "error": "Exit code 1\nE       assert Decimal('10.01') == Decimal('10.00')\nFAILED tests/billing/test_export.py::test_total\n1 failed, 14 passed in 0.62s"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Also add a case for a refund line with a negative amount."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Next, let's look at the login session: two tabs refresh the session token at once and the user is signed out."
+    }
+  },
+  {
+    "event": "PostToolUse",
+    "tool": "Read",
+    "input": {
+      "file_path": "/home/dev/app/web/auth/session.ts"
+    },
+    "fields": {
+      "tool_response": {
+        "type": "text",
+        "file": {
+          "filePath": "/home/dev/app/web/auth/session.ts",
+          "content": "export async function refresh() {\n  return post('/session/refresh');\n}\n"
+        }
+      }
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Which cookie holds the refresh token in the browser?"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "yes, and shorten the access token to ten minutes"
+    }
+  },
+  {
+    "event": "PostToolUse",
+    "tool": "Read",
+    "input": {
+      "file_path": "/home/dev/app/web/auth/tabs.ts"
+    },
+    "fields": {
+      "tool_response": {
+        "type": "text",
+        "file": {
+          "filePath": "/home/dev/app/web/auth/tabs.ts",
+          "content": "export const channel = new BroadcastChannel('session');\n"
+        }
+      }
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Make the second tab wait for the running refresh in web/auth/session.ts."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "continue"
+    }
+  },
+  {
+    "event": "PreCompact",
+    "fields": {
+      "trigger": "auto"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Add a test for two tabs that refresh the session token at once."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "commit it"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Unrelated: the canary deploy to staging rolls back before the cache is warm. Find the probe delay and raise it."
+    }
+  },
+  {
+    "event": "PostToolUse",
+    "tool": "Read",
+    "input": {
+      "file_path": "/home/dev/app/deploy/chart/values.yaml"
+    },
+    "fields": {
+      "tool_response": {
+        "type": "text",
+        "file": {
+          "filePath": "/home/dev/app/deploy/chart/values.yaml",
+          "content": "readinessProbe:\n  initialDelaySeconds: 5\n"
+        }
+      }
+    }
+  },
+  {
+    "event": "SubagentStart",
+    "fields": {
+      "agent_id": "a1",
+      "agent_type": "Explore"
+    },
+    "input": {
+      "subagent_type": "Explore",
+      "prompt": "List every place that sets the readiness probe delay of the canary deploy."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Set it to 40 seconds in deploy/chart/values.yaml."
+    }
+  },
+  {
+    "event": "PostToolUse",
+    "tool": "Read",
+    "input": {
+      "file_path": "/home/dev/app/deploy/check.sh"
+    },
+    "fields": {
+      "tool_response": {
+        "type": "text",
+        "file": {
+          "filePath": "/home/dev/app/deploy/check.sh",
+          "content": "set -u\nhelm lint chart --set channel=\"$RELEASE_CHANNEL\"\n"
+        }
+      }
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "run the deploy check"
+    }
+  },
+  {
+    "event": "PostToolUseFailure",
+    "tool": "Bash",
+    "input": {
+      "command": "make deploy-check"
+    },
+    "fields": {
+      "error": "Exit code 1\ndeploy/check.sh: line 2: RELEASE_CHANNEL: unbound variable\nmake: *** [Makefile:61: deploy-check] Error 1"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Try it again with the variable set."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Does a rollback of the canary deploy keep the last releases?"
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "now write the text of the pull request"
+    }
+  }
+]

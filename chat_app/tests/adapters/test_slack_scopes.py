@@ -1,0 +1,73 @@
+"""The app manifest asks for exactly the scopes the adapter's calls and events need."""
+
+from __future__ import annotations
+
+import copy
+import inspect
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from loom_chat_app.adapters.slack import scopes
+from loom_chat_app.adapters.slack.calls import METHODS, Method
+
+CALLED = scopes.called_methods()
+
+
+def manifest() -> dict[str, Any]:
+    return copy.deepcopy(scopes.load_manifest())
+
+
+def problems(listed: dict[str, Any], methods: Any = METHODS) -> list[str]:
+    return scopes.scope_problems(listed, methods, scopes.EVENTS, CALLED)
+
+
+def test_the_manifest_the_methods_and_the_code_agree() -> None:
+    assert CALLED == set(METHODS)
+    assert problems(manifest()) == []
+    assert scopes.needed_scopes() == frozenset(manifest()["oauth_config"]["scopes"]["bot"])
+
+
+@pytest.mark.parametrize("scope", sorted(scopes.needed_scopes()))
+def test_a_needed_scope_missing_from_the_manifest_is_named(scope: str) -> None:
+    listed = manifest()
+    listed["oauth_config"]["scopes"]["bot"].remove(scope)
+    assert problems(listed) == [f"manifest lacks scope: {scope}"]
+
+
+def test_an_unneeded_scope_in_the_manifest_is_named() -> None:
+    listed = manifest()
+    listed["oauth_config"]["scopes"]["bot"].append("files:read")
+    assert problems(listed) == ["manifest lists unneeded scope: files:read"]
+
+
+def test_a_declared_method_the_code_never_calls_is_named() -> None:
+    methods = {**METHODS, "chat.update": Method("bot", frozenset({"chat:write"}))}
+    assert problems(manifest(), methods) == ["declared but never called: chat.update"]
+
+
+def test_a_called_method_left_undeclared_is_named() -> None:
+    methods = {m: spec for m, spec in METHODS.items() if m != "auth.test"}
+    assert problems(manifest(), methods) == ["called but not declared: auth.test"]
+
+
+def test_the_app_token_s_method_adds_no_bot_scope() -> None:
+    methods = {**METHODS, "apps.connections.open": replace(METHODS["auth.test"], token="app")}
+    assert problems(manifest(), methods) == []
+
+
+def test_the_events_and_socket_mode_match_the_code() -> None:
+    listed = manifest()
+    listed["settings"]["event_subscriptions"]["bot_events"].append("reaction_added")
+    listed["settings"]["socket_mode_enabled"] = False
+    assert problems(listed) == [
+        "manifest events differ: ['app_mention', 'message.im', 'reaction_added'] "
+        "!= ['app_mention', 'message.im']",
+        "socket mode off while apps.connections.open is called",
+    ]
+
+
+def test_the_check_has_no_exemption_list() -> None:
+    source = inspect.getsource(scopes)
+    for word in ("EXEMPT", "ALLOW", "IGNORE", "SKIP"):
+        assert word not in source.upper()

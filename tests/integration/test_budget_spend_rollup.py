@@ -304,7 +304,7 @@ async def test_a_user_erasure_removes_the_users_rollup_rows_and_keeps_the_namesp
     _insert(ch_client, "loom.agent_events", [(now, at, org, "n", "alice", "memory.ask", 1)])
     ch_client.command("SYSTEM REFRESH VIEW loom.agent_spend_hourly_refresh")
     started = time.monotonic()
-    await steps_memory.scrub_events_by_user(org, "alice", ch=ch)
+    await steps_memory.scrub_events_by_user(org, "alice", ["alice"], ch=ch)
     assert time.monotonic() - started < 30
     # n == 2 shows the refresh folded the event; a fold after the scrub would have left
     # an `<erased>` u row, so u == 0 shows it folded under alice and the step removed it.

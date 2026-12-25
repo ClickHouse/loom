@@ -136,7 +136,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, existing: Any) -> None:
         base.update(overrides)
         return base
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _build)
     # The stub builder returns partial rows; the funnel's full-row check is
     # pinned in test_rmt_write_is_typed.
@@ -487,7 +487,7 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
             on_inserted()
         return None
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids)
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **kw: {"status": ""})
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     ids = [f"m{i}" for i in range(40)]
@@ -538,7 +538,7 @@ async def test_reject_writes_version_rows_and_updates_no_embeddings_part(
 
 def _lock_session(monkeypatch: pytest.MonkeyPatch, memory_id: str, mode: str) -> None:
     """Lock one session's head of the key, as memory.lock leaves it."""
-    real = lifecycle.heads_by_ids
+    real = lifecycle.heads_by_ids_for_write
 
     async def _heads(*args: Any, **kw: Any) -> dict[str, Any]:
         return {
@@ -548,7 +548,7 @@ def _lock_session(monkeypatch: pytest.MonkeyPatch, memory_id: str, mode: str) ->
             for mid, row in (await real(*args, **kw)).items()
         }
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", _heads)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", _heads)
 
 
 @pytest.mark.asyncio
@@ -678,6 +678,6 @@ def _wire_sessions(monkeypatch: pytest.MonkeyPatch, ch: _CH) -> None:
         )
     }
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", _current)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)

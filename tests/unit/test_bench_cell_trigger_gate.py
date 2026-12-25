@@ -692,6 +692,7 @@ async def test_stage_commits_the_block_with_its_documents_through_the_real_inter
     assert commit.await_args.kwargs == {
         "writer": gate.SUBJECT,
         "rules": {("org", "ns"): ""},
+        "protection": frozenset(),
         "targets": 7,
         "documents": block.documents,
     }

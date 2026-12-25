@@ -288,6 +288,9 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     async def _grant_rows(rows: list[dict[str, Any]], **_: Any) -> None:
         world.written.append(("loom.namespace_grants", rows))
 
+    async def _an_account(org: str, person: str) -> str:
+        return person  # every owner the cases name is an email verified for an account
+
     for module in (registry, namespace_snapshot):
         monkeypatch.setattr(module, "get_client", lambda: world)
         monkeypatch.setattr(module, "account_change", _held)
@@ -296,6 +299,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     monkeypatch.setattr(grants_repo, "held_by_others", _nobody_else)
     monkeypatch.setattr(grants_repo, "insert_rows", _grant_rows)
     monkeypatch.setattr(registry, "subject_aliases", _alone)
+    monkeypatch.setattr(registry, "verified_owner", _an_account)
     monkeypatch.setattr("server.auth.directory.directory", _Names)
     monkeypatch.setattr("server.observability.audit.emit_strict", _none)
     return world
@@ -363,7 +367,7 @@ def test_a_new_name_takes_writer_by_the_gate_s_check(
     async def _admin_elsewhere(*_: Any, **__: Any) -> Role:
         return Role.ADMIN
 
-    monkeypatch.setattr(authz, "_creator_grant", _no_grant)
+    monkeypatch.setattr(authz, "creator_grant", _no_grant)
     monkeypatch.setattr("server.auth.delegation.creator_account_active", _active)
     monkeypatch.setattr("server.auth.delegation.creator_best_grant", _admin_elsewhere)
     for token in (

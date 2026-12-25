@@ -32,6 +32,11 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revisions"): (
         "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
     ),
+    ("server/knowledge/store/vector_copy.py", "<module>"): (
+        "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
+        "target's stamps, as the chunk copy sets them; the copy fill copies a namespace's "
+        "own chunks with their stamps"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.
@@ -55,6 +60,14 @@ COMPUTED_TARGETS = {
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
+    ("server/erasure/store/removal_markers.py", "_insert_sql"): (
+        "the audit removal markers, outside namespace retention: each dropped at its own "
+        "`drop_after`"
+    ),
+    ("server/erasure/store/steps_ledgers.py", "<module>"): (
+        "the entity pairs, outside namespace retention: a user erasure writes each pair "
+        "row that names the user again in its own (org, namespace)"
+    ),
     ("server/erasure/store/steps_memory.py", "<module>"): (
         "the alias map, outside namespace retention: a user erasure maps a mention as "
         "itself in its own (org, namespace)"
@@ -81,6 +94,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/item_links.py", "<module>"): (
         "a source removal's retraction into the link, alias and derivation tables, outside "
         "namespace retention: each row copied within its own (org, namespace)"
+    ),
+    ("server/knowledge/store/link_audits.py", "_retire"): (
+        "the link audit labels, outside namespace retention: a retire writes each live "
+        "sample and label again one version up in its own (org, namespace)"
     ),
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
@@ -129,6 +146,10 @@ COMPUTED_TARGETS = {
         "namespace's stamps (`retention_stamps.stamp_rows`), the audit rows carry none"
     ),
     ("server/memory/store/webhooks.py", "mark_dead"): "webhook attempts",
+    ("server/storage/retention_state.py", "_reset_sql"): (
+        "the retention ledgers, outside namespace retention: a restore writes an entry again "
+        "in its own table"
+    ),
 }
 
 # Materialized views whose target is a stamped table: why they copy the stamps.

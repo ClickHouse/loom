@@ -140,6 +140,19 @@ describe("protected raw event responses", () => {
     expect(withheld.state.value).toBe("protected");
   });
 
+  it("observes an event-stream answer of request() as stream() does", async () => {
+    const { root, state } = family();
+    const transport = new Transport({
+      baseUrl: "http://inert.invalid",
+      sessionProtection: root,
+      fetch: async () => new Response(wire, { headers }),
+      logLevel: "off",
+    });
+    const response = await transport.request("POST", "/mcp", { json: {} });
+    expect(await response.text()).toBe(wire);
+    expect(state.value).toBe("protected");
+  });
+
   it("preserves the unbound Response identity and bytes", async () => {
     const response = new Response(wire, { headers });
     const transport = new Transport({ baseUrl: "http://inert.invalid", fetch: async () => response, logLevel: "off" });

@@ -285,7 +285,14 @@ class _Budget:
         return self.checks > self.after
 
 
-async def _pass_order(resume: str, budget: _Budget, *, hang_in: str = "") -> tuple[list[str], Any]:
+async def _pass_order(
+    resume: str,
+    budget: _Budget,
+    *,
+    hang_in: str = "",
+    entries: list[Any] | None = None,
+    result: Any = None,
+) -> tuple[list[str], Any]:
     import asyncio
 
     from server.workers import pass_context
@@ -303,7 +310,7 @@ async def _pass_order(resume: str, budget: _Budget, *, hang_in: str = "") -> tup
     ctx = pass_context.begin("code_pr_history", resume_cursor=resume)
     with (
         patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
-        patch("server.code.domain.index.repos.configured_repos", return_value=_three()),
+        patch("server.code.domain.index.repos.configured_repos", return_value=entries or _three()),
         patch.object(w, "_pass_budget", return_value=budget),
         patch.object(w, "_sync_repo", _sync),
         patch.object(w, "_sync_items", _noop),
@@ -315,7 +322,7 @@ async def _pass_order(resume: str, budget: _Budget, *, hang_in: str = "") -> tup
                     async with asyncio.timeout(0.2):
                         await w._run(w.CodePrHistoryResult())
             else:
-                await w._run(w.CodePrHistoryResult())
+                await w._run(result or w.CodePrHistoryResult())
         finally:
             pass_context.clear()
     return seen, ctx
@@ -342,6 +349,21 @@ async def test_pass_cancelled_inside_an_entry_resumes_after_it() -> None:
     assert seen == ["code-a", "code-b"]
     # One entry that outlasts the deadline must not stall the others.
     assert ctx.cursor == "code-c"
+
+
+@pytest.mark.asyncio
+async def test_an_entry_whose_token_waits_for_the_key_manager_reads_no_forge() -> None:
+    """Its stored token has not opened: the forge would be read anonymously, and a private
+    repository would answer 404 on Health. The pass names why and syncs the others."""
+    from server.code.domain.index.repos import TOKEN_UNOPENED
+
+    waiting = repo_config(
+        org="o", namespace="code-w", repo="Org/w", github_token="", github_token_unopened=True
+    )
+    result = w.CodePrHistoryResult()
+    seen, _ = await _pass_order("", _Budget(after=99), entries=[*_three(), waiting], result=result)
+    assert seen == ["code-a", "code-b", "code-c"]
+    assert result.note == f"o/code-w: {TOKEN_UNOPENED}" and result.errors == []
 
 
 def _mirror_reads(

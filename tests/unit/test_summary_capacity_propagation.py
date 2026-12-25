@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import VectorInputTooLargeError
+from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.ask import pool, retrieval_legs
 from server.memory.app.loom_search import fanout, repo_decisions
@@ -191,7 +192,7 @@ async def test_repository_search_preserves_typed_refusal(
             await repo_decisions.search_repo_decisions(_input(), "repository")
         assert raised.value is failure
     else:
-        assert await repo_decisions.search_repo_decisions(_input(), "repository") is None
+        assert await repo_decisions.search_repo_decisions(_input(), "repository") == "dropped"
 
 
 async def test_section_gather_preserves_typed_refusal(
@@ -205,7 +206,7 @@ async def test_section_gather_preserves_typed_refusal(
         raise failure
 
     async def prepare(*_args: Any) -> Any:
-        return None, SimpleNamespace(marked=False)
+        return None, ReadPlan("org")
 
     async def unavailable(*_args: Any) -> Any:
         raise RuntimeError("ordinary unavailable section")
@@ -236,6 +237,8 @@ async def test_section_gather_preserves_typed_refusal(
         assert result["memory"]["results"] == []
         assert result["memory"]["error"] == "RuntimeError"
         assert result["knowledge"]["results"] == []
+        # the knowledge leg's own failure, not a stub the section could not read
+        assert result["knowledge"]["error"] == "RuntimeError"
         legs = {leg.leg: leg for leg in coverage.legs}
         assert legs["memory"].state == legs["knowledge"].state == "unavailable"
         assert legs["memory"].reason == "INTERNAL_ERROR"

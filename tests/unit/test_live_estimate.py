@@ -19,7 +19,15 @@ from server.clients import upstream_draw
 from server.live.app import broker
 from server.live.app.engines import clickhouse
 from server.live.domain import outcomes
-from server.live.domain.model import Estimate, Leg, LegResult, Limits, Operation, Param
+from server.live.domain.model import (
+    Estimate,
+    Leg,
+    LegResult,
+    Limits,
+    Operation,
+    Param,
+    estimate_ceiling,
+)
 from tests.fixtures.live.clickhouse import (
     ScriptedClient,
     ch_operation,
@@ -198,7 +206,7 @@ def test_the_ceiling_is_the_lower_of_the_operations_and_the_sources(
     own: int | None, source: int, ceiling: int
 ) -> None:
     op = replace(OP, estimate_max_rows=own)
-    assert clickhouse.estimate_ceiling(op, Limits(estimate_max_rows=source)) == ceiling
+    assert estimate_ceiling(op, Limits(estimate_max_rows=source)) == ceiling
 
 
 async def test_an_estimate_only_call_reads_no_rows_and_is_never_cached(

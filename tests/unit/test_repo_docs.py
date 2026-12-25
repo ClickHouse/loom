@@ -423,6 +423,71 @@ async def test_the_repositorys_document_list_leaves_file_documents_out(monkeypat
     )
 
 
+async def test_a_reader_the_label_scope_narrows_is_never_served_another_readers_listing(
+    monkeypatch,
+) -> None:
+    """The listing is kept per namespace for every reader, so only a reader under the plain
+    filter reads or fills the cache. Fails when a reader who does not hold a lapsed removal
+    entry is served the hidden document from the listing a holder filled, or a holder is
+    served the short listing a narrowed reader filled."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.knowledge.app import document_reads, source_access
+
+    entry = "r#0:default_label"
+    stored = [
+        {"namespace": "code-kj", "source_uri": "doc://runbook", "reach_removed": []},
+        {"namespace": "code-kj", "source_uri": "doc://plan", "reach_removed": [entry]},
+    ]
+    narrowed, reads = False, 0
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"code-kj": (entry,)} if narrowed else {})
+
+    async def resolve(inp, *, scope=None):
+        return document_reads.ListRequest(inp, (inp.namespace,), None)
+
+    async def prepare(org, namespaces):
+        return source_access.ReadPlan(org)
+
+    async def run(request, plan, *, living):
+        # The converted read: the request's label condition over the stored rows.
+        nonlocal reads
+        reads += 1
+        scope = await label_scope.scope(ORG, request.namespaces)
+        rows = [
+            SimpleNamespace(source_uri=doc["source_uri"], title="", description="")
+            for doc in stored
+            if label_scope.admits(doc, scope)
+        ]
+        return SimpleNamespace(
+            output=SimpleNamespace(rows=rows), marked=False, lost=False, proofs=None
+        )
+
+    label_scope.install(loader)
+    monkeypatch.setattr(document_reads, "resolve_list", resolve)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(document_reads, "run_checked_list", run)
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate({"code-kj"}))
+
+    async def listed() -> list[str]:
+        return [doc["source_uri"] for doc in (await rd.list_repo_docs(ORG, "code-kj")).docs]
+
+    every, visible = ["doc://runbook", "doc://plan"], ["doc://runbook"]
+    assert await listed() == every  # a holder fills the cache
+    narrowed = True
+    assert [await listed(), await listed()] == [visible, visible]
+    narrowed = False
+    assert await listed() == every
+    assert reads == 3  # the narrowed reader read the store both times; the holder once
+    rd.reset_cache_for_tests()
+    narrowed = True
+    assert await listed() == visible
+    narrowed = False
+    assert await listed() == every
+    assert reads == 5
+
+
 @pytest.mark.asyncio
 async def test_a_search_under_the_repository_still_finds_a_file_document(monkeypatch) -> None:
     """The search under a repository's scope carries no tag filter, so a document made
@@ -566,6 +631,91 @@ def test_a_merge_the_repository_adds_nothing_to_is_the_base_answer() -> None:
         extra_seen=frozenset(),
     )
     assert out is base and sources is base.results
+
+
+@pytest.mark.asyncio
+async def test_both_searches_fuse_the_one_rewrite_leg_the_request_resolved(monkeypatch) -> None:
+    """The rewrite leg adds its term to the fused score of each hit it ranks, and the
+    merge orders the two searches' hits by that score. Fails when the repository search
+    runs without the leg the base search fused, so its hit falls below a base hit it
+    outranks, when the request asks the model for its rewrite more than once, when the
+    query is embedded after the model call rather than beside it, or once per search, or
+    when the model call, which here outlasts the repository's deadline, counts against
+    it."""
+    from server.knowledge.app import knowledge_search, rewrite_leg
+
+    resolved = rewrite_leg.Rewrite([0.5, 0.5], None)
+    steps: list[str] = []
+    model_asked = asyncio.Event()
+    fused: dict[str, tuple[str, rewrite_leg.Rewrite | None, tuple[float, ...]]] = {}
+    found = {"me": _hit("notes://a", 0.030, "me"), "code-kj": _hit("doc://repo", 0.031)}
+
+    async def resolve(inp: KnowledgeSearchInput) -> rewrite_leg.Rewrite:
+        steps.append(f"model {inp.namespace}")
+        model_asked.set()
+        await asyncio.sleep(0.2)
+        steps.append("answered")
+        return resolved
+
+    async def embed(_embedder: Any, query: str) -> list[float]:
+        await asyncio.wait_for(model_asked.wait(), 1)  # times out unless both run at once
+        steps.append(f"embed {query}")
+        return [0.25, 0.75]
+
+    async def run(request: Any, plan: Any) -> knowledge_search.CheckedSearch:
+        ns = request.input.namespace
+        fused[ns] = (request.input.rewrite, request.rewrite, request.query_vec)
+        term = 1 / 61 if request.rewrite is not None and request.rewrite.vec else 0.0
+        hit = found[ns].model_copy(update={"score": found[ns].score + term})
+        out = KnowledgeSearchOutput(results=[hit], embedding_model="fake")
+        return knowledge_search.CheckedSearch(out, None, SimpleNamespace(marked=False), [], 0)
+
+    monkeypatch.setattr(rewrite_leg, "resolve", resolve)
+    monkeypatch.setattr(knowledge_search, "embed_query", embed)
+    monkeypatch.setattr(knowledge_search, "run_checked_search", run)
+    monkeypatch.setattr(rd.settings, "knowledge_repo_docs_timeout_s", 0.1)
+    rewritten = BASE.model_copy(update={"rewrite": "on"})
+    out = await rd.knowledge_with_repo_docs(rewritten, repo_namespace="code-kj")
+    assert steps == ["model me", f"embed {BASE.query}", "answered"]
+    assert fused == {
+        "me": ("on", resolved, (0.25, 0.75)),
+        "code-kj": ("on", resolved, (0.25, 0.75)),
+    }
+    assert [h.source_uri for h in out.results] == ["doc://repo", "notes://a"]
+
+
+@pytest.mark.asyncio
+async def test_an_embedding_that_fails_a_joined_search_cancels_its_rewrite(monkeypatch) -> None:
+    """Fails when the rewrite's model call of a search joined to a repository's documents
+    outlives the query embedding that failed the search, or a search runs without the
+    query's vector."""
+    from server.knowledge.app import knowledge_search, rewrite_leg
+
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def resolve(_inp: KnowledgeSearchInput) -> rewrite_leg.Rewrite:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    async def embed(_embedder: Any, _query: str) -> list[float]:
+        await started.wait()
+        raise RuntimeError("embedder down")
+
+    async def run(_request: Any, _plan: Any) -> knowledge_search.CheckedSearch:
+        raise AssertionError("a search whose query embedding failed runs no leg")
+
+    monkeypatch.setattr(rewrite_leg, "resolve", resolve)
+    monkeypatch.setattr(knowledge_search, "embed_query", embed)
+    monkeypatch.setattr(knowledge_search, "run_checked_search", run)
+    rewritten = BASE.model_copy(update={"rewrite": "on"})
+    with pytest.raises(RuntimeError, match="embedder down"):
+        await rd.knowledge_with_repo_docs(rewritten, repo_namespace="code-kj")
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio

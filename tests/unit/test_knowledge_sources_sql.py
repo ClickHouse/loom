@@ -66,6 +66,32 @@ async def test_the_sources_retired_since_a_time_are_read() -> None:
     ]
 
 
+def _state(org: str, namespace: str, name: str, detail: str, version: int) -> str:
+    return (
+        "INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version)"
+        f" VALUES ('{org}', '{namespace}', 'knowledge_source:{name}', '{detail}', {version})"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_removal_marks_of_an_orgs_sources_are_read_alone() -> None:
+    """Each source's newest sync state answers its removal mark across namespaces; a state
+    without one, a source with no state and another org's state are left out."""
+    mark = '{"source_id": "s1", "at": "2026-01-02T03:04:05+00:00"}'
+    ch = LocalCH(
+        ddl("code_index_state"),
+        _state("o", "team-a", "decks", '{"files": {"a.md": "1"}}', 1),
+        _state("o", "team-a", "decks", f'{{"files": {{"a.md": "1"}}, "removal": {mark}}}', 2),
+        _state("o", "team-b", "wiki", '{"files": {"b.md": "1"}}', 1),
+        _state("other", "team-c", "notes", f'{{"removal": {mark}}}', 1),
+    )
+    asked = {("team-a", "decks"): "s1", ("team-b", "wiki"): "s2", ("team-c", "notes"): "s3"}
+    assert await store.read_removal_marks("o", asked, ch=ch) == {
+        ("team-a", "decks"): {"source_id": "s1", "at": "2026-01-02T03:04:05+00:00"}
+    }
+    assert await store.read_removal_marks("o", {}, ch=ch) == {}
+
+
 @pytest.mark.asyncio
 async def test_reads_through_finds_only_an_active_source_of_the_namespace() -> None:
     def row(namespace: str, name: str, connection: str, active: bool, version: int) -> str:
@@ -160,6 +186,30 @@ async def test_collection_sources_leave_out_more_names_than_one_parameter_carrie
     listed = await store.collection_sources("acme", hidden=many, limit=10, ch=ch)
     assert listed == [("col-a", "native", "notion")]
     assert ch.statements == 1
+
+
+@pytest.mark.asyncio
+async def test_removed_sources_are_the_names_whose_latest_row_is_inactive_by_kind() -> None:
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        _kinded("team", "live", source_kind="gdrive"),
+        _kinded("team", "gone", source_kind="gdrive"),
+        _kinded("team", "gone", source_kind="gdrive", active=False, version=2),
+        # Its legacy kind column alone names the kind.
+        _kinded("docs", "legacy", kind="gdrive", active=False),
+        # Added again: its latest row is active.
+        _kinded("team", "back", source_kind="gdrive", active=False),
+        _kinded("team", "back", source_kind="gdrive", version=2),
+        _kinded("team", "notes", source_kind="notion", active=False),
+        # The merged kind is the newer column's: not a removed Drive source.
+        _kinded("team", "moved", kind="gdrive", source_kind="notion", active=False),
+    )
+    found = await store.removed_sources(["gdrive"], ch=ch)
+    assert [(s.namespace, s.name, s.kind, s.active) for s in found] == [
+        ("docs", "legacy", "gdrive", False),
+        ("team", "gone", "gdrive", False),
+    ]
+    assert await store.removed_sources([], ch=ch) == []
 
 
 @pytest.mark.asyncio

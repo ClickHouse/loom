@@ -418,6 +418,9 @@ pub enum Error {
     /// attempt of the same call was, and the failure carries that attempt's metadata.
     #[display("automatic session capture is suppressed")]
     AutomaticCaptureSuppressed,
+    /// A reply was truncated and offers no cursor that can advance the walk.
+    #[display("page was truncated without a usable continuation cursor; reduce limit or increase reply_chars")]
+    TruncatedPage,
 }
 
 impl Error {

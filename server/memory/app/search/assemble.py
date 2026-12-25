@@ -9,7 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, private
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -87,7 +87,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.domain.fact_quality import drop_junk_and_restatements
 
-        ctx.all_hits, _dropped = drop_junk_and_restatements(ctx.all_hits)
+        ctx.all_hits, _dropped = drop_junk_and_restatements(
+            ctx.all_hits, settled_only=ctx.input._serve_line is not None
+        )
         if _dropped:
             ctx.actual_work["quality_dropped"] = _dropped
     await hide_pool_duplicates(ctx)
@@ -104,7 +106,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         ctx.all_hits = await date_window.enforce_date_window(
             ctx.all_hits, ctx.input, ctx.actual_work
         )
-    # No anchor row of another agent's private scope either.
+    # No anchor row another agent wrote either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
     if getattr(ctx.input, "reviewed_only", False):
         # On the whole pool, so the window is cut from rows another person reviewed.
@@ -145,6 +147,32 @@ def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:
             ctx.actual_work["key_axis"] = ka_mode
 
 
+def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
+    """The wire hit for a session digest, entity summary or observation hit, which names
+    the class its text is served with (`source_class`) and keeps whether that text repeats
+    an `external` row nobody attested, which probation reads (`_stamp_row_fields`)."""
+    return _stamp_row_fields(
+        h,
+        _MemorySearchHit(
+            memory_key=h.memory_key,
+            memory_type=getattr(h, "memory_type", "semantic") or "semantic",
+            content_excerpt=h.content_excerpt,
+            distance=float(getattr(h, "distance", 1.0)),
+            similarity=1.0 - float(getattr(h, "distance", 1.0)),
+            rank_score=float(getattr(h, "rank_score", 0.0) or 0.0),
+            source_class=str(getattr(h, "source_class", "") or ""),
+            temporal_anchor=getattr(h, "temporal_anchor", "") or "",
+            temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
+            valid_at=getattr(h, "valid_at", "") or "",
+            **_plane_fields(h),
+            status=str(getattr(h, "status", "") or ""),
+            version=int(getattr(h, "version", 0) or 0),
+            namespace=ns,
+            score_components=dict(getattr(h, "score_components", {}) or {}),
+        ),
+    )
+
+
 async def _assemble_final_hits(
     ctx: SearchContext,
     summary_task: asyncio.Task[Any],
@@ -162,27 +190,6 @@ async def _assemble_final_hits(
     )
 
     input = ctx.input
-
-    def _summary_hit_to_wire(ns: str, h: Any) -> _MemorySearchHit:
-        return _stamp_row_fields(
-            h,
-            _MemorySearchHit(
-                memory_key=h.memory_key,
-                memory_type=getattr(h, "memory_type", "semantic") or "semantic",
-                content_excerpt=h.content_excerpt,
-                distance=float(getattr(h, "distance", 1.0)),
-                similarity=1.0 - float(getattr(h, "distance", 1.0)),
-                rank_score=float(getattr(h, "rank_score", 0.0) or 0.0),
-                temporal_anchor=getattr(h, "temporal_anchor", "") or "",
-                temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
-                valid_at=getattr(h, "valid_at", "") or "",
-                **_plane_fields(h),
-                status=str(getattr(h, "status", "") or ""),
-                version=int(getattr(h, "version", 0) or 0),
-                namespace=ns,
-                score_components=dict(getattr(h, "score_components", {}) or {}),
-            ),
-        )
 
     try:
         for ns, sh in await summary_task:
@@ -246,6 +253,7 @@ async def _assemble_final_hits(
         summary_cap=summary_cap,
         bound_component_lifts=ctx.input.search_mode != "rrf",  # bounded lifts; not under rrf
         summary_chars=_summary_chars(input, int(_asm_settings.memory_search_excerpt_chars)),
+        settled_only=input._serve_line is not None,
     )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
@@ -284,6 +292,7 @@ async def _assemble_final_hits(
     from server.memory.app.search_pages import split_tail as _split_tail
 
     ctx.candidates_total, ctx.page_tail = _split_tail(ctx.all_hits, final_hits)
+    ctx.candidate_notes = private.notes_among(ctx.all_hits, input.namespace)
     record_page(ctx)
 
 

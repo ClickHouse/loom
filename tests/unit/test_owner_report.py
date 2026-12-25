@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -15,37 +16,68 @@ from server.memory.app import owner_report as R
 from server.operations.base import Role
 
 
-def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
+@pytest.mark.asyncio
+async def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
     (rows, reads, usage), params = R.build_queries(
         org="acme",
         user_id="u1",
-        scope=R.namespace_scope(["support", "shop"]),
+        scope=await R.namespace_scope("acme", ["support", "shop"]),
         since_hours=48,
         limit=20,
     )
     for sql, _ in (rows, reads, usage):
         assert "user_id = {uid:String}" in sql and "status = 'active'" in sql
         assert "tombstoned_at IS NULL" in sql and "loom.memory FINAL" in sql
-        assert "namespace IN {nss:Array(String)}" in sql
-    # The ledger's filter and the memory subquery's: `namespace` there is
-    # `e.namespace`, by the SELECT alias.
+        assert "(namespace IN {ls_g0:Array(String)})" in sql
+    # The ledger's filter (names alone: it holds no label column) and the memory
+    # subquery's: `namespace` there is `e.namespace`, by the SELECT alias.
     assert "ARRAY JOIN e.returned_keys AS k" in reads[0]
-    assert reads[0].count("namespace IN {nss:Array(String)}") == 2
+    assert reads[0].count("namespace IN {lk_n:Array(String)}") == 1
     assert "loom.memory_usage_totals" in usage[0]
     assert params == {
         "org": "acme",
         "uid": "u1",
         "hours": 48,
         "lim": 20,
-        "nss": ["shop", "support"],
+        "ls_g0": ["shop", "support"],
+        "lk_n": ["shop", "support"],
     }
+
+
+@pytest.mark.asyncio
+async def test_the_memory_reads_leave_out_rows_a_lapsed_removal_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def _scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)), unheld={"shop": ("shop#1:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", _scope)
+    (rows, reads, usage), params = R.build_queries(
+        org="acme",
+        user_id="u1",
+        scope=await R.namespace_scope("acme", ["shop"]),
+        since_hours=48,
+        limit=20,
+    )
+    for sql, _ in (rows, reads, usage):
+        assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in sql
+    # The ledger's own filter names no label column.
+    ledger = reads[0].split("(e.namespace, k) IN", 1)[0]
+    assert "reach_removed" not in ledger and "namespace IN {lk_n:Array(String)}" in ledger
+    assert params["ls_u0"] == ["shop#1:r"]
 
 
 @pytest.mark.asyncio
 async def test_an_inaccessible_scope_runs_no_statement() -> None:
     """Its empty predicate would read every namespace, so it reads none."""
     ch = _CH()
-    for scope in (R.namespace_scope([]), OrgScopeFilter(accessible=False, where="", params={})):
+    for scope in (
+        await R.namespace_scope("acme", []),
+        OrgScopeFilter(accessible=False, where="", params={}),
+    ):
         rep = await R.owner_report(org="acme", user_id="u1", scope=scope, ch=ch)
         assert rep == {"rows": [], "reads": [], "usage": []}
     assert ch.calls == []
@@ -64,9 +96,10 @@ async def test_with_auth_off_the_report_reads_every_namespace(
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", user_id="u1"))
     assert len(ch.calls) == 3
     for sql, params in ch.calls:
-        # no scope parameter bound, and no predicate that would bind one
-        assert set(params) == {"org", "uid", "hours", "lim"}
-        assert not any(p in sql for p in ("{nss:", "{ns_hidden:", "{col_prefix:"))
+        # no scope parameter bound but the reserved names' pattern, and no predicate
+        # that would bind one
+        assert set(params) <= {"org", "uid", "hours", "lim", "ls_r", "lk_r"}
+        assert not any(p in sql for p in ("{ls_t0:", "{ns_hidden:", "{col_prefix:"))
 
 
 class _CH:
@@ -120,7 +153,7 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     the claim, and what the canonical check falls back to."""
     held: dict[str, list[str]] = {"acme": []}
 
-    async def _resolve(org: str, subject: str | None = None) -> list[str]:
+    async def _resolve(org: str, subject: str | None = None, **_: object) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()
@@ -154,7 +187,7 @@ async def test_handler_binds_the_pinned_user_and_sums_rows(
     assert out.user_id == "u1" and out.live_rows == 11
     assert out.reads[0].actor == "sa:bot" and out.reads[0].distinct_keys == 4
     assert out.usage[0].recalls == 12 and out.usage[0].harm == 0
-    assert all(p["uid"] == "u1" and p["nss"] == ["shop"] for _, p in ch.calls)
+    assert all(p["uid"] == "u1" and p["ls_t0"] == "shop" for _, p in ch.calls)
     # a pinned token refuses another user
     with pytest.raises(PermissionError):
         await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", user_id="u2"))
@@ -183,10 +216,10 @@ async def test_a_grant_only_token_is_bounded_to_its_grants(
     # A grant on shop: the report covers shop, and only shop.
     grants["acme"] = ["shop"]
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme"))
-    assert ch.calls and all(p["nss"] == ["shop"] for _, p in ch.calls)
+    assert ch.calls and all(p["ls_t0"] == "shop" for _, p in ch.calls)
     ch.calls.clear()
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme", namespace="shop"))
-    assert ch.calls and all(p["nss"] == ["shop"] for _, p in ch.calls)
+    assert ch.calls and all(p["ls_t0"] == "shop" for _, p in ch.calls)
 
 
 @pytest.mark.asyncio
@@ -313,4 +346,4 @@ async def test_a_delegated_wildcard_token_takes_the_member_path(
     auth = replace(_token(("*",)), creator="alice")
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
     await H.handle_memory_owner_report(OPS.MemoryOwnerReportInput(org="acme"))
-    assert len(ch.calls) == 3 and all(p["nss"] == ["shop"] for _, p in ch.calls)
+    assert len(ch.calls) == 3 and all(p["ls_t0"] == "shop" for _, p in ch.calls)

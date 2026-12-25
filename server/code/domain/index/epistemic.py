@@ -16,7 +16,8 @@ in fact exact. Both are knowable from what the handler already holds:
                  dispatch_seeds_missing  a method seed with no resolvable base
                                          in a namespace whose compiler tier
                                          carries no override relationships
-                 treesitter_only_files   a seed file only the parser indexed
+                 treesitter_only_files   a seed file only the parser indexed, or one
+                                         whose text an open PR's overlay parsed
                  external_calls          a seed file the index holds no
                                          symbols for at all (outside the
                                          indexed prefixes, unsupported

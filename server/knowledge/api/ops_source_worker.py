@@ -9,11 +9,12 @@ caller. An agent's claim reads the agent's own namespace; any other service acco
 reads the org's rows that name it and starts a turn only in a namespace where the caller
 holds the writer role, the role the turn's commit needs. A commit names its namespace,
 so the gate requires the writer role there first, and the handler then requires the
-assignment; `stored`, `put` and `renew` are gated as a commit is.
+assignment; `stored`, `put`, `put_identities` and `renew` are gated as a commit is.
 Anyone else is answered as for a source that does not exist. Only `stored`, a read, is
-idempotent. `claim`, `put` and `renew` keep no replay (`replays=False`), so their answers
-stay out of every store and a resend runs again; a resend of `commit` under the same
-idempotency key is answered with the first call's answer."""
+idempotent. `claim`, `put`, `put_identities` and `renew` keep no replay
+(`replays=False`), so their answers stay out of every store and a resend runs again; a
+resend of `commit` under the same idempotency key is answered with the first call's
+answer."""
 
 from __future__ import annotations
 
@@ -22,12 +23,17 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimOutput,
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerCommitOutput,
+    KnowledgeSourceWorkerPutIdentitiesInput,
+    KnowledgeSourceWorkerPutIdentitiesOutput,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
     KnowledgeSourceWorkerRenewInput,
     KnowledgeSourceWorkerRenewOutput,
     KnowledgeSourceWorkerStoredInput,
     KnowledgeSourceWorkerStoredOutput,
+)
+from server.knowledge.app.source_worker_identities import (
+    handle_knowledge_source_worker_put_identities,
 )
 from server.knowledge.app.source_worker_turns import (
     handle_knowledge_source_worker_claim,
@@ -81,14 +87,31 @@ knowledge_source_worker_stored = Operation(
     required_role=Role.WRITER,
     criticality="background",
 )
-# The body is a document's text: no diagnostic keeps the arguments. Not audited: the
-# turn's commit carries the counts.
+# The body is a document's text: no diagnostic keeps the arguments. Not audited by the
+# transport: the turn's commit carries the counts, and a copy stored under a label it
+# declared or carries leaves one row with the label's fields and the address's hash.
 knowledge_source_worker_put = Operation(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
     output_model=KnowledgeSourceWorkerPutOutput,
     handler=handle_knowledge_source_worker_put,
+    idempotent=False,
+    required_role=Role.WRITER,
+    ingest=True,
+    retains_no_payload=True,
+    # The answer stays out of every store, the idempotency cache's included.
+    replays=False,
+    criticality="background",
+)
+# The body holds people's names and addresses: no diagnostic keeps the arguments. Not
+# audited: the turn's state carries the counts.
+knowledge_source_worker_put_identities = Operation(
+    name="knowledge.source.worker.put_identities",
+    maturity="experimental",
+    input_model=KnowledgeSourceWorkerPutIdentitiesInput,
+    output_model=KnowledgeSourceWorkerPutIdentitiesOutput,
+    handler=handle_knowledge_source_worker_put_identities,
     idempotent=False,
     required_role=Role.WRITER,
     retains_no_payload=True,
@@ -118,5 +141,6 @@ OPERATIONS: list[Operation] = [
     knowledge_source_worker_commit,
     knowledge_source_worker_stored,
     knowledge_source_worker_put,
+    knowledge_source_worker_put_identities,
     knowledge_source_worker_renew,
 ]

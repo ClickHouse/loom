@@ -20,7 +20,7 @@ Refuse future memory writes whose value matches a pattern.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `pattern` | `str` | required | The text to refuse: as a substring in any case (in a stored value its ASCII letters, in plain text every letter), or as a regex of at most 256 characters, as written (`(?i)` ignores case). |
 | `pattern_type` | `Literal['substring', 'regex']` | `'substring'` | `substring` (plain text) or `regex` (RE2, on writes and in the sweep; bounded at add). |
-| `scope` | `Literal['namespace', 'org', 'global']` | `'namespace'` | Reach: `namespace` (this one), `org` (every namespace; needs org admin) or `global` (every tenant; needs platform admin). |
+| `scope` | `Literal['namespace', 'org', 'global']` | `'namespace'` | Reach: `namespace` (this one), `org` (every namespace; needs org admin) or `global` (every tenant; needs platform admin); MCP serves `namespace` only. |
 | `reason` | `str` | `''` | Why the pattern exists; stored and listed. |
 | `created_by` | `str` | `''` | Author recorded only when the call has no authenticated principal to stamp. |
 | `sweep` | `bool` | `False` | Also tombstone the live rows the pattern already matches: inside this org, and inside the namespace for a namespace-scoped pattern. |
@@ -32,6 +32,7 @@ Refuse future memory writes whose value matches a pattern.
 | `swept` | `int` | Rows the sweep tombstoned; 0 without `sweep`. |
 | `swept_truncated` | `bool` | True when more rows matched than one sweep takes; call `blacklist.sweep`. |
 | `sweep_error` | `str` | "" when the sweep finished, else why not (the pattern is stored either way): `<code>: <message>` (rerun with blacklist.sweep), RE2's reason when a regex cannot run (no query ran), or the kind of error the match query failed with. |
+| `skipped_protected` | `int` | Matched rows the sweep left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 ## `blacklist.list`
 
@@ -41,7 +42,11 @@ List patterns that suppress memory storage.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `scope` | `Literal['namespace', 'org', 'global'] \| None` | `None` | scope=None returns every pattern that applies to this (org, namespace), which includes higher-scoped (org-wide, global) patterns too — the effective rule set, not just the ones literally pinned to this scope. |
@@ -50,6 +55,7 @@ List patterns that suppress memory storage.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_BlacklistRow]` | The live patterns that match the scope filter, newest first. |
 
 ## `blacklist.remove`
@@ -85,9 +91,10 @@ Tombstone the live rows an existing pattern matches.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `pattern_id` | `str` | The pattern swept with, echoed. |
-| `matched` | `int` | Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned. |
+| `matched` | `int` | Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned or left protected. |
 | `tombstoned` | `int` | Rows this call tombstoned. |
 | `truncated` | `bool` | True when more rows matched than one call takes; call again. |
 | `error` | `str` | "" when the sweep finished, else `<code>: <message>` once rows may have landed (call again), RE2's reason when a regex cannot run (no query ran), or the kind of error the match query failed with; a failure before that is the call's. |
+| `skipped_protected` | `int` | Matched rows this call left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 <!-- prettier-ignore-end -->

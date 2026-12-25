@@ -35,8 +35,10 @@ _IMPORT = "an instance import, under `ungoverned`"
 # module.function -> why it writes without calling governed_write itself.
 JOURNALLED_ELSEWHERE = {
     "server.auth.machines._save": _INNER,
+    "server.auth.namespace_labels.put_settings": _INNER,
     "server.code.app.index.maintainers._write_grants": _INNER,
     "server.code.store.index.code_repos._deactivate": _INNER,
+    "server.code.store.index.code_repos._decide_inheritance": _INNER,
     "server.core.org_admins._insert_admin": _INNER,
     "server.core.runtime_overrides._store": _INNER,
     "server.identity.store.invites._put": _INNER,
@@ -48,11 +50,14 @@ JOURNALLED_ELSEWHERE = {
     "server.erasure.store.steps_ledgers.scrub_released_holds_by_namespace": _ERASURE,
     "server.knowledge.store.source_rules.delete_namespaces": _ERASURE,
     "server.knowledge.store.sources.erase_connected_owner": _ERASURE,
-    "server.knowledge.store.sources.erase_worker_owner": _ERASURE,
+    "server.knowledge.store.sources.erase_worker_owner": (
+        "an owner's deletion of its worker sources, which the `source_worker.owner_delete` "
+        "removal records"
+    ),
     "server.knowledge.store.sources.erase_worker_accounts": (
         "an offline restore's removal of the worker sources it restored, under `ungoverned`"
     ),
-    "server.knowledge.store.sources.retire_frozen": _ERASURE,
+    "server.knowledge.store.sources._retire_where": _ERASURE,
     "server.knowledge.store.legal_holds.delete_older_versions": (
         "drops versions below a hold's newest, under `store.superseded`"
     ),

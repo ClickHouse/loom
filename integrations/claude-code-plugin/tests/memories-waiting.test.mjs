@@ -1384,7 +1384,7 @@ test("list: a suggestions read that fails says so and keeps the Stop count's mar
   let suggestionsAnswer = () => ({ http: 503, body: { error: "busy" } });
   const server = await standIn({
     "memory.proposals": () => page([]),
-    "memory.suggestions": (body) => suggestionsAnswer(body),
+    "memory.suggestions": () => suggestionsAnswer(),
   });
   const h = scratchHome();
   try {

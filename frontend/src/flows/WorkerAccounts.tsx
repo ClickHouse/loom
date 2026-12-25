@@ -2,7 +2,9 @@
  * A person's own accounts on the source worker profiles a collection approves, from the
  * Sources list. A profile a person authorizes is connected here: the start answers the
  * authorization server's address and the browser leaves for it. A profile an operator
- * provisions shows the command that enrolls the connection. A connected account is
+ * provisions takes the connection's ID and generation, as the operator gave them, and
+ * enrolls it: the two are checked for their shape alone, sent as typed and kept only
+ * while the dialog is open. A connected account is
  * disconnected, which ends Loom's reads at once and keeps the stored copies, and opens the
  * panel of what its server supports, which a person reads before choosing how a source is
  * read. A caller who may add sources to the collection registers a worker source from a
@@ -11,17 +13,18 @@
 import { lazy, Suspense, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { TextField } from "@clickhouse/click-ui/TextField";
 import { startWorkerConnect } from "../api/connections";
 import {
   disconnectWorkerAccount,
+  enrollWorkerAccount,
   listWorkerAccounts,
   type WorkerAccountChoice,
   type WorkerAccountIds,
   type WorkerProfileCursor,
 } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
-import { CopyButton } from "../components/CopyButton";
-import { Loading } from "../components/ui";
+import { fieldError, Loading } from "../components/ui";
 import { ListPager } from "../components/ui/ListPager";
 import { ListState } from "../components/ui/ListState";
 import { Modal } from "../components/ui/Modal";
@@ -29,7 +32,7 @@ import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { isOpAbsent } from "../lib/opAbsent";
-import { workerAccountStatusWords } from "../lib/workerStatusWords";
+import { WORKER_MODE_WORDS, workerAccountStatusWords, workerEnrollStatusWords } from "../lib/workerStatusWords";
 
 const WorkerCapabilitiesDialog = lazy(() =>
   import("./WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
@@ -39,12 +42,6 @@ const WorkerSourceAddDialog = lazy(() =>
 );
 
 const PAGE_SIZE = 20;
-
-const MODE_WORDS = new Map([
-  ["live", "live reads"],
-  ["snapshot", "snapshots"],
-  ["selected_refresh", "scheduled refreshes"],
-]);
 
 const KEPT =
   "Loom stops reading with this account now. Sources that read through it stop; their stored copies are kept, are not served, and are removed when you retire the source.";
@@ -59,6 +56,20 @@ const DISCONNECTED = new Map([
 
 const NO_CONNECT = "Connecting is not available here";
 
+/** What the accounts list says on a server without the op. */
+export const ACCOUNTS_ABSENT = "Worker accounts are not available on this deployment yet.";
+
+// The shapes the server's input model takes of a connection's ID and generation. They
+// are checked so that a slip is said under its field; the server judges everything else.
+const CONNECTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GENERATION = /^[1-9][0-9]{0,18}$/;
+const ID_SHAPE = "A connection ID looks like 6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10.";
+const GENERATION_SHAPE = "A generation is a whole number from 1.";
+
+/** What is typed into the one row being enrolled. `checked`: a press found a malformed
+ *  value, so each field says its problem. */
+type Typed = { key: string; id: string; generation: string; checked: boolean };
+
 type Page =
   | { kind: "loading" }
   | { kind: "ready"; rows: WorkerAccountChoice[]; more: boolean }
@@ -67,11 +78,14 @@ type Page =
 
 const rowKey = (row: WorkerAccountChoice) => `${row.worker_id}/${row.profile_digest}`;
 
+/** An id as a row shows it. */
+export const shortId = (id: string) => (id.length > 12 ? `${id.slice(0, 8)}…` : id);
+
 /** An id's first characters; the whole id is the element's title. */
 function ShortId({ id }: { id: string }) {
   return (
     <code className="font-mono" title={id}>
-      {id.length > 12 ? `${id.slice(0, 8)}…` : id}
+      {shortId(id)}
     </code>
   );
 }
@@ -101,8 +115,10 @@ export function WorkerAccountsDialog({
   const [reading, setReading] = useState(true);
   // The latest message, in the dialog's live region.
   const [said, setSaid] = useState("");
-  // The row a connect or a disconnect is running on.
+  // The row a connect, an enrollment or a disconnect is running on.
   const [busy, setBusy] = useState<string | null>(null);
+  // One row is typed into at a time, and the values are dropped when the dialog closes.
+  const [typed, setTyped] = useState<Typed | null>(null);
   // Rows whose start was refused, and rows whose disconnect the worker has not confirmed.
   const [noConnect, setNoConnect] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
@@ -134,11 +150,7 @@ export function WorkerAccountsDialog({
         setState({ kind: "ready", rows: out.profiles ?? [], more: !!out.next_page });
       } catch (e) {
         if (!live()) return;
-        setState(
-          isOpAbsent(e)
-            ? { kind: "refused", words: "Worker accounts are not available on this deployment yet." }
-            : { kind: "error", error: e },
-        );
+        setState(isOpAbsent(e) ? { kind: "refused", words: ACCOUNTS_ABSENT } : { kind: "error", error: e });
       } finally {
         if (live()) setReading(false);
       }
@@ -162,6 +174,37 @@ export function WorkerAccountsDialog({
     } catch {
       // A server without the route, a refusal and a failed request read alike.
       if (mounted.current) setNoConnect((rows) => new Set(rows).add(key));
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const enroll = async (row: WorkerAccountChoice, values: Typed) => {
+    const connectionId = values.id.trim();
+    const connectionGeneration = values.generation.trim();
+    if (!CONNECTION_ID.test(connectionId) || !GENERATION.test(connectionGeneration)) {
+      setTyped({ ...values, checked: true });
+      return;
+    }
+    setBusy(values.key);
+    setSaid("");
+    try {
+      // The generation goes as its typed digits: a number would round one above 2^53.
+      const out = await enrollWorkerAccount(org, namespace, {
+        workerId: row.worker_id,
+        profileDigest: row.profile_digest,
+        connectionId,
+        connectionGeneration,
+      });
+      if (!mounted.current) return;
+      setSaid(workerEnrollStatusWords(out.status));
+      if (out.status !== "ok") return;
+      // The page read again shows the row connected, without its fields.
+      setTyped(null);
+      setNonce((n) => n + 1);
+    } catch (e) {
+      if (mounted.current)
+        setSaid(isOpAbsent(e) ? "Enrolling is not available on this deployment yet." : humanizeError(e));
     } finally {
       if (mounted.current) setBusy(null);
     }
@@ -254,6 +297,9 @@ export function WorkerAccountsDialog({
             // read of the page answers the row as not connected, and it still asks again.
             const waiting = pending.has(key);
             const connectionId = row.connection_id;
+            // A server that does not say whether the worker enrolls shows the fields.
+            const enrolls = !row.account_linked && !person && row.enrollment_configured !== false;
+            const values = typed?.key === key ? typed : { key, id: "", generation: "", checked: false };
             return (
               <li key={key} className="flex flex-wrap items-start gap-3 py-3 text-sm">
                 <div className="min-w-0 flex-1 basis-60 space-y-1">
@@ -269,21 +315,13 @@ export function WorkerAccountsDialog({
                   </div>
                   <p className="m-0 text-xs text-text-muted">
                     Approved for{" "}
-                    {row.approved_modes.map((mode) => MODE_WORDS.get(mode) ?? mode).join(", ") || "no mode"}
+                    {row.approved_modes.map((mode) => WORKER_MODE_WORDS.get(mode) ?? mode).join(", ") || "no mode"}
                     {row.approved_team_access ? "; team reads approved" : "; team reads not approved"}
                   </p>
-                  {!row.account_linked && !person && (
-                    <div className="space-y-1">
-                      <p className="m-0">Your operator provisions this connection. Enroll it with:</p>
-                      <code className="block break-all font-mono text-xs">{enrollCommand(namespace, row)}</code>
-                      <CopyButton
-                        text={enrollCommand(namespace, row)}
-                        label="Copy"
-                        ariaLabel="Copy the enroll command"
-                        className=""
-                      />
-                    </div>
+                  {!row.account_linked && !person && !enrolls && (
+                    <p className="m-0">This worker cannot enroll accounts now. Ask your operator.</p>
                   )}
+                  {enrolls && <EnrollFields values={values} off={busy !== null} onChange={setTyped} />}
                   <p aria-live="polite" className="m-0 text-text-muted">
                     {noConnect.has(key) ? NO_CONNECT : ""}
                   </p>
@@ -299,13 +337,24 @@ export function WorkerAccountsDialog({
                     Connect my account
                   </Button>
                 )}
+                {enrolls && (
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    loading={acting}
+                    disabled={busy !== null || !values.id.trim() || !values.generation.trim()}
+                    onClick={() => void enroll(row, values)}
+                  >
+                    Enroll connection
+                  </Button>
+                )}
                 {/* The account is never chosen in the dialog: it is this row's. */}
                 {canAdd &&
                   !addUnserved &&
                   !waiting &&
                   row.account_linked &&
                   connectionId &&
-                  row.approved_modes.some((mode) => MODE_WORDS.has(mode)) && (
+                  row.approved_modes.some((mode) => WORKER_MODE_WORDS.has(mode)) && (
                     <Button
                       type="secondary"
                       htmlType="button"
@@ -386,11 +435,33 @@ export function WorkerAccountsDialog({
   );
 }
 
-/** The command that enrolls an operator's connection on `row`'s profile; the operator gives
- *  the connection's id and generation. */
-function enrollCommand(namespace: string, row: WorkerAccountChoice): string {
+/** The two values an operator gives for a connection, each with its problem under it once
+ *  a press found one. They are drawn as text and held by the dialog. */
+function EnrollFields({ values, off, onChange }: { values: Typed; off: boolean; onChange: (next: Typed) => void }) {
+  const id = useId();
+  const bad = (shape: RegExp, text: string) => values.checked && !shape.test(text.trim());
   return (
-    `loom knowledge source worker-enroll --namespace ${namespace} --worker-id ${row.worker_id}` +
-    ` --profile-digest ${row.profile_digest} --connection-id <id> --connection-generation <n>`
+    <div className="space-y-2">
+      <p className="m-0">Your operator provisions this connection and gives you its ID and generation.</p>
+      <TextField
+        label="Connection ID"
+        className="font-mono"
+        spellCheck={false}
+        autoComplete="off"
+        value={values.id}
+        disabled={off}
+        onChange={(text) => onChange({ ...values, id: text })}
+        {...fieldError(`${id}-id`, bad(CONNECTION_ID, values.id) && ID_SHAPE)}
+      />
+      <TextField
+        label="Generation"
+        inputMode="numeric"
+        autoComplete="off"
+        value={values.generation}
+        disabled={off}
+        onChange={(text) => onChange({ ...values, generation: text })}
+        {...fieldError(`${id}-generation`, bad(GENERATION, values.generation) && GENERATION_SHAPE)}
+      />
+    </div>
   );
 }

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.memory.app import past_time
 from server.memory.store.history import HistoryVersion
@@ -175,9 +176,84 @@ def _judge(bounds: KeyBounds | None, head: Head | None, **kw: Any) -> past_time.
         kw.pop("instants", INSTANTS),
         window=kw.pop("window", None),
         fence=kw.pop("fence", past_time.Fence()),
-        stated_dates_only=False,
+        label=kw.pop("label", LabelScope(targets=("ns",))),
+        stated_dates_only=kw.pop("stated_dates_only", False),
         now=NOW,
     )
+
+
+# A removal entry that lapsed for the reader: the scope leaves out the versions that carry it.
+_ENTRY = "finance#0:default_label"
+_HIDING = LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_a_version_the_scope_leaves_out_hides_the_key_where_it_decides(deleted: bool) -> None:
+    """Three versions of a key, the middle one carrying an entry the reader does not hold:
+    where the middle one decides, the key answers as one that never existed, or as the
+    delete it is, and never with the version below it. Below it the older version answers,
+    above it the newer one, and a read of its exact version answers as one never written.
+    A reader who holds the entry reads the middle version. Fails when a hidden version
+    gives its place to the one below it."""
+    v1, v2, v3 = (_ns(NOW - timedelta(hours=h)) for h in (5, 4, 3))
+    middle: dict[str, Any] = {"value": "B", "reach_removed": [_ENTRY]}
+    if deleted:
+        middle["tombstoned_at"] = (NOW - timedelta(hours=4)).replace(tzinfo=None)
+    rows = [_row(v3, value="C"), _row(v2, **middle), _row(v1, value="A")]
+    bounds = _bounds(v3, last_delete=v2 if deleted else None)
+
+    def at(hours: float, label: LabelScope = _HIDING, **kw: Any) -> past_time.KeyAnswer:
+        instants = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=hours)), **kw)
+        return _judge(bounds, _head(v3), rows=rows, instants=instants, label=label)
+
+    def never(hours: float, **kw: Any) -> past_time.KeyAnswer:
+        instants = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=hours)), **kw)
+        return _judge(None, None, instants=instants)
+
+    assert at(4.5).serves_value and at(4.5).row is not None and at(4.5).row.value == "A"
+    assert at(2).serves_value and at(2).row is not None and at(2).row.value == "C"
+    hidden = at(3.5)
+    assert hidden.row is None and not hidden.serves_value
+    if deleted:
+        assert hidden == at(3.5, LabelScope(targets=("ns",)))
+    else:
+        assert hidden == never(3.5)
+        held = at(3.5, LabelScope(targets=("ns",)))
+        assert held.row is not None and held.row.value == "B"
+    exact = at(4, version=v2)
+    assert not exact.found and exact.decision == never(4, version=v2).decision
+    assert at(4, LabelScope(targets=("ns",)), version=v2).found is not deleted
+
+
+def test_a_hidden_version_withheld_for_its_unstated_start_reads_as_missing() -> None:
+    """A read about a world time that asks for stated starts withholds a deciding version
+    whose start is not stated. When the scope hides that version, the key answers as one
+    that never existed and is not counted as a key whose date is not stated. Fails when the
+    withheld version escapes the label check because no row decided."""
+    v1, v2, v3 = (_ns(NOW - timedelta(hours=h)) for h in (5, 4, 3))
+    stated = (NOW - timedelta(days=3)).replace(tzinfo=None)
+    rows = [
+        _row(v3, value="C", valid_at=(NOW - timedelta(hours=1)).replace(tzinfo=None)),
+        _row(v2, value="B", reach_removed=[_ENTRY]),
+        _row(v1, value="A", valid_at=stated),
+    ]
+    instants = Instants(clock="both", record_ns=v3, world=NOW - timedelta(hours=2))
+
+    def at(label: LabelScope) -> past_time.KeyAnswer:
+        return _judge(
+            _bounds(v3),
+            _head(v3),
+            rows=rows,
+            instants=instants,
+            label=label,
+            stated_dates_only=True,
+        )
+
+    held = at(LabelScope(targets=("ns",)))
+    assert held.row is None and held.decision.date_not_stated
+    hidden = at(_HIDING)
+    assert hidden == _judge(None, None, instants=instants)
+    assert not hidden.decision.date_not_stated
 
 
 def test_coverage_is_the_same_for_an_absent_and_a_dropped_key() -> None:
@@ -334,6 +410,7 @@ def _listed(version: int, **cols: Any) -> HistoryVersion:
         "version": version,
         "value": f"text of {version}",
         "agent": "a",
+        "source_class": "",
         "created_at": (NOW - timedelta(days=1)).replace(tzinfo=None),
     }
     return HistoryVersion.from_row({**base, **cols})
@@ -829,11 +906,15 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
     from server.memory.app import handlers, query
 
     version = INSTANTS.record_ns - 1
-    held = _judge(_bounds(version), _head(version), rows=[_row(version, value="the vault code")])
+    # versions written in Loom: the class a field whitelist keeps is the one each stores
+    written = {"source_class": "asserted"}
+    held = _judge(
+        _bounds(version), _head(version), rows=[_row(version, value="the vault code", **written)]
+    )
     deleted = _judge(
         _bounds(version + 5, last_delete=version + 5),
         _head(version + 5, tombstoned_at=NOW),
-        rows=[_row(version, value="kept in history")],
+        rows=[_row(version, value="kept in history", **written)],
     )
     answers = {"copy": replace(held, refused=True), "original": deleted}
     assert (deleted.verdict, deleted.since, deleted.serves_value) == ("value", "deleted", True)
@@ -858,7 +939,7 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
         out = (await query.handle_memory_bulk_get(many)).model_dump(mode="json")
         assert out["coverage"]["namespace"] == "ns"
         dumps = out["results"]
-    shape = {"found": True, "unchanged": False, "verdict": "value"}
+    shape = {"found": True, "unchanged": False, "source_class": "asserted", "verdict": "value"}
     assert dumps["copy"] == {**shape, "value": None, "withheld": "refused", "since": "current"}
     assert dumps["original"] == {
         **shape,
@@ -1659,62 +1740,55 @@ async def test_a_bulk_read_of_no_keys_at_another_time_carries_coverage(
 # ------------------------------------------------------------------ the authority's heads
 
 
-@pytest.mark.parametrize(
-    ("scope_kind", "kept"),
-    [(None, ["mine", "theirs", "other-session"]), ("own_user", ["mine", "other-session"]),
-     ("own_session", ["mine"])],
-)  # fmt: skip
-async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_scope(
-    monkeypatch: pytest.MonkeyPatch, scope_kind: str | None, kept: list[str]
+async def test_under_the_postgres_authority_the_heads_are_read_inside_the_callers_scope(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The authority's read is by exact key and applies no read scope, so the head read drops
-    a head outside it: a token narrowed to one user or one session gets no head, and so
-    no history, of another's key. A deleted head is asked for too."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    """The authority's heads are read for the exact keys asked, inside the caller's read
+    scope and under its label scope of the namespace, which names the shadows it reads
+    (`pg_memory.served_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
+    runs on a Postgres); a deleted head answers as one. Fails when the read gets no read
+    scope, so a token narrowed to one user would get a head, and a history, of another's
+    key."""
+    from server.core.label_scope import LabelScope
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
 
-    owners = {"mine": ("u-1", "s-1"), "theirs": ("u-2", "s-1"), "other-session": ("u-1", "s-2")}
     asked: list[Any] = []
 
-    async def _heads_by_keys(keys: list[Any], **kw: Any) -> dict[Any, dict[str, Any]]:
-        asked.append((list(keys), kw))
+    async def _served(org: str, ids: Any, *, label: Any, scope: Any) -> dict[Any, Any]:
+        asked.append((org, list(ids), label, scope))
         return {
             key: {
                 "memory_id": "00000000-0000-0000-0000-00000000000a",
-                "org": key[0],
-                "namespace": key[1],
-                "agent": key[2],
-                "user_id": key[3],
-                "session_id": key[4],
-                "memory_key": key[5],
+                "org": org,
+                "namespace": "ns",
+                "agent": key[0],
+                "user_id": key[1],
+                "session_id": key[2],
+                "memory_key": key[3],
                 "memory_type": "semantic",
                 "value": "v",
                 "confidence": 1.0,
                 "version": 7,
                 "pinned": False,
                 "created_at": NOW - timedelta(days=1),
-                "tombstoned_at": NOW if key[5] == "mine" else None,
+                "tombstoned_at": NOW,
             }
-            for key in keys
+            for key in ids
         }
 
     async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
         return {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "heads_by_keys", _heads_by_keys)
-    scope = (
-        WHOLE_NAMESPACE
-        if scope_kind is None
-        else ReadFilters(scope=scope_kind, user_id="u-1", session_id="s-1")  # type: ignore[arg-type]
-    )
-    ids = [("a", user, session, key) for key, (user, session) in owners.items()]
+    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
     monkeypatch.setattr(store, "_bounds", _no_bounds)
+    scope = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    ids = [("a", "u-1", "s-1", "mine")]
     _, heads, registration = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
     assert registration is None  # no memory window applies under the authority
-    assert sorted(key[3] for key in heads) == sorted(kept)
-    assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
-    assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))
+    assert asked == [("o", ids, LabelScope(targets=("ns",)), scope)]
+    assert heads == {ids[0]: Head(7, NOW, None, NOW - timedelta(days=1))}
 
 
 # ------------------------------------------------------------------ a list at another time
@@ -2117,7 +2191,6 @@ def test_a_cursor_does_not_outlive_the_root_it_was_sealed_under(
         past_time_list._cursor_scope(issued_for), read_at, past_time_list._sealed(KEY)
     )
     assert past_time_list.asked(_list_input(as_of=world, cursor=cursor)) is not None
-    monkeypatch.setattr(settings, "jwt_secret_previous", "the-root-the-cursor-was-sealed-under")
     monkeypatch.setattr(settings, "jwt_secret", "the-root-configured-now")
     with pytest.raises(ValidationError, match="cursor is not one this op issued"):
         past_time_list.asked(_list_input(as_of=world, cursor=cursor))
@@ -2193,6 +2266,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
         query,
         1_000,
         scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=("n's",)),
         after=("a'", "u'", "s'", "k'"),
         limit=11,
         since_s=1_700_000_000,
@@ -2985,6 +3059,31 @@ async def test_coverage_under_an_erasure_is_that_of_the_namespace_without_its_ro
     for answer in (read, erased):
         blocks = [answer.at.model_dump_json(), answer.start.model_dump_json()]  # type: ignore[union-attr]
         assert not any("eras" in block.lower() or "carol" in block.lower() for block in blocks)
+
+
+async def test_coverage_under_a_speaker_erasure_counts_without_the_extractors_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger names a speaker erasure whose reach covers the namespace after the first
+    statements: the counts are read again without the extractor's keys, and the answer is
+    the second reading's. Fails when the counts statement does not carry the fence, which
+    counts the keys a read of the extractor's history would not serve."""
+    from server.memory.store.past_time import ChangeQuery
+
+    _stub(monkeypatch, "none")
+    speaker = '{"v":"speaker:fence","namespaces":["ns"],"decisions_reach":"scope","mirrors":{}}'
+    _no_erasure(monkeypatch, [[{"scope_type": "speaker", "scope_value": speaker}]])
+    asked: list[tuple[bool, tuple[str, ...]]] = []
+
+    async def _counts(query: ChangeQuery, **_k: Any) -> dict[str, int]:
+        asked.append((query.fenced_extractor, query.fenced_users))
+        return {"added": 1} if query.fenced_extractor else {"added": 3}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _counts)
+    since = Instants("record", INSTANTS.record_ns - 500)
+    read = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
+    assert asked == [(False, ()), (True, ())]
+    assert read.changes is not None and read.changes["added"] == 1
 
 
 async def test_coverage_whose_every_reading_meets_a_new_erasure_is_refused(

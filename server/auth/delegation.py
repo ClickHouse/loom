@@ -2,10 +2,11 @@
 
 A child gets requested ∩ the parent token's ceiling ∩ the creator's live
 grants, never more; for a per-namespace child of a primary flat parent the
-ceiling on a standard namespace is the grant itself (`_primary`). The rules
-and the recheck on every request are in docs/guides/tokens-and-grants.md
-(Delegated tokens). `loom mint-token` holds the signing secret and is not a
-delegation.
+ceiling on a standard namespace is the grant itself (`is_primary`). On a
+collection the creator's grants are read as the gate's creator cap reads them
+(`creator_role`). The rules and the recheck on every request are in
+docs/guides/tokens-and-grants.md (Delegated tokens). `loom mint-token` holds
+the signing secret and is not a delegation.
 """
 
 from __future__ import annotations
@@ -19,16 +20,16 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.auth import authz
+from server.auth import authz, sharing
 from server.auth import jwt as jwt_mod
 from server.auth.bearer import refused_token
 from server.auth.bot_flags import NO_FLAGS, BotFlags, to_claim
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
 from server.core import pg, pg_grants, pg_mirrors
-from server.core.errors import LOC_SEGMENT_CHARS, cut_text
+from server.core.errors import cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.pg_registry import equals_any, folded
 from server.core.ttl_cache import TtlCache
@@ -42,6 +43,8 @@ log = logging.getLogger(__name__)
 DEFAULT_TTL_DAYS = 90
 # The longest parent chain a token may carry.
 MAX_CHAIN_DEPTH = 8
+# The most characters of an unknown role's entry its refusal repeats.
+_ROLE_SHOWN_CHARS = 64  # not a setting: a wire bound of the refusal
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,18 @@ class Delegated:
     bot_flags: BotFlags = NO_FLAGS
     # The parent's `ceiling_bound`: a child of a strict bot's call reads within its roles.
     ceiling_bound: bool = False
+    # A delegation token's bot and consent (`AuthorizationClaims.act`): its child reads for
+    # the same bot under the same consent, and ends with it.
+    act: str = ""
+    delegation_id: str = ""
+    # A group consent's group: a child keeps the per-request check of the person's
+    # membership.
+    delegation_group: str = ""
+    # The parent's bound audience (`aud_principal`): a child never reads for a wider one.
+    aud_principal: str = ""
+    # The kind of credential the child is (the `ck` claim, `principals.CREDENTIAL_KINDS`),
+    # which decides the label rules its writes follow.
+    credential_kind: str = ""
 
     @property
     def ttl_days(self) -> int:
@@ -87,6 +102,8 @@ class Delegated:
         consumer: str | None = None,
         capture_origin: str | None = None,
         reads_as_creator: bool = False,
+        live_accounts: bool = False,
+        reads_as_bot: bool = False,
         session_protection: bool = False,
         answer_mirrors: bool = False,
         traffic_class: str | None = None,
@@ -110,12 +127,19 @@ class Delegated:
             parent_iats=self.parent_iats,
             creator=self.creator,
             reads_as_creator=reads_as_creator,
+            live_accounts=live_accounts,
+            reads_as_bot=reads_as_bot,
             session_protection=session_protection,
             answer_mirrors=answer_mirrors,
             saves_to=self.saves_to or None,
             traffic_class=traffic_class,
             bot_flags=to_claim(self.bot_flags),
             ceiling_bound=self.ceiling_bound,
+            act=self.act or None,
+            delegation_id=self.delegation_id or None,
+            delegation_group=self.delegation_group,
+            aud_principal=self.aud_principal,
+            credential_kind=self.credential_kind,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -138,6 +162,11 @@ class Delegated:
             saves_to=self.saves_to,
             bot_flags=self.bot_flags,
             ceiling_bound=self.ceiling_bound,
+            act=self.act,
+            delegation_id=self.delegation_id,
+            delegation_group=self.delegation_group,
+            aud_principal=self.aud_principal,
+            credential_kind=self.credential_kind,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -186,7 +215,8 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
     chain = zip(parent.parent_subjects, parent.parent_iats, strict=True)
     judged = [(parent.subject, issued_at), *chain]
     judged.append((parent.creator or parent.subject, min(iat for _, iat in judged)))
-    cut = await revocation.cutoffs(sorted({s for s, _ in judged} | set(tokens)), org=parent.org)
+    subjects = sorted({s for s, _ in judged} | set(tokens))
+    cut = await revocation.cutoffs(subjects, org=revocation.token_scope(parent.org))
     by_subject = any(s in cut and revocation.kills(cut[s], iat) for s, iat in judged)
     # The sign-in session, first-party too (a logout ends it), owed revocations included.
     ended = bool(parent.session_id) and await revocation.revoked_outright(parent.session_id)
@@ -211,6 +241,7 @@ async def delegate(
     scoped: bool,
     ttl_seconds: int | None,
     is_service_account: bool,
+    credential_kind: str = "",
     ends_with_session: bool = False,
 ) -> Delegated:
     """The child `parent` may mint in `org`. `requested` maps each namespace,
@@ -223,11 +254,15 @@ async def delegate(
     it (`loom.service_accounts`). `ends_with_session` also names a first-party
     sign-in session among the child's `parents`, so the child ends at sign-out as
     a third-party client's always does (the assistant's per-answer token). A list
-    child that may write its parent's `saves_to` namespace saves there too. Raises
+    child that may write its parent's `saves_to` namespace saves there too.
+    `credential_kind`: the kind of credential the child is (the `ck` claim). Raises
     403 AUTH_INSUFFICIENT naming what was refused."""
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
         raise _refuse("a service-account token can only mint service-account tokens")
+    if parent.act and is_service_account:
+        # A child keeps the bot and the consent, which name the person as its subject.
+        raise _refuse("a token a bot holds for a person mints no service-account token")
     parents = [*parent.parents, parent.token_id] if parent.token_id else list(parent.parents)
     if parent.session_id and (ends_with_session or not parent.first_party):
         # A third-party client's session, or a first-party one asked for: what it
@@ -266,6 +301,11 @@ async def delegate(
         is_service_account=is_service_account,
         bot_flags=parent.bot_flags,
         ceiling_bound=parent.ceiling_bound,
+        act=parent.act,
+        delegation_id=parent.delegation_id,
+        delegation_group=parent.delegation_group,
+        aud_principal=parent.aud_principal,
+        credential_kind=credential_kind,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.
@@ -346,8 +386,8 @@ async def _allowed_roles(
         writes = scoped and want is not None and want >= Role.WRITER
         allowed = ceiling_role(parent, org, ns, write=writes)
         if ns != "*":
-            grant = await authz.grant_role_for(org, ns, creator)
-            if scoped and _primary(parent) and not await authz.may_be_restricted(org, ns):
+            grant = await creator_role(org, ns, creator)
+            if scoped and is_primary(parent) and not await authz.may_be_restricted(org, ns):
                 allowed = grant
             else:
                 # A flat child keeps the parent's cap: its one role also
@@ -365,6 +405,29 @@ async def _allowed_roles(
     if not out:
         raise _refuse("cannot delegate access to any of the requested namespaces")
     return out
+
+
+async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
+    """The role `creator` holds on `namespace` through grants alone, no token counted. On a
+    collection, the rule the gate's creator cap reads (`authz.subject_grant_role`): its own,
+    its groups' and everyone's grants there or on a collection above, and a public grant
+    there at viewer. Elsewhere its direct grant (`authz.grant_role_for`, through the
+    request's memo of it that the gate fills for a delegated token), so a service
+    account's inheritance from its own creator does not count. A read that fails answers
+    None, noted: the namespace is refused, never admitted."""
+    if not sharing.is_collection(namespace):
+        return await authz.creator_grant(org, namespace, creator)
+    try:
+        return await authz.subject_grant_role(org, namespace, creator)
+    except Exception as e:  # noqa: BLE001 — an unreadable grant refuses, never admits
+        log.warning(
+            "collection grants of %s on %s not read: %s",
+            log_value(creator),
+            quoted_scope(org, namespace),
+            log_value(e),
+        )
+        note_unreadable()
+        return None
 
 
 def _expand_wildcard(parent: AuthInfo, requested: dict[str, str | None]) -> dict[str, str | None]:
@@ -396,8 +459,8 @@ def delegable_role(name: str | None) -> Role | None:
     named = Role.__members__.get(name.strip().upper())
     if named is not None and named > Role.ADMIN:
         raise _refuse(f"{named.name.lower()} is never delegated")
-    # The entry is the caller's text: cut to the bound of a name in a validation refusal.
-    shown = cut_text(name, LOC_SEGMENT_CHARS)
+    # The entry is the caller's text: cut, so the refusal stays one short line.
+    shown = cut_text(name, _ROLE_SHOWN_CHARS)
     raise HTTPException(
         status_code=422,
         detail={
@@ -407,7 +470,7 @@ def delegable_role(name: str | None) -> Role | None:
     )
 
 
-def _primary(token: AuthInfo) -> bool:
+def is_primary(token: AuthInfo) -> bool:
     """A flat token minted from no other: Loom's own sign-in, or
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
@@ -575,7 +638,9 @@ __all__ = [
     "ceiling_role",
     "creator_account_active",
     "creator_best_grant",
+    "creator_role",
     "delegable_role",
     "delegate",
+    "is_primary",
     "write_ceiling",
 ]

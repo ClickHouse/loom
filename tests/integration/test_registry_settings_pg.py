@@ -25,6 +25,7 @@ from server.memory.app import (
     proposals,
     rerank,
 )
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import code_links, conflicts, curator, reminders, review_gate
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -115,9 +116,9 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
     assert await coverage_sweep_gate.resolve(ORG, "plain") is None
 
     assert await review_gate.read(None, ORG, ["tuned", "plain", "nobody"]) == {
-        "tuned": "independent",
-        "plain": "",
-        "nobody": "",
+        "tuned": NamespaceRules(review="independent"),
+        "plain": NamespaceRules(),
+        "nobody": NamespaceRules(),
     }
     row = await conflicts.namespace_write_row(ORG, "tuned")
     assert {c: row[c] for c in conflicts._WRITE_COLUMNS} == {

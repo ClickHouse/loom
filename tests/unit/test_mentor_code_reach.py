@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextvars
 import inspect
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -44,7 +45,7 @@ from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app import context_pack
-from server.observability import degradations, ledger
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -275,7 +276,6 @@ def world(monkeypatch: pytest.MonkeyPatch, no_directory_ties: None) -> Iterator[
     m.reset_cache()
     nc.reset()
     index_status.reset_repo_status_cache()
-    ledger.set_hint_context("")
 
 
 @pytest.fixture
@@ -351,19 +351,30 @@ def test_the_repository_count_reads_the_callers_org_alone(world: _World) -> None
     assert (facts["repos"], facts["repo_entries"]) == (1, 1)
 
 
+# Each call runs in a copy of the context, as a request does, so the code it publishes
+# ends with it.
 def _over_http(auth: AuthInfo) -> str:
     resp = Response()
     with acting_as(auth):
-        http._mentor_headers(
-            OPERATIONS_BY_NAME["memory.list"], {**_HERE, "session_id": "s1"}, {"items": []}, resp
+        contextvars.copy_context().run(
+            http._mentor_headers,
+            OPERATIONS_BY_NAME["memory.list"],
+            {**_HERE, "session_id": "s1"},
+            {"items": []},
+            resp,
         )
     return str(resp.headers.get("X-Loom-Hint") or "")
 
 
 def _over_mcp(auth: AuthInfo) -> str:
     with acting_as(auth):
-        hint = mcp_outcome._mentor_hint(
-            "memory.list", dict(_HERE), {"items": []}, "s1", mcp_tools.mentor_namer(None)
+        hint = contextvars.copy_context().run(
+            mcp_outcome._mentor_hint,
+            "memory.list",
+            dict(_HERE),
+            {"items": []},
+            "s1",
+            mcp_tools.mentor_namer(None),
         )
     return hint[1] if hint else ""
 

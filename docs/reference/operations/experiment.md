@@ -16,6 +16,7 @@ Record an experiment: what was tried, under which conditions, and its result. te
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -37,6 +38,7 @@ Record an experiment: what was tried, under which conditions, and its result. te
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `memory_key` | `str` | The row's key: the one sent, or the one derived from the name. |
 | `memory_id` | `str` | The id of the writer's row this call wrote. |
 | `record_id` | `str` | The id of the record version written. |

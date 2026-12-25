@@ -19,6 +19,8 @@ from server.identity.api.models_grants import (
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
+    GrantsResolveInput,
+    GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
     GrantsShareAgentInput,
@@ -35,7 +37,9 @@ from server.identity.app.grants import (
     handle_grants_create,
     handle_grants_list,
     handle_grants_pending_for_me,
+    handle_grants_resolve,
     handle_grants_revoke,
+    resolve_audit_subject,
 )
 from server.identity.app.invites import (
     accept_audit_subject,
@@ -71,6 +75,24 @@ grants_list = Operation(
     audit=False,
 )
 
+# A reconciler's question, an admin's as the grants it then writes are: which people a live
+# grant on the namespace already covers. It writes nothing, but it tells an admin which
+# member each of up to 500 addresses is the verified email or alias of, so each answer is
+# audited, with the count of the spellings and their keyed hashes and nothing of the
+# answer. No replay, since a stored answer would outlive the grants it describes.
+grants_resolve = Operation(
+    name="grants.resolve",
+    maturity="experimental",
+    input_model=GrantsResolveInput,
+    output_model=GrantsResolveOutput,
+    handler=handle_grants_resolve,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=resolve_audit_subject,
+    replays=False,
+)
+
 grants_pending_for_me = Operation(
     name="grants.pending_for_me",
     maturity="experimental",
@@ -78,11 +100,11 @@ grants_pending_for_me = Operation(
     output_model=GrantsPendingForMeOutput,
     handler=handle_grants_pending_for_me,
     idempotent=True,
-    # Org-level: the caller's own admin grants decide which namespaces'
-    # queues are read, and for a flat token holding admin or above the
-    # per-namespace gate decides which namespaces with no admin are added;
-    # the transport's role gate is the floor, the query and that gate are
-    # the scope.
+    # Org-level: the subject's admin grants decide which namespaces' queues
+    # are read, a flat token holding admin or above also reads the namespaces
+    # with no admin, and the per-namespace gate grants.approve checks keeps
+    # each row; the transport's role gate is the floor, the query and that
+    # gate are the scope.
     required_role=Role.VIEWER,
     audit=False,
     deployment_scoped=True,
@@ -180,20 +202,25 @@ grants_accept_invite = Operation(
     input_model=GrantsAcceptInviteInput,
     output_model=GrantsAcceptInviteOutput,
     handler=handle_grants_accept_invite,
-    # A second call by its accepter is answered the role they hold, writing nothing,
+    # A second call by its accepter is answered the role they hold, writing no grant,
     # while it is at least the link's, else 404; anyone else's finds the link used and
-    # answers 404, so no reply is replayed.
+    # answers 404.
     idempotent=False,
     required_role=Role.VIEWER,
     audit=True,
     audit_subject=accept_audit_subject,
     skip_namespace_authz=True,
+    # The answer is the role the caller holds now, and what admitted the call (the link's
+    # secret and its maker's standing) is no check a stored answer records: the
+    # idempotency cache keeps none, so a repeat is answered by the handler.
+    replays=False,
 )
 
 
 OPERATIONS: list[Operation] = [
     grants_create,
     grants_list,
+    grants_resolve,
     grants_pending_for_me,
     grants_revoke,
     grants_approve,

@@ -41,6 +41,8 @@ function contract(rung: string | RungView, sets = 1): ContractView {
     deletion_lag_action: "flag",
     qualification: null,
     qualify_requested_at: null,
+    link_pattern: null,
+    revision: null,
   };
 }
 const text = (s: KnowledgeSource) => Object.fromEntries(sourceColumns(s).map((c) => [c.key, c.text]));
@@ -101,6 +103,34 @@ describe("a source's list columns", () => {
     expect(text({ ...SOURCE, contract: three }).mode).toBe("3 data sets");
     expect(text({ ...SOURCE, contract: { ...three, data_sets: [] } }).mode).toBe("—");
     expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
+  });
+
+  // Fails when a running backfill of a source's profile shows no progress while the server
+  // sends none of the sync's, or hides the sync's own progress.
+  it("read a running backfill's counts while the server sends no progress", () => {
+    const derivation = { profile_version: 3, state: "backfill", done: 1200, total: 5000 };
+    expect(text({ ...SOURCE, derivation }).progress).toBe("Re-deriving 1,200 / 5,000");
+    expect(text({ ...SOURCE, derivation: { ...derivation, state: "catch_up" } }).progress).toBe(
+      "Re-deriving 1,200 / 5,000",
+    );
+    expect(text({ ...SOURCE, derivation, progress: { summary: "1,200 of 3,000 files read" } }).progress).toBe(
+      "1,200 of 3,000 files read",
+    );
+    expect(text({ ...SOURCE, derivation: { ...derivation, state: "current" } }).progress).toBe("—");
+    expect(text({ ...SOURCE, derivation: { ...derivation, state: "cancelled" } }).progress).toBe("—");
+    // A reader not shown the counts gets none.
+    expect(text({ ...SOURCE, derivation: { profile_version: 3, state: "backfill", done: 0, total: 0 } }).progress).toBe(
+      "—",
+    );
+    expect(sourceColumns({ ...SOURCE, derivation }).map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

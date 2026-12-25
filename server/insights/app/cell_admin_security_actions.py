@@ -128,7 +128,8 @@ async def blacklist_global_add(input: CellBlacklistGlobalAddInput) -> dict[str, 
 
 async def subject_revoke(input: CellSubjectRevokeInput) -> dict[str, Any]:
     by = _subject()
-    row, kept = await subject_revocation.record(input.subject, by=by, reason=input.reason)
+    # The cell's own revocation names no org: it holds in every org the cell serves.
+    row, kept = await subject_revocation.record(input.subject, org="", by=by, reason=input.reason)
     # The revocation is in force from here: any failure, the action deadline included,
     # leaves the client's outcome unsettled, and running the command again finishes it.
     result = await subject_revocation.finish(input.subject, row, kept, by=by, org="-")

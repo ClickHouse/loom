@@ -12,6 +12,11 @@ rolling (`rolling_since`): a copy derived before that is due at a point of the f
 `rederive_age` its address picks (`spread`), so the copies a source already holds are
 derived again over that span rather than at once. A change of window applies to every
 copy from its own derivation, so a shorter one never makes a copy due or expire later.
+
+The governance pass removes every copy, retired copy and older version that reached its
+expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
+store outside its reach that could hold text derived from a copy is named in
+`DERIVED_STORES`, with why it needs no step, or that it keeps such text to its own TTL.
 """
 
 from __future__ import annotations
@@ -30,10 +35,16 @@ from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 # not a setting: a copy removed for privacy is gone within it (the purge worker's pass
 # plus the vector purge's bound, `PURGE_DUE_BY`)
 PURGE_LEAD: Final = timedelta(hours=24)
-DEFAULT_DAYS: Final = 28  # a rolling source's window when it sets none
-CEILING_DAYS: Final = 30  # the most days a Drive source's terms keep a copy
+# not a setting: the window of every stored source that sets no `rolling_days`
+DEFAULT_DAYS: Final = 28
+# not a setting: the most days a Drive source's terms keep a copy; a source passes it only
+# with a terms attestation
+CEILING_DAYS: Final = 30
 MIN_DAYS: Final = 2  # not a setting: the window less PURGE_LEAD must be a day or more
 MAX_ATTESTED_DAYS: Final = 365  # not a setting: wire contract with a terms attestation
+# not a setting: how long past its re-derive age a copy may wait for its turn before its
+# source counts as overdue
+ALERT_GRACE: Final = timedelta(hours=2)
 # The `source_terms` stamp of a copy derived under a rolling window.
 TERMS: Final = "rolling"
 # The source's options, in its `kind_options`.
@@ -49,6 +60,60 @@ SWEPT_KEY: Final = "rolling_swept_at"
 QUEUE_KEY: Final = "rolling_purge_below"
 # The copies derived again since the source began rolling.
 REDERIVED_KEY: Final = "rederived_total"
+# The media copies handed to transcription again since the source began rolling: each
+# job writes its copy later, so `REDERIVED_KEY` does not count it.
+REDERIVE_QUEUED_KEY: Final = "rederive_queued"
+# The governance pass's keys. When it last swept the source's expired copies; a strict
+# source's copies it removed, a document map: file id -> the revision removed, which no
+# turn fetches again; the age of the oldest live copy and the copies removed with none
+# derived again; whether the decisions mined from the source before its window are
+# stamped, the addresses a legal hold left unstamped, and where a stamping that stopped
+# early resumes (the keyset position of its edges, [] with none under way); and, for a
+# removed source, that every copy it left is gone.
+EXPIRY_SWEPT_KEY: Final = "rolling_expiry_at"
+EXPIRED_KEY: Final = "rolling_expired"
+MAX_AGE_KEY: Final = "max_derived_age_s"
+PURGED_KEY: Final = "purged_unrederived"
+DECISIONS_DONE_KEY: Final = "rolling_decisions_done"
+DECISIONS_HELD_KEY: Final = "rolling_decisions_held"
+DECISIONS_AFTER_KEY: Final = "rolling_decisions_after"
+REMOVED_DONE_KEY: Final = "rolling_removed_done"
+
+# Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
+# purge's tables) needs no step to keep text derived from a rolling copy within the window,
+# or that it keeps such text to its own TTL.
+NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
+NO_COPY_TEXT: Final = "holds no text of a copy"
+# A log whose text a copy can reach, kept to the log's own TTL: no step removes it within
+# the window.
+KEPT_TO_TTL: Final = "keeps what a copy lent it to its own TTL, which can outlast the window"
+# Every such store, with its class and the reason (tests/unit/test_rolling_derived_stores.py
+# pins the list against the schema and the code that writes each).
+DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
+    "loom.llm_response_cache": (
+        NEVER_WRITTEN,
+        "memory.ask answers; an ask over a rolling passage bypasses the cache",
+    ),
+    "loom.learnings_queue": (
+        NEVER_WRITTEN,
+        "curator draft answers; a question over a rolling copy ends rolling_source",
+    ),
+    "loom.session_summaries": (NO_COPY_TEXT, "a session's digest of its own handoff rows"),
+    "loom.entity_summaries": (NO_COPY_TEXT, "no code path derives a new summary; re-embed only"),
+    "loom.embedding_cache": (
+        NO_COPY_TEXT,
+        "vectors only, and a worker call has no request org, so it skips the cache",
+    ),
+    "loom.search_misses": (NO_COPY_TEXT, "the asker and the normalized query"),
+    "loom.search_trace_log": (
+        KEPT_TO_TTL,
+        "the query, the returned keys and their scores; a query Loom composed from records, "
+        "such as an entity memory.ask follows, can hold a rolling copy's words, kept to the "
+        "log's TTL",
+    ),
+    "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
+    "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
+}
 
 Due = Literal["keep", "rederive", "purge"]
 
@@ -61,6 +126,17 @@ class Rolling:
     days: int
     rederive: bool
 
+    @property
+    def expire_age(self) -> timedelta:
+        """The age by which a copy not derived again is due to go, so that a purge started
+        then is done by the window's end."""
+        return timedelta(days=self.days) - PURGE_LEAD
+
+    def rederive_age(self, margin: timedelta) -> timedelta:
+        """The age a copy is derived again at: `margin` before the window ends, never below
+        half the expire age."""
+        return max(timedelta(days=self.days) - margin, self.expire_age / 2)
+
 
 def attested(options: Mapping[str, Any]) -> bool:
     """Whether a source's `kind_options` hold a terms attestation (`answer_attested`)."""
@@ -70,9 +146,24 @@ def attested(options: Mapping[str, Any]) -> bool:
 
 
 def cleared() -> dict[str, Any]:
-    """The sync-state keys of a source that is no longer rolling: no clock, no purge queue
-    and no count, so a window that applies again starts afresh."""
-    return {SINCE_KEY: "", SWEPT_KEY: "", QUEUE_KEY: {}, REDERIVED_KEY: 0}
+    """The sync-state keys of a source that is no longer rolling: no clock, no purge queue,
+    no count and no record of the governance pass's sweeps, so a window that applies again
+    starts afresh and stamps the decisions mined in between."""
+    return {
+        SINCE_KEY: "",
+        SWEPT_KEY: "",
+        QUEUE_KEY: {},
+        REDERIVED_KEY: 0,
+        REDERIVE_QUEUED_KEY: 0,
+        EXPIRY_SWEPT_KEY: "",
+        EXPIRED_KEY: {},
+        MAX_AGE_KEY: 0,
+        PURGED_KEY: 0,
+        DECISIONS_DONE_KEY: False,
+        DECISIONS_HELD_KEY: [],
+        DECISIONS_AFTER_KEY: [],
+        REMOVED_DONE_KEY: False,
+    }
 
 
 def rolling_kind(kind: object) -> bool:
@@ -134,15 +225,28 @@ class Clock:
 
     @property
     def expire_age(self) -> timedelta:
-        """The age by which a copy not derived again is due to go (`due` answers `purge`),
-        so that a purge started then is done by the window's end."""
-        return timedelta(days=self.rolling.days) - PURGE_LEAD
+        """The window's `Rolling.expire_age`, at which `due` answers `purge`."""
+        return self.rolling.expire_age
 
     @property
     def rederive_age(self) -> timedelta:
-        """The age a copy is derived again at: the margin before the window ends, never
-        below half the expire age."""
-        return max(timedelta(days=self.rolling.days) - self.margin, self.expire_age / 2)
+        """The window's `Rolling.rederive_age` at the clock's margin."""
+        return self.rolling.rederive_age(self.margin)
+
+    @property
+    def settled(self) -> bool:
+        """Whether every copy derived before the source began rolling is past its expire
+        age: derived again by now, or due to go."""
+        return self.now >= self.since + self.expire_age
+
+    def overdue(self, oldest: timedelta) -> bool:
+        """Whether a source whose oldest copy within its expire age is `oldest` old is behind
+        on deriving its copies again: it derives again, it is `settled`, and that copy is
+        `ALERT_GRACE` past its re-derive age, or halfway to its expire age where the margin
+        leaves less than twice that, so a copy counts before the sweep removes it at any
+        margin. A strict source derives none again: never."""
+        grace = min(ALERT_GRACE, (self.expire_age - self.rederive_age) / 2)
+        return self.rolling.rederive and self.settled and oldest >= self.rederive_age + grace
 
     @property
     def sweep_every(self) -> timedelta:
@@ -195,6 +299,16 @@ def clock(
     return Clock(rolling, since, timedelta(hours=margin_h), now), keys
 
 
+def expired_map(detail: Mapping[str, Any], window: Rolling) -> dict[str, str]:
+    """A strict source's removed revisions as its sync state `detail` holds them
+    (`EXPIRED_KEY`: file id -> revision), the well-formed entries only; {} for a window that
+    derives again, whose removed copies the next turn fetches as new files."""
+    stored = detail.get(EXPIRED_KEY)
+    if window.rederive or not isinstance(stored, Mapping):
+        return {}
+    return {str(k): v for k, v in stored.items() if isinstance(v, str)}
+
+
 def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
     """Whether a document may be a copy of a rolling source: one stamped `source_terms:
     rolling`, or any copy of a rolling kind (`rolling_kind`), since one derived before the
@@ -220,16 +334,30 @@ def document_rolling(metadata: Mapping[str, Any], src: KnowledgeSource | None) -
 
 
 __all__ = [
+    "ALERT_GRACE",
     "ATTESTATION_KEY",
     "CEILING_DAYS",
     "DAYS_KEY",
+    "DECISIONS_AFTER_KEY",
+    "DECISIONS_DONE_KEY",
+    "DECISIONS_HELD_KEY",
     "DEFAULT_DAYS",
+    "DERIVED_STORES",
+    "EXPIRED_KEY",
+    "EXPIRY_SWEPT_KEY",
+    "KEPT_TO_TTL",
+    "MAX_AGE_KEY",
     "MAX_ATTESTED_DAYS",
     "MIN_DAYS",
+    "NEVER_WRITTEN",
+    "NO_COPY_TEXT",
+    "PURGED_KEY",
     "PURGE_LEAD",
     "QUEUE_KEY",
     "REDERIVED_KEY",
     "REDERIVE_KEY",
+    "REDERIVE_QUEUED_KEY",
+    "REMOVED_DONE_KEY",
     "SINCE_KEY",
     "SWEPT_KEY",
     "TERMS",
@@ -240,6 +368,7 @@ __all__ = [
     "cleared",
     "clock",
     "document_rolling",
+    "expired_map",
     "may_be_rolling",
     "rolling_kind",
     "rolling_of",

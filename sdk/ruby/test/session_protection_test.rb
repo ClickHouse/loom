@@ -691,12 +691,14 @@ class SessionProtectionTest < LoomTest
   def with_json_parse(double)
     parsers = JSON.singleton_class
     parsers.send(:alias_method, :parse_of_the_parser, :parse)
-    parsers.send(:define_method, :parse, &double)
-    yield
-  ensure
-    parsers.send(:remove_method, :parse)
-    parsers.send(:alias_method, :parse, :parse_of_the_parser)
-    parsers.send(:remove_method, :parse_of_the_parser)
+    begin
+      parsers.send(:define_method, :parse, &double)
+      yield
+    ensure
+      parsers.send(:remove_method, :parse)
+      parsers.send(:alias_method, :parse, :parse_of_the_parser)
+      parsers.send(:remove_method, :parse_of_the_parser)
+    end
   end
 
   # An application's bundle may hold a parser that skips a leading byte order mark. The

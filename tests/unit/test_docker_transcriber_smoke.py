@@ -150,3 +150,19 @@ def test_the_docker_smoke_workflow_builds_the_stt_target_and_runs_the_smoke() ->
     run = next(s["run"] for s in steps if "docker_transcriber_smoke.py" in s.get("run", ""))
     assert run.endswith(f"docker_transcriber_smoke.py {tag}")
     assert any(s.get("with", {}).get("image-ref") == tag for s in steps)
+
+
+def test_startup_refusal_reaches_the_smoke_when_the_service_writes_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    def command(argv, **kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(argv, 0, "false\\n", "")
+        assert argv[1] == "logs" and argv[-1] == "stopped"
+        return subprocess.CompletedProcess(argv, 0, "", "the bundled clip was refused\\n")
+
+    monkeypatch.setattr(smoke.subprocess, "run", command)
+    with pytest.raises(SystemExit, match="the bundled clip was refused"):
+        smoke._wait_healthy("http://127.0.0.1", "stopped")

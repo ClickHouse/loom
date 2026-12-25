@@ -85,7 +85,9 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
         )
         hit.created_at = clean_iso(meta.get(source_fields.CREATED_KEY))
         _with_author(hit, meta.get(source_fields.AUTHOR_KEY))
-    await synced_from.fill(org, hits, found, metas)
+    await synced_from.fill(
+        org, hits, {key: (row["actor"], metas[key]) for key, row in found.items()}
+    )
     return found
 
 

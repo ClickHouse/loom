@@ -118,7 +118,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -133,7 +170,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -269,7 +306,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -284,7 +358,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -422,7 +496,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -437,7 +548,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -566,7 +677,8 @@
         "said": "user",
         "ts": "2026-07-14 11:07",
         "title": "Where to go",
-        "content_excerpt": "which location are you on?"
+        "content_excerpt": "which location are you on?",
+        "audience_label": "personal"
        },
        {
         "ref": "session:9c01#1",
@@ -575,9 +687,46 @@
         "ts": "2026-07-15 08:00",
         "by": "bob",
         "content_excerpt": "the other thread",
-        "namespace": "team"
+        "namespace": "team",
+        "audience_label": "personal"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -592,7 +741,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": true,
     "repo_namespace": "",
@@ -730,7 +879,44 @@
         "by": "bob",
         "content_excerpt": "the other thread"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -891,7 +1077,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -906,7 +1129,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
     "repo_namespace": "",
@@ -1043,7 +1266,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -1060,7 +1320,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "fast",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "h",
     "explain": false,
     "repo_namespace": "",
@@ -1226,7 +1486,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 4
      }
     }
    },
@@ -1241,7 +1538,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1266,7 +1563,7 @@
     "content": [
      {
       "type": "text",
-      "text": "Searched memory, documents, the profile, conversations. An empty result is not evidence of absence.\nloom_search 'q': 0 memory, 0 profile, 0 knowledge, 0 conversation hits.\nRequest id: 5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e"
+      "text": "Nothing found. Searched: alice, team, nothing else.\nSearched memory, documents, the profile, conversations. An empty result is not evidence of absence.\nloom_search 'q': 0 memory, 0 profile, 0 knowledge, 0 conversation hits.\nRequest id: 5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e"
      }
     ],
     "isError": false,
@@ -1300,6 +1597,7 @@
       "trimmed": {},
       "summary": "Searched memory, documents, the profile, conversations. An empty result is not evidence of absence."
      },
+     "searched": "Nothing found. Searched: alice, team, nothing else.",
      "memory": {
       "results": []
      },
@@ -1326,7 +1624,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1444,6 +1742,15 @@
       "error": "boom",
       "results": []
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [],
+      "audience_labels": [],
+      "machine_authored": false,
+      "items": [],
+      "unlabelled": 3
+     }
     }
    },
    "asked": {
@@ -1457,7 +1764,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1482,7 +1789,7 @@
     "content": [
      {
       "type": "text",
-      "text": "Searched memory, documents, the profile, conversations.\nloom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [fav_place] (ns=alice) \"mountain\" (#fav_place) (fact hit from namespace alice; similarity=0.58; rank_score=0.55; mode=semantic)\n  - [chunk:c955:0] (ns=alice) [user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ... (chunk hit)\n\nKnowledge hits: cite a hit by its link when it has one, else by its [source_uri].\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
+      "text": "Searched memory, documents, the profile, conversations.\nloom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [fav_place] (ns=alice) \"mountain\" (#fav_place)\n  - [chunk:c955:0] (ns=alice) [user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...\n\nKnowledge hits: cite a hit by its link when it has one, else by its [source_uri].\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nPast-session turns (quotes, not current facts; a memory, when shown, is the current answer). Read around one: loom_op {\"op\": \"conversation.get\", \"arguments\": {\"ref\": \"session:ID#N\", \"window\": 3}}. No said= means the session's user wrote it; no by= means the session is yours.\n  - [session:4ab6#3 2026-07-14 \"Where to go\"] which location are you on?\n  - [session:9c01#1 2026-07-15 said=assistant by=bob ns=team] the other thread\n  More turns: loom_op {\"op\": \"conversation.search\", \"arguments\": {\"query\": \"<words>\", \"phrase\": \"<exact text>\", \"since\": \"YYYY-MM-DD\"}}"
      }
     ],
     "isError": false,
@@ -1595,7 +1902,44 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -1610,7 +1954,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -1702,7 +2046,8 @@
         "agent": "pr-bot",
         "source": "fact"
        }
-      ]
+      ],
+      "audience_label": "unknown"
      },
      "knowledge": {
       "results": [
@@ -1748,7 +2093,65 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "fp/ttl",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 1
      }
     }
    },
@@ -1855,7 +2258,8 @@
         "agent": "pr-bot",
         "source": "fact"
        }
-      ]
+      ],
+      "audience_label": "unknown"
      },
      "knowledge": {
       "results": [
@@ -1901,7 +2305,65 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal",
+       "unknown"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "pr/7",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "fp/ttl",
+        "namespace": "alice",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 1
      }
     }
    },
@@ -2011,6 +2473,15 @@
       "results": [],
       "skipped": "sections"
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [],
+      "audience_labels": [],
+      "machine_authored": false,
+      "items": [],
+      "unlabelled": 2
+     }
     }
    },
    "asked": {
@@ -2024,7 +2495,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",
@@ -2152,7 +2623,36 @@
         "content_excerpt": "the other thread",
         "namespace": "team"
        }
-      ]
+      ],
+      "audience_label": "personal"
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "personal"
+      ],
+      "machine_authored": true,
+      "items": [
+       {
+        "ref": "session:4ab6#3",
+        "namespace": "",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": false
+       },
+       {
+        "ref": "session:9c01#1",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "personal",
+        "machine_authored": true
+       }
+      ],
+      "unlabelled": 3
      }
     }
    },
@@ -2167,7 +2667,7 @@
     "kinds_first": [],
     "namespace_scope": "all_mine",
     "recipe": "",
-    "bodies": "excerpt",
+    "bodies": null,
     "page": "",
     "explain": false,
     "repo_namespace": "",

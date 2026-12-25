@@ -13,6 +13,7 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 | Public channels of your workspace that you name and invite the app to                                                                           | Direct messages and group messages                                                      |
 | Private channels the app is in, when the operator allows it and the source is on a restricted namespace ([private channels](#private-channels)) | Private channels, for any other source                                                  |
 | Public channels the app is in whose names a follow item matches, each once its notice is confirmed                                              | A channel you did not name, even when the app is in it, unless a follow item matches it |
+| Public channels a propose item offered, each once an admin confirms it and a person adds the app                                                | A channel the app is not in: Loom never joins one                                       |
 | Threads started in each channel from the time you add it, and those started up to `backfill_days` before                                        | File contents                                                                           |
 | Names and email addresses of members, when the app has `users:read` and `users:read.email`                                                      | A channel shared with another organisation                                              |
 
@@ -112,7 +113,8 @@ Switching decision mining on or off, changing the retention or setting the opt-o
 reaction changes the notice: the dialog that saved the change shows the new text once,
 under "The notice changed. Post the new text in …", with **Copy notice**; the update's
 answer, `list` and Source details give it too. Post it again in each channel. Loom
-records nothing about posting a changed notice.
+records nothing about posting a changed notice, except when decision mining is turned
+on: see [Turning mining on](#turning-mining-on).
 
 Where the notice is shown:
 
@@ -292,6 +294,82 @@ goes on reading the confirmed channels it listed, and a channel it read that tur
 private or was deleted has its copies removed all the same. Over MCP a confirmation is
 refused, as it sends `members_notified`.
 
+## Propose channels by name
+
+A propose item offers the public channels of the workspace whose names its patterns
+match, the app in them or not, and joins and reads none of them. An admin confirms each
+offer the way a waiting channel is confirmed, then a person adds the app to the channel,
+and only then is it read. Loom never joins a channel: the app's token holds no scope
+that could, so a channel is read only where a person put the app. `include` and
+`exclude` take the follow item's patterns, and `include` names at least one, since a
+rule that names no channel would offer them all. A source holds one propose item beside
+its channels and its follow item, and a source of private channels takes none.
+
+On the dashboard, **Add a source** and a source's **Edit items** have a **Propose
+channels by name** switch with a **Names to propose** and a **Names never to propose**
+list, one pattern a line; the form is not checked or saved until **Names to propose**
+holds a pattern, and turning the switch off in **Edit items** removes the item. With the
+CLI:
+
+```bash
+loom knowledge source add --namespace eng --name eng-slack --kind slack \
+  --item-json '{"type": "propose", "include": ["eng-*"], "exclude": ["eng-social"]}' \
+  --credential-file app-token.txt
+```
+
+An add or an update of the propose item alone needs no `--members-notified`. At most
+once an hour, and at a sync you ask for, a sync lists the workspace's public channels
+that are neither archived nor shared with another organisation (`conversations.list`,
+which the `channels:read` scope already allows), and each one the patterns match that no
+channel item, follow item or older Slack source of the namespace reads or offers becomes
+an offer (`proposed`). The offers and the follow item's channels share
+`knowledge_source_follow_max_channels`: the follow item's read channels take their
+places first, then the channels read from offers, then the follow item's waiting ones;
+offers past the limit are counted, not made. A listing that fails or runs past 20 pages
+offers and drops nothing; the source's details and `inspect` (`read: failed`) show it
+until a listing is tried again.
+
+`loom knowledge source list` counts the offers and the confirmed ones that wait for the
+app or for a place under the follow limit, and `loom knowledge source inspect` names
+them beside the channels waiting for their notice, with one command that confirms both:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack \
+  --confirm-channel C0456EFGH --notice-sha256 <hex> --members-notified
+```
+
+A confirmed offer waits for the app (`awaiting_member`), and the source's details and
+`inspect` print the step left: `add the app to the channel: /invite @<app>`, or, when
+the app is already in the channel, the next sync, or, once a sync found no free place, a
+place under `knowledge_source_follow_max_channels`. The first sync after a person adds
+the app reads the channel from the confirmation, with its `backfill_days`, while the
+confirmation still names the notice as it reads now and a place is free. When the notice
+changes before the channel is read, it waits for its notice again at once, the app in it
+or not, and is confirmed again the same way. On the dashboard the offers are listed
+under **Channels waiting for their notice** with the waiting channels, each with a
+checkbox and the time it was offered, and **Confirm…** confirms both kinds together; a
+confirmed one shows its step left and no checkbox. Offers go to an admin of the
+namespace alone: a reader below admin is shown neither the channels nor their count. The
+work list names each offer to an admin as kind `channel_proposed`:
+
+```bash
+loom worklist --namespace eng --kind channel_proposed
+```
+
+A channel not to be read is settled by an `exclude` pattern, which drops its offer from
+the answers and the work list at once, nothing joined or read. An offer whose channel is
+archived, shared or deleted leaves at the next listing, and one another item or an older
+source takes leaves at the next sync, nothing of it read; a read channel an older source
+takes, or that a pattern no longer matches, stops at the next sync, its copies retired,
+and one the app left stops after two syncs without it. A confirmed offer the app is in
+waits until the follow limit leaves it a place: a confirmation takes no place a channel
+already read or waiting holds. A lower limit leaves the follow item's waiting channels
+out first, then the channels read from offers (`follow_capped`, their copies kept),
+before any channel the follow item reads; a later sync reads a channel read from an
+offer again once a place is free, ahead of the follow item's waiting ones. Removing the
+propose item drops its offers. The `knowledge.source.update` audit row names the
+confirmed offers by id in `proposed_channels`, beside `confirmed_channels`.
+
 ## Change how far back a source reads
 
 A wider window changes the notice, so it asks for the notice the same way, in every
@@ -356,6 +434,47 @@ returns stays too, since Loom cannot tell that deletion from the end of Slack's 
 The notice tells the members so. To have Loom remove such copies about when Slack does,
 set the source's retention to Slack's retention period (Loom counts it from a thread's
 last message); to remove one copy, exclude it with a rule.
+
+## Turning mining on
+
+Each channel the source reads records whether the notice its members were told named
+decision mining. A channel added, read again or confirmed while the source mines was told
+so; one confirmed while mining was off was not. Turning a source's mining on
+(`mine_decisions: true`) changes nothing for the first kind. A channel of the second kind
+keeps being read, and none of its documents is mined, until an admin posts the new
+notice, which says a language model reads the channel, and confirms it.
+
+On the dashboard, the mining switch in **Edit items** saves at once, or with the channels
+the same save adds, then shows the new notice with "Post this notice in each listed
+channel, then confirm them; until then they sync without being mined." and a link,
+"N channels wait for the mining notice", that opens the source's **Channels waiting for
+their notice** at its **Waiting for the mining notice** group. Choose the channels there and confirm them with the notice, as for a
+followed channel. With the server CLI:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack --mining
+```
+
+prints the notice, the waiting channels and the command that confirms them once the
+notice is posted (`--confirm-channel` for each, pinned to the notice by `--notice-sha256`,
+and `--members-notified`); `inspect` prints "Waiting for the mining notice: N channels"
+and the same command. Over HTTP, the update's answer lists each such channel with status
+`mining_pending_notice` and `pending_since` (when mining was turned on, or when its
+reading started if later), with the notice in `notice` and the step left in `hint`.
+Confirm them with `confirm_channels` and `members_notified: true`, as for a followed
+channel (`expected_notice_sha256` pins the notice). A confirmed channel is mined from the
+next sync pass, from where its reading stands: its history is not read again.
+
+A waiting channel is listed in the namespace's worklist under `channel_pending_notice`,
+with state `mining_pending_notice`, to its admins. It opens no incident: it is read. A
+channel of the second kind that Loom does not read now (past the follow limit, archived,
+or the app removed from it) keeps its copies unmined until it is read again: it is then
+listed, or mined after a **Read again**, which confirms the new notice.
+`loom decisions extract` refuses a copy of a channel whose members were not told, a dry
+run too. To leave such a channel unmined, turn the source's mining off; turning it on
+again leaves each channel as it was. Mining is turned on only once every Loom process runs
+a build that holds these channels back; until then the update is refused, retryable, with
+reason `rollout_incomplete`.
 
 ## Retention, exclusion rules and the opt-out reaction
 
@@ -551,13 +670,19 @@ confirmed, as for a public channel.
   copies admit nobody. A followed one stops after two syncs, its copies retired, and is
   read again if the app rejoins. To remove a deleted channel's copies, remove the channel
   from the source.
-- A platform admin sees each channel and item of a private source in full on
-  `knowledge.source.list` and `inspect`. A namespace admin sees each channel's id, name,
-  status, follow state and waiting and confirmation times, without a document count, so
-  they can confirm a waiting channel, and the items with each channel's id alone. Anyone
-  else sees the source without its channels or items, and its follow item's counts
-  without its patterns or the names of the channels past the follow limit or read by an
-  older source.
+- On `knowledge.source.list` and `inspect`, a member of a private channel sees that
+  channel and its item in full, with the copies they may read in `documents`, and a
+  platform admin sees every channel, with every copy counted. A namespace admin sees each
+  other channel's id, name, status, follow state, waiting and confirmation times and
+  access list state, without a document count, so they can confirm a waiting channel,
+  and the items with each channel's id alone. Anyone else sees neither the channel nor
+  its id, and the follow item's counts without its patterns or the names of the channels
+  past the follow limit or read by an older source. With namespace access every reader
+  of the namespace sees the channels it reads, and only an admin sees a followed channel
+  it does not read: one waiting for its notice, past the follow limit before it was read,
+  read by an older source, or stopped
+  ([channels per viewer](../features/knowledge.md#channels-per-viewer)). With sign-in
+  off every caller is that admin, as for confirming a waiting channel.
 - The work list names a private source's waiting channels to the namespace's admins, as
   for a public source.
 - The incident for a private channel waiting for its notice names the source and how long
@@ -684,18 +809,108 @@ answer about the token, a rate limit or a Slack outage, keeps the clock. Once th
 deletion has begun, a rotation stops it and lets Loom read the source again, and
 `knowledge.restore` cannot bring back what it deleted.
 
+## Import older history
+
+A source reads each channel back to its read floor. Older history, such as what Slack no
+longer returns, comes from the workspace's export: `loom knowledge source import-archive`
+uploads it, previews what it would write and, once you confirm, writes it at the
+addresses live sync writes. Only a namespace admin imports, and only the public channels
+the source reads live: the export's direct messages, group messages and private channels
+are never read.
+
+A workspace owner or admin exports the workspace from its settings (**Import/Export
+Data → Export**) and downloads the ZIP file. Then preview the import:
+
+```bash
+loom knowledge source import-archive --namespace eng --name eng-slack slack-export.zip --dry-run
+```
+
+Before it uploads anything, the command checks that the source is a Slack source with no
+import job under way (it names that job and the commands that follow and stop it), that
+you are a namespace admin, that every Loom server runs a version that imports archives,
+that the org does not already run its limit of import jobs
+(`knowledge_source_archive_jobs_max_per_org`, 2 by default: run the command again once one
+ends), and that the file is within the server's limits: `knowledge_source_archive_max_bytes`
+(20 GiB by default) and 1,024 parts of 32 MiB. Over the size limit, export a shorter date
+range, or ask an operator to raise `knowledge_source_archive_max_bytes`; over 1,024 parts,
+which no setting raises, export a shorter date range. It then uploads the file in
+32 MiB parts, one at a time, sending a part again when the server gives no answer or is
+busy. `--channel` (a channel's ID or its name in the export, repeatable), `--since` and
+`--until` narrow the import.
+
+The source's sync turns read the export for the preview, and the command follows it,
+printing how many day files it has checked. A Loom process reads one export at a time, in
+about 1 GiB of memory at most. The preview then prints:
+
+- the channels found and importable, the messages read and their threads, the documents
+  the import would write and those live sync already holds;
+- the messages skipped, by reason, in the dashboard's words with each reason's code: for
+  example `live_window` (live sync reads from the channel's read floor on), `exists_live`
+  and `already_imported` (an address that holds a copy is skipped, so importing the same
+  export twice writes nothing), the source's exclusion list, rules, opt-out reaction and
+  retention, `secret_refused`, `source_full` (the source's document bound) and
+  `org_full` (the org's documents limit), each with what raises its limit: the setting
+  `knowledge_source_max_documents` for the source, and for the org its own limit
+  (`/v1/admin/tenant_quota.set`) or, for an org without one, the setting
+  `org_default_max_documents`, which is no limit by default;
+- the day files never read, by reason: direct and group conversations, and every day file
+  of a channel the import does not read;
+- each channel the source does not read live, and what to do: add it to the source,
+  confirm its notice, or follow it again, then import again.
+
+A preview takes its confirm for 24 hours, and a newer dry run of the source replaces it.
+Without `--dry-run`, the command asks for the source's name at a terminal; `--confirm
+eng-slack` confirms without asking. After `--dry-run`, or once you leave the command with
+Ctrl-C (the job goes on), the command it prints picks the job up: `--job` waits for the
+preview if it still runs, prints its counts and asks for the name.
+
+```bash
+loom knowledge source import-archive --namespace eng --name eng-slack \
+  --job ai_0123456789abcdef01234567
+```
+
+The source's sync turns then write the documents, as the `imported` source class, and
+`--wait` follows the import to its end. Library → Sources shows the job in the source's
+**Jobs** section with the same counts, and `loom knowledge source inspect` lists up to
+five of the source's jobs: the open one, a preview waiting for its confirm and those that
+changed last. `--cancel <job>` stops a job, and what it wrote stays.
+`--undo <job>` counts the documents the job wrote that nothing has rewritten since, asks for
+the source's name and removes them, restorably, at most 2,000 documents per sync turn of
+the source; a document live sync rewrote stays, and so does one a legal hold covers.
+Importing the archive again brings removed documents back. The **Jobs** section offers
+**Cancel** and **Undo** too, and its Undo asks for the source's name.
+
+An imported thread follows the source's retention, exclusion rules, opt-out reaction and
+keep-out entries as live history does, and leaves when its channel turns private, is
+shared with another organisation or is deleted. Live sync does not check an imported thread
+against Slack again, so a single message deleted in Slack afterwards stays as the export
+held it: exclude the thread to take it out.
+
+An author rule keeps an app's own posts out of the import as it keeps them out of live
+sync. Add it with the app's member ID before the dry run
+([author rules](#retention-exclusion-rules-and-the-opt-out-reaction)): it leaves out the
+threads the app started and the app's messages in a channel-day. The rule reads the
+writer's ID, which the export keeps even where it leaves out message metadata.
+
 ## Sizing
 
-A Slack turn's calls take at most a quarter of a sync pass's 450-second start window, and
-the sources on one Slack app token turn one after another, up to 16 tokens side by side.
-At the default settings that is about 5 typical sources (20 channels, about 500 messages
-a day) per token, and about 80 in all. Past that, each source turns less often than once
-a pass, its follow times fall behind, and the alert `LoomSlackFollowBehind` fires:
+A Slack turn's calls take at most a quarter of a sync pass's 450-second start window.
+Each workers pod runs up to `knowledge_source_sync_concurrency` sync turns at once (4 by
+default), Slack sources and every other kind alike, and the upstream budget paces each
+token's requests across them ([upstream budgets](../architecture/upstream-budgets.md)).
+At the default settings a pass's start window holds about 5 typical Slack turns (a source
+of 20 channels and about 500 messages a day) one after another. A pod runs 4 turns at
+once, so it turns about 20 of those sources a pass. Past that, each source turns less
+often than once a pass, its follow times fall behind, and the alert
+`LoomSlackFollowBehind` fires:
 
-- split the sources over more Slack apps, each with its own token and its own Slack
-  limits;
-- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more turns about 5
-  more sources per token;
+- raise `knowledge_source_sync_concurrency`, or add a workers pod: under the Postgres
+  authority every workers pod runs sync turns;
+- split the sources over more Slack apps when one token's turns end `rate_limited`: each
+  app has its own token and its own Slack limits;
+- raise `knowledge_source_sync_max_pass_seconds`: each 600 seconds more holds about 5
+  more Slack turns one after another, about 20 more sources a pass on a pod at the
+  default concurrency;
 - lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
   starts sooner;
 - set a retention period: a channel's daily read lists no day before its cut-off,
@@ -712,10 +927,9 @@ day and a 3,650-day window without retention lists about 91,000 messages every d
 does not finish within `knowledge_source_sync_full_interval_seconds` goes on in later
 turns, so the next one starts late, `slack_changes_reflected_at` falls behind, and the
 Sources row warns once it is more than 26 hours old. Set a retention period to bound such
-a source's daily reads. Writes count against `knowledge_source_sync_documents_per_pass`
-(40 by default) with every other source's: a busy thread is rewritten at most once an
-hour, and the first reading of a channel's earlier threads writes them all, as does the
-reading a wider window starts. Set it to what the other sources need plus about 20 for
-each busy Slack source, and about N / 60 more while the first reading of N earlier
-threads and days runs. When sources stop at the per-pass document limit (`cut_reason`
-`documents`), raise it.
+a source's daily reads. Writes count against the turn's own
+`knowledge_source_sync_documents_per_turn` (500 by default): a busy thread is rewritten
+at most once an hour, and the first reading of a channel's earlier threads writes them
+all, as does the reading a wider window starts, over as many turns as that takes. When a
+source's turns stop at the document limit (`cut_reason` `documents`) and its follow
+times fall behind, raise it.

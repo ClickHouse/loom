@@ -5,6 +5,7 @@ and the governance row a writer's delta leaves."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
@@ -106,6 +107,11 @@ class TestDecodeControls:
         got = sc.decode_controls(row, kind="gdrive", source_id=SID).controls
         assert (got.secret_policy, got.secret_allow_patterns) == ("hold", ("acme-\\d+",))
 
+    def test_github_decodes_its_retention(self) -> None:
+        row = _row(retention_days=365, retention_scope="all")
+        got = sc.decode_controls(row, kind="github", source_id=SID).controls
+        assert (got.retention_days, got.retention_scope) == (365, "all")
+
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
         row = _row(retention_days=30, optout_reaction="no_entry_sign")
@@ -136,6 +142,17 @@ class TestMerge:
         assert sc.merge("notion", named, RetentionRequest(retention_days=30)).retention_days == 30
         sent = sc.merge("linear", blank, RetentionRequest(retention_days=30, retention_scope="all"))
         assert sent.retention_days == 30
+
+    def test_github_needs_all_named_once(self) -> None:
+        """An issue is no meeting transcript: retention there names every document."""
+        blank = StoredControls(sc.defaults("github", SID), "")
+        with pytest.raises(BadConfigError) as e:
+            sc.merge("github", blank, RetentionRequest(retention_days=365))
+        assert e.value.extra["reason"] == "scope_required"
+        sent = sc.merge(
+            "github", blank, RetentionRequest(retention_days=365, retention_scope="all")
+        )
+        assert (sent.retention_days, sent.retention_scope) == (365, "all")
 
     def test_out_of_range_days_are_refused(self) -> None:
         blank = StoredControls(sc.defaults("gdrive", SID), "")
@@ -213,6 +230,22 @@ class TestPreview:
         assert a != sc.preview_sha256({**values, "retention_days": 31}, NOW, ["a", "b"])
         assert a != sc.preview_sha256(values, NOW + sc.PREVIEW_BUCKET, ["a", "b"])
 
+    @pytest.mark.parametrize("n", [0, 1, 2, 2001])
+    def test_the_hash_is_its_head_then_the_sorted_addresses_line_ended(self, n: int) -> None:
+        """Fails when a statement that hashes the head and the addresses itself no longer
+        gives the hash a preview stored."""
+        values = {"op": "archive_undo", "job_id": "ai_" + "a" * 24}
+        uris = [f"chat://acme/C1/{i:05d}" for i in range(n)]
+        whole = sc.digest_head(values, NOW) + b"".join(u.encode() + b"\n" for u in uris)
+        assert (
+            sc.preview_sha256(values, NOW, uris)
+            == hashlib.sha256(whole if uris else whole + b"\n").hexdigest()
+        )
+        assert sc.digest_head(values, NOW) == (
+            b'loom-source-preview:v1\n{"job_id":"ai_aaaaaaaaaaaaaaaaaaaaaaaa","op":"archive_undo"}\n'
+            + b"2026-12-13T13:02:00.000Z\n"
+        )
+
     def test_a_change_deletes_only_what_it_newly_passes(self) -> None:
         none, thirty, sixty = Controls(SID), Controls(SID, 30, "discussions"), Controls(SID, 60)
         old = Item("a", NOW - timedelta(days=40), "meeting_transcript")
@@ -261,8 +294,21 @@ class TestStateDelta:
             "retention_pending": 3,
             "retention_pending_held": 0,
             "retention_unknown_time": 0,
+            "store_deleted_held": 0,
         }
         assert sc.counts_of({"counts": {"retention_pending": True}})["retention_pending"] == 0
+
+    def test_a_delta_replaces_the_counts_it_gives_and_keeps_the_others(self) -> None:
+        """A recount of retention after a controls change leaves the store deletions a
+        pass held as they were."""
+        row = sc.apply_state_delta(
+            None, "", SID, StateDelta(counts={"retention_pending": 3, "store_deleted_held": 4})
+        )
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"retention_pending": 1}))
+        assert sc.counts_of(row)["retention_pending"] == 1
+        assert sc.counts_of(row)["store_deleted_held"] == 4
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"store_deleted_held": 0}))
+        assert sc.counts_of(row)["store_deleted_held"] == 0
 
     def test_where_the_retention_leg_stopped_holds_for_its_controls_version(self) -> None:
         after = (NOW, "https://a/1")
@@ -311,6 +357,14 @@ class TestTimesAndBounds:
         files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
         assert files == [f"{sc.SOURCE_CONTROLS_MIGRATION:03d}_knowledge_source_controls.sql"]
 
+    def test_each_retention_gate_names_its_file(self) -> None:
+        """Fails when a renumbered migration leaves a kind's retention gate waiting on
+        another file."""
+        migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+        assert sc.RETENTION_GATES == {"github": sc.GITHUB_RETENTION_MIGRATION}
+        named = f"{sc.GITHUB_RETENTION_MIGRATION:03d}_github_retention_gate.sql"
+        assert (migrations / named).is_file()
+
     def test_one_instant_compares_equal_however_it_was_read(self) -> None:
         aware = datetime(2026, 11, 4, 11, 15, 0, 456789, tzinfo=UTC)
         naive = aware.replace(tzinfo=None)
@@ -352,3 +406,38 @@ class TestTimesAndBounds:
         from server.knowledge.app import source_governance
 
         assert sc.CHANGES_WINDOW >= source_governance.SETTLE_AFTER + timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "days", "gated"),
+    [("github", 365, True), ("github", 0, False), ("gdrive", 30, False)],
+)
+def test_retention_on_a_gated_kind_waits_for_the_fleet(
+    monkeypatch: pytest.MonkeyPatch, kind: str, days: int, gated: bool
+) -> None:
+    """Fails when retention on a `github` source is written while a replica that reads
+    the row as unreadable still runs: that replica would block the source's turns."""
+    import asyncio
+
+    from server.auth import machines
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import source_controls
+
+    seen: list[int] = []
+    behind = {sc.GITHUB_RETENTION_MIGRATION}
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        seen.append(migration)
+        return migration not in behind
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    controls = sc.SOURCE_CONTROLS_MIGRATION
+    if gated:
+        with pytest.raises(OverloadedError):
+            asyncio.run(source_controls.require_controls_fleet(kind, days))
+        assert seen == [controls, sc.GITHUB_RETENTION_MIGRATION]
+        behind.clear()
+        seen.clear()
+    asyncio.run(source_controls.require_controls_fleet(kind, days))
+    assert seen == ([controls, sc.GITHUB_RETENTION_MIGRATION] if gated else [controls])

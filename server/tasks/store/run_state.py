@@ -10,9 +10,11 @@ under the caller's `own_write_reads()`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.core.ch_writes import batched_insert_settings
+from server.core.datetimes import UNIX_EPOCH
 from server.core.repo_base import query_all_sliced
 from server.tasks.store.rows import RunStateRow
 
@@ -85,6 +87,11 @@ FLEET_ROWS = 5_000  # not a setting: the fleet read's scale bound, which its bud
 # `repo_id` bloom index of the whole org. It reads one row more, which tells a caller the
 # list was cut.
 PRESENCE_ROWS = 2_000  # not a setting: the presence read's scale bound, priced by its shape
+# The namespaces one person's runs are looked for in. A person works in a few.
+OWN_NAMESPACES = 512  # not a setting: what one parameter of names carries
+# The namespaces a repository's runs are looked for in; past it the read says it is cut.
+REPO_NAMESPACES = 512  # not a setting: what one parameter of names carries
+_LAST_INSTANT = datetime(2299, 1, 1, tzinfo=UTC)  # past every activity a DateTime64 holds
 # The optional filters of `namespace_states` and `repo_states`, each a fixed fragment over
 # its own parameter, kept when the caller sends a value. They apply after FINAL, to the
 # run's newest row: a run's task and repository change as it reports.
@@ -216,6 +223,103 @@ async def repo_states(
         params={"org": org, "repo_ids": list(repo_ids), "nss": list(exclude_nss), **bound},
     )
     return cast("list[RunStateRow]", rows)
+
+
+async def own_namespaces(ch: Any, org: str, actors: Sequence[str]) -> list[str]:
+    """The namespaces where one of `actors` began a run the table still holds, at most
+    OWN_NAMESPACES."""
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT namespace FROM loom.run_state
+        WHERE org = {{org:String}} AND actor IN {{own_actors:Array(String)}}
+        LIMIT {OWN_NAMESPACES}
+        """,
+        params={"org": org, "own_actors": list(actors)},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def repo_namespaces(
+    ch: Any, org: str, repo_ids: Sequence[str], own_actors: Sequence[str]
+) -> list[str]:
+    """The namespaces of the runs in `repo_ids` the table still holds, those where one of
+    `own_actors` began one first, at most REPO_NAMESPACES + 1. In every namespace of the org,
+    since where the repositories are worked on is the question: the caller checks each."""
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace FROM loom.run_state
+        WHERE org = {{org:String}} AND repo_id IN {{repo_ids:Array(String)}}
+        GROUP BY namespace
+        ORDER BY max(actor IN {{own_actors:Array(String)}}) DESC, namespace
+        LIMIT {REPO_NAMESPACES + 1}
+        """,
+        params={"org": org, "repo_ids": list(repo_ids), "own_actors": list(own_actors)},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def recent_sessions(
+    ch: Any,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    admin: Sequence[str],
+    own_actors: Sequence[str],
+    since: datetime,
+    repo_ids: Sequence[str] = (),
+    repo_name: str = "",
+    branch: str = "",
+    clients: Sequence[str] = (),
+    before: tuple[datetime, str] | None = None,
+    after: tuple[datetime, str] | None = None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """The sessions of the namespaces' runs, latest activity first: everyone's in `admin`,
+    those of `own_actors` elsewhere, active since `since` and, by (last activity, session),
+    strictly between `after` and `before`. A session's client, person, repository and
+    branch are its latest run's."""
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT session_id AS sid,
+               argMax(client, last_activity_at) AS client_v,
+               argMax(actor, last_activity_at) AS actor_v,
+               argMax(repo_name, last_activity_at) AS repo_v,
+               argMax(branch, last_activity_at) AS branch_v,
+               min(started_at) AS first_at,
+               max(last_activity_at) AS last_at
+        FROM loom.run_state FINAL
+        WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+          AND session_id NOT IN ('', '-', '*')
+          AND (namespace IN {admin:Array(String)} OR actor IN {own_actors:Array(String)})
+          AND last_activity_at >= {since:DateTime64(3)}
+          AND (empty({clients:Array(String)}) OR client IN {clients:Array(String)})
+          AND (empty({repo_ids:Array(String)}) OR repo_id IN {repo_ids:Array(String)})
+          AND ({repo_name:String} = '' OR lowerUTF8(repo_name) = lowerUTF8({repo_name:String}))
+          AND ({branch:String} = '' OR branch = {branch:String})
+        GROUP BY sid
+        HAVING (last_at, sid) < ({before_ts:DateTime64(3)}, {before_sid:String})
+           AND (last_at, sid) > ({after_ts:DateTime64(3)}, {after_sid:String})
+        ORDER BY last_at DESC, sid DESC
+        LIMIT {lim:UInt32}
+        """,
+        params={
+            "org": org,
+            "ns": list(namespaces),
+            "admin": list(admin),
+            "own_actors": list(own_actors),
+            "since": since,
+            "clients": list(clients),
+            "repo_ids": list(repo_ids),
+            "repo_name": repo_name,
+            "branch": branch,
+            "before_ts": before[0] if before else _LAST_INSTANT,
+            "before_sid": before[1] if before else "",
+            "after_ts": after[0] if after else UNIX_EPOCH,
+            "after_sid": after[1] if after else "",
+            "lim": limit,
+        },
+    )
+    return rows
 
 
 async def insert_state(ch: Any, row: Mapping[str, Any]) -> None:

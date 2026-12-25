@@ -164,7 +164,7 @@ def _wire_quarantine(monkeypatch, heads, outcome_reads=None):
     monkeypatch.setattr(settings, "memory_negative_demote_threshold", 3)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(memory_repo, "get_by_id", get_first)
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
 
     async def current_heads(keys, **kwargs):
         return {key: _hydrate(row) for key, row in ch.current().items() if key in keys}

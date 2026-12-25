@@ -1,0 +1,29 @@
+{
+  "op": "session.receipt",
+  "request": {
+    "org": "acme",
+    "session_id": "parity-none"
+  },
+  "answer": {
+    "session_id": "parity-none",
+    "client": "",
+    "repo": "",
+    "branch": "",
+    "first_ts": null,
+    "last_ts": null,
+    "own": false,
+    "running": false,
+    "empty_reason": "no_such_session",
+    "cost": null,
+    "reads": null,
+    "totals": null,
+    "silent": {
+      "total": 0,
+      "by_reason": {}
+    },
+    "silent_known": false,
+    "coverage": null,
+    "next_cursor": ""
+  },
+  "volatile": []
+}

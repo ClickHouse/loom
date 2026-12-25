@@ -1,6 +1,7 @@
 """The `loom` CLI run against Loom in this process: the command runs in a thread on its
 own event loop, and each request the SDK's transport sends is answered by a coroutine on
-the test's loop, so a store call keeps the loop its clients were opened on."""
+the test's loop, so a store call keeps the loop its clients were opened on. `served_by`
+is that coroutine for a client of the server in this process (`_in_process.served`)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,9 @@ import httpx
 import pytest
 
 Answer = Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]]
+# The headers of an answer that describe its body as sent, which `served_by` passes on
+# decoded and whole.
+_SENT_AS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
 
 
 def answer_here(
@@ -39,6 +43,20 @@ def answer_here(
         return real_client(*args, **kwargs)
 
     monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+
+
+def served_by(client: httpx.AsyncClient) -> Answer:
+    """An `Answer` that sends each request, with its own headers, to `client`, and passes
+    its answer on."""
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        r = await client.request(
+            request.method, request.url.path, content=request.content, headers=request.headers
+        )
+        headers = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in _SENT_AS]
+        return httpx.Response(r.status_code, content=r.content, headers=headers)
+
+    return answer
 
 
 async def run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:

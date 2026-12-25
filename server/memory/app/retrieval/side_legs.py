@@ -9,21 +9,26 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
+from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
-from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_sql import _build_where, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
 from server.memory.domain.search_types import (
+    RecordParent,
     SearchHit,
     SearchQuery,
     _CHClient,
     hit_row_key,
     names_row,
     row_identity,
+    row_label,
+    row_namespace,
 )
 from server.memory.store import lexical_pool
 from server.memory.store.rows import key_in_namespace
@@ -130,6 +135,7 @@ async def _lexical_recall_fallback(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 # The row's tags ride so the post-fusion belt
@@ -236,18 +242,19 @@ async def _search_memory_records(
     if not tokens:
         return []
 
-    where = [
-        "r.org = {org:String}",
-        "r.namespace = {ns:String}",
-        "r.status = 'active'",
-        "r.tombstoned_at IS NULL",
-    ]
     params: dict[str, Any] = {
         "org": q.org,
-        "ns": q.namespace,
         "tokens": tokens,
         "limit": int(limit),
     }
+    # The search's label scope, after FINAL: a record whose newest version it leaves out
+    # is not served.
+    where = [
+        "r.org = {org:String}",
+        names_sql(q, params, alias="r"),
+        "r.status = 'active'",
+        "r.tombstoned_at IS NULL",
+    ]
     where += _record_identity_where(q, params)
 
     recency_expr = "0.0"
@@ -270,7 +277,14 @@ async def _search_memory_records(
     sql = f"""
         SELECT
             record_id,
+            namespace,
+            label_set_id,
+            reach_removed,
+            input_namespaces,
             parent_memory_key,
+            cited_memory_id,
+            identity_agent,
+            user_id,
             session_id,
             schema_name,
             record_json,
@@ -292,7 +306,14 @@ async def _search_memory_records(
         (
             SELECT
                 record_id,
+                namespace,
+                label_set_id,
+                reach_removed,
+                input_namespaces,
                 parent_memory_key,
+                cited_memory_id,
+                identity_agent,
+                user_id,
                 session_id,
                 schema_name,
                 record_json,
@@ -309,7 +330,16 @@ async def _search_memory_records(
             (
                 SELECT
                     toString(r.record_id) AS record_id,
+                    -- the namespace and label columns of the record (its derived shadow
+                    -- when it is labelled), which the run record and a parked page read
+                    r.namespace AS namespace,
+                    r.label_set_id AS label_set_id,
+                    r.reach_removed AS reach_removed,
+                    r.input_namespaces AS input_namespaces,
                     ifNull(r.memory_key, '') AS parent_memory_key,
+                    ifNull(toString(r.memory_id), '') AS cited_memory_id,
+                    r.identity_agent AS identity_agent,
+                    r.user_id AS user_id,
                     r.session_id AS session_id,
                     toString(r.schema_name) AS schema_name,
                     r.record_json AS record_json,
@@ -346,7 +376,14 @@ async def _search_memory_records(
                 WHERE {where_sql}
                 GROUP BY
                     r.record_id,
+                    r.namespace,
+                    r.label_set_id,
+                    r.reach_removed,
+                    r.input_namespaces,
                     r.memory_key,
+                    r.memory_id,
+                    r.identity_agent,
+                    r.user_id,
                     r.session_id,
                     r.schema_name,
                     r.record_json,
@@ -367,7 +404,20 @@ async def _search_memory_records(
         log.warning("_search_memory_records failed (fail-open): %s", e)
         return []
 
+    _note_records(rows)
     return _record_hits(rows)
+
+
+def _note_records(rows: list[dict[str, Any]]) -> None:
+    """Note each record row for the run's record. A record is no memory row, so no receipt
+    notes it: the run record takes its namespace and label columns here, a labelled
+    record its shadow and set."""
+    for row in rows:
+        request_work.note_served_row(
+            str(row.get("namespace") or ""),
+            label_set_id=row.get("label_set_id"),
+            reach_removed=row.get("reach_removed"),
+        )
 
 
 def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
@@ -400,6 +450,16 @@ def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
                 source_resource_id=record_id,
                 # no identity: a record names no loom.memory row; its session is provenance
                 session_id=str(row.get("session_id") or ""),
+                record_parent=RecordParent(
+                    *(
+                        str(row.get(c) or "")
+                        for c in ("cited_memory_id", "identity_agent", "user_id", "session_id")
+                    )
+                ),
+                # the record's namespace, a derived shadow's when it is labelled, and its
+                # label columns, which a parked page tests its reader against
+                row_namespace=row_namespace(row),
+                label=row_label(row),
                 score_components={
                     "record_lexical": float(row.get("lexical_score") or 0.0),
                     "rank_score": rank_score,
@@ -421,7 +481,8 @@ async def _fetch_unmatched_candidates(
     This backs `include_top_n_unmatched`: a deliberately additive pool for
     downstream rerank/evidence packing. Rows are not required to clear lexical
     or vector relevance; they are bounded by the same identity filters and
-    sorted by reinforcement/mention/creation signals.
+    sorted by reinforcement/mention/creation signals, without the first when the
+    query takes no priors. A row whose class may earn none sorts as an unused one.
     """
 
     if limit <= 0:
@@ -430,6 +491,10 @@ async def _fetch_unmatched_candidates(
     where, params = _build_where(q)
     params["unmatched_limit"] = int(limit)
     exclude_pooled(where, params, pooled)
+    by_use = not no_priors(q)
+    order = "reinforcement_count DESC, " if by_use else ""
+    # 1 is the count a row is written with.
+    use = eligible_sql(q, params, "e.reinforcement_count", otherwise="1")
 
     where_sql = " WHERE " + " AND ".join(where)
     sql = f"""
@@ -448,16 +513,17 @@ async def _fetch_unmatched_candidates(
             e.source_class AS source_class,
             e.verified AS verified,
             e.confidence AS confidence,
-            e.reinforcement_count AS reinforcement_count,
+            {use} AS reinforcement_count,
             coalesce(e.mentioned_at, e.last_reinforced_at, e.created_at) AS freshness,
             e.agent AS agent,
             e.user_id AS user_id,
             e.session_id AS session_id,
+            e.namespace AS namespace,
             e.tags AS tags
         FROM loom.memory_embeddings AS e FINAL
         {where_sql}
         -- rows that tie are taken in row order
-        ORDER BY reinforcement_count DESC, confidence DESC, freshness DESC,
+        ORDER BY {order}confidence DESC, freshness DESC,
                  e.memory_key, e.agent, e.user_id, e.session_id
         LIMIT {{unmatched_limit:UInt32}}
     """
@@ -472,7 +538,7 @@ async def _fetch_unmatched_candidates(
     for r in rows:
         distance = float(r["distance"])
         confidence = float(r.get("confidence") or 0.0)
-        reinforcement = float(r.get("reinforcement_count") or 0.0)
+        reinforcement = float(r.get("reinforcement_count") or 0.0) if by_use else 0.0
         # Keep below normal relevance scores; the reranker/packer can promote
         # genuinely useful rows, but stale popular rows should not dominate.
         rank_score = 0.05 * confidence + min(0.10, 0.01 * reinforcement)
@@ -492,6 +558,7 @@ async def _fetch_unmatched_candidates(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],

@@ -316,7 +316,7 @@ fi
 # Every path of HEAD_SHA, as git_paths lists them, read from the commit before any
 # worktree exists: a diff from the empty tree lists what ls-files would.
 EMPTY_TREE=$(git -C "$CHECKOUT" hash-object -t tree /dev/null)
-git_paths -C "$CHECKOUT" diff --name-only -z --no-renames --end-of-options \
+git_paths -C "$CHECKOUT" diff --no-ext-diff --no-textconv --name-only -z --no-renames --end-of-options \
   "$EMPTY_TREE" "$HEAD_SHA" -- >"$WORK/tracked_all.txt"
 
 # An upload builds only what the entry keeps: the apply drops every row of a path

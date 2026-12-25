@@ -45,6 +45,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Past-time reads](memory/past-time-reads.md) answer what a key held at an earlier time, with what the answer covers.
 - [Provenance, assumption invalidation, and conflicts](../architecture/provenance-and-conflicts.md) maps non-code invalidation, dependency chains, branch freshness, and multi-agent conflict handling.
 - [Retention and erasure](memory/retention-and-erasure.md) covers expiry and scoped deletion.
+- [Credential inventory](credentials.md) lists every stored credential to the admins who answer for it, with its age and uses and never its value.
 - [Regression suites](regression-suites.md) keep the cases a change to selected memory keys must not break, for administrators only.
 - [Audit](observability/audit.md), [cost and usage](observability/cost-and-usage.md), and [telemetry](observability/telemetry.md) show what the server did and what model calls cost.
 

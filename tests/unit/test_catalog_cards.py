@@ -18,11 +18,12 @@ from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import cursor_envelope, gcra
 from server.core.errors import (
+    BackendUnavailableError,
     CursorFiltersChangedError,
     CursorInvalidError,
     ReplyBudgetTooSmallError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import NextCall, ReplyBudget, bind_budget
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
@@ -30,12 +31,19 @@ from server.knowledge.api.models_catalog import (
     CostView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
+    LiveCardView,
+    LiveOperationView,
+    LiveParamView,
+    ModeView,
+    RungView,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import (
     catalog,
     catalog_page,
     catalog_probe,
+    composites,
     conformance,
     lifecycle,
     sync_health,
@@ -47,13 +55,21 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.catalog_card import access_digest, parse_examples
+from server.knowledge.domain.catalog_card import (
+    CardType,
+    access_digest,
+    card_uri,
+    parse_examples,
+)
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import composites as composite_store
 from server.knowledge.store.catalog import stat_row
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.test_composite_cards import _row as composite_row
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -236,6 +252,10 @@ class _World:
     costs_fail: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
+        # The world holds document sources alone: no provider the composition root
+        # registers, such as the live sources', adds cards to it.
+        monkeypatch.setattr(catalog, "_providers", [])
+
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
             return list(self.sources.get(namespace, []))
 
@@ -895,16 +915,27 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
             state="current",
         )
 
-    class _Provider:
-        async def cards(self, org: str, namespaces: Any) -> list[CatalogCard]:
-            return [
-                card("repository_set", "api"),
-                card("registration", "aaa"),
-                card("registration", "elsewhere", OTHER),
-            ]
+    class _Registrations:
+        card_type = "registration"
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [card(self.card_type, "aaa"), card(self.card_type, "elsewhere", OTHER)]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
+
+    class _Sets:
+        card_type = "repository_set"
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [card(self.card_type, "api")]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
 
     monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Provider())
+    catalog.register_provider(_Sets())
+    catalog.register_provider(_Registrations())
     out = _ask()
     assert [(c.type, c.name) for c in out.sources] == [
         ("source", "chat"),
@@ -912,6 +943,174 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
         ("registration", "aaa"),
     ]
     assert [(c.type, c.name) for c in out.repository_sets] == [("repository_set", "api")]
+
+
+class _Live:
+    """A provider of two live sources' cards, one named as the document source `chat` is,
+    each built only when no name or its own is asked for."""
+
+    card_type = "registration"
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        live = RungView(name="live")
+        return [
+            CatalogCard(
+                type=self.card_type,
+                name=name,
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="current",
+                mode=ModeView(computed=live, capability_ceiling=live, terms_ceiling=live),
+                quality_tier="live",
+            )
+            for name in ("chat", "events")
+            if not names or name in names
+        ]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def test_a_providers_cards_follow_the_requests_filters(world: _World) -> None:
+    """Fails when `sources`, `kinds` or `fields` leave a provider's cards as they are: a
+    filter keeps only the names or kinds it lists, and `fields` without `mode` leaves out
+    the mode and the tier."""
+    catalog.register_provider(_Live())
+
+    def shown(**over: Any) -> list[tuple[str, str]]:
+        return sorted((c.type, c.name) for c in _ask(**over).sources)
+
+    assert shown(sources=["events"]) == [("registration", "events")]
+    assert shown(sources=["chat"]) == [("registration", "chat"), ("source", "chat")]
+    assert shown(kinds=["live_clickhouse"]) == [
+        ("registration", "chat"),
+        ("registration", "events"),
+    ]
+    assert shown(kinds=["slack"]) == [("source", "chat"), ("source", "private")]
+    live = [c for c in _ask(fields=["mode"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is not None and c.quality_tier == "live" for c in live)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None and c.quality_tier is None for c in live)
+
+
+def test_a_fields_read_leaves_the_cards_a_provider_keeps_as_they_are(world: _World) -> None:
+    """Fails when `fields` without `mode` clears the mode of the cards a provider keeps,
+    which its next reader would then be shown without one."""
+
+    class _Kept(_Live):
+        def __init__(self) -> None:
+            self.kept: list[CatalogCard] = []
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            if not self.kept:
+                self.kept = await super().cards(org, namespaces)
+            return self.kept
+
+    provider = _Kept()
+    catalog.register_provider(provider)
+    live = [c for c in _ask(fields=["clocks"]).sources if c.type == "registration"]
+    assert len(live) == 2 and all(c.mode is None for c in live)
+    assert all(c.mode is not None and c.quality_tier == "live" for c in provider.kept)
+
+
+def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) -> None:
+    """Fails when a provider's card is found by its name alone: a source and a live
+    source of one name each answer their own address."""
+    catalog.register_provider(_Live())
+    source = asyncio.run(catalog.full_card(ORG, NS, "chat"))
+    live = asyncio.run(catalog.full_card(ORG, NS, "chat", "registration"))
+    assert source is not None and source.type == "source" and source.kind == "slack"
+    assert live is not None and live.type == "registration" and live.mode is not None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events")) is None
+    assert asyncio.run(catalog.full_card(ORG, NS, "events", "repository_set")) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "card_type", "shown"),
+    [
+        ("private", "source", True),
+        ("events", "registration", True),
+        ("events", "source", False),
+        ("events", "repository_set", False),
+    ],
+)
+def test_whether_a_card_is_shown_is_read_without_its_parts(
+    world: _World, name: str, card_type: CardType, shown: bool
+) -> None:
+    """Fails when the look-up a field a card refuses asks for (`card_shown`) answers
+    otherwise than the full card, or reads a stats, probe or cost row or a mirror's plan,
+    which marks the reader's request as one that read a mirror."""
+    catalog.register_provider(_Live())
+    world.admitted = frozenset({M_LIST})
+    assert (asyncio.run(catalog.full_card(ORG, NS, name, card_type)) is not None) is shown
+    assert bool(world.plans) is (name == "private")  # the full card reads the mirror's plan
+    world.plans.clear()
+    world.stats_reads.clear()
+    world.probe_reads.clear()
+    world.cost_reads.clear()
+    assert asyncio.run(catalog.card_shown(ORG, NS, name, card_type)) is shown
+    assert world.plans == [] and world.stats_reads == []
+    assert world.probe_reads == [] and world.cost_reads == []
+
+
+def _unverified_composite(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The live provider and the composite provider registered, with an approved
+    composite `weekly` in NS, whose reach the reader's grant cannot verify; the names each
+    read of the composites asked for."""
+    row = composite_row(NS, "weekly", "approved")
+    asked: list[list[str]] = []
+
+    async def serving(
+        org: str, namespaces: Any, *, names: Any = (), cap: int
+    ) -> list[composite_store.CompositeRow]:
+        asked.append(sorted(names))
+        return [row] if NS in namespaces and (not names or "weekly" in names) else []
+
+    monkeypatch.setattr(composites.store, "serving", serving)
+    catalog.register_provider(_Live())
+    catalog.register_provider(composites.CompositeCards())
+    world.unverified = {NS}
+    return asked
+
+
+@pytest.mark.parametrize("card_type", ["registration", "repository_set"])
+def test_a_card_look_up_asks_only_the_provider_of_its_type(
+    world: _World, monkeypatch: pytest.MonkeyPatch, card_type: CardType
+) -> None:
+    """Fails when a look-up of a provider's card asks every provider: a composite of the
+    name in a namespace whose reach could not be verified then notes that reach
+    (`authz.readable_among`), though no card of the type looked up is shown."""
+    asked = _unverified_composite(world, monkeypatch)
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", card_type)) is False
+        assert asyncio.run(catalog.full_card(ORG, NS, "weekly", card_type)) is None
+    assert notes == [] and asked == []
+    # The composite's own look-up reads it and notes the reach it could not verify.
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", "composite")) is False
+    assert notes == ["identity: composite_reach_unverified"] and asked == [["weekly"]]
+
+
+def test_the_example_check_takes_a_call_of_a_registration_a_composite_shares_the_name_of(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a card write's example call (`check_shown`) answers 503, to
+    retry, for a call of a registration address no card is shown at, because a composite
+    of that name lies in a namespace whose reach could not be verified: the registration's
+    absence is certain, so the call reads a document, which takes the field. A call of the
+    composite's address still answers 503."""
+    _unverified_composite(world, monkeypatch)
+
+    def call(card_type: CardType) -> KnowledgeGetInput:
+        address = card_uri(NS, "weekly", card_type)
+        return KnowledgeGetInput(org=ORG, namespace=NS, source_uri=address, revision=2)
+
+    asyncio.run(catalog_probe.check_shown(SHARED, call("registration")))
+    with pytest.raises(BackendUnavailableError) as e:
+        asyncio.run(catalog_probe.check_shown(SHARED, call("composite")))
+    assert e.value.extra["reason"] == catalog_probe.CARD_SHOWN_UNVERIFIED
 
 
 @pytest.mark.parametrize(
@@ -1750,3 +1949,236 @@ def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     monkeypatch.setattr(catalog, "current_auth", lambda: other)
     with pytest.raises(CursorFiltersChangedError):
         _ask(cursor=cursor)
+
+
+@dataclass
+class _ManyOperations:
+    """A provider of `sources` live sources' cards, `events0`, `events1`..., each with
+    `operations` operations, each of whose fields is set, so MCP leaves none of an
+    operation's values out; with `bare`, each operation sets only the fields it must,
+    so its `example` is the larger share of it."""
+
+    sources: int = 1
+    operations: int = 64
+    bare: bool = False
+    card_type: str = "registration"
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        def operation(source: str, i: int) -> LiveOperationView:
+            address = f"{NS}/{source}/orders_{i:02d}"
+            if self.bare:
+                example = NextCall(
+                    op="live.query", arguments={"calls": [{"op": address, "params": {}}]}
+                )
+                return LiveOperationView(
+                    id=f"orders_{i:02d}", address=address, kind="query", title="", example=example
+                )
+            return LiveOperationView(
+                id=f"orders_{i:02d}",
+                address=address,
+                kind="query",
+                title=f"Orders {i}",
+                description="Reads the orders of a day.",
+                params=[
+                    LiveParamView(
+                        name="day",
+                        type="datetime",
+                        required=True,
+                        values=["2026-03-01"],
+                        max_range_s=86400.0,
+                        pair="until",
+                        description="The first day.",
+                    )
+                ],
+                columns=[("id", "UInt64")],
+                probe_state="failing",
+                probed_at=NOW,
+                probe_reason="timeout",
+                example=NextCall(
+                    op="live.query",
+                    arguments={"calls": [{"op": address, "params": {"day": "2026-03-01"}}]},
+                ),
+            )
+
+        def card(source: str) -> CatalogCard:
+            live = LiveCardView(
+                source_name=source,
+                engine="clickhouse",
+                active_spec="a" * 64,
+                operations=[operation(source, i) for i in range(self.operations)],
+            )
+            return CatalogCard(
+                type=self.card_type,
+                name=source,
+                namespace=NS,
+                kind="live_clickhouse",
+                engine="native",
+                owner="namespace",
+                state="failed",
+                live=live,
+            )
+
+        return [card(f"events{n}") for n in range(self.sources)]
+
+    async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+        return []
+
+
+def _over_mcp(chars: int, **arguments: Any) -> ReplyBudget:
+    """The budget of an MCP call of `knowledge.catalog` with `arguments`, on a connection
+    that lists no `loom_query`, so each live operation's `example` is named through
+    `loom_op`."""
+    from types import SimpleNamespace
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+
+    sent = {"namespace": NS, "reply_chars": chars, **arguments}
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["knowledge.catalog"],
+        arguments=sent,
+        listing=lambda: listing,
+        source=None,
+    )
+    return reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(KnowledgeCatalogOutput, sent),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+
+def _ask_over_mcp(chars: int, **arguments: Any) -> tuple[KnowledgeCatalogOutput, ReplyBudget]:
+    budget = _over_mcp(chars, **arguments)
+    with bind_budget(budget):
+        return _ask(reply_chars=chars), budget
+
+
+def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
+    world: _World,
+) -> None:
+    """Fails when a card's entry measures each live operation's `example` as dumped: a
+    connection that lists no `loom_query` names it through `loom_op`, which writes it 34
+    characters longer, so a card of 64 operations measures some 2,000 characters short,
+    past the room a page keeps, and the least budget a refusal names is refused again by
+    the transport. The page served at that least fits it as sent, with that room."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+
+    world.sources = {}
+    catalog.register_provider(_ManyOperations())
+    with pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask_over_mcp(8000)
+    least = caught.value.to_detail()["min_reply_chars"]
+    page, budget = _ask_over_mcp(least)
+    assert [c.name for c in page.sources] == ["events0"]
+    sent = budget.as_sent(page.model_dump(mode="json"))
+    example = sent["sources"][0]["live"]["operations"][0]["example"]
+    assert example["tool"] == LOOM_OP_TOOL_NAME
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= least
+
+
+def test_over_mcp_a_card_whose_description_holds_a_marker_is_measured_with_the_note(
+    world: _World,
+) -> None:
+    """A card's description, as an upstream source writes it, can hold a data fence
+    marker, and MCP then writes the line that says what the markers mean before the JSON
+    (`lean_results.tool_text`). Fails when an entry is measured without that line: the
+    least budget a refusal names for such a card is the same as for a description as
+    long that holds none. It is that line longer, and the page served at it fits it as
+    MCP writes it, with the room a page keeps."""
+    from server.code.domain.units import NOTE_LINE_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    plain = marker.replace("<<data ", "<<note ")
+    assert prompt_fence.has_fence(marker) and not prompt_fence.has_fence(plain)
+
+    @dataclass
+    class _Described(_ManyOperations):
+        description: str = ""
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            cards = await super().cards(org, namespaces, names=names)
+            return [c.model_copy(update={"description": self.description}) for c in cards]
+
+    def least(description: str) -> int:
+        provider.description = description
+        with pytest.raises(ReplyBudgetTooSmallError) as caught:
+            _ask_over_mcp(8000)
+        return int(caught.value.to_detail()["min_reply_chars"])
+
+    world.sources = {}
+    provider = _Described(sources=2)
+    catalog.register_provider(provider)
+    marked = least(marker)
+    assert marked == least(plain) + NOTE_LINE_CHARS
+    provider.description = marker
+    page, budget = _ask_over_mcp(marked)
+    assert [c.name for c in page.sources] == ["events0"] and page.next is not None
+    text = tool_text(KnowledgeCatalogOutput, budget.as_sent(page.model_dump(mode="json")))
+    assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+    assert len(text) + PAGE_MARGIN_CHARS <= marked
+
+
+def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(
+    world: _World,
+) -> None:
+    """Fails when a page sent whole (`explain`) measures its live operations' examples as
+    dumped: through `loom_op` each is 34 characters longer, some tenth of an operation
+    that sets only the fields it must, so a page of such cards at the default MCP ceiling
+    passes its budget as sent by more than a card and the room a page keeps. The
+    transport then cuts it again, dropping its last cards with no `next` while the page's
+    own `next` reads on after them, and no page serves them. The transport sends each
+    page as it is, and following `next` serves every card once."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.lean_results import tool_text
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing, render_next
+    from server.transport.reply_budget import Measure, fit_reply
+
+    world.sources = {}
+    catalog.register_provider(_ManyOperations(sources=40, operations=4, bare=True))
+    op = OPERATIONS_BY_NAME["knowledge.catalog"]
+    budget = _over_mcp(48_000, explain=True)
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+
+    def measure(payload: dict[str, Any]) -> int:
+        return max(len(tool_text(KnowledgeCatalogOutput, payload)), units.reply_chars(payload))
+
+    def sent(cursor: str | None) -> dict[str, Any]:
+        """The page at `cursor` as the transport sends it, fitted again to the budget."""
+        with bind_budget(budget):
+            page = _ask(reply_chars=48_000, cursor=cursor)
+        fitted = asyncio.run(
+            fit_reply(
+                budget.as_sent(page.model_dump(mode="json")),
+                budget,
+                op=op.name,
+                args={"namespace": NS, "reply_chars": 48_000, "explain": True},
+                shape=op.reply_shape,
+                measure=Measure(whole=measure, ascii=True),
+                render=lambda call: render_next(call, listing),
+            )
+        )
+        return fitted.payload
+
+    # A client reads the cards each sent page holds and calls the `next` it names.
+    served: list[str] = []
+    payload = sent(None)
+    assert payload.get("next") is not None, "the cards fill more than one page"
+    while True:
+        served += [c["name"] for c in payload.get("sources") or []]
+        if payload.get("next") is None:
+            break
+        assert payload["next"]["tool"] == LOOM_OP_TOOL_NAME
+        payload = sent(payload["next"]["arguments"]["arguments"]["cursor"])
+    assert served == sorted(f"events{n}" for n in range(40))

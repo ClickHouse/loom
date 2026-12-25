@@ -18,8 +18,9 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
+from server.core.fresh import Fresh, FreshUnavailableReason
 from server.core.read_envelope import NextCall
 
 # An admin's grade of how far readers may rely on a source.
@@ -27,15 +28,19 @@ Authority = Literal["primary", "authoritative", "corroborating", "unrated"]
 # How much of the item a reply holds: a hit is a passage found, never the whole item.
 EvidenceLevel = Literal["discovery", "complete", "partial"]
 # How a hit matched the request: the literal string, the query's words, its meaning, an
-# identifier the query names, the item's title.
-MatchedBy = Literal["literal", "words", "meaning", "key", "title"]
+# identifier the query names, the item's title, or only the filters of a listing with no
+# query word.
+MatchedBy = Literal["literal", "words", "meaning", "key", "title", "filter"]
 # The order `matched_by` lists its kinds in, the most exact first.
 MATCH_ORDER: tuple[MatchedBy, ...] = get_args(MatchedBy)
 # No served time is earlier than this: an earlier one is an unknown time written as 0.
 EPOCH_FLOOR = datetime(1971, 1, 1, tzinfo=UTC)
 REF_PREFIX = "doc:"
+# A catalogue card hit's ref starts with this.
+CARD_REF_PREFIX = "card:"
 _REF_HEX = 24  # not a setting: 96 bits of a hit ref's digest
 _HIT_REF = re.compile(rf"{REF_PREFIX}[0-9a-f]{{{_REF_HEX}}}")
+_CARD_REF = re.compile(rf"{CARD_REF_PREFIX}[0-9a-f]{{{_REF_HEX}}}")
 # Why a copy folded into a hit: the same chunk text, the same link at its source at the
 # same chunk, or a document the hit's document replaces.
 FoldReason = Literal["same_text", "same_link", "replaced"]
@@ -80,6 +85,9 @@ class Alternate(BaseModel):
     # Where the copy came from, for a copy a source wrote; null for any other.
     synced_from: SyncedFrom | None = None
     why: FoldReason
+    # The (namespace, address) of the mirror row the copy was served from; None for any
+    # other copy. Not served: a permission recheck takes off a copy of a revoked item.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class TextRange(BaseModel):
@@ -115,6 +123,11 @@ class FetchEvidence(BaseModel):
     complete: bool | None = None
     # `complete` when `complete` is true, else `partial`.
     evidence: Literal["complete", "partial"] | None = None
+    # With `fresh`: what the copy's source holds now, never stored, and never its text: a
+    # document's text is served only as its write's screen stored it.
+    fresh: Fresh | None = None
+    # With `fresh`: why the source was not read, the copy being served as stored.
+    fresh_unavailable: FreshUnavailableReason | None = None
 
 
 def as_partial(page: Mapping[str, Any]) -> dict[str, Any]:
@@ -147,11 +160,12 @@ class Evidence(BaseModel):
     # `discovery`: the hit is a passage found by a search, not the whole item.
     evidence: EvidenceLevel = "discovery"
     # How the hit matched, the most exact first (`literal`, `words`, `meaning`, `key`,
-    # `title`); empty for a hit of a listing by date with no query words and no literal.
+    # `title`); `filter` for a hit of a listing by date with no query word and no literal.
     matched_by: list[MatchedBy] = Field(default_factory=list)
     # Where the hit's text sits in the text `knowledge.get` serves of its document; null
     # when the chunk records no place (an ingested file's chunk, placed by its locator),
-    # or when a passage that read leaves out comes before the chunk's end.
+    # when a passage that read leaves out comes before the chunk's end, or when the item
+    # holds a value of a field class the caller does not read, which that read masks.
     text_range: TextRange | None = None
     # The score the reranker gave the hit; null when no reranker ordered it, or the
     # reranker gives no score (`builtin:openai` orders without one).
@@ -206,6 +220,18 @@ def is_hit_ref(text: str) -> bool:
     return _HIT_REF.fullmatch(text) is not None
 
 
+def card_ref(namespace: str, card_type: str, card_key: str) -> str:
+    """The ref of a catalogue card hit: `card:` and 24 hex characters of a digest over its
+    namespace, card type and index key. It names no stored or mirror address."""
+    key = json.dumps([namespace, card_type, card_key], separators=(",", ":"))
+    return CARD_REF_PREFIX + hashlib.sha256(key.encode()).hexdigest()[:_REF_HEX]
+
+
+def is_card_ref(text: str) -> bool:
+    """Whether `text` has the form of a `card_ref`."""
+    return _CARD_REF.fullmatch(text) is not None
+
+
 def ordered_matches(found: Iterable[str]) -> list[MatchedBy]:
     """The match kinds of `found`, each once, in MATCH_ORDER; a value that is none is
     left out."""
@@ -214,6 +240,7 @@ def ordered_matches(found: Iterable[str]) -> list[MatchedBy]:
 
 
 __all__ = [
+    "CARD_REF_PREFIX",
     "EPOCH_FLOOR",
     "MATCH_ORDER",
     "REF_PREFIX",
@@ -228,10 +255,12 @@ __all__ = [
     "SyncedFrom",
     "TextRange",
     "as_partial",
+    "card_ref",
     "clean_datetime",
     "clean_iso",
     "clean_time",
     "hit_ref",
+    "is_card_ref",
     "is_hit_ref",
     "ordered_matches",
 ]

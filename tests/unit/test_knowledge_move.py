@@ -1,6 +1,9 @@
 """knowledge.move's answers that need no store: where the caller cannot write, the same
-place, a synced document, a held source, an earlier move's copy, an erasure, a speaker
-erasure at the target, and one source failing among others."""
+place, a namespace with a default label, a synced document, a held source, an earlier
+move's copy, an erasure, a speaker erasure at the target, and one source failing among
+others. A labelled document, stored in loom.documents on clickhouse-local and read back as
+the move reads it, refuses the call before any claim, naming every labelled one, and an
+unlabelled one moves."""
 
 from __future__ import annotations
 
@@ -9,13 +12,20 @@ import json
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import governance_journal, org_quota, pg
+from server.auth import namespace_labels
+from server.core import governance_journal, grant_cache, org_quota, pg
 from server.core.ch import sequential_reads_active
-from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
+from server.core.errors import (
+    HoldsUnreadableError,
+    LabelledCopyRefusedError,
+    LegalHoldError,
+    ValidationError,
+)
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
@@ -30,7 +40,10 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.documents import get_many_by_uris as read_documents
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
 URI = "doc://a.md"
@@ -42,7 +55,7 @@ def _doc(namespace: str, uri: str = URI, **over: Any) -> DocumentRow:
         "org": ORG,
         "namespace": namespace,
         "source_uri": uri,
-        "doc_id": "d1",
+        "doc_id": "00000000-0000-0000-0000-0000000000d1",
         "title": "A",
         "content": "text",
         "content_sha256": "sha",
@@ -271,6 +284,81 @@ async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
     assert links_carried == [("src", "dst"), ("src", "dst")]
 
 
+# Bot x read `handbook`, granted to everyone in the org, and wrote into `src`, which the
+# public does not reach: the label dropped `handbook` for every reader of `src`.
+HANDBOOK = "handbook#0:everyone"
+OTHER, THIRD = "doc://b.md", "doc://c.md"
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+async def _stored(path: Path, *docs: DocumentRow) -> dict[str, DocumentRow]:
+    """`docs` written to loom.documents as a write builds their rows, and read back by the
+    read the move makes: the label columns are what the store holds."""
+    kept = KeptCH(path, ddl("documents"))
+    await kept.insert("loom.documents", [dict(documents_repo.build_document_row(d)) for d in docs])
+    read = await read_documents(ORG, "src", [d.source_uri for d in docs], ch=kept)
+    return {d.source_uri: d for d in read}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "label",
+    [
+        {"reach_removed": [HANDBOOK]},
+        # Defence in depth: a write whose label has entries is stored in the target's
+        # derived shadow, which the move never reads, so no write leaves this row in `src`.
+        {"input_namespaces": ["r1#0"], "label_set_id": 7},
+        # x read `dst`, granted to everyone, and wrote into `src`: kept on the copy, the
+        # removal would hide it from `dst`'s pushed sets and refuse `dst`'s export.
+        {"reach_removed": ["dst#0:everyone"]},
+    ],
+    ids=["removals_alone", "entries", "removal_of_where_it_goes"],
+)
+async def test_a_labelled_document_refuses_the_call_before_any_claim(
+    store: dict[str, Any], tmp_path: Path, label: dict[str, Any]
+) -> None:
+    store["src"] = await _stored(tmp_path, _doc("src", **label), _doc("src", OTHER))
+    assert store["src"][URI].model_dump(include=set(label)) == label
+    with pytest.raises(LabelledCopyRefusedError) as refused:
+        await _run(uris=[OTHER, URI])
+    assert refused.value.code == "LABELLED_COPY_REFUSED"
+    assert refused.value.extra == {"labelled": [URI], "labelled_count": 1}
+    assert repr(URI) in str(refused.value) and repr(OTHER) not in str(refused.value)
+    # Nothing moves, the unlabelled document either.
+    assert store["events"] == [] and store["originals"] == []
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+@needs_clickhouse
+async def test_the_refusal_names_every_labelled_document_in_the_calls_order(
+    store: dict[str, Any], tmp_path: Path
+) -> None:
+    store["src"] = await _stored(
+        tmp_path,
+        _doc("src", reach_removed=[HANDBOOK]),
+        _doc("src", OTHER),
+        _doc("src", THIRD, reach_removed=["dst#0:everyone"]),
+    )
+    with pytest.raises(LabelledCopyRefusedError) as refused:
+        await _run(uris=[THIRD, OTHER, URI])
+    assert refused.value.extra == {"labelled": [THIRD, URI], "labelled_count": 2}
+    assert str(refused.value).startswith(f"knowledge.move refuses {THIRD!r} and 1 other document:")
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "label", [{}, {"derived_from_run": "run-1"}], ids=["unlabelled", "run_alone"]
+)
+async def test_a_document_whose_copy_keeps_no_label_moves(
+    store: dict[str, Any], tmp_path: Path, label: dict[str, Any]
+) -> None:
+    store["src"] = await _stored(tmp_path, _doc("src", **label))
+    assert store["src"][URI].model_dump(include=set(label)) == label
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert store["copied"] == [URI] and store["deleted"] == [URI]
+
+
 async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_false(
     store: dict[str, Any],
 ) -> None:
@@ -283,6 +371,27 @@ async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_fals
 async def test_the_same_place_is_refused(store: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         await _run(to="src")
+
+
+async def test_a_namespace_with_a_default_label_moves_nothing_out(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A moved document keeps its label, which never names the namespace it leaves: moved
+    out of a labelled namespace, it would reach every reader of the other one."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "src", "default_label": ["k"]}])
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    try:
+        with pytest.raises(ValidationError) as refused:
+            await _run()
+    finally:
+        grant_cache.clear()
+    assert refused.value.extra["reason"] == "source_labelled"
+    assert (store["copied"], store["deleted"], store["audited"]) == ([], [], [])
 
 
 async def test_me_from_a_caller_that_is_not_an_end_user_is_refused(store: dict[str, Any]) -> None:

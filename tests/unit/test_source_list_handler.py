@@ -28,6 +28,7 @@ def world(monkeypatch):
             "namespace": namespace,
             "source_uri": uri,
             "title": title,
+            "source_class": "",
             "description": "Description",
             "tags": ["wanted"],
             "ingested_at": datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=stamp),

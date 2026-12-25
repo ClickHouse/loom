@@ -4,6 +4,7 @@ compound-token matching, and the corpus-stats read the BM25 arm binds.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.core import bm25 as _bm25
@@ -48,11 +49,15 @@ def bm25_lexical_expr(q: SearchQuery, params: dict[str, Any], tokens: list[str])
     return f"1.0 / (1.0 + exp(-{_steep:.6f} * (({bm25_expr}) - {_mid:.6f})))"
 
 
-def _lexical_score_expr(q: SearchQuery, params: dict[str, Any]) -> str:
+def _lexical_score_expr(
+    q: SearchQuery, params: dict[str, Any], *, stored_json: bool = False
+) -> str:
     """The rank statement's lexical arm for the modes that carry one (lexical,
     hybrid, bm25_hybrid, graph, rrf): the greatest of the content arm, the
     key arm, the key exact match and the key loose match; "0.0" otherwise.
-    Binds every parameter the expression names on `params`."""
+    Binds every parameter the expression names on `params`. `stored_json`: the
+    content is a stored value's JSON, which writes each non-ASCII character as its
+    `\\uXXXX` escape, so the content arm also looks for each token in that form."""
     # Lexical match on content_excerpt AND memory_key — "what is X" queries
     # often name a key directly, so matching the key surfaces the exact-key
     # row alongside content matches (underscores <-> spaces normalized).
@@ -87,12 +92,22 @@ def _lexical_score_expr(q: SearchQuery, params: dict[str, Any]) -> str:
         # value), key exact-full-query match, key loose (underscore<->space).
         # Token-overlap survives multi-word queries the full string never
         # matches contiguously.
-        content_arm = (
-            f"arraySum(arrayMap("
-            "    t -> if(positionCaseInsensitive(e.content_excerpt, t) > 0, 1.0, 0.0), "
-            "    {score_tokens:Array(String)}"
-            f"  )) / {n_tokens}"
-        )
+        if stored_json:
+            params["score_tokens_json"] = [json.dumps(t)[1:-1] for t in score_tokens]
+            content_arm = (
+                "arraySum(arrayMap("
+                "    (t, j) -> if(positionCaseInsensitive(e.content_excerpt, t) > 0"
+                "        OR positionCaseInsensitive(e.content_excerpt, j) > 0, 1.0, 0.0), "
+                "    {score_tokens:Array(String)}, {score_tokens_json:Array(String)}"
+                f"  )) / {n_tokens}"
+            )
+        else:
+            content_arm = (
+                f"arraySum(arrayMap("
+                "    t -> if(positionCaseInsensitive(e.content_excerpt, t) > 0, 1.0, 0.0), "
+                "    {score_tokens:Array(String)}"
+                f"  )) / {n_tokens}"
+            )
         key_arm = (
             f"arraySum(arrayMap("
             "    t -> if(positionCaseInsensitive(e.memory_key, t) > 0, 1.0, 0.0), "

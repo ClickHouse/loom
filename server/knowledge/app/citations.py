@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.core import label_scope
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import reads_named_namespace
@@ -36,8 +37,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
-from server.knowledge.app import copy_freshness, discussion_hits, hidden_reads
-from server.knowledge.app.document_reads import document_heads
+from server.knowledge.app import copy_freshness, discussion_hits, field_masking, hidden_reads
 from server.knowledge.domain import citation_pointer, discussion, media
 from server.knowledge.domain.citations import (
     compared_text,
@@ -110,6 +110,8 @@ async def handle_knowledge_citations_check(
     output = await check_citations(input.org, input.namespace, input.citations, turns=True)
     found = [answer for answer in output.citations if answer.verdict == "found"]
     await discussion_hits.attach_discussion(input.org, found, include_turns=input.include_turns)
+    cited = [((a._cited.namespace, a._cited.source_uri), a) for a in found if a._cited is not None]
+    await field_masking.mask_answers(input.org, cited, "citations")
     return output
 
 
@@ -212,7 +214,10 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     reader of the namespace reads may cite."""
     named = cited_namespaces(org, namespace, citations)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
-    heads = await document_heads(org, namespace, keys)
+    # Every head, one the label condition hides from the writer included: the row's
+    # readers may hold what the writer does not.
+    served = await copy_freshness.served(org, namespace, keys)
+    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
     for n, (citation, cited) in enumerate(zip(citations, named, strict=True)):
         head = heads.get(citation.ref.key)
         if cited != namespace or (head is not None and head.user_id != "-"):
@@ -266,9 +271,11 @@ async def _identified(
     org: str, by_namespace: dict[str, list[_Pending]], answers: dict[int, CitationAnswer]
 ) -> dict[tuple[str, str], _Document]:
     """One identifier read per readable namespace, no text. Returns the documents whose
-    live row may be the cited text, with the citations that name each. The read
-    sees the caller's own acknowledged write, as `knowledge.get` does: a replica that
-    has not replicated it would answer for the revision the write replaced."""
+    live row may be the cited text, with the citations that name each; a document the
+    label condition leaves out has no live row there (`revision_heads`), so it answers
+    as missing before its revision or size is compared. The read sees the caller's own
+    acknowledged write, as `knowledge.get` does: a replica that has not replicated it
+    would answer for the revision the write replaced."""
     needed: dict[tuple[str, str], _Document] = {}
     for ns, pending in by_namespace.items():
         if not await reads_named_namespace(org, ns, op=OP, transport="citation"):
@@ -331,7 +338,7 @@ async def _compared(
         # Asked again: a source may pass the bound between the two reads.
         served = await copy_freshness.served(org, ns, [d.key for d in documents])
         read = await documents_repo.get_many_by_uris(org, ns, served, own_write=True)
-        rows = {row.source_uri: row for row in read}
+        rows = {row.source_uri: row for row in await label_scope.kept_rows(org, ns, read)}
         for document in documents:
             row = rows.pop(document.key, None)
             if row is None:
@@ -368,6 +375,7 @@ async def _compared(
                     if answer.verdict == "found":
                         answer._doc_sha256 = row.content_sha256
                         answer._cited = _cited_span(answer, row, kind)
+                        answer._stored_at = (row.namespace, row.source_uri)
                     if answer.verdict != "unchecked":
                         # The row holds the cited text. Its writer wrote the cited
                         # revision only when the row is that revision: a hash names

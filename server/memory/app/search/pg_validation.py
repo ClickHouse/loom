@@ -26,7 +26,7 @@ from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_types import hit_row_key, is_shared_row
+from server.memory.domain.search_types import hit_row, hit_row_key, is_shared_row
 from server.memory.store import pg_memory
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
@@ -175,9 +175,10 @@ def _judged_by_authority(hit: Any) -> bool:
 
 
 def doc_key(h: Any, namespace: str) -> tuple[str, str, str, str, str]:
-    """A hit's (namespace, agent, user_id, session_id, memory_key). Requires
-    `_row_identity`."""
-    return (h.namespace or namespace, *h._row_identity, h.memory_key)
+    """A hit's (namespace, agent, user_id, session_id, memory_key), the namespace the one
+    its row is in (`stored_namespace`): a labelled row's head is in its target's derived
+    shadow, not in the target the hit is served under. Requires `_row_identity`."""
+    return (hit_row(h, namespace)[0], *h._row_identity, h.memory_key)
 
 
 def doc_version(h: Any) -> int:
@@ -215,7 +216,12 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     }
     # A hit showing a set chunk's passage: its writer's current value must still cut it.
     chunked = {
-        i: (h.namespace or namespace, h._row_chunk[0], h._row_chunk[1], h.memory_key)
+        i: (
+            hit_row(h, namespace)[0],
+            h._row_chunk[0],
+            h._row_chunk[1],
+            h.memory_key,
+        )
         for i, h in enumerate(hits)
         if judged[i] and h._row_chunk is not None
     }
@@ -256,8 +262,9 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
 
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
-    updating `final_hits`, `page_tail`, `candidates_total`, `stale_dropped` and
-    `stale_versions` on `ctx`. The page as it is without the Postgres authority."""
+    updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
+    `stale_dropped` and `stale_versions` on `ctx`. The page as it is without the Postgres
+    authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
@@ -277,6 +284,7 @@ async def validate(ctx: SearchContext) -> list[Any]:
     gone = {hit_row_key(h) for h in gone_hits}
     gone -= {hit_row_key(h) for h in kept} | {hit_row_key(h) for h in ctx.page_tail}
     ctx.candidates_total = max(0, ctx.candidates_total - len(gone))
+    ctx.candidate_notes -= gone
     ctx.stale_versions = {
         doc_key(h, ctx.input.namespace): doc_version(h)
         for h in gone_hits

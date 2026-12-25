@@ -1,12 +1,14 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, the end user its token is pinned to
 included, or for an anonymous call to the authorized org; the validated input is
-hashed; a read-only op, one that keeps no replay (`replays`) or a call without a
-key never reads the cache, and a keyed write of any other op does."""
+hashed; a read-only op, one that keeps no replay (`replays`), a dry run of one whose
+dry run keeps none (`dry_run_replays`) or a call without a key never reads the cache,
+and a keyed write of any other op does."""
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,8 +17,11 @@ from pydantic import BaseModel
 import server.core.idempotency as idempotency
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
+from server.core.read_envelope import AudienceInput
+from server.knowledge.app import source_publication
 from server.operations.base import Operation, Role
 from server.transport import gates
+from tests.unit.nesting_transports import IDENT, probe, wire
 
 
 class _In(BaseModel):
@@ -341,6 +346,38 @@ def test_a_field_the_transport_filled_is_not_part_of_the_hash(reads: list[Any]) 
     assert stamped.body_hash == asked.body_hash
 
 
+class _Read(_In, AudienceInput):
+    pass
+
+
+class _OwnAudience(_In):
+    audience: str | None = None
+
+
+def test_the_audience_a_call_reads_for_is_part_of_the_hash(reads: list[Any]) -> None:
+    """An audience the header or the token's claim names is outside the input, so the
+    one the call was resolved for stands in the `audience` field: a retry of the key for
+    another audience is another request, and one sent by field or by header the same. A
+    call for none hashes as the same body on a model without the field, so a key sent
+    to a build before the field replays on this one and back."""
+    from server.auth import reach
+
+    def _for(audience: str, inp: _In) -> str | None:
+        name = audience.partition(":")[2]
+        resolved = reach.Reach(org="acme", audience=reach.Audience("group", name, audience))
+        with reach.bound(resolved):
+            return _decide(_op(), None, "k", inp).body_hash
+
+    alone = _decide(_op(), None, "k", _Read(text="x")).body_hash
+    assert alone == _decide(_op(), None, "k", _In(text="x")).body_hash
+    by_header = _for("group:g", _Read(text="x"))
+    assert by_header not in (alone, _for("group:h", _Read(text="x")))
+    assert by_header == _for("group:g", _Read(text="x", audience="Group:G"))
+    # An op's own `audience` field is its input, never the audience it reads for.
+    own = _OwnAudience(text="x", audience="containers")
+    assert _for("group:g", own) == idempotency.request_hash(own)
+
+
 def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     """Its answer names the person (emails, sample turns, titles): a stored replay would
     keep that in `loom.idempotency`, which no erasure reaches."""
@@ -357,6 +394,56 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     assert reads == []
 
 
+def test_an_erasure_export_page_never_replays(reads: list[Any]) -> None:
+    """A page holds the subject's rows, a person's passages and identifiers among them: a
+    stored replay would keep them in `loom.idempotency` after their erasure."""
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["erasure.export"]
+    assert op.replays is False
+    inp = ErasureExportInput(
+        org="acme", scope_type="user_id", scope_value="u1", requester="ops@acme.com"
+    )
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
+def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
+    """Fails when `knowledge.source.update` sent with `dry_run` and a key reads the stored
+    answer. A dry run changes nothing and answers what the caller may read now, so a stored
+    answer would outlive that access: the repeat runs. The same change sent without
+    `dry_run` is a write, checked like any other."""
+    from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    assert op.replays and not op.dry_run_replays
+
+    def decide(**sent: Any) -> gates.Replay:
+        inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
+        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+
+    profile = {"trust": [{"id": "own", "rule": "text"}]}
+    assert decide(profile=profile, dry_run=True) == gates.Replay()
+    assert decide(reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
+    assert reads == []
+    applied = decide(profile=profile)
+    assert applied.scope is not None and reads == [(applied.scope.key, applied.body_hash)]
+
+
+class _Dry(_In):
+    dry_run: bool = False
+
+
+def test_a_dry_run_of_any_other_op_is_checked(reads: list[Any]) -> None:
+    """The switch is the op's: a dry run that stores what its apply names, or that costs a
+    model call, keeps its replay."""
+    kept = _decide(_op(idempotent=False), None, "k", _Dry(dry_run=True))
+    assert kept.scope is not None and reads == [(kept.scope.key, kept.body_hash)]
+
+
 def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
     """Fails when `memory.instructions_sync` sent with a key reads the stored answer. Its
     handler admits the caller on each namespace the call lists and notes no single one, so
@@ -370,3 +457,114 @@ def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
     replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
     assert replay == gates.Replay()
     assert reads == []
+
+
+def test_a_synthesis_never_replays(reads: list[Any]) -> None:
+    """Fails when `knowledge.synthesize` sent with a key reads the stored answer. It answers
+    from the documents its caller may read at the time of the call, so the repeat runs."""
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.synthesize"]
+    assert op.replays is False
+    inp = KnowledgeSynthesizeInput(
+        org="org-a", namespace="a", task="t", source_uris=["doc://made-up/one"]
+    )
+    target = gates.Target(org="org-a", namespace="a", named_namespace="a", register_namespace="a")
+    replay = asyncio.run(gates.idempotency_check(op, None, target, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
+class _Scoped(BaseModel):
+    org: str
+    namespace: str
+    agent: str = "-"
+
+
+class _Ran(BaseModel):
+    runs: int
+
+
+def _copy_proof() -> SimpleNamespace:
+    """A stand-in proof of one mirrored copy, whose check passes."""
+
+    async def check() -> None:
+        return None
+
+    return SimpleNamespace(mirrored=True, check=check, fresh=lambda: True)
+
+
+@pytest.mark.parametrize("keeps_proof", [True, False])
+def test_a_call_that_kept_a_proof_runs_again_when_sent_again_on_both_transports(
+    monkeypatch: pytest.MonkeyPatch, keeps_proof: bool
+) -> None:
+    """A keyed call whose handler kept the proof of a mirrored copy stores no answer over
+    HTTP or MCP, so the same call sent again with its key runs the handler and is answered
+    by it. A handler that kept no proof stores its answer, and the repeat is served it."""
+    runs: list[int] = []
+
+    async def handler(_inp: Any) -> _Ran:
+        runs.append(1)
+        if keeps_proof:
+            source_publication.retain(_copy_proof())
+        return _Ran(runs=len(runs))
+
+    op = probe("test.kept_proof", _Scoped, _Ran, handler)
+    assert op.replays and not op.read_only
+    wired = wire(monkeypatch, [op], tail=True)
+
+    first, again = wired.post(op, IDENT, "k-http"), wired.post(op, IDENT, "k-http")
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert first.json() == {"runs": 1} and "X-Idempotent-Replay" not in first.headers
+    keyed = {**IDENT, "_idempotency_key": "k-mcp"}
+    results = [wired.frames(op, keyed, batch=False).json()["result"] for _ in range(2)]
+    over_mcp = [r["structuredContent"] for r in results]
+    if keeps_proof:
+        assert wired.stored == {} and len(runs) == 4
+        assert again.json() == {"runs": 2} and "X-Idempotent-Replay" not in again.headers
+        assert over_mcp == [{"runs": 3}, {"runs": 4}]
+        assert not results[1].get("_meta", {}).get("idempotentReplay")
+    else:
+        assert len(wired.stored) == 2 and len(runs) == 2  # one stored row a transport
+        assert again.json() == {"runs": 1} and again.headers["X-Idempotent-Replay"] == "true"
+        assert over_mcp == [{"runs": 2}, {"runs": 2}]
+        assert results[1]["_meta"]["idempotentReplay"] is True
+
+
+def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_stores_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each entry of an MCP batch is judged by the proofs of that entry. Of two keyed tool
+    calls sent as one batch, the first, whose handler kept the proof of a mirrored copy,
+    stores no answer, and the second, whose handler kept none, stores its own. The same
+    batch sent again runs the first handler and serves the second its stored answer."""
+    runs = {"kept": 0, "none": 0}
+
+    async def keeping(_inp: Any) -> _Ran:
+        runs["kept"] += 1
+        source_publication.retain(_copy_proof())
+        return _Ran(runs=runs["kept"])
+
+    async def plain(_inp: Any) -> _Ran:
+        runs["none"] += 1
+        return _Ran(runs=runs["none"])
+
+    kept = probe("test.kept_proof", _Scoped, _Ran, keeping)
+    none = probe("test.kept_none", _Scoped, _Ran, plain)
+    wired = wire(monkeypatch, [kept, none], tail=True)
+    first = {**IDENT, "_idempotency_key": "k-proof"}
+    second = (none, {**IDENT, "_idempotency_key": "k-none"})
+
+    sent = [wired.frames(kept, first, batch=True, beside=second).json() for _ in range(2)]
+    answers = [
+        [entry["result"] for entry in sorted(batch, key=lambda e: e["id"])] for batch in sent
+    ]
+
+    assert [[r["structuredContent"] for r in batch] for batch in answers] == [
+        [{"runs": 1}, {"runs": 1}],
+        [{"runs": 2}, {"runs": 1}],
+    ]
+    assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
+    assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
+    assert answers[1][1]["_meta"]["idempotentReplay"] is True

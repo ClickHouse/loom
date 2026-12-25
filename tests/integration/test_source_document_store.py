@@ -221,6 +221,7 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
                 "version",
                 "revision",
                 "title",
+                "source_class",
                 "description",
                 "tags",
                 "ingested_at",

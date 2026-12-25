@@ -20,7 +20,7 @@ from server.memory.domain.search_prompts import (
     _LLM_TRIPLE_PROMPT,
     _VERB_SYNONYM_PROMPT,
 )
-from server.memory.domain.search_text import canonicalize_verb
+from server.memory.domain.search_text import canonicalize_verb, verb_phrase
 from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
@@ -156,7 +156,10 @@ async def extract_query_triples_llm(
     look up matching stored triples in loom.entity_triples for the
     triple-boost leg of graph mode. Cached per org and query, fail-open
     ([] on error). Wildcard '?' permitted for unknown subject or object —
-    the matcher treats it as a SQL LIKE %% on that field.
+    the matcher treats it as a SQL LIKE %% on that field. The subject and
+    object are canonical; the verb is as said, case-folded and underscore-
+    joined (`verb_phrase`) but not stemmed: `expand_verb_synonyms` stems it
+    once, and a stem stemmed again can change (`found_by` -> `find_by`).
 
     `on_llm_call` fires only when a real completion is issued (cache
     hits cost nothing).
@@ -196,9 +199,9 @@ async def extract_query_triples_llm(
             if not isinstance(item, dict):
                 continue
             s = canonical_entity_text(str(item.get("s", "")))
-            v = canonicalize_verb(str(item.get("v", "")))
+            v = verb_phrase(" ".join(str(item.get("v", "")).split()))
             o = canonical_entity_text(str(item.get("o", ""))) or "?"
-            if not v or len(v) < 2:
+            if len(canonicalize_verb(v)) < 2:
                 continue
             if not s and not o:
                 continue

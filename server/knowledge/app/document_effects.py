@@ -94,6 +94,11 @@ class WriteContext:
     published_draft_id: str = ""
     anchor_at: Mapping[str, str] | None = None
     draft_clears: frozenset[tuple[str, str]] | None = None
+    # the `keys` digest of the source profile whose key outputs keyed the stored chunks
+    # (`key_outputs.keyed`; '' for new chunks no key output keyed), which the derive
+    # stamps on the item's record; None for a write that stored no new chunks, whose
+    # record keeps its part
+    keys_digest: str | None = None
 
     @classmethod
     def stored(
@@ -109,6 +114,7 @@ class WriteContext:
         published_draft_id: str = "",
         anchor_at: Mapping[str, str] | None = None,
         draft_clears: frozenset[tuple[str, str]] | None = None,
+        keys_digest: str | None = None,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
@@ -127,6 +133,7 @@ class WriteContext:
             published_draft_id,
             anchor_at,
             draft_clears,
+            keys_digest,
         )
 
     def item(self, plan: RevisionPlan | None) -> LinkItem:

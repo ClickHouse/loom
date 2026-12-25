@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
@@ -59,11 +60,14 @@ async def entity_types(
     type rows are read by key range from 128-row granules, and each voting row by its
     identity, `loom.memory`'s sort key: three reads of each entity's key range and one
     `loom.memory` granule per voting row in each part that holds the namespace's rows.
-    Raises past `MAX_ROWS_READ`."""
+    A row the request's label condition leaves out gives no vote. Raises past
+    `MAX_ROWS_READ`."""
     if not entities:
         return {}
     groups = {e: (e,) for e in entities} | dict(clusters or {})
     votes: dict[str, dict[str, int]] = {}
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     for part in chunks(sorted({n for e in entities for n in groups[e]})):
         rows = await ch.query_all(
             f"""
@@ -89,11 +93,11 @@ async def entity_types(
                     WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
                           SELECT org, namespace, agent, user_id, session_id, memory_key
                           FROM voting)
-                      AND {TYPE_HOLDER_SQL})
+                      AND {names} AND {TYPE_HOLDER_SQL})
                 GROUP BY entity, memory_id)
             GROUP BY entity, first_type
             """,
-            params={"org": org, "ns": namespace, "entities": part},
+            params={**params, "entities": part},
             # Skip indexes off: a primary-key read, which the n-gram index on `memory_key`
             # only slows.
             settings={

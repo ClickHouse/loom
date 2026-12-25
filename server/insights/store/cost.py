@@ -238,6 +238,9 @@ TURN_USAGE_COLUMNS = (
     "turn_at",
     "prompt_id",
     "reasoning_tokens",
+    "plugin_version",
+    "recall_mode",
+    "recall_arm",
 )
 
 
@@ -350,23 +353,27 @@ async def turn_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary by turn, run or session (`dim`), at most 5000 groups: the undeclared
-    group first, then the most recently started. `where` and `params` come from
-    `summary_where`, so a group sums only the rows in the caller's scope. Each row carries
-    the summary's columns and `turn_key`, `start_ms` (its first call's start), `evidence_ms`
+    group first, then those that made a call, the most recently started first, then those of
+    worker rows alone. `where` and `params` come from `summary_where`, so a group sums only
+    the rows in the caller's scope. Each row carries the summary's columns and `turn_key`,
+    `start_ms` (its first call's start, or its first worker row's), `evidence_ms`
     (the earliest end of a read that returned items) with `evidence_calls`, `calls`,
     `calls_empty`, `loom_ms` and `provider_wait_ms` over its calls, and `op_counts`, the
     (ops, counts) map of its operations."""
     assert dim in _TURN_KEY_SQL, dim
     ch = ch or _default_client()
     wait = "toFloat64OrZero(args['out_provider_wait_ms'])"
-    # `ts` is written when the call ends, so `ts` less its latency is when it started.
+    # `ts` is written when the call ends, so `ts` less its latency is when it started. A
+    # worker can work on a session's memories long after its calls, or before the first of
+    # them in the window: its rows neither start a group that called nor outrank one.
     # Time sums the calls alone: a worker row records no provider wait, and its latency
     # spans its model calls or sits inside that of the request that ran it inline. The
     # undeclared group sorts first, so the cap never drops it: its first row is often the
     # window's oldest.
+    began = "toUnixTimestamp64Milli(ts) - toInt64(latency_ms)"
     sql = f"""
         SELECT {_TURN_KEY_SQL[dim]} AS turn_key,
-               min(toUnixTimestamp64Milli(ts) - toInt64(latency_ms)) AS start_ms,
+               if(calls > 0, minIf({began}, kind = 'request'), min({began})) AS start_ms,
                minIf(toUnixTimestamp64Milli(ts), success AND {EVIDENCE_CALL_SQL}) AS evidence_ms,
                countIf(success AND {EVIDENCE_CALL_SQL}) AS evidence_calls,
                count() AS ops,
@@ -390,7 +397,7 @@ async def turn_rows(
           {"" if include_marked else "AND mirror_marked = 0"}
           {where}
         GROUP BY turn_key
-        ORDER BY turn_key = '' DESC, start_ms DESC
+        ORDER BY turn_key = '' DESC, calls > 0 DESC, start_ms DESC
         LIMIT {SUMMARY_LIMIT}
     """
     return list(await ch.query_all(sql, params={**params, "read_ops": list(READ_OPS)}))

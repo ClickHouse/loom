@@ -1,0 +1,129 @@
+"""The public principal: every caller holds it, and its grant opens the shared collection
+it names, at most to read, and none of that collection's children. Fake grant maps."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from server.auth import sharing
+from server.auth.jwt import AuthInfo
+from server.core import grant_cache
+from server.core.grant_cache import GrantMap
+from server.core.principals import EVERYONE, PUBLIC
+from server.identity.store import grants as grants_store
+from server.operations.base import Role, grant_rank
+
+ORG = "acme"
+PARENT, CHILD = "col-p", "col-p-docs"
+VIEWER, ADMIN = grant_rank("viewer"), grant_rank("admin")
+
+
+@pytest.fixture
+def org(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "tree": sharing.Tree(parent={PARENT: "", CHILD: PARENT}),
+        "groups": {},
+        "grants": {},
+    }
+
+    async def _tree(o: str) -> sharing.Tree:
+        return state["tree"]
+
+    async def _groups(o: str, subject: str) -> list[str]:
+        return state["groups"].get(subject, [])
+
+    async def _map(o: str, subject: str) -> GrantMap:
+        return GrantMap(ranks=state["grants"].get(subject, {}))
+
+    monkeypatch.setattr(sharing, "tree", _tree)
+    monkeypatch.setattr(sharing, "groups_of", _groups)
+    monkeypatch.setattr(grant_cache, "grant_map", _map)
+    return state
+
+
+def _member(**fields: Any) -> AuthInfo:
+    return AuthInfo(
+        subject="bob@example.com",
+        org=ORG,
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        **fields,
+    )
+
+
+def _roles(auth: AuthInfo) -> dict[str, Role | None]:
+    return asyncio.run(sharing.roles(auth, ORG, [PARENT, CHILD]))
+
+
+def test_public_on_a_parent_opens_the_parent_alone() -> None:
+    maps: list[GrantMap] = []
+    public = [GrantMap(ranks={PARENT: VIEWER})]
+    assert sharing._best(maps, [PARENT], public) is Role.VIEWER
+    assert sharing._best(maps, [CHILD, PARENT], public) is None
+
+
+@pytest.mark.parametrize("rank", [VIEWER, ADMIN])
+def test_a_public_grant_reads_at_most_viewer(org: dict[str, Any], rank: int) -> None:
+    org["grants"] = {PUBLIC: {PARENT: rank}}
+    assert _roles(_member()) == {PARENT: Role.VIEWER, CHILD: None}
+    assert asyncio.run(sharing.granted_role(ORG, "bob@example.com", PARENT)) is Role.VIEWER
+
+
+def test_everyone_on_a_parent_still_reaches_its_child(org: dict[str, Any]) -> None:
+    org["grants"] = {EVERYONE: {PARENT: VIEWER}}
+    assert _roles(_member()) == {PARENT: Role.VIEWER, CHILD: Role.VIEWER}
+
+
+def test_a_group_ignores_the_parent_s_public_grant(org: dict[str, Any]) -> None:
+    org["grants"] = {PUBLIC: {PARENT: VIEWER}}
+    assert asyncio.run(sharing.granted_role(ORG, "group:g", CHILD)) is None
+    assert asyncio.run(sharing.granted_role(ORG, "group:g", PARENT)) is Role.VIEWER
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        # An answer token, as `delegate` mints it for a person's question.
+        {"subject": "bob@example.com", "creator": "bob@example.com"},
+        # A delegation token: a bot reads as the person.
+        {"subject": "bob@example.com", "creator": "bob@example.com", "act": "sa:helper"},
+        # A strict acting-for token.
+        {"subject": "bob@example.com", "creator": "sa:caller", "impersonated_by": "sa:caller"},
+    ],
+    ids=["answer", "delegation", "strict"],
+)
+def test_a_child_token_reads_a_public_collection_its_creator_holds_nothing_on(
+    org: dict[str, Any], token: dict[str, str]
+) -> None:
+    org["grants"] = {PUBLIC: {PARENT: VIEWER}}
+    child = AuthInfo(
+        org=ORG,
+        roles=(),
+        is_service_account=False,
+        namespaces=(PARENT, CHILD),
+        ns_roles=((PARENT, "viewer"), (CHILD, "viewer")),
+        **token,
+    )
+    assert _roles(child) == {PARENT: Role.VIEWER, CHILD: None}
+
+
+def test_readable_lists_the_public_collection_and_not_its_child(org: dict[str, Any]) -> None:
+    org["grants"] = {PUBLIC: {PARENT: VIEWER}}
+    found = asyncio.run(sharing.readable(_member(), ORG))
+    assert PARENT in found and CHILD not in found
+
+
+def test_a_public_row_outside_the_shared_tree_counts_for_nothing(org: dict[str, Any]) -> None:
+    personal = "col-me-0123"
+    org["grants"] = {PUBLIC: {personal: VIEWER, "team-notes": VIEWER}}
+    found = asyncio.run(sharing.audience_collections(ORG, [PUBLIC]))
+    assert found == set()
+
+
+def test_a_grant_listing_counts_a_public_row_as_shared() -> None:
+    assert f"'{PUBLIC}'" in grants_store._SHARED_WIDER
+    assert f"'{PUBLIC}'" in grants_store._PG_SHARED_WIDER

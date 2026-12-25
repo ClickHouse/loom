@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a tracker source's `team` and `workspace` items and the data sets each one names
+-- (`include`; `LINEAR_ISSUES_MIGRATION` in server/knowledge/domain/sources.py).
+-- knowledge.source.add and knowledge.source.update write them only once every live process
+-- runs this version (`machines.fleet_at`): an older build's turn would read such a source
+-- as a list of projects and find none.

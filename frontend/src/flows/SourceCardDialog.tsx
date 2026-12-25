@@ -38,6 +38,17 @@ import { SourceArchiveFields } from "./SourceArchiveFields";
 /** The item rows a page of the dialog shows. */
 export const ITEM_PAGE = 50;
 
+/** The Examples field's placeholder: one example with every key it takes. */
+export const EXAMPLES_PLACEHOLDER = JSON.stringify([
+  {
+    query: "…",
+    tags: [],
+    fields: [],
+    expected_call: { op: "knowledge.search", arguments: { top_k: 3 } },
+    expected_property: { min_hits: 1, contains: "…" },
+  },
+]);
+
 const AUTHORITY_OPTIONS = Object.entries(AUTHORITY_WORDS).map(([value, w]) => ({
   value,
   label: w.word,
@@ -262,13 +273,17 @@ export function SourceCardDialog({
               rows={6}
               disabled={off}
               className="font-mono"
-              placeholder='[{"query": "…", "tags": [], "fields": []}]'
+              placeholder={EXAMPLES_PLACEHOLDER}
               error={problem || undefined}
               aria-describedby={`${id}examples-hint`}
               onChange={(examples) => edit({ examples })}
             />
             <p id={`${id}examples-hint`} className="mt-1 text-xs text-text-muted">
-              A JSON list of up to 5 questions the source answers. Each runs as a plain reader of the namespace.
+              A JSON list of up to 5 questions the source answers. Each runs as a plain reader of the namespace:{" "}
+              <code>expected_call</code> names the read that answers it (<code>search.query</code>,{" "}
+              <code>knowledge.search</code>, <code>knowledge.get</code> or <code>knowledge.list</code>, and its
+              arguments), and <code>expected_property</code> what the answer must show (<code>min_hits</code>,{" "}
+              <code>from_source</code>, <code>contains</code>).
             </p>
           </div>
           <section className="space-y-2">

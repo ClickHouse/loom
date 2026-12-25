@@ -1,13 +1,15 @@
 """The memory rows the code plane reads: the memories linked to a symbol card, the files
 a user's memories name, the decisions that touch a drafted document's files and the
 undecided decisions read back from merged PRs. The code plane reaches them through
-`server.memory.app.code_plane_reads`, never with its own SQL over memory tables."""
+`server.memory.app.code_plane_reads`, never with its own SQL over memory tables. Each read
+takes the request's namespace condition (`label_scope`) where versions are merged."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import DECISION_TAG, PR_SOURCE_TAG, SCHEMA_NAME
@@ -18,7 +20,7 @@ from server.memory.domain.pr_block_select import SHOWABLE_SQL
 from server.memory.domain.record_kinds import NOT_CURRENT_SQL
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.code_links import LinkedMemory
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 
 
 async def served_excerpts(
@@ -42,6 +44,13 @@ async def served_excerpts(
     again."""
     if not memories or not namespaces:
         return []
+    params: dict[str, Any] = {
+        "org": org,
+        "memories": sorted(set(memories)),
+        "changed": sorted(set(changed)),
+        "limit": limit,
+    }
+    names = await label_scope.where(params, org=org, targets=namespaces)
     return await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -50,10 +59,9 @@ async def served_excerpts(
                if(startsWith(value, '"'), JSONExtractString(value), value) AS excerpt,
                pinned, confidence, conflict_with, CAST(status AS String) AS status_text,
                source_trace, source_class, source_resource_id, requires_review,
-               verified_by, verified_sha256, verified_at, content_sha256, created_at,
-               {PROCEDURE_GUIDANCE_FIELDS}
+               verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, created_at
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
           AND (namespace, agent, user_id, session_id, memory_key, memory_id)
               IN {{memories:Array(Tuple(String, String, String, String, String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND status IN ('active', 'conflicted')
@@ -63,13 +71,7 @@ async def served_excerpts(
         ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "nss": sorted(set(namespaces)),
-            "memories": sorted(set(memories)),
-            "changed": sorted(set(changed)),
-            "limit": limit,
-        },
+        params,
         "memories",
     )
 
@@ -84,21 +86,18 @@ async def user_file_paths(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The distinct files the user's live memories in `namespaces` and inside `scope`
-    name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org
-    (no caller to bound it)."""
+    name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org but
+    the reserved ones (no caller to bound it)."""
     if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uid": user_id, "lim": int(limit)}
-    in_namespaces = ""
-    if namespaces is not None:
-        in_namespaces = "AND namespace IN {nss:Array(String)}"
-        params["nss"] = list(namespaces)
+    names = await label_scope.where(params, org=org, targets=namespaces)
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT arrayJoin(files) AS f FROM loom.memory FINAL
-        WHERE org = {{org:String}} {in_namespaces}
+        WHERE org = {{org:String}} AND {names}
           AND user_id = {{uid:String}} AND notEmpty(files)
           AND tombstoned_at IS NULL{in_scope}
         ORDER BY f LIMIT {{lim:UInt32}}
@@ -110,15 +109,32 @@ async def user_file_paths(
 
 # A decision row (`decision_schema.is_decision`).
 _DECISION_ROW = f"(memory_type = '{SCHEMA_NAME}' OR has(tags, '{DECISION_TAG}'))"
-# The live decision rows of a trunk that a public description may show
-# (`pr_block_select.SHOWABLE_SQL`), neither refuted nor set aside
-# (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope: in `files`, the
-# scope's path, a path under it or an absolute path ending in either; or by a code link
-# of the trunk. A bare file name names none of a module's files for sure, so it is not
-# read. Every filter sits after FINAL, so it judges each key's merged row.
-_IN_SCOPE = f"""
+
+
+async def _in_scope(
+    org: str, trunk: str, path: str, exact: str, prefix: str
+) -> tuple[str, dict[str, Any]]:
+    """The FROM and WHERE of the trunk's live decision rows that the request may read, a
+    public description may show (`pr_block_select.SHOWABLE_SQL`), neither refuted nor set
+    aside (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope, and
+    their parameters. A row names a file in `files` (the scope's path, a path under it or
+    an absolute path ending in either) or by a code link of the trunk. A bare file name
+    names none of a module's files for sure, so it is not read. Every filter sits after
+    FINAL, so it judges each key's merged row, the request's namespace condition among
+    them; the links, which hold no label column, take the namespace names alone."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": trunk,
+        "path": path,
+        "exact": exact,
+        "prefix": prefix,
+    }
+    label = await label_scope.scope(org, [trunk])
+    names = label_scope.namespaces_sql(label, params)
+    linked = label_scope.key_sql(label, params)
+    rows = f"""
 FROM loom.memory FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}}
+WHERE org = {{org:String}} AND {names}
   AND ({FILE_LISTING_VISIBLE})
   AND status IN ('active', 'conflicted')
   AND {_DECISION_ROW}
@@ -133,26 +149,9 @@ WHERE org = {{org:String}} AND namespace = {{ns:String}}
            SELECT memory_id FROM loom.memory_code_links FINAL
            WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
              AND (path = {{path:String}} OR startsWith(path, {{prefix:String}}))
-             AND namespace = {{ns:String}} AND tombstoned_at IS NULL))
+             AND {linked} AND tombstoned_at IS NULL))
 """
-_SCOPE_DECIDED_SQL = f"""
-SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
-       content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
-       sensitivity, files
-{_IN_SCOPE}
-  AND NOT {UNDECIDED_SQL}
-ORDER BY updated_at DESC
-LIMIT {{lim:UInt32}}
-"""
-_SCOPE_UNDECIDED_SQL = f"""
-SELECT uniqExact(memory_key) AS n
-{_IN_SCOPE}
-  AND {UNDECIDED_SQL}
-"""
-
-
-def _scope_params(org: str, trunk: str, path: str, exact: str, prefix: str) -> dict[str, Any]:
-    return {"org": org, "ns": trunk, "path": path, "exact": exact, "prefix": prefix}
+    return rows, params
 
 
 async def scope_decided(
@@ -165,10 +164,19 @@ async def scope_decided(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The decided decision rows of the trunk `_IN_SCOPE` reads for a draft's scope
+    """The decided decision rows of the trunk `_in_scope` reads for a draft's scope
     (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
-    params = {**_scope_params(org, trunk, path, exact, prefix), "lim": int(limit)}
-    return await (ch or _default_client()).query_all(_SCOPE_DECIDED_SQL, params)
+    rows, params = await _in_scope(org, trunk, path, exact, prefix)
+    sql = f"""
+SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
+       content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
+       sensitivity, files
+{rows}
+  AND NOT {UNDECIDED_SQL}
+ORDER BY updated_at DESC
+LIMIT {{lim:UInt32}}
+"""
+    return await (ch or _default_client()).query_all(sql, {**params, "lim": int(limit)})
 
 
 async def scope_undecided_count(
@@ -180,32 +188,44 @@ async def scope_undecided_count(
     prefix: str,
     ch: _CHClient | None = None,
 ) -> int:
-    """How many keys hold an undecided decision row `_IN_SCOPE` reads; no limit, and one
+    """How many keys hold an undecided decision row `_in_scope` reads; no limit, and one
     key written under two identities counts once."""
-    rows = await (ch or _default_client()).query_all(
-        _SCOPE_UNDECIDED_SQL, _scope_params(org, trunk, path, exact, prefix)
-    )
-    return int(rows[0]["n"]) if rows else 0
+    rows, params = await _in_scope(org, trunk, path, exact, prefix)
+    sql = f"""
+SELECT uniqExact(memory_key) AS n
+{rows}
+  AND {UNDECIDED_SQL}
+"""
+    found = await (ch or _default_client()).query_all(sql, params)
+    return int(found[0]["n"]) if found else 0
 
 
 async def undecided_pr_decisions(
-    pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], int]:
-    """Per (org, namespace) with any, the live undecided decisions the extractor wrote for
-    merged PRs: its team rows (`EXTRACTOR_AGENT`, user and session `-`, the whole sort-key
-    prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list` serves, so that list of
-    the tag's undecided rows shows every row counted. Reads no row text."""
-    rows = await query_all_sliced(
-        ch or _default_client(),
-        f"""
-        SELECT org, namespace, count() AS n FROM loom.memory FINAL
-        PREWHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
-          AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
-        WHERE memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
-          AND tombstoned_at IS NULL AND {served_status_sql()}
-        GROUP BY org, namespace
-        """,
-        {"pairs": sorted(set(pairs)), "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG},
-        "pairs",
-    )
-    return {(str(r["org"]), str(r["namespace"])): int(r["n"]) for r in rows}
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Per namespace of `org`'s `namespaces` with any, the live undecided decisions the
+    extractor wrote for merged PRs: its team rows (`EXTRACTOR_AGENT`, user and session
+    `-`, the whole sort-key prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list`
+    serves, so that list of the tag's undecided rows shows every row counted. Reads no
+    row text. The names prune before the merge, and the request's namespace condition
+    judges each key's merged row: one statement per piece of the names that a form field
+    carries (`label_scope.pieces`), under that piece's scope."""
+    ch = ch or _default_client()
+    counts: dict[str, int] = {}
+    for piece in label_scope.pieces(namespaces):
+        params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
+        label = await label_scope.scope(org, piece)
+        rows = await ch.query_all(
+            f"""
+            SELECT namespace, count() AS n FROM loom.memory FINAL
+            PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+              AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
+            WHERE {label_scope.namespaces_sql(label, params)}
+              AND memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
+              AND tombstoned_at IS NULL AND {served_status_sql()}
+            GROUP BY namespace
+            """,
+            params,
+        )
+        counts.update((str(r["namespace"]), int(r["n"])) for r in rows)
+    return counts

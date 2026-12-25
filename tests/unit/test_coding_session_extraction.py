@@ -68,8 +68,7 @@ def test_the_coding_session_prompt_ends_with_a_schema_the_parser_reads() -> None
     anchor = prompt[prompt.index("The example's fact in this schema:") :]
     (fact,) = _parse_fact_list(anchor[: anchor.index("\n\n")])
     assert fact.memory_key == "request_init_parse_header_none"
-    assert [(s, o) for s, _, o in fact.relations] == [("request.__init__", "parse_header")]
-    assert fact.relation_phrases == ["indexes_result_of"]
+    assert fact.relations == [("request.__init__", "indexes_result_of", "parse_header")]
     assert fact.source_message_indices == [0]
     assert len(fact.entities) == 4 and fact.tags == ["code", "pitfall"]
     # The schema is the last section, so a sweep's prompt takes it without the rules.

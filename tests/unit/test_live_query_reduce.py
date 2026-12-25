@@ -76,7 +76,7 @@ class RoleReach(ScriptedReach):
 
 def _reach(subject: str = "alice@example.com", **kw: Any) -> RoleReach:
     base = reach(subject=subject)
-    return RoleReach(org=base.org, subject=subject, principal=base.principal, headless=False, **kw)
+    return RoleReach(org=base.org, subject=subject, principal=base.principal, **kw)
 
 
 @pytest.fixture

@@ -76,7 +76,7 @@ async def test_backfill_sends_only_the_relationless_two_entity_facts(monkeypatch
     assert "1. The chairperson of Fatah is Mahmoud Abbas." in user
     assert "Thomas Kyd" not in user and "tired" not in user  # already related / one entity
     assert out[0].relations[0][0] == "apple inc." and out[0].relations[0][2] == "tim cook"
-    assert out[0].relations[0][1]  # canonicalised verb, non-empty
+    assert out[0].relations[0][1] == "ceo_of"
     assert out[3].relations and out[3].relations[0][2] == "mahmoud abbas"
     assert out[1] is facts[1] and out[2] is facts[2]
 
@@ -93,6 +93,37 @@ async def test_nothing_missing_means_no_call_and_garbage_is_fail_open(monkeypatc
     monkeypatch.setattr("server.memory.app.extract.relations.get_llm_client", lambda: client)
     out, result, gained = await _backfill_relations(missing)
     assert out == missing and gained == 0 and result is not None
+
+
+@pytest.mark.asyncio
+async def test_a_reply_the_json_reader_refuses_adds_no_relation() -> None:
+    """Fails when the backfill lets out an error of `json.loads` that is no JSON error
+    (nesting past the interpreter's limit): the extract would fail, where a reply that is
+    unreadable leaves the facts as they were."""
+    missing = [ExtractedFact("k", "A leads B.", entities=["a", "b"])]
+    nested = '{"relations": ' + "[" * 100_000 + "]" * 100_000 + "}"
+    out, result, gained = await _backfill_relations(missing, client=_Client([nested]))
+    assert out == missing and gained == 0 and result is not None
+
+
+@pytest.mark.asyncio
+async def test_a_triple_whose_fact_number_is_too_large_to_convert_is_skipped() -> None:
+    """Fails when a fact number that overflows `int` (a reply's `1e999`) raises
+    `OverflowError` out of the backfill, which is fail-open: the triple is skipped, as one
+    whose number is no number is, and the others are kept."""
+    missing = [
+        ExtractedFact(
+            "apple_ceo",
+            "The chief executive officer of Apple Inc. is Tim Cook.",
+            entities=["apple inc", "tim cook"],
+        )
+    ]
+    reply = (
+        '{"relations": [{"i": 1e999, "s": "apple inc", "v": "ceo_of", "o": "tim cook"}, '
+        '{"i": 0, "s": "apple inc", "v": "ceo_of", "o": "tim cook"}]}'
+    )
+    out, _result, gained = await _backfill_relations(missing, client=_Client([reply]))
+    assert gained == 1 and out[0].relations == [("apple inc", "ceo_of", "tim cook")]
 
 
 @pytest.mark.asyncio

@@ -203,7 +203,8 @@ async def fetch_triple_matched_memories(
 
     `verb_sets` holds one relation set per query triple, in the same order,
     so stored triples with equivalent verbs ("likes" / "prefers" / "enjoys")
-    all match. None matches each triple's own verb.
+    all match. None matches each triple's own verb as given, in the form
+    triples store it.
 
     Returns deduplicated memory_keys, capped at `max_keys`, ordered by
     match count desc (stronger triples first). Closed intervals are

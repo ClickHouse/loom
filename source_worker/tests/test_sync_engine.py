@@ -39,6 +39,7 @@ from loom_source_worker.sync_types import (
     SyncDocument,
     ToolResult,
 )
+from turn_fakes import closed
 
 _OPS = "knowledge.source.worker."
 _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
@@ -62,19 +63,7 @@ _NO_COUNTS = dict.fromkeys(
 )
 
 
-def _closed(schema: Any) -> Any:
-    """`schema` with every object closed, so a field the op does not declare is refused."""
-    if isinstance(schema, list):
-        return [_closed(item) for item in schema]
-    if not isinstance(schema, dict):
-        return schema
-    closed = {key: _closed(value) for key, value in schema.items()}
-    if "properties" in schema:
-        closed["additionalProperties"] = False
-    return closed
-
-
-_INPUT = {name: jsonschema.Draft202012Validator(_closed(op["input"])) for name, op in _WIRE.items()}
+_INPUT = {name: jsonschema.Draft202012Validator(closed(op["input"])) for name, op in _WIRE.items()}
 _OUTPUT = {name: jsonschema.Draft202012Validator(op["output"]) for name, op in _WIRE.items()}
 
 
@@ -486,6 +475,9 @@ class _Backend:
 
     def declared_contract(self, binding: SyncBinding) -> None:
         return None
+
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
 
 
 async def _turn(

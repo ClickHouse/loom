@@ -10,6 +10,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import {
@@ -160,7 +161,7 @@ export function CorrectionsPanel() {
       setError(null);
       setMoreError(null);
       if (reason) return;
-      listCorrections(scope, { ask, limit: PAGE, signal })
+      listCorrections(scope, { ask, limit: PAGE, signal: queueReadSignal(signal) })
         .then((page) => {
           if (!live()) return;
           setRows(page.items ?? []);
@@ -264,7 +265,11 @@ export function CorrectionsPanel() {
           kind="empty"
           icon="pencil"
           title="No corrections"
-          description="A host opens a correction when it investigates doubtful shared knowledge, and records each stage of its work on it."
+          description="A correction starts when an agent records an investigation into shared knowledge. To flag a problem yourself, start with Reports."
+          action={{
+            label: "Open Reports",
+            onClick: () => useStore.getState().navigate("admin:review_queue", { query: { tab: "reports" } }),
+          }}
         />
       ) : rows.length === 0 && !cursor ? (
         <ListState

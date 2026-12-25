@@ -69,7 +69,8 @@ Read `ConversationHit::said` instead of `role`, and
 `ConversationDeleteOutput::deleted_at` instead of `tombstoned_at`. Remove uses
 of `MemorySetFromMessagesInput::recalled_keys` and `RunGetOutput::memories_written`,
 which are no longer exposed. Match `MemoryImportResultReason` and
-`TuneProposalTarget` by variant name rather than casting to an integer.
+`TuneProposalTarget` by variant name rather than casting to an integer. Read
+`ExtractionCoverage::lost` as a `Vec<String>`, empty where it was `None`.
 
 ## Use
 
@@ -379,6 +380,34 @@ or documented defaults. Missing required response fields produce
 Rows that support field projection use optional fields throughout: omitted
 fields remain `None`, and nullable fields retain omission, null and value.
 Fields marked `repr=False` by the server are excluded from Rust `Debug` output.
+
+## Cursor pagination
+
+Use `knowledge_list_pages`, `conversation_list_pages`, or `audit_list_pages`
+to fetch one typed page at a time. Each call to `next_page` keeps the request's
+filters and uses the preceding page's cursor. The paginator does not prefetch.
+
+```rust
+use clickhouse_loom::{KnowledgeListInput, KnowledgeListInputDelimiter};
+
+let request = KnowledgeListInput::new()
+    .delimiter(KnowledgeListInputDelimiter::Solidus)
+    .limit(50);
+let mut pages = bot.knowledge_list_pages(request);
+while let Some(page) = pages.next_page().await? {
+    for prefix in page.prefixes {
+        println!("{}", prefix.prefix);
+    }
+}
+```
+
+An empty page can have a continuation cursor. A complete page with no cursor,
+an empty cursor, or one already used ends the walk. A truncated page can
+continue only if `cut.next` confirms the operation and its `next_cursor`.
+Otherwise, `next_page` returns `Error::TruncatedPage` instead of ending the walk.
+Start a new paginator with a smaller `limit` or a larger `reply_chars` and
+the cursor returned by the last successful page (or the original starting
+cursor if no page succeeded). Errors do not advance the cursor.
 
 ## Generated contracts
 
@@ -845,12 +874,16 @@ OS thread. The default async feature set does not include the blocking client.
   iterator.
 - **Record one run.** Start with `client.start_run(...)`, use the handle's
   bound client for the work, and finish the run explicitly. A run labels
-  calls without narrowing search to the run.
+  calls without narrowing search to the run. `run.used(keys)` names the
+  memories it used, and `RunFinishOptions::memories_misled(keys)` those that
+  sent it the wrong way.
 - **Authenticate a workload.** Pass `MachineLogin` as the credential provider
   to exchange a workload identity for a Loom token without a stored user login.
 - **Expose tools to a model.** Use `tool_definitions` to supply tool schemas
   to the model and `client.tools()` to dispatch its calls through the
-  configured client.
+  configured client. A memory `loom_recall` returns carries the marks that say
+  how far it holds, and the caller's private notes are among the memories
+  ([the fields](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md#what-loom_recall-returns)).
 
 ## Examples
 

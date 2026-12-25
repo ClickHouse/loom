@@ -26,41 +26,58 @@ class deadline, a stamp or a drop by a pass that was stopped, a stored vector re
 into the process, a retired version or the vector's own chunk among the keys the
 recall check compares, chunks of one vector that fail a sound graph, a partition kept
 after the method is turned off or its namespace has no method row, a row deleted or a
-merge asked for on the index table, a pass that costs more than the state read
-when no namespace has an index, and, with the index turned off for the deployment, an
-index that is still built or vouched for, a partition dropped while a search may still
-read it, and index rows a late writer left that stay in the table. The statements run
-on a real ClickHouse in tests/integration/test_vector_index_build.py.
+merge asked for on the index table, a pass that reads more than the state, once an
+hour, the index table's partitions, the later builds' own rows and, once a day, the copy
+back-fill's order when no namespace has an index, and, with the index turned off for the
+deployment, an index that is still built or vouched for, a partition dropped while a
+search may still read it, and index rows a late writer left that stay in the table. The
+statements run on a real ClickHouse in tests/integration/test_vector_index_build.py.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.ch import statement_timeout_var
+from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.store import steps_index_vectors
+from server.knowledge.app import vector_copy_backfill
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
+from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
 from server.workers import pass_context, registry
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
+# The deployment-wide read of state slots, which the plane's builds after the `hnsw`
+# turns issue each pass (`vector_index_build._after_pass`): the copy back-fill reads the
+# copy rows while its gate is shut, the clusters' upkeep its `maintenance` rows with the
+# `generation` and copy rows.
+_SLOT_READ = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
+_UPKEEP_SLOT_NAMES = {"generation", "copy/documents", "maintenance"}
+# What those builds read in a pass with no `ivf` namespace and the gate shut: the copy
+# back-fill's order (`COPY_NAMESPACES`, then the searches), once a day, and the slots.
+_LATER_READS = {vi.COPY_NAMESPACES, copy_repo.READ_SHARE, _SLOT_READ}
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
 ORG, NS = "o", "docs"
@@ -262,6 +279,17 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
+        if sql == vi.COPY_NAMESPACES:
+            # The copy back-fill's order: each namespace's live chunks, all of the model.
+            counts = {s: sum(keys.values()) for s, keys in sorted(self.chunks.items())}
+            return [{"org": o, "namespace": n, "n": c} for (o, n), c in counts.items() if c]
+        if sql == copy_repo.READ_SHARE:
+            return []  # no search left a receipt
+        if sql == _SLOT_READ and p["slots"] == [vector_copy_backfill.COPY_SLOT]:
+            return []  # the copy back-fill's count while its gate is shut: no copy holds a row
+        if sql == _SLOT_READ and "maintenance" in p["slots"]:
+            assert set(p["slots"]) <= _UPKEEP_SLOT_NAMES
+            return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
         if sql == repo.LOAD_PROBE:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             assert own in self.index.get(scope, []), "the reference vector is a stored one"
@@ -342,11 +370,21 @@ class _CH:
             raise AssertionError(f"a statement the build should not issue: {sql}")
 
 
+async def _shut() -> bool:
+    return False
+
+
 def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     """`client` as the build's ClickHouse, with the hooks that reach it."""
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr(engine, "get_client", lambda: client)
     monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
+    # The copy back-fill serves the same model, and its gate stays shut, as for a fleet
+    # with no live replica: no pass here copies into `chunk_ivf`, which
+    # tests/unit/test_vector_copy_backfill.py covers. Each test reads its own order.
+    monkeypatch.setattr(vector_copy_backfill, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(vector_copy_backfill, "gate_open", _shut)
+    vector_copy_backfill.reset()
 
     async def delete_build_row(org: str, namespace: str) -> None:
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
@@ -374,6 +412,12 @@ def _batch(monkeypatch: pytest.MonkeyPatch, rows: int) -> None:
 
 def _drops(ch: _CH) -> int:
     return len(ch.statements("DROP PARTITION ID"))
+
+
+def _build_statements(ch: _CH, held: int = 0) -> list[str]:
+    """The statements since call `held` of the `hnsw` build: every one but the reads of
+    the plane's later builds (`_LATER_READS`)."""
+    return [sql for _, sql, _, _ in ch.calls[held:] if sql not in _LATER_READS]
 
 
 async def _until(ch: _CH, value: str, *, passes: int = 8, step_s: float = 60) -> None:
@@ -2078,7 +2122,7 @@ async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     # Off is where it stays: the next pass reads the state and nothing else.
     held = len(ch.calls)
     await build.run_once()
-    assert [sql for _, sql, _, _ in ch.calls[held:]] == [S.build_states, repo.ORPHANS]
+    assert _build_statements(ch, held) == [S.build_states, repo.ORPHANS]
 
 
 async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
@@ -2146,15 +2190,17 @@ async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:
 
 async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> None:
     """No namespace's method is `hnsw`: the pass is one read of the state table, and
-    once an hour a read of the index table's partitions."""
+    once an hour a read of the index table's partitions, beside the later builds' reads
+    of their own rows and, once a day, the copy back-fill's order of the serving
+    model."""
     ch.method(vi.BRUTE_FORCE, scope=(ORG, "plain"))
     ch.rows[(ORG, "plain")]["build"] = vi.OFF
     now = 1_000_000.0
 
-    for last_sweep, expected in (
-        (now - 60, [S.build_states]),
-        (now - 3600, [S.build_states, repo.ORPHANS]),
-        ("", [S.build_states, repo.ORPHANS]),
+    for last_sweep, expected, ordered in (
+        (now - 60, [S.build_states], [MODEL]),
+        (now - 3600, [S.build_states, repo.ORPHANS], []),
+        ("", [S.build_states, repo.ORPHANS], []),
     ):
         ch.calls.clear()
         ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
@@ -2164,7 +2210,15 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
                 assert await build.run_once() in ({}, {"swept": 0})
         finally:
             pass_context.clear()
-        assert [sql for _, sql, _, _ in ch.calls] == expected
+        assert _build_statements(ch) == expected
+        # The later builds read their own rows once each: the copy rows, then the upkeep's.
+        slots = [set(p["slots"]) for _, sql, p, _ in ch.calls if sql == _SLOT_READ]
+        assert slots == [{vector_copy_backfill.COPY_SLOT}, _UPKEEP_SLOT_NAMES]
+        # The copy back-fill reads its order of the serving model in the first pass only,
+        # and nothing it reads fails: it would note the failure and go on.
+        models = [p["model"] for _, sql, p, _ in ch.calls if sql == vi.COPY_NAMESPACES]
+        assert models == ordered
+        assert ctx.first() is None
         # The cursor names the last sweep: a pass that does not sweep sets none, and
         # the supervisor keeps the one it holds.
         assert ctx.cursor == ("" if len(expected) == 1 else str(int(now)))
@@ -2767,3 +2821,103 @@ async def test_a_namespace_that_holds_only_postings_rows_changes_no_pass(
     assert padded.builds == without.builds and padded.index == without.index
     assert without.state().build == vi.READY and outcomes[0]["swept"] == 2
     assert padded.state((ORG, "off")).build == vi.OFF
+
+
+@pytest.mark.parametrize("route", ["rebuild", "turned off", "disabled", "orphan", "late writer"])
+async def test_each_drop_of_a_pass_is_inside_the_builds_journal_path(
+    ch: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    route: str,
+) -> None:
+    """A pass drops a namespace's partitions before it copies them again, once the
+    method is turned off, once every index is turned off for the deployment, for a
+    namespace with no `method` row and for what a late writer left, each time with the
+    erasure step's own statement while the guard refuses a drop outside a journal path
+    that holds the index table. Fails when a drop runs outside the build's path: the
+    turn or the pass fails, and a server counts a governance bypass."""
+    census_guard(ch)
+    failures: list[str] = []
+    hooks = replace(build.DOCUMENTS.hooks, note_failure=lambda e, what="": failures.append(what))
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
+    ch.add(1)
+    ch.index[SCOPE] = _doc(1)
+    if route in ("rebuild", "disabled"):
+        ch.method(vi.HNSW)
+        ch.begun()
+        ch.elapse(60)
+    elif route == "turned off":
+        ch.ready(fill_started_at=3600)
+        ch.method(vi.BRUTE_FORCE)
+    elif route == "late writer":
+        ch.method(vi.HNSW)
+        ch.rows[SCOPE]["build"] = vi.OFF
+    if route in ("disabled", "late writer"):
+        monkeypatch.setattr(settings, BUDGET, 0)
+
+    outcome = await build.run_once()
+
+    assert failures == [] and "errors" not in outcome
+    assert governance_journal.bypasses() == []
+    assert _drops(ch) == 1
+    # A rebuild copies the namespace's chunks again after its drop.
+    assert ch.index[SCOPE] == (_doc(1) if route == "rebuild" else [])
+    # Outside the build the guard refuses the same step's drop.
+    ch.index[SCOPE] = _doc(1)
+    with pytest.raises(GovernanceBypass, match="loom.chunk_vectors"):
+        await build.DOCUMENTS.hooks.drop(ORG, NS)
+
+
+@pytest.mark.parametrize(
+    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.index_table
+)
+async def test_a_build_drops_either_index_table_inside_its_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+) -> None:
+    """The document index and the memory index are dropped by the same build, each
+    through its plane's erasure step: both tables are the build's path's."""
+    drops = RecordingCH().on("_partition_id", [{"partition_id": "0af3", "n": 2}])
+    drops.install(monkeypatch)
+    census_guard(drops)
+
+    await engine._drop(plane, ORG, NS)
+
+    [sent] = drops.statements("DROP PARTITION ID", kind="execute")
+    assert sent.sql.startswith(f"ALTER TABLE {plane.spec.index_table} DROP PARTITION ID ")
+    assert sent.params == {"partition_id": "0af3"}
+    assert governance_journal.bypasses() == []
+    assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
+        build.DOCUMENTS.spec.index_table,
+        memory_build.MEMORY.spec.index_table,
+        build.DOCUMENTS.spec.state_table,
+        memory_build.MEMORY.spec.state_table,
+    }
+
+
+@pytest.mark.parametrize(
+    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+)
+async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+) -> None:
+    """A `build` row with no `method` row beside it, which a build wrote behind an
+    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
+    statement while the guard refuses a delete outside a journal path that holds the
+    state table. Fails when the delete runs outside the build's path: the sweep raises,
+    and a server counts a governance bypass."""
+    sent = RecordingCH()
+    sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
+    sent.on("system.mutations", [{"is_done": 1}])
+    sent.install(monkeypatch)
+    census_guard(sent)
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+
+    assert await engine.sweep(plane, [left]) == 1
+
+    [delete] = sent.statements("DELETE FROM", kind="execute")
+    assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
+    assert "slot = 'build'" in delete.sql
+    assert governance_journal.bypasses() == []
+    # Outside the sweep the guard refuses the same step's delete.
+    with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
+        await plane.hooks.delete_build_row(ORG, NS)

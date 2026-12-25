@@ -2585,7 +2585,7 @@ async def test_a_service_accounts_plan_is_judged_where_review_is_required(
         is_service_account=True,
     )
     fact, document = await _fact(team, ann), await _handbook(team, ann)
-    await team.call(admin, "namespace.register", owner_email="owner@example.com")
+    await team.call(admin, "namespace.register", owner_email=team.name("ann"))
     require_independent_review(ch_client, team.org, team.ns)
     assert (await team.call(ann, "namespace.get"))["review_policy"] == "independent"
 

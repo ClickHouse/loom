@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -661,6 +662,120 @@ async def test_clear_reads_copied_and_protected_heads_under_sequential_consisten
     await bulk_tombstone_scope(org="acme", namespace="chat", user_id="u1", ch=ch)
     assert observed and all(observed)
     assert not sequential_reads_active()
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        datetime(2026, 3, 1, 10, 0, 0, 750000),
+        datetime(2026, 3, 1, 11, 0, 0, 750000, tzinfo=timezone(timedelta(hours=1))),
+    ],
+)
+async def test_a_clear_bounded_by_a_time_leaves_what_was_written_after_it(
+    monkeypatch: pytest.MonkeyPatch, bound: datetime
+) -> None:
+    """A clear made again after a restore (`written_before`) tombstones and counts only
+    heads whose version stamp falls at or before the bound's microsecond, so a head
+    written earlier in the bound's own second goes too, and keeps the vectors of the rest.
+    It weighs locks at the bound's whole UTC second, as the clear did, and dates its
+    tombstones there."""
+    from server.memory.store.lifecycle import bulk_tombstone_scope
+
+    ch = _clear_ch(monkeypatch, [])
+    second = datetime(2026, 3, 1, 10, 0, 0)
+    second_ns = int(second.replace(tzinfo=UTC).timestamp()) * 10**9
+    await bulk_tombstone_scope(
+        org="acme", namespace="chat", user_id="u1", written_before=bound, ch=ch
+    )
+    (page, *_) = ch.statements("LIMIT {clear_limit:UInt32}")
+    assert "AND version <= {written_by:UInt64}" in page.sql
+    # The last nanosecond of the bound's microsecond.
+    assert page.params["written_by"] == second_ns + 750_000_999
+    (locked,) = ch.statements("SELECT count() AS n FROM loom.memory FINAL")
+    assert "AND version <= {written_by:UInt64}" in locked.sql
+    assert "lock_until > {at:DateTime}" in locked.sql and locked.params["at"] == second
+    assert "lock_until <= {at:DateTime}" in page.sql and page.params["at"] == second
+    assert [r["tombstoned_at"] for r in ch.inserted("memory")] == [second, second]
+    (protected,) = ch.statements("SELECT DISTINCT cityHash64")
+    assert "OR version > {written_by:UInt64})" in protected.sql
+
+    unbounded = _clear_ch(monkeypatch, [])
+    await bulk_tombstone_scope(org="acme", namespace="chat", user_id="u1", ch=unbounded)
+    assert not unbounded.statements("written_by")
+
+
+@pytest.mark.asyncio
+async def test_a_bounded_clear_under_postgres_tombstones_only_heads_written_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authority's heads take a clear made again after a restore only where a head's
+    version stamp falls at or before the bound (`record_bound_ns` of `written_before`): a
+    head stamped earlier in the bound's own second goes, one stamped after the bound is the
+    user's later write, and is neither tombstoned nor counted as locked. A lock is weighed
+    at the bound's second, as the clear weighed it: one that lapsed after the clear still
+    keeps its row, one that lapsed before does not."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from typing import Any
+
+    from server.core.past_time import record_bound_ns
+    from server.memory.store import lifecycle, pg_memory, pg_publish
+
+    bound = datetime(2026, 3, 1, 10, 0, 0)
+    written = datetime(2026, 3, 1, 9, 59, 59)
+    cleared = datetime(2026, 3, 1, 10, 0, 0, 500000)
+    by = record_bound_ns(cleared)
+
+    def head(key: str, version: int, **lock: Any) -> dict[str, Any]:
+        return {
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_id": f"id-{key}",
+            "version": version,
+            "updated_at": bound,
+            **lock,
+        }
+
+    page = [
+        head("before", record_bound_ns(written)),
+        head("same_second_before", by - 1_000),
+        head("same_second_after", by + 1),
+        head("after", record_bound_ns(datetime(2026, 3, 1, 10, 0, 1))),
+        head("lapsed_since", by, lock_mode="no_delete", lock_until=datetime(2026, 3, 2)),
+        head("lapsed_before", by, lock_mode="no_delete", lock_until=written),
+    ]
+    committed: list[Any] = []
+
+    async def live_heads(*_: Any, after: Any = None, **__: Any) -> list[dict[str, Any]]:
+        return [] if after else page
+
+    async def commit(rows: Any, **_: Any) -> Any:
+        committed.extend(rows)
+        return SimpleNamespace(rows=rows)
+
+    async def nothing(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(pg_memory, "live_heads_in", live_heads)
+    monkeypatch.setattr(lifecycle, "_hydrate", lambda h: SimpleNamespace(**h))
+    monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda h, **kw: {**vars(h), **kw})
+    monkeypatch.setattr(pg_publish, "commit", commit)
+    monkeypatch.setattr(pg_publish, "publish", nothing)
+    monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", nothing)
+    monkeypatch.setattr(lifecycle, "_hear_evidence", nothing)
+    total, _, locked, protected = await lifecycle._tombstone_heads(
+        "o", "n", None, None, bound, None, written_by=by, ch=None
+    )
+    assert (total, locked, protected) == (3, 1, 0)
+    assert [r["memory_key"] for r in committed] == [
+        "before",
+        "same_second_before",
+        "lapsed_before",
+    ]
 
 
 @pytest.mark.asyncio

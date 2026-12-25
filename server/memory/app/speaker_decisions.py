@@ -1,11 +1,12 @@
 """The decisions mined from meetings and chats that quote or name one person: what a
 speaker preview lists (docs/architecture/speaker-erasure.md).
 
-A decision quotes the person when one of its quotes is a turn of theirs at the revision
-the preview read, a quote names one of their labels as its speaker, or any of its texts
-holds a run of the person's words (`speaker_match.quotes_person`). It names the person
-when, not quoting, a text names them (`speaker_match.names_person`). Decisions copied into
-other namespaces are found too: the caller decides which it may list.
+A decision quotes the person when one of its quotes is a turn of theirs in the map of the
+revision its edge cites (the head's, or a version below the head a speaker erasure reads),
+a quote names one of their labels as its speaker, or any of its texts holds a run of the
+person's words (`speaker_match.quoted_runs`). It names the person when, not quoting, a
+text names them (`speaker_match.names_person`). Decisions copied into other namespaces are
+found too: the caller decides which it may list.
 """
 
 from __future__ import annotations
@@ -13,14 +14,15 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
 from server.core import pg
+from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
-from server.erasure.domain.speaker_match import names_person, quotes_person
+from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
 from server.memory.app import decision_purge
 from server.memory.app.decision_lineage import frozen_by, served
@@ -46,6 +48,16 @@ class FoundDecision:
     frozen_by: str  # why the row stays when its document leaves, '' when it does not
     quoting: bool
     naming: bool
+    # The row's class when it was copied from outside Loom (`copied_class`), else ''.
+    source_class: str = ""
+    # The addresses of the judged documents its served edges cite: its own sources there.
+    sources: tuple[str, ...] = ()
+    # (address, text) of each of its quotes that is the person's turn or names their
+    # label, which may hold fewer words than a run: what a record of it keeps of them.
+    turn_quotes: tuple[tuple[str, str], ...] = ()
+    # The person's runs of words its texts hold: what a record of it keeps of them beside
+    # `turn_quotes`, as no preview may have recorded its sources' runs.
+    runs: frozenset[tuple[str, ...]] = frozenset()
 
 
 def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]:
@@ -57,26 +69,45 @@ def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]
     return [t for t in fields if t.strip()]
 
 
-def _quotes_turn(
+def _turn_quotes(
     edges: Sequence[LineageEdge],
     person_labels: Mapping[str, frozenset[str]],
-    person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
-) -> bool:
-    """A quote that is the person's turn at the revision read, or names their label."""
+    person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
+) -> tuple[tuple[str, str], ...]:
+    """(address, text) of each quote that is the person's turn in the map of the revision
+    its edge cites, or names their label."""
+    found: set[tuple[str, str]] = set()
     for e in edges:
-        revision, turns = person_turn_ids.get(e.source_uri, (-1, frozenset()))
+        turns = person_turn_ids.get((e.source_uri, e.doc_revision), frozenset())
         labels = person_labels.get(e.source_uri, frozenset())
-        for q in e.quotes:
-            if q.turn_id is not None and e.doc_revision == revision and q.turn_id in turns:
-                return True
-            if q.speaker and normalize_name(q.speaker) in labels:
-                return True
-    return False
+        found.update(
+            (e.source_uri, q.text)
+            for q in e.quotes
+            if (q.turn_id is not None and q.turn_id in turns)
+            or (q.speaker and normalize_name(q.speaker) in labels)
+        )
+    return tuple(sorted(found))
 
 
 async def _rows(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, MemoryRow]:
     found = await memory_rows_by_identity_keys([(org, *k) for k in keys])
     return {k6[1:]: row for k6, row in found.items() if served(row)}
+
+
+async def _by_namespace(
+    org: str, keys: Iterable[MemoryKey]
+) -> AsyncIterator[tuple[str, list[MemoryKey], dict[MemoryKey, dict[str, object]]]]:
+    """Per namespace of `keys`, in order: its keys, sorted, and key -> the parsed active
+    record of each that has one. One record read a namespace."""
+    by_ns: dict[str, list[MemoryKey]] = defaultdict(list)
+    for k in keys:
+        by_ns[k[0]].append(k)
+    for ns, found in sorted(by_ns.items()):
+        active = await records.active_decision_records(org, ns, sorted({k[4] for k in found}))
+        record_of = {
+            (ns, *r.identity, r.memory_key): parse_record_json(r.record_json) for r in active
+        }
+        yield ns, sorted(found), record_of
 
 
 async def find_decisions(
@@ -85,38 +116,38 @@ async def find_decisions(
     runs: Mapping[str, set[tuple[str, ...]]],
     *,
     person_labels: Mapping[str, frozenset[str]],
-    person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
+    person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
     needles: Needles,
     include_naming: bool,
+    edges: Sequence[LineageEdge] | None = None,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
     runs of words in it) that quote the person, and with `include_naming` those that name
-    them without quoting. One edge read, one row read, then per namespace of the
-    decisions one record read and one author read."""
+    them without quoting. `person_turn_ids`: (address, revision) -> the person's turns in
+    the map of that revision. `edges`: what `served_edges` answered for documents that
+    include those of `runs`, when the caller read them already. One edge read unless given,
+    one row read, then per namespace of the decisions one record read and one author
+    read."""
+    if edges is None:
+        edges = await served_edges(org, doc_namespace, list(runs))
     by_key: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
-    for e in await store.edges_of_documents(org, doc_namespace, sorted(runs)):
-        if e.state in _SERVED_EDGES:
+    for e in edges:
+        if e.source_uri in runs:
             by_key[e.key].append(e)
     if not by_key:
         return []
     rows = await _rows(org, by_key)
-    by_ns: dict[str, list[MemoryKey]] = defaultdict(list)
-    for k in rows:
-        by_ns[k[0]].append(k)
     found: list[FoundDecision] = []
-    for ns, keys in sorted(by_ns.items()):
-        names = sorted({k[4] for k in keys})
-        active = await records.active_decision_records(org, ns, names)
-        record_of = {(r.memory_key, *r.identity): parse_record_json(r.record_json) for r in active}
+    async for ns, keys, record_of in _by_namespace(org, rows):
         authors = await store.content_authors(
             org, ns, [(rows[k].memory_key, row_content_sha256(rows[k])) for k in keys]
         )
-        for k in sorted(keys):
+        for k in keys:
             found.extend(
                 _judged(
                     k,
                     rows[k],
-                    record_of.get((k[4], k[1], k[2], k[3]), {}),
+                    record_of.get(k, {}),
                     by_key[k],
                     authors.get(k[4]),
                     runs,
@@ -137,15 +168,15 @@ def _judged(
     author: str | None,
     runs: Mapping[str, set[tuple[str, ...]]],
     person_labels: Mapping[str, frozenset[str]],
-    person_turn_ids: Mapping[str, tuple[int, frozenset[int]]],
+    person_turn_ids: Mapping[tuple[str, int], frozenset[int]],
     needles: Needles,
     include_naming: bool,
 ) -> list[FoundDecision]:
     texts = _texts(record, edges)
     person_runs = set().union(*(runs.get(e.source_uri, set()) for e in edges))
-    quoting = _quotes_turn(edges, person_labels, person_turn_ids) or quotes_person(
-        texts, person_runs
-    )
+    turn_quotes = _turn_quotes(edges, person_labels, person_turn_ids)
+    quoted = quoted_runs(texts, person_runs)
+    quoting = bool(turn_quotes or quoted)
     naming = not quoting and include_naming and names_person(texts, needles)
     if not (quoting or naming):
         return []
@@ -160,8 +191,29 @@ def _judged(
             frozen_by=frozen_by(row, edge, content_author=author),
             quoting=quoting,
             naming=naming,
+            source_class=copied_class(row.source_class),
+            sources=tuple(sorted({e.source_uri for e in edges})),
+            turn_quotes=turn_quotes,
+            runs=quoted,
         )
     ]
+
+
+async def texts_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, list[str]]:
+    """key -> every text of each served decision of `keys` a run of words may sit in (its
+    record's fields and the quotes of its served edges), as `find_decisions` judges them;
+    a key no served row holds is in no answer. One row read, one edge read, then per
+    namespace one record read."""
+    rows = await _rows(org, keys)
+    if not rows:
+        return {}
+    edges = await store.edges_of_decisions(org, sorted(rows))
+    out: dict[MemoryKey, list[str]] = {}
+    async for _ns, found, record_of in _by_namespace(org, rows):
+        for k in found:
+            serving = [e for e in edges.get(k, ()) if e.state in _SERVED_EDGES]
+            out[k] = _texts(record_of.get(k, {}), serving)
+    return out
 
 
 async def citing_counts(
@@ -176,6 +228,24 @@ async def citing_counts(
         if e.state in _SERVED_EDGES and e.memory_id not in excluding:
             counts[e.source_uri] += 1
     return dict(counts)
+
+
+async def served_edges(org: str, doc_namespace: str, uris: Sequence[str]) -> list[LineageEdge]:
+    """The served edges citing `uris` of `doc_namespace`. One edge read."""
+    if not uris:
+        return []
+    edges = await store.edges_of_documents(org, doc_namespace, sorted(set(uris)))
+    return [e for e in edges if e.state in _SERVED_EDGES]
+
+
+def cited_revisions(edges: Sequence[LineageEdge]) -> dict[str, set[int]]:
+    """address -> the revisions of it `edges` name, a revision not known (0) left out: the
+    maps a speaker erasure judges the decisions mined from a version below a head by."""
+    out: dict[str, set[int]] = defaultdict(set)
+    for e in edges:
+        if e.doc_revision > 0:
+            out[e.source_uri].add(e.doc_revision)
+    return dict(out)
 
 
 async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
@@ -198,7 +268,16 @@ def _value_text(row: MemoryRow) -> str:
     return value if isinstance(value, str) else ""
 
 
-__all__ = ["OUTCOME_CHARS", "FoundDecision", "cited_documents", "citing_counts", "find_decisions"]
+__all__ = [
+    "OUTCOME_CHARS",
+    "FoundDecision",
+    "cited_documents",
+    "cited_revisions",
+    "citing_counts",
+    "find_decisions",
+    "served_edges",
+    "texts_of",
+]
 
 
 # ---- What a speaker erasure does to the decisions it found ----
@@ -230,6 +309,7 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list
                 cause="erasure",
                 pass_id=erasure_id,
                 vectors="now",
+                saga=erasure_id,
             )
         if done >= len(left):
             return []

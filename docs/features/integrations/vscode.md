@@ -18,8 +18,8 @@ In VS Code, each chat runs on an
 [agent harness](https://code.visualstudio.com/docs/agents/run/agent-harnesses), picked in
 its **Session Target** control before the first prompt. Use Copilot: the Local harness is
 deprecated. The Copilot harness reads its own MCP configuration, `mcp-config.json` (the
-file Copilot CLI uses), not the editor profile's `mcp.json`; VS Code forwards eligible
-editor-profile entries to it.
+file Copilot CLI uses) and `.mcp.json` at the workspace root, not the editor profile's
+`mcp.json`; VS Code forwards eligible editor-profile entries to it.
 
 The Copilot steps below follow the linked VS Code documentation. No Copilot session has
 been run against Loom, so the token expansion in its configuration file and whether the
@@ -117,6 +117,10 @@ another server, uninstall the plugin first. See the
 for other destinations and authentication options. The GitHub Copilot cloud agent is
 configured in the repository's settings instead: see
 [hosted builders](mcp-clients.md#hosted-builders-and-chat-apps).
+
+For a session that uses the code index, give the repository its own entry in `.mcp.json`
+at its root, with the header that
+[binds the client to that repository](mcp-clients.md#bind-a-client-to-a-repository).
 
 ### Editor profile entry
 

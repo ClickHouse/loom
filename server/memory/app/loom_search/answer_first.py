@@ -12,9 +12,11 @@ When the top memory hit is a `fact` from the caller's home namespace the
 question is answered by a row the caller wrote; the other namespaces' rows
 add cost, not information. `answer_first` withholds: memory hits from other
 namespaces whose similarity is not within `margin` of the lead (and home rows
-not within `HOME_MARGIN`), knowledge hits from other namespaces, and the
-past-session turns after the first `TURNS_BESIDE_A_LEAD`, which quote why
-the fact holds. The counts, per section and reason, ride under `HELD_BACK` until
+not within `HOME_MARGIN`; a hit with no measured similarity, `similarity_unmeasured`,
+stays), knowledge hits from other namespaces, and the past-session turns after
+the first `TURNS_BESIDE_A_LEAD`, which quote why the fact holds. It never withholds
+the caller's own private note about the home namespace: a note is shown beside that
+namespace's rows. The counts, per section and reason, ride under `HELD_BACK` until
 `search_sections` moves them into the coverage legs (`held_back_of`), and the text
 summary names them (`held_back_note`); `explain=true` keeps everything.
 Pure; no I/O.
@@ -77,20 +79,23 @@ def leading_home_fact(
     boosts a transcript chunk earns (recency, reinforcement), similarity is
     what the question asked for. For example, a lookup chunk at sim 0.452 /
     rank 0.532 must not outrank `where_i_live` at sim 0.470 / rank 0.486.
-    None when no home fact leads or is within the margin. A fact the search ranked
-    down for its stale code (`moved`: the ids of those dicts) is never the lead, at the
-    top or below it: it is served where the search put it, and another home fact within
-    the margin of the top row may lead instead."""
+    None when no home fact leads or is within the margin, and when the top row is no
+    home fact and has no measured similarity (`similarity_unmeasured`), which the margin
+    cannot be measured from: the search's order stands. A home fact below with no
+    measured similarity is never lifted by its 0. A fact the search ranked down for its
+    stale code (`moved`: the ids of those dicts) is never the lead, at the top or below
+    it: it is served where the search put it, and another home fact within the margin of
+    the top row may lead instead."""
     if not home_ns or not mem_hits:
         return None
     first = mem_hits[0]
     if id(first) not in moved and _is_home_fact(first, home_ns):
         return first
-    if not isinstance(first, dict):
+    if not isinstance(first, dict) or similarity_unmeasured(first):
         return None
     floor = float(first.get("similarity") or 0.0) - lead_margin
     for h in mem_hits[1:]:
-        if id(h) in moved:
+        if id(h) in moved or similarity_unmeasured(h):
             continue
         if _is_home_fact(h, home_ns) and float(h.get("similarity") or 0.0) >= floor:
             return h
@@ -153,14 +158,22 @@ def precision_floor() -> float:
     return round((noise + p25) / 2.0, 4)
 
 
+def similarity_unmeasured(hit: dict[str, Any]) -> bool:
+    """Whether a hit of a search at another time has no measured similarity (`matched_on`
+    is `words`; `models_search._MemorySearchHit` says why): its `similarity` of 0 judges
+    nothing."""
+    return hit.get("matched_on") == "words"
+
+
 def apply_precision_floor(
     payload: dict[str, Any], home_ns: str = "", floor: float | None = None
 ) -> int:
     """Withhold memory hits whose similarity is below the precision floor —
     a hit from another namespace below the floor plus
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
-    without a similarity (a pinned or structural row) is kept. Pure apart from
-    reading the settings."""
+    without a similarity (a pinned or structural row) is kept, and so is a hit of a
+    search at another time with no measured similarity (`similarity_unmeasured`).
+    Pure apart from reading the settings."""
     from server.settings import settings
 
     mem = payload.get("memory")
@@ -174,6 +187,8 @@ def apply_precision_floor(
 
     def keep(h: Any) -> bool:
         if not isinstance(h, dict) or h.get("similarity") is None:
+            return True
+        if similarity_unmeasured(h):
             return True
         ns = str(h.get("namespace") or home_ns)
         return float(h.get("similarity") or 0.0) >= (f if not home_ns or ns == home_ns else foreign)
@@ -249,11 +264,12 @@ def answer_first(
     """Withhold, in place, the sections of `payload` a leading home fact makes redundant
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
-    `home_margin`, and the first `keep_conversations` past-session turns (all of them for
-    None). The rows kept are the same dict objects (`search_sections` maps each
-    back to its search model by id); `HELD_BACK` is added only when something was
-    withheld. Under `explain` nothing is withheld: the same lead goes first and every other
-    row keeps its place."""
+    `home_margin`, a hit at another time with no measured similarity
+    (`similarity_unmeasured`), and the first `keep_conversations` past-session turns (all
+    of them for None). The rows kept are the same dict objects (`search_sections` maps
+    each back to its search model by id); `HELD_BACK` is added only when something was
+    withheld. Under `explain` nothing is withheld: the same lead goes first and every
+    other row keeps its place."""
     if explain:
         mem = payload.get("memory")
         if not isinstance(mem, dict):
@@ -349,14 +365,19 @@ def _answer_first(
     lead_sim = float(lead.get("similarity") or 0.0)
     # The lead comes first whatever rank said, and a row that is
     # itself a Loom recall is withheld outright — every lookup writes one,
-    # and each competes with the fact it recalled.
+    # and each competes with the fact it recalled. A hit with no measured similarity
+    # (`similarity_unmeasured`) has nothing to set beside the lead's, and stays.
     kept = [lead] + [
         h
         for h in hits
         if h is not lead
         and not recall_echo_hit(h)
-        and float(h.get("similarity") or 0.0)
-        >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
+        and (
+            h.get("private_to") == home_ns
+            or similarity_unmeasured(h)
+            or float(h.get("similarity") or 0.0)
+            >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
+        )
     ]
     _hold(payload, "memory", "home_fact_leads", len(hits) - len(kept))
     mem["results"] = kept

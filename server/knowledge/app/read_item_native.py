@@ -251,4 +251,4 @@ read_item.register(
 )
 read_item.register("linear", linear_document_item, binds=linear_document)
 read_item.register("notion", notion_page_item)
-read_item.register("gdrive", gdrive_file_item)
+read_item.register("gdrive", gdrive_file_item, reads_access=True)

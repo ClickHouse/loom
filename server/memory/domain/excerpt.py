@@ -2,16 +2,60 @@
 embedded and lexically searched by, and the clip it is held to. The write
 handlers build it; the mentor and the served-duplicate check read the same
 limit and shape.
+
+The stored value is JSON with every non-ASCII character escaped (`\\u4ed6`), and
+every content hash is taken over that form. The excerpt reads those escapes back
+(`readable_json`), so the embedder, the term views and a reader see the characters.
 """
 
 from __future__ import annotations
 
-import json
+import re
 
 from server.memory.domain.import_keys import is_import_key
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.settings import settings
 
 EXCERPT_LIMIT = 1200
+
+# The most characters one character takes in the stored JSON: a surrogate pair,
+# `\ud83d\ude00`.
+_ESCAPED_WIDTH = 12
+
+# One escape of JSON text as `json.dumps` writes it: a surrogate pair, one `\uXXXX` code
+# unit, or any other two-character escape. Each backslash starts an escape, so the `u` after
+# an escaped backslash (`\\u00e9`, the text `\u00e9`) is never read as one.
+_ESCAPE = re.compile(
+    r"\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|\\u([0-9a-f]{4})|\\.",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# RE2 of the hex after the `\u` of an escape `readable_json` reads back: a code point from
+# U+0080 that is no surrogate, or a surrogate pair. `tests/unit/test_memory_excerpt_unicode.py`
+# checks the patterns below against `readable_json`, in Python and in ClickHouse.
+_READ_BACK_HEX = (
+    r"(?i:00[89a-f][0-9a-f]|0[1-9a-f][0-9a-f]{2}|[1-9a-ce-f][0-9a-f]{3}|d[0-7][0-9a-f]{2}"
+    r"|d[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2})"
+)
+# RE2 (ClickHouse `match`) true of JSON text that holds an escape `readable_json` reads back,
+# one after an even run of backslashes.
+ESCAPED_TEXT_RE2 = r'^["\[{](?:(?s:.*)[^\\])?(?:\\\\)*\\u' + _READ_BACK_HEX
+# RE2 of one escape, its groups what `readable_json` keeps of it: an escape of any character
+# but `u` (`\\`, `\"`) whole in group 1, an escape it reads back as the `u` alone in group 2.
+# Any other `\uXXXX` matches neither and stays as written.
+_KEPT_RE2 = r"(\\[^u])|\\(u)" + _READ_BACK_HEX
+
+
+def clipped_sql(column: str, limit: str) -> str:
+    """ClickHouse SQL true when the JSON text in `column`, as a value is stored, runs past
+    `limit` characters as `readable_json` reads it: each escape it reads back one character,
+    every other escape as written. The stored length, never the shorter, is tested first, so
+    a short value's text is not read."""
+    pattern = _KEPT_RE2.replace("\\", "\\\\")  # as a string literal
+    return (
+        f"(length({column}) > {limit}"
+        f" AND lengthUTF8(replaceRegexpAll({column}, '{pattern}', '\\\\1\\\\2')) > {limit})"
+    )
 
 
 def build_excerpt(
@@ -19,8 +63,12 @@ def build_excerpt(
     *,
     memory_key: str = "",
     is_answer: bool = False,
+    read_escapes: bool = True,
 ) -> str:
-    """The string we embed and lexically search against.
+    """The string we embed and lexically search against, cut from the stored JSON
+    with its non-ASCII characters as themselves (`readable_json`). `read_escapes=False`
+    cuts the text as it is written, escapes and all: a procedure's text, which is no JSON,
+    or the stored JSON as N-1 cuts it (`shared.source_excerpt`).
 
     Value-first format `"value (#key)"`: the key gives the embedder the
     relationship framing the value alone often lacks, while the value
@@ -41,32 +89,47 @@ def build_excerpt(
         and settings.memory_structured_answer_excerpt_limit > limit
     ):
         limit = settings.memory_structured_answer_excerpt_limit
+    # Only the head the clip keeps is read back: a long value costs no more than a short one.
+    text = (
+        readable_json(serialized_value[: limit * _ESCAPED_WIDTH])
+        if read_escapes
+        else serialized_value
+    )
     if memory_key and not is_import_key(memory_key):
         suffix = f" (#{memory_key})"
-        budget = max(0, limit - len(suffix))
-        return serialized_value[:budget] + suffix
-    return serialized_value[:limit]
+        return text[: max(0, limit - len(suffix))] + suffix
+    return text[:limit]
 
 
-def _readable_json(raw: str) -> str:
-    """Render a complete JSON preview without asking the model to decode escapes."""
-    if "\\u" not in raw or not raw.startswith(('"', "{", "[")):
-        return raw
-    try:
-        value = json.loads(raw)
-        if not isinstance(value, (str, dict, list)):
-            return raw
-        readable = json.dumps(value, ensure_ascii=False)
-        # A lone surrogate is valid escaped JSON, but not valid UTF-8.
-        readable.encode("utf-8")
-    except (ValueError, RecursionError):
-        return raw
-    return readable
+def readable_json(text: str) -> str:
+    """`text`, JSON as `json.dumps` writes it, with each `\\uXXXX` escape of a character
+    outside ASCII read back to the character, as `ensure_ascii=False` writes it. A control
+    character, a lone surrogate (which UTF-8 cannot carry) and an escape cut short at the
+    end stay as written, so a clipped excerpt reads too. Text that does not open as a JSON
+    string, object or array is returned as it is; a caller that knows its text is no JSON
+    (`build_excerpt(read_escapes=False)`) does not call it."""
+    if "\\u" not in text or not text.startswith(('"', "{", "[")):
+        return text
+    return _ESCAPE.sub(_character, text)
 
 
-def readable_excerpt(excerpt: str, *, memory_key: str = "") -> str:
-    """Render a model-facing excerpt while preserving its retrieval key."""
+def _character(escape: re.Match[str]) -> str:
+    """The character one `_ESCAPE` match stands for, or the match as written."""
+    high, low, unit = escape.groups()
+    if high:
+        return chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + int(low, 16) - 0xDC00)
+    code = int(unit, 16) if unit else 0
+    return chr(code) if code >= 0x80 and not 0xD800 <= code <= 0xDFFF else escape[0]
+
+
+def readable_excerpt(excerpt: str, *, memory_type: str, memory_key: str = "") -> str:
+    """A row's search excerpt as a reader sees it (`readable_json`), its ` (#memory_key)`
+    kept. A procedural row's excerpt is its procedure's text, which is no JSON and is kept as
+    written (`embedding_texts`), unless it opens with `{`: then it was cut from the
+    procedure's stored JSON object."""
+    if memory_type == PROCEDURAL_TYPE and not excerpt.startswith("{"):
+        return excerpt
     suffix = f" (#{memory_key})" if memory_key else ""
     if suffix and excerpt.endswith(suffix):
-        return _readable_json(excerpt.removesuffix(suffix)) + suffix
-    return _readable_json(excerpt)
+        return readable_json(excerpt.removesuffix(suffix)) + suffix
+    return readable_json(excerpt)

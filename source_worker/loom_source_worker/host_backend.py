@@ -130,6 +130,11 @@ class HostBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
 
+    def link_pattern(self, binding: SyncBinding) -> str:
+        """The link pattern the bound mapping declares; '' for none."""
+        mapping = self._mappings.get(binding.profile_digest)
+        return (mapping.link_pattern or "") if mapping is not None else ""
+
     def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
         """The contract the bound mapping's `conformance` block declares; None for none."""
         mapping = self._mappings.get(binding.profile_digest)
@@ -141,10 +146,11 @@ class HostBackend:
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound mapping as the conformance harness qualifies it: over a recorded
         epoch, a reader of the mapping and its live operations, which call the
-        recording's tools, the reader bound to the container item the recording lists;
-        live, the reader `bind` answers and operations that call the bound connection.
-        A host's turn runs on a person's connection, so its credential mode is
-        `connected`. None for a mapping with no `conformance` block."""
+        recording's tools, the reader bound to the container item the recording lists
+        and reading its clock at the recording's time; live, the reader `bind` answers
+        and operations that call the bound connection. A host's turn runs on a person's
+        connection, so its credential mode is `connected`. None for a mapping with no
+        `conformance` block."""
         mapping = self._mappings.get(binding.profile_digest)
         if mapping is None or mapping.conformance is None:
             return None
@@ -159,6 +165,7 @@ class HostBackend:
                 upstream.caller(faults),
                 items=[] if listed else list(items),
                 scope=items[0] if listed and items else "",
+                now=upstream.now,
             )
 
         def caller_of(upstream: Recorded | None) -> ToolCaller:
@@ -170,4 +177,5 @@ class HostBackend:
             make_reader=make_reader,
             credential_mode="connected",
             live_ops=tuple(MappedOperation(op, mapping, caller_of) for op in mapping.live_ops),
+            link_pattern=mapping.link_pattern or "",
         )

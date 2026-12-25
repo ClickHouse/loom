@@ -514,7 +514,7 @@ def test_a_recut_of_a_discussion_snaps_to_its_live_map(monkeypatch: pytest.Monke
     monkeypatch.setattr(ingest_run, "_vectors", vectors)
     live = _head()
     r = ingest_run._Recheck(live, hidden_text.Rendered(TEXT, (), {}), True, None, "")  # type: ignore[arg-type]
-    rows, content_class = asyncio.run(ingest_run._recut_rows({}, r, version=4))
+    rows, content_class, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4, keys=None))
     assert content_class == "transcript" and _speakers(rows) == ["Speakers: Ana"]
     assert maps.reads == [[("team", "zoom://m/1", 2)]] and maps.inserts == []
 
@@ -550,5 +550,5 @@ def test_a_recut_states_kinds_only_where_a_write_would(
     monkeypatch.setattr(ingest_run, "fleet_at_cached", fleet_at)
     live = _head(author_kind=head_kind)
     r = ingest_run._Recheck(live, hidden_text.Rendered(TEXT, (), {}), True, None, "")  # type: ignore[arg-type]
-    rows, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4))
+    rows, _, _ = asyncio.run(ingest_run._recut_rows({}, r, version=4, keys=None))
     assert [row["author_kind"] for row in rows] == kinds

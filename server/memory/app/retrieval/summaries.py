@@ -11,6 +11,7 @@ from typing import Any
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.sensitivity import without_high
@@ -29,6 +30,9 @@ _SUMMARY_EXCERPT_CHARS = 1200  # not a setting: wire bound on a hit's excerpt
 # Extra candidates leave room for source-state exclusions and duplicate sessions.
 # Deduplication in Python keeps LIMIT BY out of the codes-first vector shortlist.
 _SESSION_SUMMARY_OVERFETCH = 4
+# A pack leaves out a digest for any one memory it would not serve, so its shortlist is this
+# many times as long; the sources of the further digests are read only when it is left short.
+_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one pack's digests
 
 
 def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, Any]]:
@@ -72,6 +76,7 @@ async def fetch_session_summaries(
     run_id: str | None = None,
     session_id: str | None = None,
     session_ids: list[str] | None = None,
+    rule: PackRule | None = None,
 ) -> list[SearchHit]:
     """Top-N session summaries by cosine.
 
@@ -80,7 +85,11 @@ async def fetch_session_summaries(
     run-scoped read does not fold other runs' digests into the pool.
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
-    them; None / empty = every session.
+    them; None / empty = every session. `rule` is a pack's: a digest of any memory the
+    pack would not serve is left out (`current_summary_sources`). A digest repeats its
+    memories word for word, so its hit names the copied class of the strictest of them,
+    read from the heads its text was checked against, and whether one of those heads is an
+    `external` head no attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -122,7 +131,8 @@ async def fetch_session_summaries(
     where_sql = " AND ".join(where)
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
-    lim = int(n) * _SESSION_SUMMARY_OVERFETCH
+    batch = int(n) * _SESSION_SUMMARY_OVERFETCH
+    lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
     params["lim"] = lim
     codes = vector_search_settings(
         limit=lim, table="loom.session_summaries", column="summary_embedding"
@@ -154,13 +164,24 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace)
+        served: list[dict[str, Any]] = []
+        for start in range(0, len(rows), batch):
+            served += await current_summary_sources(
+                ch,
+                rows[start : start + batch],
+                org=org,
+                namespace=namespace,
+                rule=rule,
+                classed=True,
+            )
+            if len({r["session_id"] for r in served}) >= n:
+                break
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
         degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
         return []
     # A stored vector does not establish that the digest passes the sensitivity check.
-    rows = without_high(rows, lambda r: str(r.get("summary_text") or ""))
+    rows = without_high(served, lambda r: str(r.get("summary_text") or ""))
     rows = dedup_summary_rows(rows, n=int(n))
     out: list[SearchHit] = []
     for r in rows:
@@ -181,6 +202,8 @@ async def fetch_session_summaries(
                 # The digest names its session and the keys it compressed.
                 session_id=session_id,
                 derived_from=[str(k) for k in (r.get("derived_from") or []) if str(k)],
+                source_class=str(r["source_class"]),
+                repeats_unattested_external=bool(r["repeats_unattested_external"]),
                 score_components={"summary_cosine": sim, "rank_score": sim},
             )
         )
@@ -258,11 +281,13 @@ async def fetch_entity_summaries(
     per canonical entity, embedded with the same model/dim as facts so the
     cosine is directly comparable). Returns ``source="entity_summary"`` hits
     that compete in RRF as additive dense rows — they do NOT bypass fusion or
-    displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path.
+    displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path. A
+    summary keeps its key facts but not the memories they came from, which may be
+    copied, so its hit names `imported`.
 
     Scoped to the query's entities (``entity_filter``, already canonical/alias-
     expanded by the caller); an empty filter yields ``[]``. Agent scope mirrors
-    the shared-vs-private convention: an explicit agent (anything but ``"*"``)
+    the search's `scope: "private"`: an explicit agent (anything but ``"*"``)
     filters on it. Fail-open ``[]`` on any error — additive, never critical-path.
     """
     ents = sorted({e for e in (entity_filter or []) if e})
@@ -332,6 +357,7 @@ async def fetch_entity_summaries(
                 # "1970-01-01" sentinel (coalesce default) reads as undated.
                 valid_at=_iso_date(str(r.get("valid_from_iso") or "")),
                 source="entity_summary",
+                source_class="imported",
                 score_components={"entity_summary_cosine": sim, "rank_score": sim},
             )
         )

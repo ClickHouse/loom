@@ -11,6 +11,7 @@ import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -23,6 +24,7 @@ from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTION
 from server.memory.domain import durable_facts as df
 from server.memory.domain.extracted_facts import keep_latest_per_key
 from server.memory.domain.prompt_fence import FENCE_NOTE
+from server.memory.store import MemoryRow
 from server.settings import settings
 
 
@@ -585,17 +587,25 @@ def test_the_captures_repository_is_its_repo_tags_or_else_its_project_tags() -> 
     assert tags(["source:codex"]) == []  # a capture that names neither is not narrowed
 
 
-def _row(key: str, value: str, tags: list[str], **fields: object) -> SimpleNamespace:
-    served = {
-        "status": "active",
-        "tombstoned_at": None,
-        "expires_at": None,
-        "valid_to": None,
-        "session_id": "s-earlier",
-    }
-    return SimpleNamespace(
-        memory_key=key, memory_id=f"id-{key}", value=value, tags=tags, **{**served, **fields}
+def _row(key: str, value: str, tags: list[str], **fields: Any) -> MemoryRow:
+    served = MemoryRow(
+        memory_id=f"id-{key}",
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="s-earlier",
+        memory_key=key,
+        memory_type="semantic",
+        value=value,
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=datetime(2026, 9, 1),
+        expires_at=None,
+        tags=tags,
     )
+    return served.model_copy(update=fields)
 
 
 class _StoredWorld:

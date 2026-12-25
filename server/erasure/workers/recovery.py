@@ -221,7 +221,8 @@ async def _resume_one(
     # What the terminal row keeps if this attempt spends the budget: the last
     # step-named error and the verify columns, not a bare `max_attempts (5)
     # exceeded` that hides the step's reason and reads `residue_count = 0`
-    # over live rows.
+    # over live rows. Its steps are those the run ended with; the ledger row's when
+    # the saga raised and returned none.
     out: Any = None
     last_error = caller_reason(str(row.get("failure_reason") or ""))
     completed_now: set[str] = set(previously_completed)
@@ -278,9 +279,11 @@ async def _resume_one(
             # out.status == "failed" already wrote its own checkpoint (step
             # reason + census tail); the row keeps getting picked up until
             # max_attempts. "in_progress": another run of the saga holds a step's
-            # claim and is still working, and writes the row itself.
+            # claim and is still working, and writes the row itself. The run's set
+            # is the checkpoint less the steps it reopened, plus those it completed:
+            # a step it reopened and failed at is not listed as done.
             last_error = out.failure_reason or last_error
-            completed_now |= set(out.steps_completed or [])
+            completed_now = set(out.steps_completed or [])
     except Exception as e:
         log.exception("erasure_recovery raised on id=%s", erasure_id)
         # The ledger's reason reaches the requester: `caller_text`'s kind, or a Loom

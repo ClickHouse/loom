@@ -676,9 +676,10 @@ test("a line spooled by a hook carries the time its request was sent, not the ti
   const loom = await standIn({ hold: ["observe.record"] });
   try {
     const t0 = Date.now();
-    await capture(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "700", LOOM_HOOK_EXIT_MS: "700" });
+    await capture(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "700", LOOM_HOOK_EXIT_MS: "700", LOOM_TOOLSET: "readonly" });
     const t1 = Date.now();
     const [line] = spooled(box);
+    assert.equal(line.headers["x-loom-toolset"], "readonly", "what the send carried, the replay sends again");
     assert.ok(line.ts_ms >= t0 && line.ts_ms < t1 - 500, `sent at +${line.ts_ms - t0} ms of ${t1 - t0}`);
   } finally {
     await loom.close();

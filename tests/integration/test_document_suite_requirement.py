@@ -87,6 +87,9 @@ CASES = [
 CONFIG = {"model": "scripted", "grader": "table"}
 PEOPLE: dict[str, tuple[str, list[str]]] = {
     "writer": ("docs-bot", ["writer"]),
+    # The same bot under a second token, for its writes in ELSEWHERE: a token's writes in
+    # NS are reads of NS, which `labels: []` in another namespace may not follow.
+    "drafts-writer": ("docs-bot", ["writer"]),
     "other-writer": ("import-bot", ["writer"]),
     "runner": ("suite-runner", ["admin"]),
     "viewer": ("docs-reader", ["viewer"]),
@@ -132,6 +135,9 @@ class _Space:
     ) -> httpx.Response:
         headers = {"Authorization": f"Bearer {self.tokens[who]}"}
         scope = {"org": self.org, "namespace": ns}
+        if op == "knowledge.upsert":
+            # Every caller is a bot, and every text here is content from outside Loom.
+            body = {"labels": [], **body}
         return self.http.post(f"/v1/{op}", json={**scope, **body}, headers=headers)
 
     def call(
@@ -188,7 +194,9 @@ class _Space:
         self.call("knowledge.suites.submit_results", body, "runner")
 
     def write(self, uri: str, text: str = TEXT, title: str = TITLE, ns: str = NS) -> None:
-        self.call("knowledge.upsert", {"source_uri": uri, "title": title, "content": text}, ns=ns)
+        who = "drafts-writer" if ns == ELSEWHERE else "writer"
+        body = {"source_uri": uri, "title": title, "content": text}
+        self.call("knowledge.upsert", body, who, ns)
 
     def get(self, uri: str, ns: str = NS) -> dict[str, Any]:
         return self.call("knowledge.get", {"source_uri": uri}, ns=ns)

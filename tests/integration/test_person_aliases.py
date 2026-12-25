@@ -2,13 +2,13 @@
 process: an org admin enters an alias `pending`, which admits nothing until the person
 proves it (`alias_rows.prove`, as the proof's callback calls it; the browser round trip is
 `tests/unit/test_alias_proof.py`'s), after which the reads that name the person
-(`aliases.verified_tie`) and the mirrored reader (`reader_identity.resolve_reader`) hold it,
-while the gate's grant reads keep the accounts' spellings, and a removal takes it back
-everywhere. Two concurrent entries of one address store one alias. An address another
-account is, or another person holds, is refused; an alias stops tying once its person is
-deactivated or another account comes to hold its address; an admin of another org, and
-another person of this one, are answered as for an alias nobody entered; a user erasure
-leaves no alias row of the user. The file runs under each memory authority; the cases of
+(`aliases.verified_tie`), the mirrored reader (`reader_identity.resolve_reader`) and the
+gate's grant reads, a grant stored under the address before the proof included, hold it,
+and a removal takes it back everywhere. Two concurrent entries of one address store one
+alias. An address another account is, or another person holds, is refused; an alias stops
+tying once its person is deactivated or another account comes to hold its address; an
+admin of another org, and another person of this one, are answered as for an alias nobody
+entered; a user erasure leaves no alias row of the user. The file runs under each memory authority; the cases of
 the Postgres authority's head (`server/auth/pg_alias_rows.py`) alone skip elsewhere."""
 
 from __future__ import annotations
@@ -214,14 +214,16 @@ async def test_two_concurrent_entries_of_one_address_store_one_alias(
         assert [r.address for r in await alias_rows.own(org, ["lee"])] == [body["address"]]
 
 
-async def test_a_grant_kept_under_an_address_before_its_proof_admits_the_person_nowhere(
+async def test_a_grant_kept_under_an_address_admits_its_person_from_the_proof_to_the_removal(
     served: tuple[Any, httpx.AsyncClient],
 ) -> None:
-    """The gate's two grant reads agree on an alias. A grant stored under an address before
-    it became lee's verified alias stays the address's: neither the read a check takes with
-    no cached map (`authz.check_authorized`) nor the cached grant map (`authz.CachedGate`)
-    admits lee by it. A grant made to the address after the proof is written under lee's
-    handle (`aliases.canonical_subject`) and admits lee in both."""
+    """The gate's two grant reads agree on an alias: the read a check takes with no cached
+    map (`authz.check_authorized`) and the cached grant map (`authz.CachedGate`). A grant
+    stored under an address admits lee by neither while the address is no alias of lee's,
+    by both once lee proves it, and by neither again once the alias is removed, the map
+    this process cached in between dropped by each write. A grant made to the address
+    after the proof is written under lee's handle (`aliases.canonical_subject`) and stays
+    lee's after the removal."""
     from server.auth.authz import CachedGate, check_authorized
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -232,9 +234,6 @@ async def test_a_grant_kept_under_an_address_before_its_proof_admits_the_person_
     before, after = f"before-{tag}", f"after-{tag}"
     await register_rows(ch, [_restricted(org, before), _restricted(org, after)])
     await grant_rows(ch, [_viewer(org, before, old)])
-    await _proved(org, "lee", old)
-    with own_write_reads():
-        await grant_rows(ch, [_viewer(org, after, await aliases.canonical_subject(org, old))])
     lee = AuthInfo(
         subject="lee",
         org=org,
@@ -242,14 +241,24 @@ async def test_a_grant_kept_under_an_address_before_its_proof_admits_the_person_
         roles=(Role.VIEWER,),
         is_service_account=False,
     )
-    for namespace, admitted in ((before, False), (after, True)):
+
+    async def admits(namespace: str) -> tuple[bool, bool]:
         try:
             await check_authorized(lee, Role.VIEWER, org, namespace)
             checked = True
         except PermissionError:
             checked = False
-        cached = await CachedGate(lee, org).admits(namespace, Role.VIEWER)
-        assert (checked, cached) == (admitted, admitted), namespace
+        return checked, await CachedGate(lee, org).admits(namespace, Role.VIEWER)
+
+    assert await admits(before) == (False, False)
+    await _proved(org, "lee", old)
+    with own_write_reads():
+        await grant_rows(ch, [_viewer(org, after, await aliases.canonical_subject(org, old))])
+    assert await admits(before) == (True, True)
+    assert await admits(after) == (True, True)
+    await alias_rows.remove(org, "lee", old)
+    assert await admits(before) == (False, False)
+    assert await admits(after) == (True, True)
 
 
 def _restricted(org: str, namespace: str) -> dict[str, Any]:

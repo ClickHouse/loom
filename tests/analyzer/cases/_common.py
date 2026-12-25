@@ -1,8 +1,13 @@
-"""Shared dummies for the corpus cases: identities, vectors, row factories."""
+"""Shared dummies for the corpus cases: identities, vectors, row factories, and the label
+scope a case reads under."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from contextvars import ContextVar
 from typing import Any
+
+from server.core.label_scope import LabelScope
 
 ORG = "o"
 NS = "n"
@@ -11,6 +16,25 @@ MODEL = "text-embedding-3-small"
 DIM = 1536
 VEC = [0.1] * DIM
 SMALL_VEC = [0.1] * 8
+
+# How the request's label scope leaves rows out while a case drives (`cases.labels`): ""
+# leaves none out, the plain namespace filter every other case renders; "unheld" holds a
+# lapsed removal of each target the request does not hold; "unread" is a scope whose
+# removal summary could not be read.
+NARROWING: ContextVar[str] = ContextVar("analyzer_label_narrowing", default="")
+# The removal entry an "unheld" scope leaves out.
+LAPSED = "r#0:default_label"
+
+
+def label_for(targets: Iterable[str] | None) -> LabelScope:
+    """The label scope of `targets` (None: every namespace of the org) under `NARROWING`."""
+    key = None if targets is None else tuple(sorted(set(targets)))
+    form = NARROWING.get()
+    if form == "unread":
+        return LabelScope(targets=key, summary_unread=True)
+    if form == "unheld":
+        return LabelScope(targets=key, unheld={t: (LAPSED,) for t in key or (NS,)})
+    return LabelScope(targets=key)
 
 
 def rows_by_substring(table: dict[str, list[dict[str, Any]]]):

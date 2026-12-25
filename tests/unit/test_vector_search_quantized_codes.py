@@ -1,5 +1,6 @@
-"""The codes-first setting rides on the SETTINGS fragment of a vector-ranked read while
-the deployment switch is on, with a shortlist of at least the floor."""
+"""The SETTINGS fragment of a vector-ranked read: the concurrent-read threshold while its
+setting is above 0, and the codes-first setting while the deployment switch is on, with a
+shortlist of at least the floor."""
 
 from __future__ import annotations
 
@@ -12,21 +13,70 @@ from server.settings import settings
 from tests.unit import clickhouse_local
 
 _NAME = "vector_search_use_quantized_codes"
+_CONCURRENT = "merge_tree_min_rows_for_concurrent_read"
 
 
-def test_the_switch_off_sends_no_codes_setting(monkeypatch) -> None:
+@pytest.fixture
+def no_concurrency(settings_override) -> None:
+    """The codes part of the fragment alone."""
+    settings_override(vector_scan_concurrent_read_min_rows=0)
+
+
+def test_the_switch_off_sends_no_codes_setting(monkeypatch, no_concurrency) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     assert search_sql.vector_search_settings(limit=60) == ""
     assert search_sql.vector_search_settings(limit=60, quantized=True) == ""
 
 
-def test_the_switch_on_adds_the_setting_once_after_the_multiplier(monkeypatch) -> None:
+def test_the_switch_on_adds_the_setting_once_after_the_multiplier(
+    monkeypatch, no_concurrency
+) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     frag = search_sql.vector_search_settings(limit=60, fetch_multiplier=3.0)
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 3.0, {_NAME} = 1"
 
 
-def test_quantized_reads_use_their_own_smaller_multiplier(monkeypatch) -> None:
+def test_the_concurrent_read_threshold_leads_with_codes_on_and_off(settings_override) -> None:
+    """Above 0 the threshold is sent first, whether the codes apply or not; at 0 nothing
+    is, and the fragment is the codes part alone."""
+    settings_override(vector_search_quantized_codes=True, vector_scan_concurrent_read_min_rows=1024)
+    assert search_sql.vector_search_settings(limit=60, fetch_multiplier=5.0) == (
+        f"SETTINGS {_CONCURRENT} = 1024, vector_search_index_fetch_multiplier = 5.0, {_NAME} = 1"
+    )
+    assert search_sql.vector_search_settings(limit=60, quantized=False) == (
+        f"SETTINGS {_CONCURRENT} = 1024"
+    )
+    settings_override(vector_scan_concurrent_read_min_rows=0)
+    assert search_sql.vector_search_settings(limit=60, quantized=False) == ""
+    assert search_sql.vector_search_settings(limit=60, fetch_multiplier=5.0) == (
+        f"SETTINGS vector_search_index_fetch_multiplier = 5.0, {_NAME} = 1"
+    )
+    assert type(settings).model_fields["vector_scan_concurrent_read_min_rows"].default == 1024
+
+
+@pytest.mark.parametrize("deployment", [True, False])
+@pytest.mark.parametrize("quantized", [None, True, False])
+@pytest.mark.parametrize("table", [None, "loom.chunks", "loom.code_summaries"])
+@pytest.mark.parametrize("patches", [0, 1])
+def test_codes_first_applies_is_the_fragments_decision(
+    settings_override, deployment: bool, quantized: bool | None, table: str | None, patches: int
+) -> None:
+    """Whether the fragment carries the codes flag, on every branch of the deployment
+    switch, the caller's `quantized`, a coded or plain table and its patch parts."""
+    from server.core.vectors import codes_state, patch_parts
+
+    settings_override(vector_search_quantized_codes=deployment)
+    codes_state.set_coded({"loom.chunks.embedding"})
+    patch_parts.set_reading(patches, "loom.chunks")
+    applies = search_sql.codes_first_applies(quantized=quantized, table=table)
+    assert applies == (
+        _NAME in search_sql.vector_search_settings(limit=60, quantized=quantized, table=table)
+    )
+    coded = table != "loom.code_summaries" and not (table and patches)
+    assert applies == (deployment and quantized is not False and (quantized or coded))
+
+
+def test_quantized_reads_use_their_own_smaller_multiplier(monkeypatch, no_concurrency) -> None:
     """The codes-first scan keeps LIMIT x the codes multiplier; with codes off
     the read carries no settings; an explicit caller value still wins."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
@@ -49,7 +99,7 @@ def _rescored(limit: int, multiplier: float) -> int:
     return int(limit * as_float32)
 
 
-def test_a_short_limit_shortlists_at_least_the_floor(settings_override) -> None:
+def test_a_short_limit_shortlists_at_least_the_floor(settings_override, no_concurrency) -> None:
     """A codes-first read rescores max(LIMIT x multiplier, the floor) rows: LIMIT 10 at
     x4 would rescore 40, too few to keep the exact top hits."""
     settings_override(vector_search_quantized_codes=True, vector_search_quantized_min_shortlist=90)
@@ -100,7 +150,7 @@ def test_clickhouse_plans_the_floor_at_every_short_limit(settings_override) -> N
     assert shortlists == [90] * 92
 
 
-def test_default_is_on_and_a_caller_can_keep_it_out() -> None:
+def test_default_is_on_and_a_caller_can_keep_it_out(no_concurrency) -> None:
     """On by default (every vector table is coded); `quantized=False` keeps the flag out
     of one statement whatever the deployment says."""
     assert settings.vector_search_quantized_codes is True

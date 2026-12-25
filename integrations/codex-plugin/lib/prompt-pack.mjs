@@ -20,11 +20,14 @@ export const PROMPT_TIMEOUT_MS = 2500;
 // background ends: nobody asked anything, and its words name scripts, not the task.
 const HOST_NOTICE = "<task-notification>";
 
+/** Whether the host wrote `prompt`, not the person. */
+export const hostNotice = (prompt) => prompt.trimStart().startsWith(HOST_NOTICE);
+
 /** Skip short prompts ("yes", "continue", "/compact"), slash commands and a host's own notice. */
 export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const p = String(prompt || "").trim();
   if (p.length < minChars) return false;
-  if (p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  if (p.startsWith("/") || hostNotice(p)) return false;
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
@@ -52,7 +55,7 @@ export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
   const p = String(prompt || "").trim();
   const query = searchQuery(p);
-  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || hostNotice(p)) return false;
   return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 

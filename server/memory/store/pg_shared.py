@@ -48,7 +48,7 @@ from server.core.schema import table_rebuild
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION, is_searchable_type
-from server.memory.domain.promotion_source import parse_promotion_source
+from server.memory.domain.promotion_source import copy_source_key, parse_promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.sealed_memory import key_sql, open_row, seal_row
 from server.memory.domain.search_types import SHARED_AGENT
@@ -185,9 +185,6 @@ def stub_vector(
     names the embedding model. None for a type no search embeds."""
     if not is_searchable_type(str(row.get("memory_type") or "")):
         return None
-    entries = list(row.get("promoted_from") or [])
-    source = parse_promotion_source(entries[0]) if entries else None
-    source_key = source["memory_key"] if source else str(row["memory_key"])
     return {
         "org": org,
         "namespace": namespace,
@@ -197,7 +194,9 @@ def stub_vector(
         "memory_key": row["memory_key"],
         "memory_type": row["memory_type"],
         "scope": "shared",
-        "content_excerpt": build_excerpt(str(row.get("value") or ""), memory_key=source_key),
+        "content_excerpt": build_excerpt(
+            str(row.get("value") or ""), memory_key=copy_source_key(row)
+        ),
         "content_sha256": content_sha256,
         "embedding_model": "",
         "embedding_dim": 0,
@@ -715,6 +714,33 @@ async def head_rows(
     return {
         (r["namespace"], r["memory_key"]): decode_row(open_row(r["row"], r["content_key"]))
         for r in found
+    }
+
+
+class PromotedHead(NamedTuple):
+    """A promoted row's head (`promoted_heads`): its own memory id, which no memory row
+    holds, and its promotion time (a demote keeps it; a writer's placeholder has none)."""
+
+    memory_id: str
+    promoted_at: datetime | None
+
+
+async def promoted_heads(org: str, namespace: str, keys: Sequence[str]) -> dict[str, PromotedHead]:
+    """The head of each of `keys` in `namespace`, a tombstone included, by key; a key with
+    no head is left out."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return {}
+    found = await pg.fetch(
+        "SELECT memory_key, memory_id::text AS memory_id,"
+        " (row->>'promoted_at')::timestamp AS promoted_at FROM loom.shared_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
+        org,
+        namespace,
+        named,
+    )
+    return {
+        str(r["memory_key"]): PromotedHead(str(r["memory_id"]), r["promoted_at"]) for r in found
     }
 
 

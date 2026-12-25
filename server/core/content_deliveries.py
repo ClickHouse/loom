@@ -1,6 +1,6 @@
 """loom.content_deliveries — the ClickHouse sends of memory content that no memory delivery
-publishes (evidence, chunks, user corrections, search documents and their retirements),
-under the Postgres authority, while they may still land.
+publishes (evidence, chunks, user corrections, change requests, search documents and their
+retirements), under the Postgres authority, while they may still land.
 
 A send commits one row per (org, namespace) of its rows before its checked transaction
 (`open_rows`, one autocommitted statement), and that transaction, which holds the refusal

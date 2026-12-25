@@ -7,7 +7,8 @@ word in its text and title, beside a control org whose mirror holds nothing.
 `assert_invisible` then reads the namespace as each other principal through every read
 that could show the copy, and checks that no answer names the word, the title, either
 address of the copy or its mirror mark outside an echo of what the call sent, and that
-every count equals the same call against an identical org that holds no copy."""
+every count, the assistant's model input among them, equals the same call against an
+identical org that holds no copy."""
 
 from __future__ import annotations
 
@@ -38,11 +39,13 @@ SOURCE = "notes"
 @dataclass(frozen=True)
 class Principal:
     """A person with `roles` on the probe's namespace and the verified email
-    `<name>@example.com`; `foreign` holds the roles in another org instead."""
+    `<name>@example.com`; `foreign` holds the roles in another org instead. With `bot`,
+    the registered bot `sa:<name>` reading on its own token, which no email names."""
 
     name: str
     roles: tuple[str, ...] = ("viewer",)
     foreign: bool = False
+    bot: bool = False
 
     @property
     def email(self) -> str:
@@ -153,6 +156,14 @@ class Probe:
         the reader's directory finds it, and its role as a grant, which the assistant
         reads before it answers for the person."""
         org = self.foreign if principal.foreign else org or self.org
+        if principal.bot:
+            return self.mint(
+                org=org,
+                namespaces=[self.namespace],
+                roles=list(principal.roles),
+                subject=f"sa:{principal.name}",
+                ttl_seconds=1800,
+            )
         if (org, principal.name) not in self._seeded:
             seed_namespaces(
                 self.ch_client,
@@ -205,10 +216,12 @@ def leak_probe(
     *,
     path: str = "worker",
     listed: dict[str, Any] | None = None,
+    **assignment: Any,
 ) -> Probe:
     """A mirrored source assigned to a worker, which uploads one document whose list names
     only `READER` (or `listed`), beside a control org with the same source and no upload.
-    `path` names how the copy arrives; a worker's upload is the only one."""
+    `path` names how the copy arrives; a worker's upload is the only one. `assignment`
+    adds to what both sources are assigned with."""
     from server.knowledge.domain.assigned_source import assigned_uri
 
     if path != "worker":
@@ -217,7 +230,7 @@ def leak_probe(
     # Labels of one length: an answer that counts its org's name counts the same in each.
     for label in ("leak-probe", "leak-blank"):
         org = worker_source_org(unique_org(label))
-        _assign_notes(base, mint, ch_client, org, WORKER, HOME, access="mirrored")
+        _assign_notes(base, mint, ch_client, org, WORKER, HOME, access="mirrored", **assignment)
         orgs.append(org)
     org, control = orgs
     word = f"kelp{secrets.token_hex(5)}"
@@ -347,13 +360,14 @@ def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
 def assert_invisible(
     probe: Probe, principals: Iterable[Principal], *, by_address: bool = True
 ) -> None:
-    """Fails when a read of any of `principals` names the probe's word, title, either of its
-    addresses or the mark only a mirror copy's address ends with (`#<source id>`) in any
-    value but an echo of one the call sent, or answers or counts other than the same read
-    of the control org. The source id alone is no leak: the source list shows every reader
-    its address prefix. Without `by_address` the reads of the copy's own address are left
-    out: a copy shared org-wide or by link is served there to every reader its list
-    admits, and hidden only from search and listing."""
+    """Fails when a read of any of `principals` names the probe's word, title, either of
+    its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
+    any value but an echo of one the call sent, or answers or counts other than the same
+    read of the control org, the assistant's model input among them: the offline provider
+    counts the bytes of its prompt, which hold no read's time. The source id alone is no
+    leak: the source list shows every reader its address prefix. Without `by_address` the
+    reads of the copy's own address are left out: a copy shared org-wide or by link is
+    served there to every reader its list admits, and hidden only from search and listing."""
     from server.knowledge.domain.sources import mirror_uri_suffix
 
     mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])

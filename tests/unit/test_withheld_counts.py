@@ -2,10 +2,10 @@
 (`copy_freshness.counted_rows`): the counted statement selects the withheld term as the
 columns `held` and `stale` and reads twice its rows; the rows served are the ones the
 statement sent as it is would return; every ranking counts the held copies ranked ahead
-of the last row it serves, a keyword ranking those that score at least its page's last
-hit, and one from postings, which never ranks such a copy, ranks them from their text
-beside the ranking; and a request that counts nothing, or withholds nothing, sends that
-statement unchanged.
+of the last row it serves, a keyword ranking those that score at least the last hit of
+the page it serves, and one from postings, which never ranks such a copy, ranks them from
+their text beside the ranking; and a request that counts nothing, or withholds nothing,
+sends that statement unchanged.
 
 A defect these fail on: a count that reaches past the served head, a held row served, a
 crowded head served short instead of read again, a stale copy counted as unverified, a
@@ -74,7 +74,7 @@ def test_a_head_crowded_by_held_rows_is_short_only_when_more_may_follow() -> Non
 async def test_nothing_is_counted_without_an_open_tally() -> None:
     sent: list[Any] = []
 
-    async def read(terms: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def read(terms: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sent.append(terms)
         return [_row("a")]
 
@@ -85,7 +85,7 @@ async def test_nothing_is_counted_without_an_open_tally() -> None:
 async def test_nothing_withheld_sends_the_statement_as_it_is() -> None:
     sent: list[Any] = []
 
-    async def read(terms: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def read(terms: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sent.append(terms)
         return []
 
@@ -107,7 +107,7 @@ async def test_the_counted_read_serves_what_the_plain_read_would() -> None:
     window = 2
     sent: list[Any] = []
 
-    async def read(terms: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def read(terms: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sent.append(terms)
         if terms is None:
             return [r for r in table if not r["held"]][:window]
@@ -127,7 +127,7 @@ async def test_a_crowded_head_is_read_again_as_it_is() -> None:
     held_rows = [_row(_copy(ONE, n), held=True) for n in range(4)]
     sent: list[Any] = []
 
-    async def read(terms: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def read(terms: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sent.append(terms)
         return [_row("x"), _row("y")] if terms is None else held_rows
 
@@ -142,17 +142,18 @@ def test_the_held_columns_are_the_withheld_terms_positive_form() -> None:
     plain: dict[str, Any] = {}
     term = HELD.sql(plain)
     counted: dict[str, Any] = {}
-    held, stale = HELD.held_sql(counted)
+    held, stale, audience = HELD.held_sql(counted)
     assert term == f"NOT ({held})"
     assert "wh_stale" in stale and counted["wh_stale"] == [("team", TWO)]
     assert {k: v for k, v in counted.items() if k != "wh_stale"} == plain
+    assert audience == ""
     assert Withheld(pairs=frozenset({("team", ONE)})).held_sql({})[1] == "0"
 
 
 def test_the_columns_and_limit_change_only_for_a_counted_statement() -> None:
     assert counted_columns(None) == ("", "")
-    assert counted_columns(("h", "s")) == (", h AS held, s AS stale", " * 2")
-    assert stale_column("s") == (", s AS stale", "")
+    assert counted_columns(("h", "s", "")) == (", h AS held, s AS stale", " * 2")
+    assert stale_column("s", "") == (", s AS stale", "")
 
 
 async def test_the_ranking_counts_its_copies_and_is_unchanged_otherwise() -> None:
@@ -160,7 +161,11 @@ async def test_the_ranking_counts_its_copies_and_is_unchanged_otherwise() -> Non
     params = {"org": "acme", "toks": ["deploy"], "idfs": [1.0], "avgdl": 3.0}
     await lexical.ranked(ch, ["org = {org:String}"], dict(params), window=5)
     await lexical.ranked(
-        ch, ["org = {org:String}"], dict(params), window=5, counted=counted_columns(("h1", "s1"))
+        ch,
+        ["org = {org:String}"],
+        dict(params),
+        window=5,
+        counted=counted_columns(("h1", "s1", "")),
     )
     plain, counted = (" ".join(call.sql.split()) for call in ch.calls)
     assert " AS held" not in plain and "* 2" not in plain
@@ -173,7 +178,7 @@ def test_the_date_order_counts_its_copies_and_is_unchanged_otherwise() -> None:
     params = {"org": "acme", "toks": ["deploy"]}
     plain, _ = source_candidates.recent_statement(["org = {org:String}"], params, page_k=4)
     counted, _ = source_candidates.recent_statement(
-        ["org = {org:String}"], params, page_k=4, held=("h1", "s1")
+        ["org = {org:String}"], params, page_k=4, held=("h1", "s1", "")
     )
     assert "h1 AS held, s1 AS stale" in counted and "LIMIT {page_k:UInt32} * 2" in counted
     assert " AS held" not in plain
@@ -260,10 +265,10 @@ async def test_the_withheld_copies_of_a_postings_ranking_are_ranked_from_their_t
     assert "AS stale" in sql and "AS held" not in sql
     assert sql.endswith("LIMIT {window:UInt32}")
     with coverage_tally.collect() as tally:
-        lexical_leg._count_ahead(held, _page(4.0, 1.0), 2)
+        lexical_leg._count_ahead(_query(), held, _page(4.0, 1.0))
     assert tally.counts() == {"unverified_copy": 1, "stale_copy": 1}
     with coverage_tally.collect() as tally:
-        lexical_leg._count_ahead(held, _page(4.0), 2)
+        lexical_leg._count_ahead(_query(), held, _page(4.0))
     assert tally.counts() == {"unverified_copy": 2, "stale_copy": 1}
 
 
@@ -299,6 +304,8 @@ async def test_a_postings_page_ranks_its_withheld_copies_beside_the_ranking(
     ch = _ranked_postings_beside(monkeypatch, HELD, page, held_rows)
     with coverage_tally.collect() as tally:
         got = await lexical_leg._postings_page(_query(), ch)
+        assert tally.counts() == {}, "counted against the page `rank` serves"
+        lexical_leg._count_ahead(_query(), got.held, got)
     assert [hit.lexical_score for hit in got.hits] == [4.0, 1.0]
     assert tally.counts() == {"unverified_copy": 1}
 
@@ -389,5 +396,6 @@ async def test_a_text_ranking_counts_only_the_copies_ahead_of_its_last_hit(
     q = dataclasses.replace(_query(top_k=2), tokens=["deploy"], idfs=[1.0], avgdl=3.0)
     with coverage_tally.collect() as tally:
         got = await lexical_leg._text_page(q, ch)
+        lexical_leg._count_ahead(_query(), got.held, got)
     assert [hit.lexical_score for hit in got.hits] == [5.0, 4.0]
     assert tally.counts() == {"unverified_copy": 1}

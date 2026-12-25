@@ -3,25 +3,33 @@ sources lease, a removed or retired crawl row keeps no selection, approval or re
 a listing shows crawl options only to an operator, a provider outage answers retryably,
 an update proves the operator before it compares items, an add stores
 `discover_org_wide` beside its selectors, a malformed add, or an operator's malformed
-update, is a bad config, and the mining switch named alone registers nothing again."""
+update, is a bad config, the mining switch named alone registers nothing again, a check
+names an API the upstream turned off and releases no source held for it, an add, rotate
+or update refuses that API as such, and an approved key is stored sealed under the
+sealing root."""
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from server.clients import _vendor
 from server.core import request_work
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
+    KnowledgeSourceCheckInput,
     KnowledgeSourceCrawlOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceRemoveInput,
@@ -29,7 +37,12 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import crawl_sources, item_links_write, source_push, sources
-from server.knowledge.domain.sources import REMOVAL_MARK, KnowledgeSource, removal_mark
+from server.knowledge.domain.sources import (
+    DISABLED_ACTION,
+    REMOVAL_MARK,
+    KnowledgeSource,
+    removal_mark,
+)
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_retirements import Retirement
 
@@ -160,17 +173,18 @@ async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_
 
 @pytest.mark.asyncio
 async def test_a_removal_marks_the_retired_source_for_the_link_repair(
-    world: dict[str, list[Any]], removal: list[str]
+    world: dict[str, list[Any]], removal: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only a removal writes the mark the governance pass's link repair reads, naming the
     source it retired and when, once that source's row is retired."""
+    monkeypatch.setattr(sources, "naive_utc_now_ms", lambda: datetime(2026, 3, 4, 5, 6, 7, 8000))
     await sources.handle_knowledge_source_remove(_REMOVE)
     (mark,) = [change[REMOVAL_MARK] for change in world["state"] if REMOVAL_MARK in change]
     assert mark["source_id"] == _SOURCE.source_id
-    read = removal_mark(json.dumps({REMOVAL_MARK: mark}), _SOURCE.source_id)
-    assert read is not None and abs((datetime.now(UTC) - read.at).total_seconds()) < 60
+    read = removal_mark(mark, _SOURCE.source_id)
+    assert read is not None and read.at == datetime(2026, 3, 4, 5, 6, 7, 8000, tzinfo=UTC)
     assert not read.done  # the repair has yet to find the source holding nothing
-    assert removal_mark(json.dumps({REMOVAL_MARK: mark}), "another source") is None
+    assert removal_mark(mark, "another source") is None
 
 
 @pytest.mark.asyncio
@@ -437,6 +451,7 @@ async def test_every_source_answer_states_its_access_rule(
         "limits": ["selected_groups_only", "link_shares_not_read"],
         "permission_lag_bound_s": None,
         "capped": False,
+        "recheck_after_s": None,  # a crawl source takes no recheck age
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):
@@ -673,3 +688,128 @@ async def test_the_local_single_user_is_the_crawl_sources_creator(
     )
     await crawl_sources.add(request, name="workspace", kind="gdrive", config={}, items=[])
     assert [source.created_by for source in approved] == [creator]
+
+
+@pytest.mark.asyncio
+async def test_a_crawl_check_names_a_turned_off_api_and_releases_no_source(
+    world: dict[str, list[Any]], in_request: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a crawl check whose directory read meets an API its admin turned off
+    is refused as a credential, or when a passing check, which tries the delegated
+    authority and not the API the turns call, releases a source held for that answer or
+    does not say how to."""
+    off = {"reason": "accessnotconfigured", "action": DISABLED_ACTION, "at": "2020-01-01"}
+    held = {"status": "upstream_disabled", "error": "off", "disabled": off}
+    turned_off = {"error": {"errors": [{"reason": "accessNotConfigured"}]}}
+    answers: list[Any] = [turned_off, None]
+    writes: list[Any] = []
+
+    async def prepare() -> None:
+        if (answer := answers.pop(0)) is not None:
+            _vendor.raise_for_status(httpx.Response(403, json=answer), "delegated read")
+
+    async def resolve(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(prepare=prepare)
+
+    async def permit(_src: KnowledgeSource) -> Any:
+        return SimpleNamespace(validate=AsyncMock())
+
+    async def read_states(*_a: Any, **_k: Any) -> dict[str, dict[str, str]]:
+        return {_SOURCE.name: {"state_value": "", "detail": json.dumps(held)}}
+
+    async def write_state(*_a: Any, **kw: Any) -> None:
+        writes.append(kw)
+
+    monkeypatch.setattr(crawl_sources, "require_operator", permit)
+    monkeypatch.setattr(crawl_sources.crawl_authority, "resolve", resolve)
+    monkeypatch.setattr(sources.store, "read_states", read_states)
+    monkeypatch.setattr(sources.store, "write_state", write_state)
+    check = KnowledgeSourceCheckInput(org="org", namespace="team", name="workspace")
+    refused = await sources.handle_knowledge_source_check(check)
+    assert not refused.reachable
+    assert refused.summary.startswith(
+        "upstream_disabled: the upstream API is turned off (accessnotconfigured)"
+    )
+    passed = await sources.handle_knowledge_source_check(check)
+    assert passed.reachable
+    assert passed.summary.startswith("the delegated read-only authority was accepted")
+    assert passed.summary.endswith("sync the source now to try it again")
+    assert writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["add", "rotate", "update"])
+async def test_a_crawl_registration_refuses_a_turned_off_api_as_such(
+    in_request: None, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a crawl add, rotate or update whose directory read meets an API its admin
+    turned off is refused as the authority, or a plain refusal stops reading as one."""
+    info = {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED"}
+    answers: list[Any] = [
+        {"error": {"status": "PERMISSION_DENIED", "details": [info]}},
+        {"error": {"errors": [{"reason": "forbidden"}]}},
+    ]
+
+    async def approve(*_a: Any, **_k: Any) -> Any:
+        _vendor.raise_for_status(httpx.Response(403, json=answers[0]), "delegated read")
+
+    monkeypatch.setattr(crawl_sources, "_approve", approve)
+    monkeypatch.setattr(crawl_sources, "_draft", AsyncMock())
+    monkeypatch.setattr(crawl_sources.crawl_authority, "validate_indexed", AsyncMock())
+    monkeypatch.setattr(crawl_sources.crawl_authority, "open_credential", lambda _src: "key")
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
+    added = KnowledgeSourceAddInput(
+        org="org",
+        namespace="team",
+        name="workspace",
+        kind="gdrive",
+        credential_mode="crawl",
+        credential="key",
+        crawl_options=_crawl_options("one@example.com"),
+        dry_run=True,
+    )
+    updated = KnowledgeSourceUpdateInput(
+        org="org", namespace="team", name="workspace", crawl_options=_crawl_options("a@example.com")
+    )
+    calls = {
+        "add": lambda: crawl_sources.add(
+            added, name="workspace", kind="gdrive", config={}, items=_SOURCE.items
+        ),
+        "rotate": lambda: crawl_sources.rotate(_SOURCE, "key"),
+        "update": lambda: crawl_sources.update(_SOURCE, updated),
+    }
+    with pytest.raises(ValidationError) as off:
+        await calls[op]()
+    detail = off.value.to_detail()
+    assert (detail["code"], detail["reason"]) == ("SOURCE_UNREACHABLE", "upstream_disabled")
+    assert str(off.value).startswith("the upstream API is turned off (service_disabled)")
+    answers.pop(0)
+    with pytest.raises(ValidationError) as plain:
+        await calls[op]()
+    assert plain.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+
+
+async def test_an_approved_key_is_stored_sealed_under_the_sealing_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an approval seals the key through a helper the sources module no longer
+    has, or stores it where the sealing root does not open it."""
+    draft = SimpleNamespace(deadline=time.monotonic() + 60, members=0, validate=AsyncMock())
+    monkeypatch.setattr(crawl_sources, "_draft", AsyncMock(return_value=draft))
+    monkeypatch.setattr(crawl_sources.gdrive, "parse_service_account", lambda _: "account")
+    monkeypatch.setattr(
+        crawl_sources.crawl_authority, "configured_bounds", lambda: SimpleNamespace(body_bytes=1)
+    )
+    expansion = SimpleNamespace(people=["ana@example.com"], customer="C0acme")
+    monkeypatch.setattr(crawl_sources.crawl_expansion, "expand", AsyncMock(return_value=expansion))
+    monkeypatch.setattr(crawl_sources.crawl_delegation, "require_read_only", AsyncMock())
+    monkeypatch.setattr(crawl_sources, "current_auth", lambda: object())
+    monkeypatch.setattr(
+        crawl_sources.source_registration,
+        "capture",
+        AsyncMock(return_value=("admin@example.com", "approval")),
+    )
+    source, _ = await crawl_sources._approve(_SOURCE, "service-account-key", expected=None)
+    assert unseal(sources._SECRET_PURPOSE, source.secret_enc) == "service-account-key"
+    assert (source.credential_enc, source.crawl_customer_id) == ("", "C0acme")
+    assert draft.members == 1

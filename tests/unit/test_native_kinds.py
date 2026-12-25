@@ -26,13 +26,24 @@ STORED_SAMPLES: dict[str, Any] = {
     "include_comments": True,
     "rolling_days": 14,
     "rolling_rederive": False,
+    "unshare_bound_s": 7200,
     "private_channels": {"access": "members"},
     "audience_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "private_repositories_attested": {
+        "at": "2026-12-01T00:00:00+00:00",
+        "sha256": "0" * 64,
+        "repository_ids": [1000],
+    },
+    "archived": "retire",
+    "private_teams": {"access": "namespace"},
+    "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
 }
 
 MINUTE, HOUR = 60, 3600
 LAG = {
     "gdrive": KindLag(30 * MINUTE, 26 * HOUR, HOUR),
+    # Every copy is shown to the whole namespace: no permission bound.
+    "github": KindLag(30 * MINUTE, 26 * HOUR, None),
     "linear": KindLag(30 * MINUTE, 26 * HOUR, HOUR),
     "notion": KindLag(HOUR, 26 * HOUR, None),
     "recording": KindLag(None, 26 * HOUR, None),
@@ -160,7 +171,8 @@ def test_entry_options_answer_declared_options_alone() -> None:
 @pytest.mark.parametrize("kind", KINDS)
 def test_author_types_follow_the_switch(kind: str) -> None:
     spec = SPECS[kind]
-    assert kinds.author_types(_source(kind)) == frozenset()
+    # Unset: the item types the kind tags by default (an issue thread's author).
+    assert kinds.author_types(_source(kind)) == spec.author_tags_default
     on = _source(kind, kind_options={"author_tags": True})
     assert kinds.author_types(on) == spec.document_item_types
     assert kinds.author_types(_source(kind, kind_options={"author_tags": False})) == frozenset()

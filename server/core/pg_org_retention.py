@@ -89,7 +89,7 @@ def refuse(row: Mapping[str, Any]) -> None:
 async def write(row: Mapping[str, Any]) -> None:
     """Store the org's default, which `refuse` passed; its version is Postgres's, not the
     row's."""
-    await pg.execute(
+    await pg.execute_in_transaction(
         _UPSERT,
         str(row["org"]),
         int(row["retention_days"]),

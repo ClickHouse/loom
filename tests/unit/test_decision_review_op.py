@@ -134,7 +134,8 @@ class _Op:
         async def fallback_origins(org: str, cites: Any) -> dict[str, str]:
             return dict.fromkeys(cites, "document")
 
-        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
+        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+            assert via == ""  # no sign-in in a unit test: every mark is a person's
             op.writes.append({"actor": actor, "verified_at": verified_at, "sha": sha})
             if op.fail_writes:
                 raise op.fail_writes.pop(0)
@@ -459,7 +460,7 @@ async def test_a_withdraw_after_a_newer_confirm_brings_back_an_out_of_date_mark(
 
     def attested() -> bool:
         head = op.head.model_dump()
-        return event_refs._attested_since({**head, "content_sha256": SHA}, closed)
+        return event_refs._confirmed_since({**head, "content_sha256": SHA}, closed)
 
     assert attested()
     await _review(BEN, "withdraw")
@@ -566,8 +567,6 @@ def test_the_audit_row_names_the_review_and_never_the_note() -> None:
         "action": "confirm",
         "via": "decision.review",
         "participant": True,
-        "sha256_before": SHA,
-        "sha256_after": SHA,
         "review_id": "r1",
         "changed": True,
     }

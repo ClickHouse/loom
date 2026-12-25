@@ -4,12 +4,14 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import type { AnswerScope, Citation, Support } from "../../api/assistantChat";
+import type { ReadCoverage } from "../../api/knowledge";
 import { IconButton } from "../../components/IconButton";
+import { CoverageNote } from "../../components/ui/CoverageNote";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { Tip } from "../../components/ui/Tooltip";
 import { Unavailable } from "../../components/ui/Unavailable";
-import { abstentionLines } from "../../lib/abstention";
+import { abstentionLines, wrapUpLine } from "../../lib/abstention";
 import { displayLink } from "../../lib/displayLink";
 import { docsUrl } from "../../lib/docsLinks";
 import { monthYear } from "../../lib/format";
@@ -104,7 +106,8 @@ export function supportLabel(support: Support, citations: Citation[], unknownNam
  * and an abstention lists what it searched and each leg it did not (lib/abstention.ts). A
  * document found in Loom links to its page at its source, else to itself in the Library,
  * with its month and year; a memory found opens in the drawer, a docs page on the docs
- * site; a citation not found says why.
+ * site; a citation not found says why. Under them, the server's sentence for what the
+ * answer's reads left out, when they were not complete.
  */
 export function Sources({
   citations,
@@ -118,6 +121,7 @@ export function Sources({
   numbers,
   idPrefix,
   namespace,
+  coverage = null,
 }: {
   citations: Citation[];
   /** Absent: none came (a server that sends none, or a check that never came back). */
@@ -138,6 +142,8 @@ export function Sources({
   idPrefix?: string;
   /** The namespace the answer's conversation is about. */
   namespace?: string | null;
+  /** What the answer's reads covered; null from a server that sends none. */
+  coverage?: ReadCoverage | null;
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
@@ -176,7 +182,9 @@ export function Sources({
     .sort((a, b) => rank(a.c) - rank(b.c));
   const lines = support === "none" && scope ? abstentionLines(scope) : null;
   const abstention = lines && (lines.searched !== null || lines.notSearched.length > 0) ? lines : null;
-  if (!label && citations.length === 0 && !abstention) return null;
+  const gap = coverage?.complete === false && !!coverage.summary;
+  const wrapUp = scope ? wrapUpLine(scope) : null;
+  if (!label && citations.length === 0 && !abstention && !gap && !wrapUp) return null;
   return (
     <div className="mt-2 space-y-1" data-testid="assistant-sources">
       {label && (
@@ -204,6 +212,11 @@ export function Sources({
             </Unavailable>
           )}
         </div>
+      )}
+      {wrapUp && (
+        <p className="text-xs text-text-muted" data-testid="assistant-wrapped-up">
+          {wrapUp}
+        </p>
       )}
       {abstention && (
         <div className="text-xs text-text-muted" data-testid="assistant-abstention">
@@ -280,6 +293,7 @@ export function Sources({
           </ul>
         </>
       )}
+      <CoverageNote coverage={coverage} />
     </div>
   );
 }

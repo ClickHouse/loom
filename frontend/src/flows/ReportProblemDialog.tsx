@@ -97,12 +97,12 @@ export interface ReportProblemProps {
   onClose: () => void;
 }
 
-/** A report that knowledge is missing. It names no item: it is filed in the namespace the
- *  search read and names that search, never its query. */
+/** A report of missing knowledge names no item. Reports opened from search name that search. */
 export interface ReportMissingProps {
   place: Pick<Identity, "org" | "namespace">;
   /** The search that found nothing usable. */
-  search: NewReportSearch;
+  search?: NewReportSearch;
+  onFiled?: () => void;
   onClose: () => void;
 }
 
@@ -178,8 +178,8 @@ async function readNow(
  * report in the namespace that holds the item, about the revision on screen, and writes
  * nothing else: the item stays as it is until an administrator of that namespace acts.
  *
- * Opened with a search and no item, it reports that knowledge is missing: it asks what is
- * missing, reads nothing, and files the report with the search as its host names it.
+ * Without an item, it asks what knowledge is missing. Reports opened from a search
+ * include that search.
  *
  * After the submit it says what the server answered: a report that is filed, a report the
  * person filed before in the same words that is taken or waits for evidence, or nothing
@@ -269,7 +269,10 @@ export function ReportProblemDialog(props: ReportProblemProps | ReportMissingPro
       // The same words about the same item answer with the report filed before. A closed
       // one asks nothing of an administrator, so nothing is said to be filed.
       if (CLOSED_STATES.includes(answer.state)) setRefusal("closed");
-      else setFiled({ id: answer.report_id, fresh: answer.state === "open" });
+      else {
+        setFiled({ id: answer.report_id, fresh: answer.state === "open" });
+        if ("onFiled" in props) props.onFiled?.();
+      }
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.code === "PRECONDITION_FAILED") setRefusal("changed");

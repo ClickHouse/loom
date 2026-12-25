@@ -125,11 +125,20 @@ def reserved_tag(tag: str) -> bool:
     return tag.casefold().startswith(RESERVED_TAG_PREFIXES)
 
 
+# The categories of the characters that break a line of text a worker sends: controls,
+# and line and paragraph separators.
+_BREAKS = frozenset({"Cc", "Zl", "Zp"})
+
+
+def clean_text(text: str) -> str:
+    """One line of text a worker sends, as it is stored: each control character and line
+    or paragraph separator a space, the ends stripped."""
+    return "".join(" " if unicodedata.category(c) in _BREAKS else c for c in text).strip()
+
+
 def clean_title(title: str) -> str:
-    """A title as it is stored: each control character a space, MAX_TITLE_CHARS at
-    most."""
-    kept = "".join(" " if unicodedata.category(c) == "Cc" else c for c in title)
-    return kept.strip()[:MAX_TITLE_CHARS]
+    """A title as it is stored: `clean_text`, MAX_TITLE_CHARS at most."""
+    return clean_text(title)[:MAX_TITLE_CHARS]
 
 
 __all__ = [
@@ -146,6 +155,7 @@ __all__ = [
     "PayloadTooLarge",
     "absent_over_share",
     "absent_refusal",
+    "clean_text",
     "clean_title",
     "inflate",
     "reserved_tag",

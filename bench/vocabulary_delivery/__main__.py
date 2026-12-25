@@ -39,7 +39,9 @@ manifest caps, the hooks' parse and match cost at the caps, and, with `--drift`,
 drift lane's precision and recall. Exit 2 is a usage error. `--agent` starts only when
 every gate passed: a run that exits 1 is not one to publish, so its paid comparison
 would buy nothing. The exit code then follows the paid arm's paired verdict: 1 on fail,
-3 when withheld or unresolved.
+3 when withheld or unresolved. That verdict prints on every paid run, as the block for
+a published pair and as the reason for a withheld one, so the harness takes no
+`--gate`.
 
 Tiers. `--dry` needs no server and no node: synthetic results run through the scoring
 and the gates. The live run is free: it needs a loopback server you started for it with
@@ -121,7 +123,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--keep-namespaces", action="store_true")
     p.add_argument("--plugin", type=Path, default=PLUGIN, help="the plugin directory")
     p.add_argument("--node", default="node")
-    add_gate_arguments(p, repeats=False, credit=False)
+    add_gate_arguments(p, repeats=False, credit=False, verdict=False)
     return p
 
 
@@ -312,8 +314,8 @@ def main(argv: list[str] | None = None) -> int:
     # value it cannot read is refused before the run.
     try:
         parse_calibration(args.judge_calibration)
-    except (ValueError, KeyError, TypeError, OSError) as e:
-        p.error(f"--judge-calibration: {type(e).__name__}: {e}")
+    except ValueError as e:
+        p.error(f"--judge-calibration: {e}")
     fixture = load_fixture()
     if args.prepare_repo:
         prepare_repo(fixture.repo, args.repo_dir)

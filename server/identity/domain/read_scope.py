@@ -316,8 +316,12 @@ SCOPED_OPS = frozenset(
         # A reached key is shown and walked on only when a row in the scope holds it, and
         # every row read about the shown keys carries the scope; the rest are a count.
         "memory.chain",
+        # A card is listed and counted only when its memory lies inside the scope.
+        "memory.change_requests",
         # Every statement carries the scope, the counts too.
         "memory.changes",
+        # The report is the namespace's; its rows and totals are cut to the scope's.
+        "memory.clean_up",
         "memory.digests",
         "memory.evidence",
         "memory.extraction_retry_mine",
@@ -564,6 +568,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "lie inside the scope, else it reads as not found; a kind is set only on the pinned "
     "user's rows, and a link is accepted only by a namespace-wide token, since an edge has "
     "no user axis; a reject refuses the pair at its keys for every user of the namespace",
+    "memory.suggest_change": "a write: a memory outside the scope reads as missing; the "
+    "answer counts how many sessions and agents asked for the same change, and names none",
+    "memory.change_request_decide": "a write: a request on a memory outside the scope reads "
+    "as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
@@ -600,6 +608,9 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 # gap lists other people's questions, a knowledge report holds other people's words, a
 # correction names reports and other users' rows, and a regression suite, a schema
 # check and a legal hold are the namespace's record, kept by its administrators only.
+# A source worker's turn and its setup (`knowledge.source.worker.*`,
+# `knowledge.source.worker_*`) read and write the whole namespace's copies, users and
+# group members, so they answer only a namespace-scoped caller.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
@@ -607,10 +618,12 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.query_history.",
     "knowledge.reports.",
     "knowledge.schema_checks.",
+    "knowledge.source.worker.",
+    "knowledge.source.worker_",
     "knowledge.suites.",
 )
-# Single ops refused the same way: a live source read and worker setup answer only a
-# namespace-scoped caller, and so do the agent-use ops.
+# Single ops refused the same way: a live source read answers only a namespace-scoped
+# caller, and so do the agent-use ops.
 NARROW_REFUSED_OPS = frozenset(
     {
         # An agent-use row belongs to the principal that wrote it, never to a user: the
@@ -622,6 +635,9 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # As those: a session's receipt and list go by principal, never by user.
+        "session.list",
+        "session.receipt",
         # The answers carry the runs linked to the lines or the area, with their goals,
         # checks and decisions, read with no user filter: a token of one user would read
         # the runs of every user of the namespaces its principal reads.
@@ -643,24 +659,9 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.set_retention",
         # A source's exclusion rules delete every reader's copies: the same.
         "knowledge.source.set_rules",
-        "knowledge.source.worker.claim",
-        "knowledge.source.worker.commit",
-        "knowledge.source.worker.put",
-        "knowledge.source.worker.renew",
-        "knowledge.source.worker.stored",
-        "knowledge.source.worker_accounts",
-        "knowledge.source.worker_approve",
-        "knowledge.source.worker_assign",
-        "knowledge.source.worker_assign_preview",
-        "knowledge.source.worker_capabilities",
-        "knowledge.source.worker_disconnect",
-        "knowledge.source.worker_enroll",
-        "knowledge.source.worker_link",
-        "knowledge.source.worker_preview",
-        "knowledge.source.worker_profiles",
-        "knowledge.source.worker_register",
-        "knowledge.source.worker_resources",
-        "knowledge.source.worker_unlink",
+        # A finding belongs to the record's user; a token bounded to one user confirms no
+        # other's.
+        "knowledge.links.confirm",
     }
 )
 

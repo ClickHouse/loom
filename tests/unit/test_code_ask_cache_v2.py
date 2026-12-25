@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -24,6 +25,9 @@ from server.code.app import answers_cache, answers_entry
 from server.code.app import search as code_search
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core import governance_journal
+from server.core.governance_journal import GovernanceBypass
+from server.memory.store import redaction
 from server.settings import settings
 from tests.unit.code_search_world import ChunkRepo, chunk_row
 
@@ -108,7 +112,14 @@ class _CH:
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
         p = dict(params or {})
         self.calls.append((sql, p))
-        assert sql.startswith("DELETE FROM loom.code_answers") and "question_id" in sql
+        assert sql.startswith("DELETE FROM loom.code_answers")
+        if "hasAny(memory_keys" in sql:  # every answer of the org quoting one of the keys
+            keys = set(p["keys"])
+            self.rows = [
+                r for r in self.rows if r["org"] != p["org"] or not keys & set(r["memory_keys"])
+            ]
+            return
+        assert "question_id" in sql
         self.rows = [
             r
             for r in self.rows
@@ -953,6 +964,50 @@ def test_a_store_that_raised_but_landed_is_checked_too(
     assert tomb["question_id"] == stored["question_id"] and tomb["tombstoned_at"] is not None
 
 
+@pytest.mark.parametrize("abstains", [False, True], ids=["answer-quoting-memory", "abstain"])
+def test_the_delete_after_a_store_is_inside_the_caches_journal_path(
+    quoted: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    abstains: bool,
+) -> None:
+    """An erasure marks while an ask stores its entry. The delete that follows, of the
+    answers quoting the entry's memory keys or of an abstain by its own key, is sent inside
+    `code.answer_cache` while the guard refuses a delete outside a path that holds
+    `loom.code_answers`. A refused delete is logged and the answer served all the same, so
+    the case reads the guard's count and the rows left."""
+    repo = quoted["repo"]
+    quoted["abstain"] = abstains
+    ch, send = repo._ch, repo._ch.execute
+    scopes: list[frozenset[str]] = []
+
+    async def _execute(sql: str, params: dict[str, Any] | None = None) -> None:
+        scopes.append(governance_journal.scope_tables())
+        await send(sql, params)
+
+    async def _unfinished(org: str, since_s: int, margin_s: int, **kw: Any) -> list[dict[str, Any]]:
+        return [{"erasure_id": "e1"}] if repo.inserts else []
+
+    monkeypatch.setattr(ch, "execute", _execute)
+    census_guard(ch)
+    assert "loom.code_answers" in governance_journal.census()
+    monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_since", _unfinished)
+    _ask(repo, "why is the guard there?")
+
+    assert governance_journal.bypasses() == []
+    stored, _tomb = repo.inserts
+    assert stored["memory_keys"] == ([] if abstains else ["alice/decision", "bob/decision"])
+    assert not ch.rows  # the stored entry and its tombstone went
+    assert scopes == [governance_journal.REMOVAL_PATHS["code.answer_cache"].tables]
+    # Outside the path the guard refuses the same delete.
+    with pytest.raises(GovernanceBypass, match="loom.code_answers written outside"):
+        if abstains:
+            asyncio.run(repo.delete_answer_entry(ORG, NS, str(stored["question_id"])))
+        else:
+            asyncio.run(redaction.delete_code_answers_quoting(ORG, stored["memory_keys"]))
+
+
 def test_an_answer_with_no_memory_reads_no_redaction(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1359,6 +1414,21 @@ def test_a_branch_miss_reuses_the_trunk_entry_when_its_files_agree(branch: dict[
     assert copy["namespace"] == BRANCH and copy["reused_from"] == NS
     assert copy["cited_hashes"] == ["ha"] and copy["retrieval_hashes"] == ["hb"]
     assert _ask(repo, "how does TTL drop old parts?", ns=BRANCH).cache == "hit"
+
+
+def test_an_answer_of_a_branch_copy_names_the_trunk_its_citations_are_in(
+    branch: dict[str, Any],
+) -> None:
+    """The reuse and each later hit on the branch's copy (`cache` `hit`) name the trunk,
+    whose index the copied citations' units are in, so their read receipts are filed
+    there; the trunk's own entry names none."""
+    repo = branch["repo"]
+    reused = _ask(repo, "how does TTL drop old parts?", ns=BRANCH)
+    hit = _ask(repo, "how does TTL drop old parts?", ns=BRANCH)
+    assert (reused.cache, reused.reused_from) == (f"reused_from:{NS}", NS)
+    assert (hit.cache, hit.reused_from) == ("hit", NS)
+    own = _ask(repo, "how does TTL drop old parts?")
+    assert (own.cache, own.reused_from) == ("hit", "")
 
 
 def test_a_branch_copy_names_the_memory_its_trunk_entry_quoted(

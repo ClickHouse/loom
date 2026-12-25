@@ -4,7 +4,9 @@ after the catalogue leg's refresh phase ran in this process; the answer to a nam
 caller cannot read; the stats rows' write, read back and erasure; and the mirrored-item
 rule, on a mirrored source whose rows in its mirror count item `channel:p` under two access
 lists, one admitting member m and one admitting only another person, read by m, by a
-namespace admin a no list admits, by a platform admin and by a viewer n no list admits."""
+namespace admin a no list admits, by a platform admin and by a viewer n no list admits, in
+the catalogue and, for a chat source's private channel, in `knowledge.source.list` and
+`knowledge.source.inspect`."""
 
 from __future__ import annotations
 
@@ -352,6 +354,61 @@ async def test_each_viewer_sees_the_mirrored_item_as_its_lists_allow(
     n = await _card(served, person(org, ns, "viewer-n", "viewer"), org, ns)
     assert n["items"] == [] and n["documents"] == 0
     assert n["clocks"]["deletion"] is None and n["clocks"]["permissions"] is None
+
+
+async def _source(client: Any, bearer: str, op: str, org: str, ns: str) -> dict[str, Any]:
+    """Source `private` as `op`, `knowledge.source.list` or `inspect`, answers it."""
+    r = await client.post(
+        f"/v1/{op}",
+        json={"org": org, "namespace": ns, "name": "private"}
+        if op.endswith("inspect")
+        else {"org": org, "namespace": ns},
+        headers={"Authorization": f"Bearer {bearer}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:500]
+    if op.endswith("inspect"):
+        return dict(r.json())
+    [entry] = r.json()["sources"]
+    return dict(entry)
+
+
+@pytest.mark.parametrize("op", ["knowledge.source.list", "knowledge.source.inspect"])
+async def test_each_viewer_sees_the_private_channel_of_a_source_as_its_lists_allow(
+    served: Any, mint_test_token: Any, op: str
+) -> None:
+    """The catalogue's rule for a private channel, in a source's answer: m sees the channel
+    with the copies its list admits, a its name alone, the platform admin every copy, and
+    n neither the channel nor its id."""
+    from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+
+    org, ns, tag = unique_org("source-channel"), "team", uuid.uuid4().hex[:6]
+    member, channel = f"member-{tag}", f"plans-{tag}"
+    await private_channel(org, ns, member, chat=channel)
+
+    m = await _source(served, person(org, ns, member, "viewer"), op, org, ns)
+    [shown] = m["channels"]
+    assert (shown["id"], shown["name"], shown["documents"], shown["listing_state"]) == (
+        "p",
+        channel,
+        4,
+        "fresh",
+    )
+    assert [i["id"] for i in m["items"]] == ["p"]
+
+    a = await _source(served, person(org, ns, "admin-a", "admin"), op, org, ns)
+    [named] = a["channels"]
+    assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
+    assert (named["name"], named["documents"], named["listing_state"]) == (channel, None, "fresh")
+    assert [{"type": "channel", "id": "p"}] == [i for i in a["items"] if i.get("id") == "p"]
+
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    p = await _source(served, platform, op, org, ns)
+    assert [(c["id"], c["documents"]) for c in p["channels"]] == [("p", 13)]
+
+    n = await _source(served, person(org, ns, "viewer-n", "viewer"), op, org, ns)
+    assert n["channels"] == [] and n["items"] == []
+    assert channel not in json.dumps(n)
 
 
 async def test_a_stale_listing_hides_the_item_from_its_member(

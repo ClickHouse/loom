@@ -151,6 +151,24 @@ async def test_a_user_erasure_keeps_an_original_another_user_s_unexpired_upload_
     }
 
 
+async def test_a_user_s_release_reads_the_originals_the_user_s_unexpired_uploads_hold(
+    dsn: str,
+) -> None:
+    past = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    await pg_uploads.insert(_upload(sha256="a" * 64, user_id="alice"))
+    await pg_uploads.insert(_upload(sha256="b" * 64, user_id="alice", expires_at=past))
+    await pg_uploads.insert(_upload(sha256="c" * 64, user_id="bob"))
+    await pg_uploads.insert(_upload(sha256="d" * 64, user_id="alice", namespace="elsewhere"))
+    await pg_uploads.insert(_upload(sha256="e" * 64, user_id="alice", org="o2"))
+
+    unstored = await steps_pg.users_unstored_originals("o", "alice", "docs")
+
+    # Not the expired one, another user's, another namespace's or another org's.
+    assert unstored == [{"namespace": "docs", "sha": "a" * 64}]
+    # A user Postgres cannot store holds no row.
+    assert await steps_pg.users_unstored_originals("o", "al\x00ice", "docs") == []
+
+
 async def _no_documents(*_: Any, **__: Any) -> AsyncIterator[list[tuple[str, str]]]:
     return
     yield  # an async generator of no page

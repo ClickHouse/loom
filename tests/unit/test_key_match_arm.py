@@ -26,6 +26,9 @@ from server.memory.app.search.sql import (
     key_match_sql,
 )
 
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
+
 
 def test_query_stems_drop_stop_words_and_stem() -> None:
     stems = key_match_query_stems("What is the user's task worktree path?")
@@ -136,7 +139,7 @@ def test_key_match_statement_filters_keys_in_prewhere_before_the_wide_read() -> 
     shares a stem with the query; every pass merges under FINAL."""
     from server.memory.app.search.sql import KEY_PARTS, key_match_sql
 
-    sql = key_match_sql("e.org = {org:String} AND e.tombstoned_at IS NULL")
+    sql = key_match_sql("e.org = {org:String} AND e.tombstoned_at IS NULL", _NAMES)
     inner = sql[
         sql.index("FROM loom.memory_embeddings FINAL\n            PREWHERE") : sql.index(") AS e")
     ]
@@ -369,7 +372,7 @@ async def test_gated_pool_reads_when_the_pool_is_thin_and_always_reads(monkeypat
 
 
 def test_component_statement_reads_no_wide_column_and_is_keyed_to_the_pool() -> None:
-    sql = key_match_component_sql("e.org = {org:String}")
+    sql = key_match_component_sql("e.org = {org:String}", _NAMES)
     assert "memory_key IN {pool_keys:Array(String)}" in sql
     assert "embedding," not in sql and "e.embedding" not in sql and "content_excerpt" not in sql
     assert "cosineDistance" not in sql and "L2Distance" not in sql
@@ -436,13 +439,13 @@ async def test_gated_pool_key_reason_reads_components_only(monkeypatch) -> None:
 
 
 def test_precheck_statement_reads_keys_only_without_final() -> None:
-    sql = key_match_precheck_sql()
+    sql = key_match_precheck_sql(_NAMES)
     assert "FROM loom.memory_embeddings\n" in sql and "FINAL" not in sql
     assert "embedding" not in sql.replace("memory_embeddings", "")  # no vector column
     assert "WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)" in sql
     assert sql.strip().endswith("LIMIT 1")
     # The wide statement's own qualification, nothing narrower: a raw miss here is a FINAL miss there.
-    assert "(matched >= 2 OR (matched >= 1 AND matched = key_parts))" in key_match_sql("1")
+    assert "(matched >= 2 OR (matched >= 1 AND matched = key_parts))" in key_match_sql("1", _NAMES)
 
 
 class _RecordingCH:
@@ -533,15 +536,20 @@ def test_the_wide_statement_keeps_as_many_rows_of_a_key_as_the_window(
     assert wide["per_key"] == per_key
 
 
-async def test_a_key_match_row_carries_its_version(monkeypatch) -> None:
-    # the folds pick a writer's newest row of a key by version
+async def test_a_key_match_row_carries_its_version_and_class(monkeypatch) -> None:
+    # the folds pick a writer's newest row of a key by version; a row that stores no class
+    # is fenced as copied text
     import server.core.ch as ch_mod
 
     row = {"memory_key": "task_worktree", "agent": "a", "user_id": "u", "session_id": "s1"}
+    rows = [
+        {**row, "version": 9},
+        {**row, "session_id": "s2", "version": 3, "source_class": "observed", "verified": 1},
+    ]
 
     class _CH:
         async def query_all(self, sql, params=None):
-            return [{"any_key": 1}] if "any_key" in sql else [{**row, "version": 9}]
+            return [{"any_key": 1}] if "any_key" in sql else rows
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     inp = MemorySearchInput(
@@ -558,7 +566,48 @@ async def test_a_key_match_row_carries_its_version(monkeypatch) -> None:
         query_shape="",
     )
     await _run_key_match_pool(ctx)
-    assert [h.version for h in ctx.all_hits] == [9]
+    assert [(h.version, h.source_class, h.verified) for h in ctx.all_hits] == [
+        (9, "imported", False),
+        (3, "observed", True),
+    ]
+
+
+async def test_a_key_match_row_without_dates_is_served_undated(monkeypatch) -> None:
+    # the statement reads a missing date as the epoch
+    import server.core.ch as ch_mod
+
+    row = {"agent": "a", "user_id": "u", "session_id": "s1"}
+
+    def _row(key: str, day: str) -> dict[str, str]:
+        return {**row, "memory_key": key, "temporal_anchor": day, "valid_at": day}
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "any_key" in sql:
+                return [{"any_key": 1}]
+            return [
+                _row("task_worktree", "1970-01-01 00:00:00"),
+                _row("task_branch", "2023-03-01 00:00:00"),
+            ]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(
+            org="o", namespace="n", agent="a", query="task worktree", key_match_mode="always"
+        ),
+        all_hits=[],
+        actual_work={},
+        namespaces=["n"],
+        query_vec=[0.1],
+        embedder=SimpleNamespace(model_name="m"),
+        endpoint=None,
+        query_shape="",
+    )
+    await _run_key_match_pool(ctx)
+    assert [(h.temporal_anchor, h.valid_at) for h in ctx.all_hits] == [
+        ("", ""),
+        ("2023-03-01 00:00:00", "2023-03-01 00:00:00"),
+    ]
 
 
 async def test_a_key_match_row_carries_its_status(monkeypatch) -> None:

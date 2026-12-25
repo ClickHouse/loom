@@ -6,7 +6,7 @@ emit nothing and look identical on the dashboard to one receiving no traffic —
 the exact confusion the counter exists to remove.
 
 These tests pin the boundary mapping rather than the whole write path: the
-handler derives the refusal outcome once from the raised `HTTPException`,
+handler derives the refusal outcome once from the raised `HTTPException` or Loom error,
 so this is where a newly-added refusal branch either gets counted or silently
 does not.
 """
@@ -20,6 +20,7 @@ import pytest
 from fastapi import HTTPException
 
 import server.memory.app.write as _mw
+from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import write as write_mod
 
@@ -192,6 +193,35 @@ async def test_unmapped_4xx_is_a_refusal_not_an_infrastructure_error(
     assert counted == ["rejected"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ValidationError("refused", reason="label_too_wide"), "rejected"),
+        (BackendUnavailableError("down", retry_after_s=5), "error"),
+    ],
+    ids=["4xx", "5xx"],
+)
+async def test_a_loom_error_is_classified_on_its_status(
+    monkeypatch: pytest.MonkeyPatch,
+    counted: list[str],
+    error: LoomServerError,
+    expected: str,
+) -> None:
+    """A refusal raised as a Loom error (a write label's, for one) is counted as an
+    HTTPException with its status would be."""
+
+    async def _raise(_input: MemorySetInput, **_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(_mw, "_handle_memory_set", _raise)
+
+    with pytest.raises(LoomServerError):
+        await write_mod.handle_memory_set(_input())
+
+    assert counted == [expected]
+
+
 def test_every_mapped_code_is_actually_raised_by_the_handler() -> None:
     """Guard against the mapping drifting away from the code it describes.
 
@@ -204,15 +234,18 @@ def test_every_mapped_code_is_actually_raised_by_the_handler() -> None:
     from server.memory.app import blacklist_guard as bl
 
     # BLACKLISTED is raised by `enforce_on_insert`, which the handler awaits, and
-    # PRECONDITION_FAILED by `stale_hash_refusal`, which it raises: the set of
-    # reachable codes spans those too, not only the handler.
+    # PRECONDITION_FAILED and PINNED_CONFLICT by `stale_hash_refusal` and
+    # `pinned_refusal`, which it raises: the set of reachable codes spans those too, not
+    # only the handler.
     from server.memory.app import write as _memory_write
+    from server.memory.app.pin_guard import pinned_refusal
     from server.memory.domain.resolved_head import stale_hash_refusal
 
     src = (
         inspect.getsource(_memory_write)
         + inspect.getsource(bl)
         + inspect.getsource(stale_hash_refusal)
+        + inspect.getsource(pinned_refusal)
     )
     raised = set(re.findall(r'"code":\s*"([A-Z_]+)"', src))
     mapped = set(_mw._WRITE_OUTCOME_BY_ERROR_CODE)

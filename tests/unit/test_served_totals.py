@@ -1,4 +1,4 @@
-"""served_totals: what the inspector shows as "Last recalled"."""
+"""served_totals: what the inspector shows as "Last served"."""
 
 from datetime import UTC, datetime
 

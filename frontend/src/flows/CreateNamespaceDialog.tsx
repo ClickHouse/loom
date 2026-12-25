@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { registerNamespace, setSavedNamespace } from "../api";
+import { setSavedNamespace } from "../api";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
@@ -10,6 +10,7 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
+import { createNamespace, CREATED_UNPROTECTED, setsProtection } from "../lib/memoryProtection";
 import { NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
@@ -44,6 +45,10 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
   // sensitive public namespaces where even read-access needs admin
   // sign-off.
   const [requiresApproval, setRequiresApproval] = useState(false);
+  // Whether only people may change what a person pins or verifies there. Offered to a person
+  // alone: the server takes the rule from nobody else.
+  const person = setsProtection(whoami);
+  const [protect, setProtect] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,6 +57,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
     setDescription("");
     setVisibility("private");
     setRequiresApproval(false);
+    setProtect(true);
     setBusy(false);
     setError(null);
   };
@@ -67,16 +73,15 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
     setBusy(true);
     setError(null);
     try {
-      await registerNamespace(
-        { org: identity.org, namespace: trimmed },
-        {
-          owner_email: whoami?.subject || "",
-          description: description.trim(),
-          visibility,
-          requires_approval: visibility === "public" ? requiresApproval : false,
-        },
-      );
-      toast(`Created ${trimmed}`, "ok");
+      const place = { org: identity.org, namespace: trimmed };
+      const fields = {
+        owner_email: whoami?.subject || "",
+        description: description.trim(),
+        visibility,
+        requires_approval: visibility === "public" ? requiresApproval : false,
+      };
+      if (await createNamespace(place, fields, person && protect)) toast(`Created ${trimmed}`, "ok");
+      else toast(CREATED_UNPROTECTED, "info", { stays: true });
       // Switch to the freshly-created namespace, and read list_mine afresh wherever it is
       // shown next (the picker, Namespaces in your org): it holds a new name's admin grant.
       setIdentity({ ...identity, namespace: trimmed });
@@ -135,7 +140,11 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
           value={visibility}
           onChange={setVisibility}
           options={[
-            { value: "private", label: "Private", hint: "Only you and people you grant. Default." },
+            {
+              value: "private",
+              label: "Private",
+              hint: "You, people you grant and the organisation's admins. Default.",
+            },
             { value: "public", label: "Public", hint: "Anyone in the org can browse + join. For team scratchpads." },
           ]}
         />
@@ -151,6 +160,13 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
               Writer and admin joins always need approval. Turn this on if even viewers should be reviewed first.
             </p>
           </div>
+        )}
+        {person && (
+          <Checkbox
+            label="Only people can change pinned and verified memories"
+            checked={protect}
+            onCheckedChange={(x) => setProtect(x === true)}
+          />
         )}
         {error && <Alert role="alert" state="danger" text={error} />}
         <ModalFooter>

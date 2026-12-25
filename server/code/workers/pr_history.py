@@ -12,7 +12,7 @@ or 5xx leaves the cursor it hit unmoved.
 In Postgres mode every workers pod runs the pass over the entries its shard owns, whose
 mirrors the head fill and the link resolution read after the sync, each entry under its
 lease (`_entry_lease`), and the holder of the workers lease alone walks every GitHub entry
-back (`_walks`).
+back (`leader.runs_deployment_part`).
 """
 
 from __future__ import annotations
@@ -47,7 +47,8 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 _warned_no_token = False
 _BUDGET_FRACTION = 0.75
 # The history walk's state, this process's: the walk runs under the workers lease
-# (`_walks`), so a restart or a lease handover can spend one more hour's share once.
+# (`leader.runs_deployment_part`), so a restart or a lease handover can spend one more
+# hour's share once.
 _walked: list[tuple[float, int]] = []  # (when, PRs read)
 _searched: dict[str, float] = {}  # token -> when its last search request went out
 _HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
@@ -155,8 +156,8 @@ async def _run(result: CodePrHistoryResult) -> None:
         nxt = repos[i + 1] if i + 1 < len(repos) else owned[0]
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
-        if not cfg.pr_source:
-            result.note = no_source_note(cfg)
+        if note := _not_read(cfg):
+            result.note = note
             continue
         if await erasing.being_erased(cfg.org, cfg.namespace):
             continue  # the purge waits for no pass that starts after it
@@ -182,10 +183,24 @@ async def _run(result: CodePrHistoryResult) -> None:
             logger.exception("code_pr_history: repo %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
     if leader.runs_shards():
-        # The walk's hourly share is one process's: the lease holder walks every entry,
-        # synced on this pod or not, and the other pods walk none.
-        walkable = configured if _walks() else []
+        # The walk's hourly share and search pacing are one process's (`_walked`,
+        # `_searched`): the lease holder walks every entry, synced on this pod or not, and
+        # the other pods walk none.
+        walkable = configured if leader.runs_deployment_part() else []
     await _backfill_windows(walkable, repo, budget, result)
+
+
+def _not_read(cfg: Any) -> str:
+    """Why the pass reads no PR history of `cfg`, '' when it does: no source, or a forge
+    whose read would go without the entry's stored token, which waits for the key manager
+    (`repos.token_refusal`). A `git` entry's history is its mirror's."""
+    from server.code.domain.index.repos import token_refusal
+
+    if not cfg.pr_source:
+        return no_source_note(cfg)
+    if cfg.pr_source != "git" and (reason := token_refusal(cfg)):
+        return f"{cfg.label}: {reason}"
+    return ""
 
 
 def _entry_lease(cfg: Any) -> contextlib.AbstractAsyncContextManager[object]:
@@ -194,16 +209,6 @@ def _entry_lease(cfg: Any) -> contextlib.AbstractAsyncContextManager[object]:
     if pg.enabled():
         return pass_lease("code_pr_history", cfg.org, cfg.namespace)
     return contextlib.nullcontext()
-
-
-def _walks() -> bool:
-    """Whether this process runs the history walk. Its hourly share and search pacing are
-    this process's (`_walked`, `_searched`), so on a workers pod in Postgres mode only the
-    holder of a fresh workers lease walks; elsewhere always."""
-    if not leader.runs_shards():
-        return True
-    lease = leader.current()
-    return lease is not None and lease.fresh()
 
 
 async def _backfill_windows(
@@ -224,7 +229,7 @@ async def _backfill_windows(
         result.prs_backfilled += n
 
     def stop() -> bool:
-        return budget.exhausted() or not _walks()
+        return budget.exhausted() or not leader.runs_deployment_part()
 
     limited: set[str] = set()
     for cfg in repos:

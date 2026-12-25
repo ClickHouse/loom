@@ -1,18 +1,24 @@
-"""An erasure receipt: the codes of one whose counts include a mirror, and the record of
-every store its saga reached (`copies_reached`), kept in the ledger row's `detail`."""
+"""An erasure receipt: the codes of one whose counts include a mirror, the record of
+every store its saga reached (`copies_reached`), kept in the ledger row's `detail`, and
+the reach of a person receipt."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core.datetimes import to_naive_utc_second
+from server.core.naming import is_reserved_name
 
 # A stale unmarked writer cannot supersede a receipt that already counted mirrors.
 MIRROR_VERSION_BIT = 1 << 63
+# A person saga's `detail` key: each step that recorded the copies it leaves outside its
+# reach (`loom.speaker_outside_rows`), with the rows it recorded, set once its records are
+# in. A step run by a build without the table records none and sets nothing.
+OUTSIDE_RECORDED = "outside_recorded"
 
 # The keys a receipt names beside the census's: the noncurrent versions a versioned
 # document bucket keeps of the erased originals, the server's process caches, and the
@@ -174,11 +180,8 @@ def with_reach(detail: str, reach: Sequence[CopyReached] | None, ended_at: datet
     run's terminal time `ended_at`, or with none when `reach` is None (no complete
     census). Every other key is kept: a speaker saga's counts and times are read from it.
     A `detail` that is no JSON object is returned as it is."""
-    try:
-        parsed = json.loads(detail) if detail else {}
-    except ValueError:
-        return detail
-    if not isinstance(parsed, dict):
+    parsed = _object(detail)
+    if parsed is None:
         return detail
     if reach is None:
         parsed.pop(COPIES_REACHED, None)
@@ -194,11 +197,8 @@ def restamped(detail: str, last_ended_at: datetime | None, ended_at: datetime) -
     saga keeps its last run's record under the time it was abandoned, when the record is
     stamped with that run's end, `last_ended_at`. A record of an earlier run (one a build
     N-1 run kept as it read it) is dropped. A `detail` with no record is returned as it is."""
-    try:
-        parsed = json.loads(detail) if detail else None
-    except ValueError:
-        return detail
-    if not isinstance(parsed, dict) or COPIES_REACHED not in parsed:
+    parsed = _object(detail)
+    if parsed is None or COPIES_REACHED not in parsed:
         return detail
     if last_ended_at is not None and parsed.get(REACHED_AT) == reached_stamp(last_ended_at):
         parsed[REACHED_AT] = reached_stamp(ended_at)
@@ -206,6 +206,30 @@ def restamped(detail: str, last_ended_at: datetime | None, ended_at: datetime) -
         del parsed[COPIES_REACHED]
         parsed.pop(REACHED_AT, None)
     return _dumped(parsed)
+
+
+def with_key(detail: str, key: str, value: object) -> str:
+    """The ledger row's `detail` with `key` set to `value` and every other key kept. A
+    `detail` that is no JSON object is returned as it is."""
+    parsed = _object(detail)
+    return detail if parsed is None else _dumped({**parsed, key: value})
+
+
+def key_of(detail: str, key: str) -> Any:
+    """The value of `key` in the ledger row's `detail`; None when it holds none or is no
+    JSON object."""
+    parsed = _object(detail)
+    return None if parsed is None else parsed.get(key)
+
+
+def _object(detail: str) -> dict[str, Any] | None:
+    """The ledger row's `detail` decoded, {} for none; None for one that is no JSON object,
+    which a writer keeps as it is."""
+    try:
+        parsed = json.loads(detail) if detail else {}
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _dumped(parsed: Mapping[str, Any]) -> str:
@@ -242,6 +266,9 @@ _PREFIX_LABELS: Final = (
     ("notes:", "rule notes"),
     ("events:", "event rows"),
     ("verified_by:", "verifier attestations"),
+    ("locked_by:", "lock holders"),
+    ("actor:", "writers of others' memories"),
+    ("source_trace:", "conflict resolvers"),
 )
 
 
@@ -273,6 +300,7 @@ def codes_only(receipt: dict[str, Any]) -> dict[str, Any]:
         "census": None,
         "verified_at": None,
         "storage_clear_at": None,
+        "keys_retired": None,
     }.items():
         if name in result:
             result[name] = value
@@ -299,3 +327,38 @@ def codes_only(receipt: dict[str, Any]) -> dict[str, Any]:
 def audit_subject(row: Mapping[str, Any], subject: dict[str, Any]) -> dict[str, Any]:
     """An audit row outlives the mirror and is readable by the namespace's admin."""
     return codes_only(subject) if row.get("mirror_marked") else subject
+
+
+def reached_namespaces(
+    scope: Iterable[str], reached: Iterable[str], shows: Callable[[str], bool]
+) -> list[str]:
+    """A person receipt's namespaces reached: those its scope names, and each past them
+    where it erased or scrubbed a decision or derived row that `shows` (the reader's view)
+    admits, never a mirror's or a code store's name."""
+    past = {ns for ns in reached if not is_reserved_name(ns) and shows(ns)}
+    return sorted(set(scope) | past)
+
+
+def note_outside_recorded(detail: dict[str, Any], step: str, rows: int) -> None:
+    """Set the rows `step` recorded as left outside a person saga's reach in its
+    `detail`, at least those an earlier run noted: the saga's items, which a step counts
+    them from, expire with their table's TTL."""
+    recorded = _outside_recorded(detail)
+    recorded[step] = max(recorded.get(step, 0), rows)
+    detail[OUTSIDE_RECORDED] = dict(sorted(recorded.items()))
+
+
+def _outside_recorded(detail: Mapping[str, Any]) -> dict[str, int]:
+    steps = detail.get(OUTSIDE_RECORDED)
+    if not isinstance(steps, dict):
+        return {}
+    return {str(step): int(n) for step, n in steps.items() if isinstance(n, int)}
+
+
+def outside_left(detail: Mapping[str, Any]) -> int | None:
+    """The decisions and derived rows a person erasure found outside its reach and left,
+    each recorded so a later preview lists it: the rows its steps recorded
+    (`OUTSIDE_RECORDED`). None when no step noted them, as for a saga an older build ran,
+    whose rows left no preview finds again."""
+    recorded = _outside_recorded(detail)
+    return sum(recorded.values()) if recorded else None

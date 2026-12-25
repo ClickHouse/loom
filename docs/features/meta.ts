@@ -15,6 +15,7 @@ export default {
     "plans-and-handoffs",
     "skills",
     "regression-suites",
+    "credentials",
     "dashboard",
     "memory",
     "code-index",

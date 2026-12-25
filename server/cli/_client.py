@@ -36,6 +36,7 @@ from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
 from server.core.http_redirects import REDIRECTS
+from server.core.listed_names import LINE_PLACE_CHARS, line_place
 
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
@@ -600,14 +601,21 @@ def shed_wait_s(status: int, raw: bytes) -> float | None:
 MORE_ERRORS = "and {n} more not listed"
 
 
+def _place_fits(place: list[Any]) -> bool:
+    return len(_shown(".".join(str(p) for p in place))) <= LINE_PLACE_CHARS
+
+
 def detail_line(status: int, reason: str, detail: Any) -> str:
     """`error_line` from an envelope's parsed `detail`: Loom's error object, a request
     validation list, or a plain message. A validation refusal that lists its errors (an
     op's `VALIDATION_FAILED` object, or the list a route that is not an op answers)
     reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
     list's other entries and the errors the server counted without listing
-    (`errors_more`); the count follows the cut. A first entry that says nothing leaves
-    the detail's own message."""
+    (`errors_more`); the count follows the cut. The field names each segment whole or
+    not at all: a key, field name or label that would take it past `LINE_PLACE_CHARS`
+    escaped ends it at its parent, and an index never ends it. A note after the field
+    says so, as does the note a listed message ends with (`line_place`), so the cut falls
+    in `why`. A first entry that says nothing leaves the detail's own message."""
     code, message, more = "", "", ""
     listed: Any = None
     left_out: Any = None
@@ -621,8 +629,11 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
         message = detail
     if isinstance(listed, list) and listed and isinstance(listed[0], dict):
         code = code or "validation_error"
-        where = ".".join(str(p) for p in listed[0].get("loc") or [])
-        why = str(listed[0].get("msg") or "")
+        said = str(listed[0].get("msg") or "")
+        at, note, why = line_place(listed[0].get("loc") or [], said, fits=_place_fits)
+        # The place is the caller's text: white space in a key is shown, never stripped.
+        place = ".".join(str(p) for p in at)
+        where = place + note if place else note.lstrip()
         counted = isinstance(left_out, int) and not isinstance(left_out, bool) and left_out >= 1
         others = len(listed) - 1 + (left_out if counted else 0)
         if where or why:
@@ -750,7 +761,8 @@ OWN_OPTIONS: Final = (("--server-url", "server_url"), ("--profile", "profile"), 
 # printed through `sdk_words`.
 SDK_OPTIONS: Final = (("--org", "org"), ("--server", "server_url"), ("--profile", "profile"))
 # For a printed command that takes no `--org` as the org of a call: `loom login`
-# (`login_words`), where it selects a cell, and a `loom call` whose fields name the org.
+# (`login_words`), where it selects a cell, a `loom call` whose fields name the org, and
+# `loom erasure status`, addressed by an id.
 SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
 # The rows that carry a server address, by either side of the row: the option's
 # spellings, and the names a command's parsed arguments hold a server under.
@@ -972,15 +984,15 @@ def _profile_read(args: object) -> str:
 
 
 def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) -> list[str]:
-    """`session_words` for a printed `loom call` or `loom proposals`. A run given
-    `--profile` names the profile, whose session names its server, and so does a run
-    signed by the session of the profile it read from `LOOM_PROFILE` (`connect` keeps
-    the name), beside the `--server-url` it was given. Any other run given no
-    `--server-url` names the server `connect` resolved, unless that command, given no
-    `--server`, resolves the same one from the default profile's stored session or the
-    default. A server from the config file or the `.env` file is named: the shell the
-    line runs in need not read the same files, nor hold the `LOOM_BASE_URL` or
-    `LOOM_PROFILE` of this run."""
+    """`session_words` for a printed command of the SDK (`loom call`, `loom proposals`,
+    `loom erasure status`). A run given `--profile` names the profile, whose session
+    names its server, and so does a run signed by the session of the profile it read
+    from `LOOM_PROFILE` (`connect` keeps the name), beside the `--server-url` it was
+    given. Any other run given no `--server-url` names the server `connect` resolved,
+    unless that command, given no `--server`, resolves the same one from the default
+    profile's stored session or the default. A server from the config file or the `.env`
+    file is named: the shell the line runs in need not read the same files, nor hold the
+    `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")

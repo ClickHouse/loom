@@ -244,23 +244,17 @@ async def test_a_proposed_decision_is_tagged_worded_and_served_as_proposed(
     found = await agent.decision.precedents("hash join spills by partitions")
     assert {p["memory_key"]: p["stage"] for p in found["precedents"]}.get(key) == "proposed"
     assert (await _seed(agent, key))["stage"] == "proposed"
-    pack = await agent.transport.post(
-        "/v1/context.pack",
-        {
-            "org": agent.org,
-            "namespace": agent.namespace,
-            "agent": agent.agent,
-            "query": "how the hash join spills",
-        },
-    )
-    # The pack serves a proposed decision as undecided: the label before its text and the
-    # outcome after an arrow, never the word "proposed".
-    decisions = pack["sections"]["decisions"]
-    assert (
-        "(undecided) how the hash join spills when the right side outgrows memory"
-        " → spill the build side by hash partitions"
-    ) in decisions
-    assert "→ proposed" not in decisions
+    asked = {
+        "org": agent.org,
+        "namespace": agent.namespace,
+        "agent": agent.agent,
+        "query": "how the hash join spills",
+    }
+    # A search serves a proposed decision as undecided; a pack leaves it out until decided.
+    found = await agent.transport.post("/v1/memory.search", asked)
+    assert {h["memory_key"]: h["stage"] for h in found["results"]}[key] == "undecided"
+    pack = await agent.transport.post("/v1/context.pack", asked)
+    assert "spill the build side" not in pack["rendered"]
 
     # Recorded again as decided: tag and wording go.
     await agent.decision.record(**body)

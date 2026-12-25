@@ -15,6 +15,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX
 from server.knowledge.app.catalog_section import CatalogSection
+from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.source_filter import SourceSelection
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, handler, plan
@@ -33,6 +34,7 @@ SECTIONS = {
     "catalog": CatalogSection(),
 }
 SOURCED = SourceSelection((), (("home", "source:team-wiki"),), frozenset({"home"}))
+SOURCE_SCOPE = SearchScope(("home",), (), SOURCED)
 
 
 def _plan(query: str = "deploy day", *, selection: bool = False, **fields: Any) -> SearchPlan:
@@ -43,7 +45,7 @@ def _plan(query: str = "deploy day", *, selection: bool = False, **fields: Any) 
         order=order,
         listing=listing,
         order_applied=applied,
-        selection=SOURCED if selection else None,
+        source_scope=SOURCE_SCOPE if selection else None,
     )
 
 
@@ -72,7 +74,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": None,
-                "catalog": FILTERED,
+                "catalog": None,
             },
         ),
         (
@@ -84,7 +86,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": NO_QUERY,
-                "catalog": FILTERED,
+                "catalog": NO_QUERY,
             },
         ),
         (
@@ -98,6 +100,25 @@ RECENT = ("skipped", "order_recent")
                 "live": NO_QUERY,
                 "catalog": FILTERED,
             },
+        ),
+        *(
+            (
+                {"query": "", name: value},
+                {
+                    "memory": FILTERED,
+                    "knowledge": None,
+                    "profile": FILTERED,
+                    "conversations": FILTERED,
+                    "tracker": FILTERED,
+                    "live": FILTERED,
+                    "catalog": FILTERED,
+                },
+            )
+            for name, value in (
+                ("facets", {"state": "closed"}),
+                ("linked_to", {"address": "issues/1.md"}),
+                ("not_linked", {"relations": ["fixes"], "direction": "in"}),
+            )
         ),
         (
             {"query": "", "contains": "ERR_42"},
@@ -136,6 +157,16 @@ def test_each_section_checks_the_filter_then_the_word_then_the_order(
     one that ranks by relevance runs for a query with no word or in date order, or a
     section names a later reason when an earlier one holds."""
     assert _legs(_plan(**request_)) == expected
+
+
+def test_a_key_kind_skips_the_sections_that_hold_no_keys() -> None:
+    """Fails when the catalogue or the live section runs under a key kind, which keeps
+    the knowledge chunks that hold its keys: neither a card nor a live hit holds one."""
+    keyed = dataclasses.replace(SOURCED, key_kinds=("error_code",))
+    p = _plan(kinds=["error_code"], selection=True)
+    legs = _legs(dataclasses.replace(p, source_scope=SearchScope(("home",), (), keyed)))
+    assert legs["knowledge"] is None
+    assert legs["live"] == legs["catalog"] == FILTERED
 
 
 def test_a_query_with_no_word_is_ordered_by_date_and_says_so() -> None:
@@ -257,11 +288,10 @@ def test_the_knowledge_section_searches_the_sources_the_plan_resolved(
 
     resolved: list[tuple[list[str], bool]] = []
     searched: list[Any] = []
-    scope = knowledge_search.SearchScope(("home",), (), SOURCED)
 
-    async def resolve(input: Any, *, refuse: bool = True) -> knowledge_search.SearchScope:
+    async def resolve(input: Any, *, refuse: bool = True) -> SearchScope:
         resolved.append((list(input.sources), refuse))
-        return scope
+        return SOURCE_SCOPE
 
     async def prepare(input: Any, _repo_namespace: str, given: Any) -> tuple[str, ReadPlan]:
         searched.append(given)
@@ -279,4 +309,5 @@ def test_the_knowledge_section_searches_the_sources_the_plan_resolved(
         )
     )
     assert resolved == [(["team-wiki"], True)]
-    assert searched == [scope] and built.selection == SOURCED
+    assert searched == [SOURCE_SCOPE] and built.source_scope is SOURCE_SCOPE
+    assert built.selection is SOURCED

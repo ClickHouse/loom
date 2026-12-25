@@ -121,6 +121,7 @@ function FileDialog({
               onReload={reload}
               derivedFrom={doc.derived_from}
               properties={doc.properties}
+              facets={doc.facets}
               restsOn={doc.rests_on}
               owner={doc.text_owner}
               onShowDecisionMark={() => {

@@ -1,8 +1,8 @@
 """The repository registry's change table under the Postgres authority, on a database of
-the test's own (LOOM_PG_DSN): every head write and org deletion's registry batch mark their
-org in their own transaction, a write waits at the change lock while another holds it, so
-seqs commit in order, and a process's read after its first takes only the orgs that
-changed, dropping a deleted org's entries."""
+the test's own (LOOM_PG_DSN): every head write, org deletion's registry batch and a reseal
+of a token mark their org in their own transaction, a write waits at the change lock while
+another holds it, so seqs commit in order, and a process's read after its first takes only
+the orgs that changed, dropping a deleted org's entries and opening a resealed token."""
 
 from __future__ import annotations
 
@@ -136,3 +136,57 @@ async def test_org_deletion_marks_the_org_and_a_read_drops_its_entries(dsn: str)
     assert (await _changes(dsn))[gone] > before
     assert await repo_registry.read_registry()
     assert {c.org for c in repos.registry_repos()} == {kept}
+
+
+async def test_a_reseal_marks_the_org_and_a_read_then_opens_its_token(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process on the new root alone opens no token sealed under the old one, and after
+    `loom secrets reseal` its next read takes each org it sealed again and opens its token:
+    an org with a change row and one with none yet, as a copied org has. Fails when the
+    reseal leaves such an org unmarked (the process keeps no token until a restart), gives
+    two orgs one seq, or marks an org whose token it did not rewrite."""
+    from server.cli import secrets
+    from server.core.sealed_columns import STORED_PG
+
+    old, new = "the-sealing-root-before-the-rotation", "the-sealing-root-after-the-rotation"
+    resealed, kept = unique_org("repos-resealed"), unique_org("repos-opens")
+    unmarked = unique_org("repos-unmarked")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", old)
+    token = repo_registry.encrypt_token("ghp_before")
+    await pg_code_repos.put(_entry(resealed, "code-a", github_token_enc=token))
+    await pg_code_repos.put(_entry(unmarked, "code-c", github_token_enc=token))
+    monkeypatch.setattr(settings, "sealing_secret", new)
+    token = repo_registry.encrypt_token("ghp_after")
+    await pg_code_repos.put(_entry(kept, "code-b", github_token_enc=token))
+    assert await repo_registry.read_registry()
+    assert {c.org: c.github_token for c in repos.registry_repos()} == {
+        resealed: "",
+        unmarked: "",
+        kept: "ghp_after",
+    }
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute("DELETE FROM loom.code_repos_changes WHERE org = $1", unmarked)
+    finally:
+        await conn.close()
+    before = await _changes(dsn)
+
+    monkeypatch.setattr(settings, "sealing_secret_previous", old)  # the reseal's own environment
+    e = next(c for c in STORED_PG if c.table == pg_code_repos.TABLE)
+    registry = (e.table, e.key, e.column, e.path, e.purpose, e.where)
+    assert await secrets._reseal_pg_table(*registry, dry_run=True) == (2, [])
+    assert await _changes(dsn) == before
+    assert await secrets._reseal_pg_table(*registry, dry_run=False) == (2, [])
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+
+    after = await _changes(dsn)
+    assert min(after[resealed], after[unmarked]) > max(before.values())
+    assert after[resealed] != after[unmarked] and after[kept] == before[kept]
+    assert await repo_registry.read_registry()
+    assert {c.org: c.github_token for c in repos.registry_repos()} == {
+        resealed: "ghp_before",
+        unmarked: "ghp_before",
+        kept: "ghp_after",
+    }

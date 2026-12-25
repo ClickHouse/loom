@@ -36,14 +36,19 @@ def test_marks_for_and_branch_rows_filter_on_the_sort_key_prefix_and_bind_every_
 
     marks = ch.statements("FROM loom.session_brief_marks")[0]
     history = ch.statements("FROM loom.session_brief_revisions")[0]
-    bound = {"org": "o", "ns": "ns", "keys": keys}
     since = [created[k] for k in keys]
-    for stmt, params in (
-        (marks, bound | {"lim": 2}),
-        (history, bound | {"since": since, "lim": 128}),
+    # The marks hold no label column; each revision is a version of its brief, read under
+    # the label condition.
+    for stmt, names, params in (
+        (marks, "namespace = {ns:String}", {"org": "o", "ns": "ns", "keys": keys, "lim": 2}),
+        (
+            history,
+            "(namespace = {ls_t0:String})",
+            {"org": "o", "ls_t0": "ns", "keys": keys, "since": since, "lim": 128},
+        ),
     ):
         sql = _flat(stmt.sql)
-        where = "WHERE org = {org:String} AND namespace = {ns:String} AND "
+        where = f"WHERE org = {{org:String}} AND {names} AND "
         assert where + "brief_key IN {keys:Array(String)}" in sql
         assert sql.endswith("LIMIT {lim:UInt32}")
         assert stmt.params == params
@@ -127,19 +132,30 @@ def test_every_phase_filters_on_the_sort_key_prefix_and_carries_a_limit() -> Non
     sql, params = _phase_one(_EVERY, ReadFilters(scope="own_user", user_id="u", session_id=None))
     ranges = "(startsWith(brief_key, {p0:String}) OR startsWith(brief_key, {p1:String}))"
     key_prefix = f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {ranges}"
-    # The heads, the branch's revisions and the marks each read only the requested ranges.
-    for table in (
-        "loom.session_briefs",
-        "loom.session_brief_revisions",
-        "loom.session_brief_marks",
-    ):
-        assert f"FROM {table} {key_prefix}" in sql
-    # The newest version of each brief is chosen before a column off the key is filtered.
-    assert f"{key_prefix} ORDER BY brief_key, version DESC LIMIT 1 BY brief_key ) AS h" in sql
+    names_prefix = (
+        f"WHERE org = {{org:String}} AND namespace IN {{lk_n:Array(String)}} AND {ranges}"
+    )
+    labelled_prefix = f"WHERE org = {{org:String}} AND (namespace = {{ls_t0:String}}) AND {ranges}"
+    # The heads, the branch's revisions and the marks each read only the requested ranges:
+    # the heads by the label scope's names, each revision under the whole condition, and
+    # the marks, with no label column, by the namespace's name.
+    assert f"FROM loom.session_briefs {names_prefix}" in sql
+    assert f"FROM loom.session_brief_revisions {labelled_prefix}" in sql
+    assert f"FROM loom.session_brief_marks {key_prefix}" in sql
+    assert "AS b ON b.namespace = h.namespace AND b.brief_key = h.brief_key" in sql
+    # The newest version of each brief is chosen before a column off the key is filtered,
+    # the label condition first among them.
+    assert (
+        f"{names_prefix} ORDER BY brief_key, version DESC LIMIT 1 BY namespace, brief_key ) AS h"
+        in sql
+    )
+    assert "AS m ON m.brief_key = h.brief_key WHERE (h.namespace = {ls_t0:String}) AND " in sql
     assert sql.endswith("ORDER BY h.updated_at DESC LIMIT {lim:UInt32}")
     assert params == {
         "org": "o",
         "ns": "ns",
+        "ls_t0": "ns",
+        "lk_n": ["ns"],
         "lim": 7,
         "p0": "~u~work/",
         "p1": "~u~auto/",
@@ -161,19 +177,22 @@ def test_every_phase_filters_on_the_sort_key_prefix_and_carries_a_limit() -> Non
     # Without key prefixes the owner prefix is the range; a namespace-wide token reads the
     # namespace's whole range.
     owned, owned_params = _phase_one(repo.ListFilters(owner_prefix="~u~"))
-    assert "AND namespace = {ns:String} AND (startsWith(brief_key, {p0:String})) " in owned
-    assert owned_params["p0"] == "~u~"
+    assert (
+        "AND namespace IN {lk_n:Array(String)} AND (startsWith(brief_key, {p0:String})) " in owned
+    )
+    assert owned_params["p0"] == "~u~" and "ns" not in owned_params
     wide, wide_params = _phase_one(repo.ListFilters(owner_prefix=""))
-    assert "AND namespace = {ns:String} ORDER BY brief_key, version DESC" in wide
+    assert "AND namespace IN {lk_n:Array(String)} ORDER BY brief_key, version DESC" in wide
     assert "startsWith" not in wide and "position(" not in wide and "p0" not in wide_params
 
     ch = RecordingCH().on("/* session_brief_list:2 */", [{"brief_key": "work/x", "sections": "{}"}])
     assert asyncio.run(repo.sections_for(ch, "o", "ns", ["work/x", "work/y"])) == {"work/x": "{}"}
     [stmt] = ch.calls
     assert _flat(stmt.sql).endswith(
-        "FROM loom.session_briefs FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        "FROM loom.session_briefs FINAL WHERE org = {org:String}"
+        " AND (namespace = {ls_t0:String})"
         " AND brief_key IN {keys:Array(String)} LIMIT {lim:UInt32}"
     )
-    assert stmt.params == {"org": "o", "ns": "ns", "keys": ["work/x", "work/y"], "lim": 2}
+    assert stmt.params == {"org": "o", "ls_t0": "ns", "keys": ["work/x", "work/y"], "lim": 2}
     # Phase 3 is marks_for and branch_rows (above); no workstream key, no marks read.
     assert asyncio.run(repo.marks_for(ch, "o", "ns", [])) == {} and len(ch.calls) == 1

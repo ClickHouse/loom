@@ -7,10 +7,18 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
-from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.fitting import Speaker, default_speaker
+from server.assistant.domain.limits import (
+    MAX_HISTORY,
+    MAX_MESSAGE_CHARS,
+    TURN_KEY_MAX,
+    TURN_KEY_PATTERN,
+)
 from server.assistant.domain.outcomes import AnswerOutcome
+from server.assistant.domain.steps import LABEL_MAX
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.knowledge.api.models_docset import DateBasis
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -25,6 +33,49 @@ class AssistantMessage(BaseModel):
         max_length=MAX_MESSAGE_CHARS,
         description="What was said, as text, at most 20,000 characters.",
     )
+    name: str = Field(
+        default="",
+        max_length=64,
+        description=(
+            "A display name for who said it, at most 64 characters: an untrusted label the "
+            "model sees inside the history fence, never identity or authority; '' for none."
+        ),
+    )
+    speaker: Speaker | None = Field(
+        default=None,
+        description=(
+            "Who said it, an untrusted label: asker (the default for user), person, bot, "
+            "or assistant (the default and only value for assistant)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _speaker_fits_role(self) -> Self:
+        if self.speaker is None:
+            self.speaker = default_speaker(self.role)
+        elif (self.speaker == "assistant") != (self.role == "assistant"):
+            raise ValueError("speaker assistant goes with role assistant only")
+        return self
+
+
+class AssistantHistoryUsed(BaseModel):
+    """What the answer did with the caller's earlier messages to fit its history budget.
+
+    The counts cover the earlier user and assistant messages that hold text: a message
+    dropped before fitting, one with no text or on the chat route a system or tool
+    message, is in no count."""
+
+    read: int = Field(
+        default=0, ge=0, description="Earlier messages with text the model read, whole or cut."
+    )
+    left_out: int = Field(
+        default=0, ge=0, description="Earlier messages with text left out to fit the budget."
+    )
+    cut: int = Field(default=0, ge=0, description="Messages read only up to a cut mark.")
+
+
+# A reasoning effort; '' takes the deployment's default.
+Effort = Literal["", "low", "medium", "high"]
 
 
 class AskOptions(BaseModel):
@@ -41,13 +92,45 @@ class AskOptions(BaseModel):
             "told and never a cut; none by default."
         ),
     )
+    # Declared to clients and checked when the answer opens, not here: every string out of
+    # shape is refused with one reason (`turn_key_invalid`), which a model error lacks. A
+    # value that is not a string is the model's own refusal, as any option's wrong type is.
+    turn_key: str | None = Field(
+        default=None,
+        description=(
+            "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat "
+            "while this answer runs, or within the turn-key window after it completes, is "
+            "refused with its run id; none by default."
+        ),
+        json_schema_extra={
+            "pattern": f"^{TURN_KEY_PATTERN}$",
+            "maxLength": TURN_KEY_MAX,
+            "minLength": 1,
+        },
+    )
+    history_budget_chars: int | None = Field(
+        default=None,
+        ge=1000,
+        le=1_000_000,
+        description=(
+            "Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can "
+            "only lower the deployment's history share; none by default."
+        ),
+    )
+    effort: Effort = Field(
+        default="",
+        description=(
+            "How hard the model reasons: low, medium or high, sent where the provider takes "
+            "one; '' (the default) takes the deployment's assistant_reasoning_effort."
+        ),
+    )
 
 
 # The options of a request that sets none; shared, so never mutated.
 NO_OPTIONS: Final = AskOptions()
 
 
-class _AskFields(PerItemInput):
+class _AskFields(PerItemInput, AudienceInput):
     org: str
     namespace: str
     question: str = Field(
@@ -63,7 +146,7 @@ class _AskFields(PerItemInput):
         max_length=MAX_HISTORY,
         description=(
             "Earlier turns of the conversation, oldest first, at most 50; empty by default. "
-            "Loom stores none."
+            "Loom fits them into a budget of UTF-8 bytes and stores none."
         ),
     )
 
@@ -72,6 +155,65 @@ class _AskFields(PerItemInput):
 # the options, so every option follows the fields a caller must fill.
 class AssistantAskInput(AskOptions, _AskFields):
     pass
+
+
+class DocSetWindow(BaseModel):
+    """The dates a document set kept its documents between."""
+
+    since: str = Field(default="", description="The earliest date kept, ISO UTC; '' for none.")
+    until: str = Field(default="", description="The latest date kept, ISO UTC; '' for none.")
+    date: DateBasis = Field(
+        default="modified", description="The date compared: modified or created."
+    )
+
+
+class CitationDocSet(BaseModel):
+    """One document set that a sql citation's statement read.
+
+    It holds every filter of the set as the op applied it, each empty or false when not
+    sent, and what the statement's answer reported the set held."""
+
+    name: str = Field(description="The set's name: the statement read it as `docs_<name>`.")
+    predicate: str = Field(
+        default="", description="The literal text its documents hold (`contains`); '' for none."
+    )
+    contains_whole: bool = Field(
+        default=False, description="True when `predicate` matched whole identifiers only."
+    )
+    query: str = Field(
+        default="", description="The words its documents hold (`query`); '' for none."
+    )
+    match: Literal["any", "all"] = Field(
+        default="any", description="With `query`: any word kept a document, or all of them."
+    )
+    tags: list[str] = Field(
+        default_factory=list,
+        description="The tags its documents carry: one of them, or each with `tags_every`.",
+    )
+    tags_every: bool = Field(
+        default=False, description="True when its documents carry every tag of `tags`."
+    )
+    prefix: list[str] = Field(
+        default_factory=list,
+        description="The address prefixes its documents start with (`uri_prefix`).",
+    )
+    sources: list[str] = Field(
+        default_factory=list, description="The sources its documents came from; empty for all."
+    )
+    kinds: list[str] = Field(
+        default_factory=list,
+        description="The kinds of source its documents came from; empty for all.",
+    )
+    window: DocSetWindow | None = Field(
+        default=None, description="The dates its documents fall between; null for no date filter."
+    )
+    documents: int = Field(default=0, ge=0, description="How many documents it held.")
+    truncated: bool = Field(
+        default=False, description="True when more documents matched than it held."
+    )
+    cut: str = Field(
+        default="", description="Why it held fewer: cap or deadline; '' when it held every match."
+    )
 
 
 class AssistantCitation(BaseModel):
@@ -142,7 +284,18 @@ class AssistantCitation(BaseModel):
         ),
     )
     sql_digest: str = Field(
-        default="", description="For sql: the digest of the statement the read ran."
+        default="",
+        description=(
+            "For sql: the digest of the statement an insights.query read ran; '' for a "
+            "knowledge.query read."
+        ),
+    )
+    doc_sets: list[CitationDocSet] = Field(
+        default_factory=list,
+        description=(
+            "For sql: the document sets an insights.query statement read, in name order; "
+            "empty for a knowledge.query read."
+        ),
     )
 
 
@@ -187,10 +340,28 @@ class AssistantCompletion(BaseModel):
     )
     usage: AssistantUsage
     steps: int = Field(ge=0, description="The answer's model turns.")
-    tool_calls: int = Field(ge=0, description="The tool calls it made, the host's and the model's.")
+    tool_calls: int = Field(
+        ge=0,
+        description=(
+            "The tool calls its tool budget counted: host context and calls refused as the "
+            "model can correct; not repeats or calls refused after the wrap-up."
+        ),
+    )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
     model: str = Field(description="The model that answered.")
     request_id: str = Field(description="The request's id, as its response header echoes it.")
+    turn_key_checked: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the request's turn key was checked against the answers running and "
+            "completed under it: false when the check could not run and the answer ran "
+            "anyway; null when the request sent no key."
+        ),
+    )
+    effort_applied: bool = Field(
+        default=False,
+        description="Whether a model turn was sent with a reasoning effort; false where none was.",
+    )
     outcome: AnswerOutcome = Field(
         description=(
             "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "
@@ -205,7 +376,25 @@ class AssistantCompletion(BaseModel):
         return self
 
 
-class AssistantAskOutput(BaseModel):
+# The most calls an answer lists as not checked.
+NOT_CHECKED_MAX: Final = 64  # not a setting: the wire bound of an answer's `not_checked`
+
+
+class AssistantNotChecked(BaseModel):
+    """A call an answer asked for after it began wrapping up, which was not sent."""
+
+    op: str = Field(..., max_length=64, description="The op it would have called.")
+    label: str = Field(
+        ...,
+        max_length=LABEL_MAX,
+        description=(
+            "Its step's one-line label, from catalogue names and fixed words, such as "
+            "'Searching Wiki'."
+        ),
+    )
+
+
+class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
         description=(
@@ -238,6 +427,28 @@ class AssistantAskOutput(BaseModel):
         description=(
             "The union of the coverage blocks of the answer's searches; null when it made "
             "no search that reports one."
+        ),
+    )
+    wrapped_up: bool = Field(
+        default=False,
+        description=(
+            "True when the answer was asked to finish from the evidence it held before a "
+            "hard budget ended it; false by default."
+        ),
+    )
+    not_checked: list[AssistantNotChecked] = Field(
+        default_factory=list,
+        max_length=NOT_CHECKED_MAX,
+        description=(
+            "The calls the answer asked for after it began wrapping up, which were not "
+            "sent, in call order, at most 64; empty by default."
+        ),
+    )
+    history_used: AssistantHistoryUsed = Field(
+        default_factory=AssistantHistoryUsed,
+        description=(
+            "How many earlier messages with text the model read, whole or cut, how many were "
+            "left out to fit the history budget, and how many it read were cut."
         ),
     )
     completion: AssistantCompletion | None = Field(

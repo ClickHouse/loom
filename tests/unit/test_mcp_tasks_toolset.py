@@ -68,9 +68,10 @@ def test_tasks_listing_is_the_roster_plus_the_synthetic_tools() -> None:
     # the claim needs the fence; task.create keeps its required `title` argument
     assert "fence" in by["loom_task_complete"]["inputSchema"]["properties"]
     assert "title" in by["loom_task_create"]["inputSchema"]["required"]
-    # The search's section options, live deadline and every-tag and excluded-tag filters
-    # are served but not listed here.
+    # The search's section options, live deadline, every-tag and excluded-tag filters and
+    # reply shaping and linked items are served but not listed here.
     unlisted = {"sections", "coverage", "live_deadline_ms", "tags_every", "exclude_tags"}
+    unlisted |= {"snippet_chars", "fields", "format", "expand"}
     assert not unlisted & by["loom_search"]["inputSchema"]["properties"].keys()
 
 

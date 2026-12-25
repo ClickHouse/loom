@@ -93,12 +93,11 @@ def _install_command(checkout: Path, root: Path) -> tuple[list[str], dict[str, s
             "install",
             "--ignore-scripts",
             "--ignore-pnpmfile",
-            "--config.manage-package-manager-versions=false",
-            "--config.package-manager-strict=false",
+            "--pm-on-fail=ignore",
         ]
         if (root / "pnpm-lock.yaml").exists():
             args.append("--frozen-lockfile")
-        return args, {}
+        return args, {"pnpm_config_pm_on_fail": "ignore"}
     if os.path.lexists(root / "yarn.lock"):
         modern = b"__metadata:" in read_checkout_file(root / "yarn.lock")
         if modern:

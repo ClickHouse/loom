@@ -57,8 +57,8 @@ def test_a_root_secret_rotation_moves_no_hash(monkeypatch: pytest.MonkeyPatch) -
     h = person_hash("acme", "email", ADA)
     outputs = []
     for root, previous in (("root-one", ""), ("root-two", "root-one")):
-        monkeypatch.setattr(settings, "jwt_secret", root)
-        monkeypatch.setattr(settings, "jwt_secret_previous", previous)
+        monkeypatch.setattr(settings, "sealing_secret", root)
+        monkeypatch.setattr(settings, "sealing_secret_previous", previous)
         outputs.append((keyed_hash.match_key("acme", "ticket", "BILL"), keyed_hash.person_key(h)))
     assert outputs[0] == outputs[1]
 

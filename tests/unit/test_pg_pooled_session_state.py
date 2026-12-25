@@ -31,9 +31,13 @@ _DEDICATED = {
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/schema/pg_online_index.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/content_keys.py": 1,  # the boot seal lock (`pg.migration_session`)
+    # the partition drops' lock and lock timeout (`pg.dedicated`)
+    "server/core/hourly_partitions.py": 2,
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
-    # the partition rewrite lock and pg_repack's own (`pg.dedicated`)
-    "server/core/key_rewrite.py": 2,
+    # the key tables' rewrite: its lock timeout and local commit (`pg.dedicated`)
+    "server/erasure/store/key_tables.py": 2,
+    # the plan mode of the user catalog step's session (`pg.dedicated`)
+    "server/erasure/store/steps_pg.py": 1,
     # The boot's carry of the transfer ledger (`pg.migration_session`)
     "server/identity/store/pg_transfers.py": 1,
     # The SQL surface's provisioning lock (`pg.migration_session`), and doctor's try of it
@@ -43,7 +47,7 @@ _DEDICATED = {
     "server/knowledge/store/pg_source_lock.py": 3,  # the source lease (`pg.lock_session`)
     # the journal partitions' drops (`pg.dedicated`) and the deliveries' commit time
     # (`pg.migration_session`)
-    "server/memory/store/pg_journal.py": 3,
+    "server/memory/store/pg_journal.py": 2,
 }
 
 

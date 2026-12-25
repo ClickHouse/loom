@@ -19,7 +19,7 @@ import re
 from functools import lru_cache
 
 DEFAULT_TABLE = "loom.code_chunks"
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?")
 
 
 @lru_cache(maxsize=8)
@@ -36,7 +36,7 @@ def _parse(raw: str) -> dict[str, tuple[str, int]]:
             table, dim = spec, 0
         else:
             table, dim = str(spec.get("table") or ""), int(spec.get("dim") or 0)
-        if not _IDENT.match(table):
+        if not _IDENT.fullmatch(table):
             raise ValueError(f"LOOM_CODE_VECTOR_TABLES[{label!r}]: bad table name {table!r}")
         if "." not in table:
             table = f"loom.{table}"

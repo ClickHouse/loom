@@ -23,7 +23,7 @@ import {
   type WalkModel,
   type XNode,
 } from "./model";
-import { DirectionIcon, directionWord } from "./Direction";
+import { DirectionIcon, edgeText } from "./Direction";
 
 /**
  * Canvas — the walk's picture: a fixed `aspect-[820/560]` box, hover as DOM attributes
@@ -231,12 +231,6 @@ function labelProps(n: Placed, scale: number): { dx: number; dy: number; anchor:
 /** Width of a `+N` badge in svg units, sized for digits at the canvas floor. */
 function badgeWidth(n: number): number {
   return String(n).length * 9 + 16;
-}
-
-function edgeText(n: XNode, typed: boolean): string {
-  return typed && n.via_relation
-    ? `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)})`
-    : `co-mentioned ${n.via_co_occur}×`;
 }
 
 function window_(n: XNode): string {

@@ -8,6 +8,7 @@ from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
+from server.core import label_scope
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.docset import HOLDS_NEEDLE
@@ -15,18 +16,30 @@ from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import lexical
 
 # `recent` is the lexical leg of a search ordered by date (`recent_statement`); `literal`
-# ranks as `semantic` does, under its own filter (`search.literal_scan`).
-Leg = Literal["semantic", "lexical", "keys", "recent", "literal"]
+# ranks as `semantic` does, under its own filter (`search.literal_scan`); `rewrite` ranks
+# as `semantic` does, by the distance from the vector its caller binds as the query's,
+# and measures the query's own beside it (`query_distance_column`).
+Leg = Literal["semantic", "lexical", "keys", "recent", "literal", "rewrite"]
 ChunkKey = tuple[str, str, int, int, int]
 _CHUNK_KEY_FIELDS = 5
 # A chunk's key without its revision, as a ranking statement returns it.
 VersionKey = tuple[str, str, int, int]
-# The columns of a hit, beside its key.
+# The columns of a hit, beside its key; the label columns go to the read's record.
 HIT_FIELDS = (
     "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
     "toString(source_class) AS source_class, toString(author_kind) AS author_kind, "
-    "toString(hidden_reason) AS hidden_reason, hidden"
+    "toString(hidden_reason) AS hidden_reason, hidden, label_set_id, reach_removed"
 )
+
+
+def query_distance_column(measured_from: Sequence[float]) -> tuple[str, dict[str, Any]]:
+    """The column, after a comma, of a statement of the rewrite leg, which ranks by the
+    rewrite's vector: each chunk's distance from `measured_from`, the query's vector, with
+    the parameter it binds. ('', {}) for any other statement, which measures from none."""
+    if not measured_from:
+        return "", {}
+    column = ", cosineDistance(embedding, {from_q:Array(Float32)}) AS query_distance"
+    return column, {"from_q": list(measured_from)}
 
 
 def chunk_key(row: dict[str, Any]) -> ChunkKey:
@@ -65,7 +78,7 @@ async def chunks(
     if keys and mirrored:
         set_query_tag("knowledge.mirror.hydrate")
     return await chunks_at(
-        keys, HIT_FIELDS, *_scope(org, model, keys, embedded_only=embedded_only), ch=ch
+        keys, HIT_FIELDS, *await _scope(org, model, keys, embedded_only=embedded_only), ch=ch
     )
 
 
@@ -75,24 +88,27 @@ async def chunk_keys(
     """Probe exact live keys without transferring content or context."""
     if keys:
         set_query_tag("knowledge.mirror.search_proof")
-    rows = await chunks_at(keys, "", *_scope(org, model, keys, embedded_only=embedded_only))
+    rows = await chunks_at(keys, "", *await _scope(org, model, keys, embedded_only=embedded_only))
     return [chunk_key(row) for row in rows]
 
 
-def _scope(
+async def _scope(
     org: str, model: str, keys: Sequence[ChunkKey], *, embedded_only: bool
 ) -> tuple[list[str], dict[str, Any]]:
-    """The scope of a read at admitted keys: the live chunks of the keys' namespaces
-    under one model, embedded ones only unless a document read asks for its stubs."""
+    """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
+    one model, in the label scope's condition for them, embedded ones only unless a
+    document read asks for its stubs."""
+    namespaces = sorted({key[0] for key in keys})
+    params: dict[str, Any] = {"org": org, "nss": namespaces, "model": model}
     where = [
         "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
+        await label_scope.where(params, org=org, targets=namespaces),
         "embedding_model = {model:String}",
     ]
     if embedded_only:
         where.append("embedding_dim > 0")
     where.append(live_chunk_sql(namespaces="nss", model="model"))
-    return where, {"org": org, "nss": sorted({key[0] for key in keys}), "model": model}
+    return where, params
 
 
 async def chunks_at(
@@ -180,7 +196,7 @@ def recent_statement(
     *,
     page_k: int | None,
     after: tuple[datetime, str, str, int] | None = None,
-    held: tuple[str, str] | None = None,
+    held: tuple[str, str, str] | None = None,
     stream_k: int | None = None,
     list_all: bool = False,
     written_after: datetime | None = None,
@@ -319,12 +335,15 @@ def statement(
     limit: int | None = None,
     list_all: bool = False,
     written_after: datetime | None = None,
+    measured_from: Sequence[float] = (),
 ) -> tuple[str, dict[str, Any]]:
     """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
     `after` is the position a later page of the `recent` leg continues from, `list_all`
     makes that leg a listing, and `written_after` keeps its rows written in that time's
     second or after (`recent_statement`). `limit` ends the stream at that many rows,
-    which ClickHouse then sorts as a top N; None streams every candidate."""
+    which ClickHouse then sorts as a top N; None streams every candidate. The rewrite
+    leg's statement also measures each chunk from `measured_from`, the query's vector
+    (`query_distance_column`)."""
     where, params = list(where), dict(params)
     if access_keys is not None:
         params["acl_keys"] = access_keys
@@ -361,13 +380,15 @@ def statement(
         where.append("hasAny(keys, {keys:Array(String)})")
         matched = "arrayIntersect(keys, {keys:Array(String)})"
         order = "length(matched) DESC, distance ASC"
-    elif leg not in ("semantic", "literal"):
+    elif leg not in ("semantic", "literal", "rewrite"):
         raise ValueError("unknown candidate leg")
+    measured, bound = query_distance_column(measured_from)
+    params.update(bound)
     return (
         f"""{prelude}
         SELECT namespace, source_uri, chunk_idx, doc_version,
             JSONExtractUInt(chunk_metadata, 'revision') AS revision,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
+            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance{measured},
             {score} AS lexical, {matched} AS matched
         FROM loom.chunks WHERE {" AND ".join(where)}
         ORDER BY {order}, namespace, source_uri, chunk_idx, doc_version DESC{cut}

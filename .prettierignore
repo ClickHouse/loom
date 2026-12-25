@@ -16,6 +16,7 @@ var/
 .codex/worktrees/
 deploy/helm/*/templates/
 source_worker/chart/templates/
+chat_app/chart/templates/
 # Test fixtures are inputs whose exact bytes tests assert on.
 tests/fixtures/
 tests/unit/fixtures/knowledge/

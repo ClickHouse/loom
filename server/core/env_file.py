@@ -16,6 +16,46 @@ def env_file_path() -> str | None:
     return os.path.expanduser(path) if path else None
 
 
+# The values of PYTHON_DOTENV_DISABLED that python-dotenv's `load_dotenv` reads as true.
+_DOTENV_DISABLED = frozenset({"1", "true", "t", "yes", "y"})
+# Where os.environ reads a name in any letter case, so `load_dotenv` sets only the first
+# spelling of one that the file repeats in another case. A LOOM_* name keeps every
+# spelling, the last then set winning, as `Settings` reads the file.
+_CASE_BLIND = os.name == "nt"
+
+
+def dotenv_copies(env_file: str) -> dict[str, str]:
+    """The names and values the `loom` CLI copies from `env_file` into os.environ, those
+    python-dotenv's `load_dotenv(env_file, override=False)` sets:
+
+    - none while PYTHON_DOTENV_DISABLED is true;
+    - a `${VAR}` value filled from the environment first;
+    - on Windows, a name's first spelling alone;
+
+    and two rules of Loom's own, so the copy matches what `Settings` reads:
+
+    - on Windows, every spelling of a LOOM_* name, the last one set winning;
+    - no LOOM_* name the environment holds in another letter case, which `Settings` would
+      read in place of the shell's.
+
+    Lite reads here which provider key the server it starts gets."""
+    from dotenv.main import DotEnv
+
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in _DOTENV_DISABLED:
+        return {}
+    held = {name.upper() for name in os.environ if name.upper().startswith("LOOM_")}
+    copies: dict[str, str] = {}
+    taken: set[str] = set()
+    for name, value in DotEnv(env_file, encoding="utf-8", override=False).dict().items():
+        upper = name.upper()
+        seen = upper if _CASE_BLIND and not upper.startswith("LOOM_") else name
+        if value is None or name in os.environ or seen in taken or upper in held:
+            continue
+        copies[name] = value
+        taken.add(seen)
+    return copies
+
+
 def settings_file_path(from_dotenv: str | None) -> str | None:
     """The YAML settings file LOOM_SETTINGS_FILE names: in the environment, else
     `from_dotenv`, the value the loaded dotenv file gives it (the CLI and compose copy

@@ -13,8 +13,7 @@ documents (`inspect_living`), and the document check's findings on anchors, link
 built-from sources, near-duplicate sections and size budgets, each naming its documents
 and sections (`document_checks`; `finding` pages one of them). Nothing parses a stored
 document (`check_texts` parses the texts it is sent and answers nothing else), nothing
-calls an extractor, and nothing is written but what `knowledge.get`'s read repairs under
-the Postgres authority (below).
+calls an extractor, and nothing is written.
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -29,10 +28,10 @@ its own section too).
 Under the Postgres authority the document rows ClickHouse holds can trail the heads
 Postgres commits: `skipped` counts the namespace's commits ClickHouse does not have yet
 (owed and parked), and a listed document is kept only while `knowledge.get` serves it at
-the version read (that read drops a head an older build purged, as `knowledge.get`
-does). Either makes `listed_complete` false. The job rows can trail Postgres's jobs too:
-`skipped` counts the compared jobs ClickHouse holds older or not at all
-(`ingestions.projection`).
+the version read (that read leaves out a head whose row ClickHouse lacks, as
+`knowledge.get` does). Either makes `listed_complete` false. The job rows can trail
+Postgres's jobs too: `skipped` counts the compared jobs ClickHouse holds older or not at
+all (`ingestions.projection`).
 """
 
 from __future__ import annotations
@@ -50,6 +49,7 @@ from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
+from server.core.read_envelope import current_budget
 from server.embedding import get_embedder
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app.namespace_audit import handle_namespace_audit
@@ -92,6 +92,7 @@ from server.knowledge.app import (
     document_checks,
     document_rules,
     extractors,
+    field_masking,
     ingest_jobs,
     inspect_living,
     links_read,
@@ -108,6 +109,7 @@ from server.knowledge.domain.check_rules import Key
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.mark_notes import ReaderVerdict
+from server.knowledge.domain.text_owner import as_noted
 from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import document_drafts, document_parses, pg_documents, pg_jobs
 from server.knowledge.store import documents as documents_repo
@@ -711,9 +713,8 @@ class _Inspect:
             self.documents_whole = False
             self.skipped.append(
                 f"{DOCUMENTS_PROJECTION}: {owed + parked} document commit(s) whose "
-                f"publication to ClickHouse has not finished, {parked} of them parked after "
-                "LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document sections may miss "
-                "them or still count older versions"
+                f"publication to ClickHouse has not finished, {parked} of them parked; the "
+                "document sections may miss them or still count older versions"
             )
 
     async def unprojected_jobs(self) -> None:
@@ -1178,6 +1179,7 @@ class _Inspect:
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
+                source_class=str(r["source_class"]),
                 format=str(r["doc_format"]),
                 source_scheme=str(r["source_scheme"]),
                 version=int(r["version"]),
@@ -1320,6 +1322,7 @@ class _Inspect:
         doc = InspectDocument(
             source_uri=str(r["source_uri"]),
             title=str(r["title"]),
+            source_class=str(r["source_class"]),
             format=str(r["doc_format"]),
             source_scheme=str(r["source_scheme"]),
             version=int(r["version"]),
@@ -1363,7 +1366,9 @@ class _Inspect:
                 actor=document_rules.review_actor(),
             )
         mode = mark_notes.write_mode(owner, verdict)
-        outs = marks_read.mark_outs(served, owner=owner, mode=mode)
+        # Over MCP the notes name a copied path by its field, which the reply fences.
+        noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+        outs = marks_read.mark_outs(served, owner=noted, mode=mode)
         outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
         doc.stale_history = outs[: marks_read.HISTORY_MAX]
         doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
@@ -1379,8 +1384,8 @@ class _Inspect:
         i = self.inp
         uris = [str(r["source_uri"]) for r in rows]
         # knowledge.get's own read, whole documents included (at most `sample_limit`): its
-        # newer-of rule, with the head an older build purged, is what a reader is served,
-        # and a version-only copy of that rule could drift from it.
+        # newer-of rule, which leaves out a head whose row ClickHouse lacks, is what a
+        # reader is served, and a version-only copy of that rule could drift from it.
         try:
             got = await documents_repo.get_many_by_uris(i.org, i.namespace, uris)
         except _PG_NOT_NOW as e:
@@ -1716,6 +1721,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    # Its titles, samples and findings quote many items, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.inspect")
     if input.decisions_of:
         return await _effects_inspect(input)
     if input.check_texts:

@@ -16,6 +16,8 @@ The parser's canonical behaviour:
 
 from __future__ import annotations
 
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, overload
 
@@ -106,6 +108,20 @@ def naive_utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+# The clock `elapsed_s` reads: Linux's CLOCK_BOOTTIME, and macOS's CLOCK_MONOTONIC, which
+# counts sleep there (`time.monotonic` counts neither system's suspend).
+_ELAPSED_CLOCK: int | None = getattr(time, "CLOCK_BOOTTIME", None)
+if _ELAPSED_CLOCK is None and sys.platform == "darwin":
+    _ELAPSED_CLOCK = time.CLOCK_MONOTONIC
+
+
+def elapsed_s() -> float:
+    """Seconds on a clock that a step of the wall clock does not move and that counts the
+    time the host was suspended, so the difference of two readings is the time that passed
+    between them; `time.monotonic` where the platform has no such clock."""
+    return time.monotonic() if _ELAPSED_CLOCK is None else time.clock_gettime(_ELAPSED_CLOCK)
+
+
 def to_whole_ms(dt: datetime) -> datetime:
     """`dt` truncated to whole milliseconds, what a DateTime64(3) column keeps, so a write
     answers the time a read of its row returns."""
@@ -162,8 +178,8 @@ def as_aware_utc(value: datetime) -> datetime: ...
 @overload
 def as_aware_utc(value: Any) -> datetime | None: ...
 def as_aware_utc(value: Any) -> datetime | None:
-    """A datetime read back from ClickHouse (naive UTC) as aware UTC; None for
-    anything that is not a datetime."""
+    """A datetime as aware UTC: a naive one (as ClickHouse reads it back) taken as UTC, an
+    aware one converted; None for anything that is not a datetime."""
     if not isinstance(value, datetime):
         return None
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)

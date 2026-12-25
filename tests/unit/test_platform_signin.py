@@ -35,7 +35,7 @@ from server.core.secrets_at_rest import open_sealed
 from server.main import attach_browser_middleware
 from server.observability import metrics
 from server.settings import settings
-from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app, sealed_under_another_root
 
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
 
@@ -260,6 +260,30 @@ def test_an_org_host_refuses_an_account_of_another_org(
     r = acme.get(f"{url.path}?{url.query}")
     assert r.status_code == 403 and "another org" in r.text
     assert "upstream" in deployment["revoked"]
+
+
+def _lose_the_idp_token(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """The pending `kind` record holds its IdP token sealed under a root secret this
+    deployment does not hold."""
+    sealed = sealed_under_another_root(monkeypatch, "upstream")
+    keeper = oauth.store.keeper
+    for key in [k for k in keeper if k.startswith("pending:")]:
+        record = json.loads(keeper[key])
+        if record["data"]["kind"] == kind:
+            record["data"]["upstream_refresh"] = sealed
+            keeper[key] = json.dumps(record)
+
+
+def test_a_hand_off_whose_idp_token_does_not_open_starts_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _signs_in_as(monkeypatch, "acme")
+    acme = _client(ACME)
+    url = urlsplit(_handed_off(acme, _client(OWN)).headers["location"])
+    _lose_the_idp_token(monkeypatch, "handoff")
+    r = acme.get(f"{url.path}?{url.query}")
+    assert r.status_code == 400 and "expired" in r.text
+    assert not asked  # no account was read for it
 
 
 def test_an_org_with_its_own_connection_signs_in_on_its_host_with_no_hand_off(
@@ -569,6 +593,28 @@ def test_a_choice_must_be_listed_bound_and_posted_once(personal: dict[str, Any])
 
 
 @pytest.mark.usefixtures("personal")
+def test_a_choice_whose_idp_token_does_not_open_starts_again(
+    personal: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    personal["rows"] = [_row("acme"), _row("beta")]
+    asked = _signs_in_as(monkeypatch, "acme")
+    own = _client(OWN)
+    headers = {"Origin": OWN}
+    started = own.post("/oauth/device_authorization", data={"client_id": device.DEVICE_CLIENT_ID})
+    code = {"user_code": started.json()["user_code"]}
+    at_idp = own.post("/oauth/device", data=code, headers=headers)
+    assert at_idp.status_code == 302, at_idp.text
+    page = _callback(own, at_idp.headers["location"], code="c")
+    ticket = re.search(r'name="ticket" value="([^"]+)"', page.text)
+    assert page.status_code == 200 and ticket is not None
+    _lose_the_idp_token(monkeypatch, "choose")
+    form = {"ticket": ticket.group(1), "org": "acme"}
+    r = own.post("/oauth/choose", data=form, headers=headers)
+    assert r.status_code == 400 and "expired" in r.text
+    assert not asked  # nobody was signed in on the device
+
+
+@pytest.mark.usefixtures("personal")
 def test_a_device_sign_in_for_an_org_of_another_cell_is_denied_with_its_address(
     personal: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -692,7 +738,7 @@ def test_under_fixed_the_shared_host_reads_no_index(monkeypatch: pytest.MonkeyPa
 
 
 def test_the_sso_start_names_an_org_only_under_personal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("active")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("active")))
     own = _client(OWN)
     asked = _signs_in_as(monkeypatch, "acme")
     _callback(own, own.get("/oauth/sso", params={"org": "acme"}).headers["location"], code="c")
@@ -700,7 +746,7 @@ def test_the_sso_start_names_an_org_only_under_personal(monkeypatch: pytest.Monk
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     _callback(own, own.get("/oauth/sso", params={"org": "acme"}).headers["location"], code="c")
     assert asked[-1]["org"] == "acme"
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("suspended")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("suspended")))
     assert own.get("/oauth/sso", params={"org": "zeta"}).status_code == 404
 
 
@@ -710,7 +756,7 @@ def test_a_cell_host_reloads_a_bounded_number_of_times_for_an_org_it_has_no_row_
     """A new org's row may arrive a moment after the shared host sends the person here,
     but another cell's org or a typo never arrives: the page stops reloading."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer(None)))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer(None)))
     own = _client(OWN)
     url, reloads = f"/oauth/sso?org=zeta&n={NONCE}", []
     for _ in range(oauth._SET_UP_RELOADS + 1):
@@ -724,13 +770,14 @@ def test_a_cell_host_reloads_a_bounded_number_of_times_for_an_org_it_has_no_row_
     assert parse_qs(urlsplit(reloads[0]).query) == {"org": ["zeta"], "n": [NONCE], "w": ["1"]}
     assert own.get("/oauth/sso", params={"org": "zeta", "w": "99"}).status_code == 404
     asked = _signs_in_as(monkeypatch, "zeta")
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("active")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("active")))
     started = own.get(reloads[0])  # the row arrived: the reload signs in
     assert started.status_code == 302
     _callback(own, started.headers["location"], code="c")
     assert asked[-1]["org"] == "zeta" and asked[-1]["tab_nonce"] == NONCE
 
 
-class _Answer:
-    def __init__(self, state: str | None) -> None:
-        self.state = state
+def _answer(state: str | None) -> org_registry.RegistryAnswer:
+    """`org_registry.lookup`'s answer for an org in `state`, which the sign-in's own check
+    reads too."""
+    return org_registry.RegistryAnswer(state, required=False)

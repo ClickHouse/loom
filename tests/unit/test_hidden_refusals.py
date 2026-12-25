@@ -77,7 +77,7 @@ def _transport(name: str) -> Any:
     if name == "http":
         return invocation.http_call({}, "knowledge.get")
     if name == "mcp":
-        return invocation.mcp_call({}, {}, "knowledge.get")
+        return invocation.mcp_call({}, {}, "knowledge.get", toolset="core")
     return nullcontext()
 
 

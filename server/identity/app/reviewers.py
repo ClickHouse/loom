@@ -51,10 +51,11 @@ class NotAReviewer(Exception):
 
 
 def person() -> AuthInfo | None:
-    """The request's principal when it is signed in under a subject and is not a
-    service account."""
+    """The request's principal when it is signed in under a subject and a person makes
+    its calls: not a service account, nor a bot reading as the person
+    (`context.process_caller`)."""
     auth = context.current_auth()
-    if auth is None or not auth.subject or auth.is_service_account:
+    if auth is None or not auth.subject or context.process_caller(auth):
         return None
     return auth
 
@@ -141,6 +142,11 @@ async def reviewer_subjects(org: str, namespace: str, actor: str) -> Reviewer:
         raise NotAReviewer("actor")
     if not await CachedGate(auth, org).admits(namespace, Role.ADMIN):
         raise NotAReviewer("role")
+    return await personal_subjects(org, auth)
+
+
+async def personal_subjects(org: str, auth: AuthInfo) -> Reviewer:
+    """Read the signed-in person's aliases after the caller has checked their role."""
     with sequential_reads():
         tied = await aliases.read_aliases(org, auth.subject, None)
     subjects = frozenset(subject.casefold() for subject in [auth.subject, *tied])

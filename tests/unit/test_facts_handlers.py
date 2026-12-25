@@ -301,11 +301,12 @@ async def test_facts_traverse_default_walk_is_unchanged(
 
 async def _first_hop(monkeypatch: pytest.MonkeyPatch, walk: Any) -> tuple[str, dict[str, Any]]:
     """The statement and the parameters of `walk`'s first hop, read past the memo."""
+    from server.identity.domain.relation_map import IDENTITY
     from server.memory.app import facts as facts_handlers
 
     ch = StubCH()
     monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
-    await facts_handlers._handle_facts_traverse_uncached(walk)
+    await facts_handlers._handle_facts_traverse_uncached(walk, follow=None, rmap=IDENTITY)
     return ch.query_all_calls[0]
 
 
@@ -317,6 +318,7 @@ async def test_a_blank_relation_is_no_relation_to_the_walk_or_its_memo(
     # Fails when a blank entry of `relations` makes the walk typed with no relation to
     # match (`relation IN []`) while the memo key leaves it out: that empty walk then
     # answers the walk sent without it for a minute, or the reverse.
+    from server.identity.domain.relation_map import IDENTITY
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
 
@@ -326,7 +328,8 @@ async def test_a_blank_relation_is_no_relation_to_the_walk_or_its_memo(
         )
         for relations in ([], [" ", ""])
     )
-    assert facts_handlers._traverse_key(blank) == facts_handlers._traverse_key(plain)
+    blank_key = facts_handlers._traverse_key(blank, follow=None, rmap=IDENTITY)
+    assert blank_key == facts_handlers._traverse_key(plain, follow=None, rmap=IDENTITY)
     assert await _first_hop(monkeypatch, blank) == await _first_hop(monkeypatch, plain)
 
 

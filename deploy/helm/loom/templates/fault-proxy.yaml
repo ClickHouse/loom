@@ -1,0 +1,61 @@
+{{- /* A test cell's only (faultProxy.enabled): the account the hosted fault gate's Job runs
+as, and what it does to the release's workloads in this namespace
+(docs/operations/kubernetes.md#fault-proxy). */}}
+{{- if include "loom.faultProxy" . }}
+{{- $name := include "loom.suffixed" (dict "root" . "suffix" "fault-gate") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.faultProxy.gateServiceAccount | quote }}
+  labels:
+    {{- include "loom.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "loom.labels" . | nindent 4 }}
+rules:
+  # A failover's stop and start: each workload's count, and the analytics export's
+  # suspension. The workers pod template is the reconcile Job's.
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments/scale, statefulsets/scale]
+    verbs: [patch]
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [list, patch]
+  # A process loss deletes a pod; each window waits on the pods running.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, delete]
+  # While a fault holds, the HPA's floor is its current count.
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [list, patch]
+  # The reconcile after an unconfirmed failover, and its log.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "loom.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.faultProxy.gateServiceAccount | quote }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -8,6 +8,7 @@ import ast
 import base64
 import logging
 import shlex
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import state, tier_health
+from server.core.errors import EgressRefused
 from server.core.paths import REPO_ROOT
 from server.settings import settings
 from tests.unit.code_fixtures import git_config, repo_config
@@ -282,7 +284,7 @@ async def test_each_caller_reports_a_refusal_as_its_own_failure_with_the_fixed_r
         await gitrepo.fetch(str(tmp_path / "m.git"), REMOTE, "main", proxy_identity=IDENTITY)
     with pytest.raises(ValueError) as probe:
         await reg.remote_has_branch(
-            "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+            "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY, by_path=False
         )
     with pytest.raises(ToolOutputError) as submodules:
         await compiler_tier.git(
@@ -341,7 +343,12 @@ async def test_the_ls_remote_before_an_add_names_the_proxy_that_refused_it(
     async def probe() -> str:
         with pytest.raises(ValueError) as refused:
             await reg.remote_has_branch(
-                "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+                "acme/widgets",
+                "main",
+                "",
+                git_remote=REMOTE,
+                proxy_identity=IDENTITY,
+                by_path=False,
             )
         return str(refused.value)
 
@@ -456,10 +463,10 @@ NETWORK_GIT: dict[str, Any] = {
         str(d), REMOTE, [7], proxy_identity=IDENTITY
     ),
     "the add's branch probe": lambda d: reg.remote_has_branch(
-        "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+        "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY, by_path=False
     ),
     "the add's branch listing": lambda d: reg.remote_branches(
-        "acme/widgets", "", git_remote=REMOTE, proxy_identity=IDENTITY
+        "acme/widgets", "", git_remote=REMOTE, proxy_identity=IDENTITY, by_path=False
     ),
     "a mirror's clone": lambda d: bootstrap.clone_mirror(_entry(d, git_proxy_identity=IDENTITY)),
     "a read's fetch": lambda d: bootstrap.fetch_mirror(_entry(d, git_proxy_identity=IDENTITY)),
@@ -473,15 +480,114 @@ NETWORK_GIT: dict[str, Any] = {
 async def test_every_network_git_job_names_its_remote_and_the_entry_identity(
     name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Fails when a path that hands a remote to git names another remote or another
+    identity in its job's options than the entry's, or when the argument list git is
+    handed holds the remote the job names more or less than once, or without `--`
+    directly before it."""
     jobs: list[dict[str, Any]] = []
+    argvs: list[list[str]] = []
 
     async def _job(argv: list[str], **job: Any) -> sandbox.JobResult:
         jobs.append(job)
+        argvs.append(list(argv))
         return sandbox.JobResult(0, b"abc123\trefs/heads/main\n", b"")
 
     monkeypatch.setattr(sandbox, "run_job", _job)
     await NETWORK_GIT[name](tmp_path)
     assert [job["network_git"] for job in jobs] == [NetworkGit(REMOTE, IDENTITY)]
+    assert [argv.count(REMOTE) for argv in argvs] == [1]
+    assert [argv[argv.index(REMOTE) - 1] for argv in argvs] == ["--"]
+
+
+# Network remotes `code.repo.add` does not take: a square bracket in the path, an
+# encoded `/` in the login, a `:` that ends the user info of an SSH URL, port 0, a
+# `login@host:path` whose path starts with `//` or whose login starts with `-`, and a
+# character that does not print. The last has a port of 4,301 digits.
+NOT_TAKEN = [
+    "https://git.example/acme/[team]/api.git",
+    "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
+    "ssh://git:@git.example:2222/acme/api.git",
+    "https://git.example:0/acme/api.git",
+    "git@git.example://acme/api.git",
+    "-git@git.example:acme/api.git",
+    pytest.param("https:\t//git.example/acme/api.git", id="a tab after the scheme"),
+    pytest.param("git@git.example:acme/api\x7f.git", id="DEL in the path"),
+    pytest.param(
+        "https://git.example:" + "1" * 4301 + "/acme/api.git", id="a port of 4,301 digits"
+    ),
+]
+# A network remote that ends with a character that does not print, as an entry can hold
+# it.
+NOT_PRINTING = [
+    pytest.param("https://git.example/acme/api.git\u00a0", id="a no-break space at the end"),
+]
+
+
+@pytest.mark.parametrize("remote", NOT_TAKEN)
+@pytest.mark.parametrize("name", list(NETWORK_GIT))
+async def test_no_network_git_path_starts_a_job_for_a_remote_code_repo_add_does_not_take(
+    name: str, remote: str, spawned: _Spawned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a path that hands a remote to git starts a process for a network
+    remote `code.repo.add` does not take, or answers with another text than its own: the
+    fetch helpers and the pin raise the fixed sentence, the clone answers it, a read's
+    fetch answers its fixed reason and the add's probes refuse in the parser's words."""
+    monkeypatch.setattr(sys.modules[__name__], "REMOTE", remote)
+    call = NETWORK_GIT[name](tmp_path)
+    if name == "a mirror's clone":
+        assert await call == state.UNREAD_REMOTE_REFUSAL
+    elif name == "a read's fetch":
+        assert await call == "git fetch failed"
+    else:
+        probe = name.startswith("the add's")
+        with pytest.raises(ValueError if probe else gitrepo.GitError) as refused:
+            await call
+        assert str(refused.value) == (
+            "repository must be owner/name or an HTTPS/SSH Git URL"
+            if probe
+            else state.UNREAD_REMOTE_REFUSAL
+        )
+    assert spawned.count == 0
+
+
+@pytest.mark.parametrize("remote", NOT_PRINTING)
+@pytest.mark.parametrize("name", list(NETWORK_GIT))
+async def test_no_network_git_path_starts_a_job_for_a_remote_with_a_character_that_does_not_print(
+    name: str, remote: str, spawned: _Spawned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a path that hands a remote to git starts a process for a network
+    remote that ends with a character that does not print, or answers with another text
+    than its own: the fetch helpers and the pin raise the fixed sentence, the clone
+    answers it, a read's fetch answers its fixed reason and the add's probes raise the
+    refusal of the job, with the sentence."""
+    monkeypatch.setattr(sys.modules[__name__], "REMOTE", remote)
+    call = NETWORK_GIT[name](tmp_path)
+    if name == "a mirror's clone":
+        assert await call == state.UNREAD_REMOTE_REFUSAL
+    elif name == "a read's fetch":
+        assert await call == "git fetch failed"
+    else:
+        probe = name.startswith("the add's")
+        with pytest.raises(EgressRefused if probe else gitrepo.GitError) as refused:
+            await call
+        assert str(refused.value) == state.UNREAD_REMOTE_REFUSAL
+    assert spawned.count == 0
+
+
+@pytest.mark.parametrize("remote", NOT_TAKEN)
+async def test_a_remote_code_repo_add_does_not_take_is_refused_before_the_git_proxy_is_read(
+    remote: str, proxy: Path, spawned: _Spawned
+) -> None:
+    """Fails when, with the git proxy set, a job for a network remote `code.repo.add`
+    does not take goes through the proxy or is refused in the proxy's words: the refusal
+    of the remote stands first, with the proxy's token file readable and with it gone."""
+    for token_file_gone in (False, True):
+        if token_file_gone:
+            _missing(proxy)
+        with pytest.raises(EgressRefused) as refused:
+            await _ls_remote(remote=remote)
+        assert str(refused.value) == state.UNREAD_REMOTE_REFUSAL
+    assert spawned.count == 0
 
 
 # The helpers through which git talks to a remote, as their callers name them.
@@ -556,7 +662,13 @@ async def test_branches_of_one_mirror_share_a_fetch_only_under_one_identity(
     fetched: list[tuple[tuple[str, ...], str]] = []
 
     async def fetch_many(
-        git_dir: str, remote: str, branches: list[str], *, token: str = "", proxy_identity: str = ""
+        git_dir: str,
+        remote: str,
+        branches: list[str],
+        *,
+        token: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> None:
         fetched.append((tuple(branches), proxy_identity))
 

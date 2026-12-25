@@ -566,9 +566,10 @@ async def test_backfill_prs_runs_the_walk_to_its_end_or_to_a_rate_limit(
 
 
 @pytest.mark.asyncio
-async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads() -> None:
-    """With no --namespace and a scalar namespace no entry names, the command reads the
-    first configured entry: its PRs and cursor go under that entry's namespace."""
+async def test_backfill_prs_without_a_namespace_reads_no_other_entry() -> None:
+    """With no --namespace and a scalar namespace no entry names, the command exits
+    naming the namespace to pass: it reads no other entry, so no PR and no cursor is
+    written under either name."""
     from server.code.domain.index import repos as r
 
     state: dict[tuple[str, str], str] = {}
@@ -583,10 +584,11 @@ async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads(
         patch.object(r, "repo_for_namespace", return_value=None),
         patch.object(r, "page_namespaces", return_value=set()),
         patch.object(r, "configured_repos", return_value=[_entry("code-a")]),
+        patch.object(r, "config_errors_for", return_value=[]),
+        pytest.raises(SystemExit, match="pass --namespace code-a, or configure o/code-scalar"),
     ):
-        assert await _backfill_prs(args, repo, _two_a_day([])) == 0
-    assert set(namespaces) == {"code-a"}
-    assert {ns for ns, _key in state} == {"code-a"}
+        await _backfill_prs(args, repo, _two_a_day([]))
+    assert namespaces == [] and state == {}
 
 
 def _ledger_row(number: int, ns: str, merged_utc: str, tombstoned: bool = False) -> str:

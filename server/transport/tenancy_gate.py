@@ -98,7 +98,8 @@ class TenancyMiddleware:
 
             # The assistant's answers count as assistant.ask's requests; the rest are other.
             surface = "op" if path == ASSISTANT_PATH else "other"
-            record_auth_refusal(e, transport="http", surface=surface)
+            transport = "scim" if path.startswith("/scim/") else "http"
+            record_auth_refusal(e, transport=transport, surface=surface)
             from server.auth.bearer import unavailable_reason
 
             if isinstance(e, BotFlagsPending):

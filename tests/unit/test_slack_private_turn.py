@@ -284,7 +284,7 @@ def _spend_after_one_channel(world: _World, monkeypatch: pytest.MonkeyPatch) -> 
             return bool(_requests(world, "conversations.members"))
 
     def _phase(self: Any, share_left: float) -> Any:
-        if share_left == source_sync_slack.MEMBERS_SHARE_LEFT:
+        if share_left == source_sync_mirror.MEMBERS_SHARE_LEFT:
             return _Spent()
         return real(self, share_left)
 
@@ -307,6 +307,9 @@ def test_a_channel_list_holds_its_human_members_confirmed_emails(
     assert docs.items[0][2]["permissions"] == want
     entry = _own(world, src)["slack_channels"][SECRET]
     assert (entry["acl_state"], entry["members_count"]) == ("ok", "6")
+    # Nothing of the mirror is mined, so its members were told no model reads it: turning
+    # the source's mining on would leave the channel waiting for the notice that says so.
+    assert entry["mining_notice"] == "not_named"
     # A turn that read every channel's members and wrote every list records the listing
     # row in the mirror, from the turn's start.
     assert mirror.listings == [(MIRROR, src.source_id)]
@@ -448,7 +451,7 @@ def test_the_stored_lists_are_compared_a_batch_at_a_time(
 ) -> None:
     """Fails when a turn reads every copy's list from the storage authority in one
     statement, however many copies the source holds."""
-    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 2)
+    monkeypatch.setattr(source_sync_mirror, "LISTS_READ_BATCH", 2)
     _added(world, MEMBERS)
     src = _stored(world)
     stored = [

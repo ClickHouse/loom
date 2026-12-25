@@ -38,11 +38,12 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
+from server.auth import namespace_labels
 from server.auth.authz import row_in_scope, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import leases, org_quota
+from server.core import label_scope, leases, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -306,7 +307,10 @@ async def _refuse_without_standing(
     if reason == "ok":
         return
     if reason == "restricted":
-        raise ValidationError("a scheduled run never reads a restricted namespace", reason=reason)
+        raise ValidationError(
+            "a scheduled run never reads a restricted namespace or one with a default label",
+            reason=reason,
+        )
     if reason == "owner_lost_access":
         raise AuthInsufficientError(
             # No apostrophe of its own before the last name: the ledger row's quoted-span
@@ -479,6 +483,8 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     await note_restricted_access(
         caller, op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
     )
+    # A preview too: it would count proposals no run makes.
+    await namespace_labels.refuse_labelled_source(input.org, source, input.namespace)
     # Runs of one rule write one at a time: each counts the undecided proposals after
     # the run before it wrote, so two runs at once cannot both fill the rule's bound. A
     # second run does not wait. A preview writes nothing and takes no claim.
@@ -765,9 +771,11 @@ async def _evaluate(
                 reason="rule_too_wide",
             )
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
-        excluded = [source_exclusion(row, now=now) for row in rows]
+        excluded = [source_exclusion(row, now=now, into=namespace) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
-        held = await memory_repo.rows_at_keys(org, namespace, keys, ch=ch)
+        held = await memory_repo.rows_at_keys(
+            org, namespace, keys, label=label_scope.every_row(namespace), ch=ch
+        )
         mine = await repo.copies(
             org,
             namespace,

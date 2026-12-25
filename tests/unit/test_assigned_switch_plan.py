@@ -21,7 +21,7 @@ from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.assigned_source import decode_assigned_source
+from server.knowledge.domain.assigned_source import decode_assigned_source, with_reads_as
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from tests.unit.test_assigned_source import HOME, HOST, _as, _assign, _body, _Registry
@@ -142,6 +142,24 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (MIRROR, ACCESS_CHANGED)
+
+
+def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a mirrored source re-sent with a changed item loses its `reads_as`
+    mapping, or keeps it once widened to namespace access, where inspect would show it and
+    a later narrowing would bring it back unasked."""
+    mapping = {"desk": ("group:eng@example.com",)}
+    registry.rows["notes"] = with_reads_as(_mirrored(registry, world), mapping)
+    out = _assign(items=[{"id": "page-1"}])
+    assert out.changed and registry.rows["notes"].reads_as == mapping
+    preview = _preview(access="namespace")
+    _assign(access="namespace", preview_sha256=preview.preview_sha256)
+    widened = registry.rows["notes"]
+    assert widened.access == domain.NAMESPACE_ACCESS and widened.reads_as == {}
+    assert widened.worker_history is not None
+    assert domain.READS_AS not in widened.worker_history.options_json
 
 
 @pytest.mark.parametrize("sent", ["é" * 64, "AB" * 32, "ab" * 31])

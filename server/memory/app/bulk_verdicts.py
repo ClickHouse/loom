@@ -11,7 +11,7 @@ from typing import Any
 from server.core.datetimes import parse_iso_dt
 from server.memory.api.models_common import set_next_hint
 from server.memory.app.conflicts import resolver_mark
-from server.memory.app.set_commit import peer_id_in_read_scope, set_peers
+from server.memory.app.set_commit import pinned_blocker, set_peers
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import kept_versions
 
@@ -215,12 +215,12 @@ def _stamp_result(result: Any, v: Any, verdict: str) -> None:
     repeated one without the reinforced row, so its `next` names only conflicts. A
     rejection names its pinned blocker, as memory.set's 409 does."""
     peers = set_peers(v)
+    blocker_key = ""
+    if verdict == "rejected":
+        result.pinned_blocker_id, blocker_key = pinned_blocker(v)
     result.conflict_verdict = verdict
     result.peers = peers
-    result.next = set_next_hint(verdict, peers)
-    if verdict == "rejected":
-        blocker = str(getattr(v, "pinned_blocker_id", "") or "")
-        result.pinned_blocker_id = peer_id_in_read_scope(v, blocker)
+    result.next = set_next_hint(verdict, peers, blocker_key=blocker_key)
 
 
 def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:

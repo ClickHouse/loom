@@ -110,8 +110,8 @@ class Store:
     async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
         return {k: [v for v in self.versions if v.memory_key == k] for k in keys}, set()
 
-    async def pg_head_versions(self, *_: Any, **__: Any) -> dict[Any, Any]:
-        return {}
+    async def pg_head_versions(self, *_: Any, **__: Any) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     async def version_rows(self, org: str, namespace: str, refs: list[Any], **_: Any):
         """Every version's own text, so a new hash is a new claim."""

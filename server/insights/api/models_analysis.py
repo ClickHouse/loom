@@ -8,10 +8,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from server.core.read_envelope import Coverage, Cut
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DOC_SETS_CEILING
 
 # A document set's name: its statement reads it as the table `docs_<name>`. Checked by a
@@ -19,7 +19,7 @@ from server.settings.catalog import DOC_SETS_CEILING
 DOC_SET_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
-class InsightsQueryInput(ReplyChars, PerItemInput):
+class InsightsQueryInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     sql: str = Field(
@@ -68,6 +68,14 @@ class AnalysisColumn(BaseModel):
     type: str
 
 
+class DocSetCut(BaseModel):
+    """Why a document set holds fewer documents than matched; no call reads the rest."""
+
+    # `cap` (its document or byte cap) or `deadline` (it was still resolving when the
+    # resolve timeout passed).
+    reason: Literal["cap", "deadline"]
+
+
 class DocSetReport(BaseModel):
     """What one named set held when the statement read it."""
 
@@ -82,14 +90,13 @@ class DocSetReport(BaseModel):
     form: Literal["external", "parameter"] = "external"
     # More documents matched than the set holds.
     truncated: bool = False
-    # Why it holds fewer: `cap` (its document or byte cap) or `deadline` (it was still
-    # resolving when the resolve timeout passed).
-    cut: Cut | None = None
+    # Why it holds fewer; null when it holds every match.
+    cut: DocSetCut | None = None
     # How long the set took to resolve, in milliseconds.
     resolve_ms: int = 0
 
 
-class InsightsQueryOutput(BaseModel):
+class InsightsQueryOutput(AudienceEcho):
     # The statement's result columns, each with its ClickHouse type.
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail
@@ -112,7 +119,7 @@ class InsightsQueryOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class InsightsCatalogInput(ReplyChars):
+class InsightsCatalogInput(ReplyResume):
     org: str
     namespace: str
 

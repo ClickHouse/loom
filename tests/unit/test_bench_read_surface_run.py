@@ -159,9 +159,13 @@ class World:
             result = {"tools": LISTING["tools"]}
         else:
             self.mcp_calls.append(message["params"])
-            result = {"content": [], "structuredContent": self.loom_result}
+            result = {"content": [], "structuredContent": self.served(message["params"])}
         answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         return httpx.Response(200, json=answer, headers={"mcp-session-id": "sid-1"})
+
+    def served(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The structured answer to one `tools/call`: `loom_result`, whatever was called."""
+        return self.loom_result
 
 
 class _Result:

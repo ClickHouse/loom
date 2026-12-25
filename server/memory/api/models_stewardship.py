@@ -16,6 +16,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.stewardship import (
     MAX_INTERVAL_DAYS,
     MAX_ITEMS,
@@ -26,7 +27,7 @@ from server.memory.domain.stewardship import (
 )
 from server.operations.arguments import PerItemInput
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
 class _Target(BaseModel):
@@ -43,9 +44,10 @@ class _Target(BaseModel):
     agent: str = "-"
 
 
-class StewardshipAssignInput(_Target, PerItemInput):
+class StewardshipAssignInput(_Target, PerItemInput, AudienceInput):
     """Name who answers for a shared memory or a document and how often it is reviewed,
-    or the namespace's fallback steward. A field left out keeps its stored value."""
+    or the namespace's fallback steward. A field left out keeps its stored value.
+    `dry_run` answers the same, or the same refusal, and writes nothing."""
 
     # A Loom account that holds a writer or admin grant on the namespace, or
     # `group:<id>` of a live group. '' names nobody. Omitted keeps the stored steward.
@@ -53,6 +55,9 @@ class StewardshipAssignInput(_Target, PerItemInput):
     # Days between reviews: 30 to 730, or 0 to end stewardship of the item. Omitted
     # keeps the stored interval. Not accepted for the namespace.
     review_every_days: int | None = Field(default=None, ge=0, le=MAX_INTERVAL_DAYS)
+    # True to judge the assignment and write nothing: the answer is what the call would
+    # leave, and a refusal is the one it would get. Default false.
+    dry_run: bool = False
 
 
 class StewardshipReview(BaseModel):
@@ -113,14 +118,18 @@ class StewardshipItem(ProjectedRow):
     open_drafts: int | None = None
 
 
-class StewardshipAssignOutput(BaseModel):
-    # False when the stored assignment already says what was sent: nothing was written.
+class StewardshipAssignOutput(AudienceEcho):
+    # True when the call wrote the assignment, or a dry run of it would; false when the
+    # stored assignment already says what was sent.
     changed: bool
-    # The target as it reads now; null for a target that was never assigned.
+    # The target as it reads after the call, or as a dry run would leave it; null for a
+    # target that was never assigned.
     item: StewardshipItem | None = None
+    # True when the call was a dry run: nothing was written.
+    dry_run: bool = False
 
 
-class StewardshipListInput(ReplyChars, PerItemInput):
+class StewardshipListInput(ReplyResume, PerItemInput, AudienceInput):
     """The namespace's items under stewardship: who maintains what, and what needs
     attention. Items with a problem come first, then by state, then by next review."""
 
@@ -152,7 +161,7 @@ class StewardshipCounts(BaseModel):
     nobody_to_act: int = 0
 
 
-class StewardshipListOutput(BaseModel):
+class StewardshipListOutput(AudienceEcho):
     items: list[StewardshipItem] = Field(default_factory=list)
     # True when the filters matched more items than `limit`.
     truncated: bool = False
@@ -163,11 +172,11 @@ class StewardshipListOutput(BaseModel):
     fallback_problem: Problem | None = None
 
 
-class StewardshipGetInput(_Target, ReplyChars, PerItemInput):
+class StewardshipGetInput(_Target, ReplyResume, PerItemInput, AudienceInput):
     """One target's assignment, state and newest reviews."""
 
 
-class StewardshipGetOutput(BaseModel):
+class StewardshipGetOutput(AudienceEcho):
     # False for a target that was never assigned.
     found: bool
     item: StewardshipItem | None = None
@@ -175,7 +184,7 @@ class StewardshipGetOutput(BaseModel):
     reviews: list[StewardshipReviewRow] = Field(default_factory=list)
 
 
-class StewardshipReviewInput(_Target, PerItemInput):
+class StewardshipReviewInput(_Target, PerItemInput, AudienceInput):
     """Record a person's review of the content they read: that it is still right, that
     it needs a correction, or that it needs evidence. A review changes no value."""
 
@@ -188,6 +197,6 @@ class StewardshipReviewInput(_Target, PerItemInput):
     if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class StewardshipReviewOutput(BaseModel):
+class StewardshipReviewOutput(AudienceEcho):
     # The target as it reads after the review.
     item: StewardshipItem

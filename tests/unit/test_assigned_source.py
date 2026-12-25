@@ -37,7 +37,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import mirrors
+from server.knowledge.app import conformance, mirrors
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -52,6 +52,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
     encode_assigned_source,
+    with_options,
 )
 from server.knowledge.domain.mcp_worker_source import (
     WorkerSourceRefused,
@@ -64,6 +65,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
 )
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -153,6 +155,8 @@ class _Registry:
         self.pages: list[list[str]] = []
         self.audited: list[dict[str, Any]] = []
         self.turn_busy = False
+        # The sync state by source name, as written or seeded.
+        self.states: dict[str, dict[str, str]] = {}
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -215,10 +219,12 @@ class _Registry:
     async def read_states(
         self, org: str, namespace: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
-        return {}
+        return {name: self.states[name] for name in names if name in self.states}
 
-    async def write_state(self, *args: Any, **kwargs: Any) -> None:
-        return None
+    async def write_state(
+        self, org: str, namespace: str, name: str, *, state_value: str, detail: Any, **_: Any
+    ) -> None:
+        self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
     async def directory_row(self, org: str, namespace: str) -> Any:
         from server.knowledge.store.sources import DirectoryRow
@@ -288,6 +294,9 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     async def no_push(src: KnowledgeSource) -> None:
         return None
 
+    async def no_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
@@ -303,6 +312,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
     monkeypatch.setattr("server.knowledge.app.source_push.retire", no_push)
+    # No source has a card unless a test gives it one.
+    monkeypatch.setattr(catalog_store, "read_cards", no_cards)
     return fake
 
 
@@ -371,6 +382,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "access",
     # A bool: whether search shows org-wide and link-shared copies.
     "discover_org_wide",
+    # A bool and an entity kind's name, at most 32 characters of [a-z0-9_].
+    "identity_stream",
+    "identity_kind",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
     # The contract an admin sets on the source's card, never in its config: a rung name and
@@ -383,6 +397,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "deletion_lag_action",
     # Which per-item content the answer serves: a bool or the word "own", never stored.
     "include_per_item",
+    # Who reads the answer, which every content read takes: everyone, public, group:<id>
+    # or user:<person>, any other text refused 422 (`reach.parse_audience`); never stored.
+    "audience",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
@@ -531,8 +548,10 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
     assert (again.created, again.changed) == (False, False)
     assert again.source_id == first.source_id
     assert len(registry.written) == 1
-    # A change writes one version of the same registration and keeps its creation.
+    # A change writes one version of the same registration and keeps its creation. A new
+    # digest approves a revision whose qualification is recorded.
     registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], created_at=_CREATED)
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
     for change in (
         {"generation": 2},
         {"profile_digest": "cd" * 32},
@@ -551,6 +570,21 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         # Each change is applied to the first assignment, so the next one differs too.
         registry.rows["notes"] = registry.written[0]
         registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], created_at=_CREATED)
+        registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
+
+
+def _qualified(digest: str) -> dict[str, Any]:
+    """A sync state whose record holds a live report of the revision `digest`."""
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "api_version": "",
+        "results": [{"word": "listing", "outcome": "proven", "reason": "", "fixture": "f"}],
+        "checks": [],
+        "ran_at": "2026-01-02T03:04:05+00:00",
+    }
+    record = {"digest": digest, "report": report, "contract": None, "link_pattern": ""}
+    return {conformance.REVISION_RECORD_KEY: record}
 
 
 @pytest.mark.parametrize(
@@ -794,6 +828,25 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
     assert gone.active is False and gone.worker_subject == WORKER
     with pytest.raises(AssignedSourceRefused):
         decode_assigned_source(gone)
+
+
+def test_inspect_answers_the_identity_options_the_assignment_stored(registry: _Registry) -> None:
+    """Fails when `knowledge.source.inspect` does not answer whether the source streams
+    identities and the entity kind its users are recorded as, or answers a kind for a
+    source that streams none."""
+
+    async def inspect() -> Any:
+        with acting_as(principal("viewer", subject="sa:reader", namespaces=(HOME,))):
+            return await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+
+    _assign()
+    shown = asyncio.run(inspect())
+    assert (shown.identity_stream, shown.identity_kind) == (False, "")
+    _assign(identity_stream=True, identity_kind="member")
+    shown = asyncio.run(inspect())
+    assert (shown.identity_stream, shown.identity_kind) == (True, "member")
 
 
 def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
@@ -1160,6 +1213,36 @@ def test_a_name_is_refused_while_its_retirement_is_pending(registry: _Registry) 
     again = _assign()
     assert again.created is True and again.source_id != first
     assert registry.rows["notes"].active and registry.rows["notes"].source_id == again.source_id
+
+
+def test_a_removed_org_identity_sources_name_waits_for_its_evidence_retirement(
+    registry: _Registry,
+) -> None:
+    """Fails when a new source takes the name of a removed org identity source whose row
+    still holds the designation: the new row would hide it from the retirement pass, and
+    the removed directory's aliases and people would never be retired."""
+    _assign(identity_stream=True)
+    _remove()
+    registry.queue.clear()
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=True)
+    assert _refusal() == (409, "SOURCE_RETIRING")
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=False)
+    assert _assign().created is True
+
+
+def test_the_org_identity_source_keeps_its_identity_stream_on(registry: _Registry) -> None:
+    """Fails when an assignment turns the identity stream off on the org's designated
+    source, which would leave it designated with no turn to keep the org's memberships
+    within their bound."""
+    _assign(identity_stream=True)
+    registry.rows["notes"] = with_options(registry.rows["notes"], org_identity=True)
+    with pytest.raises(LoomServerError) as refused:
+        _assign(identity_stream=False)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"]) == (422, "org_identity_source")
+    # An assignment that leaves the stream as it is keeps the designation.
+    _assign(generation=2)
+    assert registry.written[-1].org_identity and registry.written[-1].identity_stream
 
 
 def test_a_source_added_again_under_a_name_owns_no_old_copy(registry: _Registry) -> None:

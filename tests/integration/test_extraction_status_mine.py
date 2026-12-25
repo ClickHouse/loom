@@ -81,7 +81,7 @@ def queued(control_plane_url: str) -> dict[str, str]:
             control_plane_url,
             _mint(org, [ns], s1),
             "namespace.register",
-            {"org": org, "namespace": ns, "owner_email": "ext@example.com"},
+            {"org": org, "namespace": ns, "owner_email": s1},
         )
     out = _ok(
         control_plane_url,

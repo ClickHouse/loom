@@ -717,6 +717,9 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
                 turn_at,  # aware UTC: the driver reads a naive one as local
                 t.prompt_id,
                 reasoning,
+                input.plugin_version,
+                input.recall_mode,
+                input.recall_arm,
             ]
         )
     try:

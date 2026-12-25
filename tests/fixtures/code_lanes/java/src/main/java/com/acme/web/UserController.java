@@ -12,11 +12,11 @@ public class UserController {
     public List<String> listUsers() { return List.of(); }
 
     @GetMapping(BY_ID)
-    public String userById(@PathVariable long id) { return ""; }
+    public String userById(@PathVariable long id) { return "user " + id; }
 
     @RequestMapping(value = {"/{id}/disable", "/{id}/off"},
                     method = {RequestMethod.POST, RequestMethod.PUT})
-    public void disableUser(@PathVariable long id) {}
+    public void disableUser(@PathVariable long id) { if (id <= 0) throw new IllegalArgumentException(); }
 
     @PostMapping("${admin.prefix}/reset")
     public void resetUsers() {}

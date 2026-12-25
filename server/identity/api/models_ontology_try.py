@@ -8,24 +8,37 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_catalog import (
-    _OntologyKind,
+    OntologyKind,
+    RelationAttributeIn,
+    _Authority,
+    _Endpoint,
     _OntologyStatus,
+    _RelationCardinality,
     _Spelling,
 )
 from server.identity.domain.code_refs import REF_TEXT_MAX
-from server.identity.domain.relations import ALIASES_MAX
+from server.identity.domain.relations import (
+    ALIASES_MAX,
+    DIRECTION_CHARS,
+    INVERSE_CHARS,
+    TYPES_MAX,
+)
 from server.identity.domain.vocabulary import CODE_REFS_MAX, USAGE_NOTES_MAX
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
+from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
 class TryEntry(ClosedModel):
-    # The fields of namespace.register_ontology that make the line, with its limits. A
-    # field not sent takes the stored entry's value, as a register would keep it.
-    kind: _OntologyKind
+    # The fields of namespace.register_ontology that make the line, and the relation fields
+    # that decide which aliases a relation serves, with its limits. A field not sent takes
+    # the stored entry's value, as a register would keep it.
+    kind: OntologyKind
     name: str = Field(min_length=1, max_length=200)
     status: _OntologyStatus | None = None
     description: str | None = None
@@ -34,11 +47,31 @@ class TryEntry(ClosedModel):
         default=None, max_length=CODE_REFS_MAX
     )
     transitive: bool | None = None
-    # The aliases as the edit leaves them; they make no part of the line, only `code_only`.
+    # relation_verb and attribute: "one" or "many" values per subject, "" for undeclared.
+    # It makes no part of the line; sent, a save with it is previewed whole, so
+    # layer_effect says what that save does.
+    cardinality: _RelationCardinality | None = None
+    # relation_verb only: the relation fields as the edit sends them; of them the line names
+    # the inverse it serves, and then the aliases. With `aliases` they decide the aliases
+    # it serves: with every relation field at its default, a seed name serves the seed's,
+    # which the name check compares.
+    inverse: str | None = Field(default=None, max_length=INVERSE_CHARS)
+    direction: str | None = Field(default=None, max_length=DIRECTION_CHARS)
+    authority_class: _Authority | None = None
+    from_types: list[_Endpoint] | None = Field(default=None, max_length=TYPES_MAX)
+    to_types: list[_Endpoint] | None = Field(default=None, max_length=TYPES_MAX)
+    attributes: list[RelationAttributeIn] | None = Field(
+        default=None, max_length=RELATION_ATTRIBUTES_CEILING
+    )
+    # The aliases as the edit leaves them, which the name check compares; they decide
+    # `code_only`, and a relation's line names them after its inverse.
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
+    # entity_type only: the parent type as the edit leaves it, '' for none; the line names
+    # it ("a kind of").
+    parent_type: str | None = Field(default=None, max_length=200)
 
 
-class NamespaceTryOntologyInput(ReplyChars, PerItemInput):
+class NamespaceTryOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     """Show which team vocabulary terms a prompt, or a read of a file, would give an
     agent, with the exact text, as the coding-agent plugins and context.pack deliver
     them. Reads no memory, so a governed definition that would replace a term without
@@ -50,9 +83,9 @@ class NamespaceTryOntologyInput(ReplyChars, PerItemInput):
     prompt: str = Field(default="", max_length=2000)
     # A repository-relative path an agent reads; empty for none.
     file_path: str = Field(default="", max_length=1000)
-    # The repository of file_path, any form --repo takes; empty: the namespace's one
-    # repository you can read.
-    repo: str = Field(default="", max_length=500)
+    # The repository of file_path: repo:<id>, owner/name, host/owner/name, a git remote URL
+    # or a code namespace; empty: the namespace's one repository you can read.
+    repo: RepoReference = Field(default="", max_length=500)
     # Entry ids ('<kind>/<name>') already delivered in this session, left out of both
     # blocks, at most 200.
     seen: list[Annotated[str, Field(max_length=420)]] = Field(default_factory=list, max_length=200)
@@ -110,7 +143,7 @@ class TryPreview(BaseModel):
     code_refs_declared: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
-class NamespaceTryOntologyOutput(BaseModel):
+class NamespaceTryOntologyOutput(AudienceEcho):
     # The prompt's delivery: the terms the prompt hook gives the agent, within
     # budget_tokens.
     matched: list[_TriedEntry] = Field(default_factory=list)
@@ -140,3 +173,6 @@ class NamespaceTryOntologyOutput(BaseModel):
     budget_tokens: int = 0
     # With `entry`: what an agent would read for it; null otherwise.
     preview: TryPreview | None = None
+    # With `entry`, on a relation from the seed: whether saving it keeps following the seed
+    # or makes a copy; null otherwise.
+    layer_effect: Literal["follows", "copies"] | None = None

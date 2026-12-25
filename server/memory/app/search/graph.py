@@ -4,12 +4,16 @@ matching, the intent-weighted graph policy and the graph evidence counts."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.error_summary import error_summary
 from server.memory.app import identity as identity_app
 from server.memory.app.search.context import SearchContext, entities_for, identity_of
 from server.memory.app.search.scope import _SearchRun
+
+log = logging.getLogger(__name__)
 
 
 def _graph_seed_mode(input: Any) -> str:
@@ -163,14 +167,22 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
         return
     from server.core.ch import get_client as _get_ch_t
     from server.memory.app.retrieval import fetch_triple_matched_memories
+    from server.memory.domain.graph_quality import canonical_relation
 
     # Expand each distinct verb once for every namespace: a failed expansion
-    # is not cached, so asking again would repeat the slow call.
+    # is not cached, so asking again would repeat the slow call. The expansion
+    # stems each verb once, the form an operand's predicate is stored in
+    # (`co-founded` is `co-found`); a triple's relation also turns punctuation
+    # into `_` (`co_found`, as `lemma_relation` does), so each set is asked in
+    # that form.
     verbs = list(dict.fromkeys(v for (_, v, _) in ctx.query_triples))
     expanded = await asyncio.gather(
         *[expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call) for v in verbs]
     )
-    synonyms = dict(zip(verbs, expanded, strict=True))
+    synonyms = {
+        verb: list(dict.fromkeys(canonical_relation(stem).verb for stem in stems))
+        for verb, stems in zip(verbs, expanded, strict=True)
+    }
     verb_sets = [synonyms[v] for (_, v, _) in ctx.query_triples]
     _ch_t = _get_ch_t()
     for ns in ctx.namespaces:
@@ -180,9 +192,34 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
             namespace=ns,
             query_triples=ctx.query_triples,
             max_keys=50,
-            verb_sets=verb_sets,
+            verb_sets=await _with_aliases(input.org, ns, verb_sets),
         )
         ctx.triple_matched_by_ns[ns] = matched
+
+
+async def _with_aliases(org: str, namespace: str, verb_sets: list[list[str]]) -> list[list[str]]:
+    """Each set of stored verbs widened by the forms of the namespace's registered verbs
+    that state the same as stated: a verb's name with its aliases (`alias_forms`). Never
+    its inverse: a query triple fixes which end is the subject. The sets as given when the
+    namespace registers no verb, and when its ontology cannot be read: the leg fails open.
+    The search pipeline names every leg's degradation `memory.search`, whichever op ran it."""
+    from server.identity.app.namespace_ontology import load_snapshot
+    from server.observability import degradations
+
+    try:
+        rmap = (await load_snapshot(org, namespace)).relation_map
+    except Exception as e:  # noqa: BLE001 — the triple leg is additive; it reads the verbs sent
+        degradations.partial("memory.search", "ontology_unread", e)
+        log.warning(
+            "memory.search: ontology unread (%s); matching the verbs sent", error_summary(e)
+        )
+        return verb_sets
+    if rmap.identity:
+        return verb_sets
+    return [
+        list(dict.fromkeys(f for v in vset for f in sorted(rmap.alias_forms(v))))
+        for vset in verb_sets
+    ]
 
 
 def _count_graph_evidence(ctx: SearchContext, run: _SearchRun) -> None:

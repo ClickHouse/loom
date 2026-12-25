@@ -9,8 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -32,6 +32,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     FLAGS_MAX,
+    MARKABLE_STATES,
     MEMORY_RESTORE_WINDOW,
     QUOTES_MAX,
     CheckFlag,
@@ -411,6 +412,87 @@ async def source_decisions(org: str, namespace: str, source_name: str) -> Source
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
 
 
+MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edges answers
+
+
+@dataclass(slots=True)
+class Marked:
+    """What `mark_source` did: the edges it stamped, the addresses a hold left unstamped
+    (sorted), whether it stamped every edge (False when an edge was rewritten since its
+    read or `stop` ended the pages early), and the keyset position its pages reached: past
+    the last page whose every edge was written, where the next call resumes, so it reads
+    no page stamped whole again."""
+
+    marked: int = 0
+    held: list[str] = field(default_factory=list)
+    complete: bool = True
+    after: tuple[str, str] = ("", "")
+
+
+async def mark_source(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    cause: str,
+    pass_id: str,
+    held: Callable[[str], bool],
+    uris: Sequence[str] | None = None,
+    after: tuple[str, str] = ("", ""),
+    stop: Callable[[], bool] | None = None,
+) -> Marked:
+    """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
+    extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
+    that carry no privacy cause yet and whose address `held` does not cover: every such
+    edge past the keyset position `after`, a page of `MARK_PAGE` at a time until a page
+    is written short or `stop` answers true between two pages, or with `uris` those of
+    these addresses alone.
+    The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
+    and the judged version stay, and the cascade then decides each decision by its rules,
+    purging an unfrozen one and keeping one a person stood behind. ValueError for a cause
+    that is no privacy cause."""
+    if cause not in PRIVACY_CAUSES:
+        raise ValueError(f"not a privacy cause: {cause!r}")
+    out = Marked()
+    kept: set[str] = set()
+
+    async def stamp(edges: Sequence[LineageEdge]) -> None:
+        groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
+        for e in edges:
+            if e.state not in MARKABLE_STATES or e.cause in PRIVACY_CAUSES:
+                continue
+            if held(e.source_uri):
+                kept.add(e.source_uri)
+            else:
+                groups[(e.state, e.kept_by)].append(e)
+        for (state, kept_by), group in sorted(groups.items()):
+            written = await store.set_edge_state(
+                group, state=state, cause=cause, kept_by=kept_by, pass_id=pass_id
+            )
+            out.marked += written
+            out.complete = out.complete and written == len(group)
+
+    if uris is not None:
+        found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
+        await stamp([e for e in found if e.source_name == source_name])
+    else:
+        out.after = after
+        while page := await store.edges_of_source(
+            org, namespace, source_name, after=out.after, limit=MARK_PAGE
+        ):
+            await stamp(page)
+            if not out.complete:
+                break  # an edge rewritten since its read: the next call reads this page again
+            out.after = (page[-1].key[4], page[-1].source_uri)
+            if len(page) < MARK_PAGE:
+                break
+            if stop is not None and stop():
+                out.complete = False
+                break
+    out.held = sorted(kept)
+    return out
+
+
 async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
     """The namespaces the caller may read: a count never names a decision it may not."""
     return {
@@ -531,7 +613,7 @@ async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int])
         return "replaced"
     out = await restore_row(org, ns, key)
     if out is None:
-        return "replaced"  # a person deleted or blacklisted its text
+        return "replaced"  # its text was deleted or blacklisted, or its key is pinned
     if out.expired:
         return "expired"
     # Restored here, or found live under the same row (another restore got there first).
@@ -553,8 +635,9 @@ async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
 
 
 async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestoreOutput | None:
-    """memory.restore of the extractor's row of the key; None when its text is refused: a
-    deletion's content refusal or a blacklist pattern, each a 422."""
+    """memory.restore of the extractor's row of the key; None when it is refused: its text
+    by a deletion's content refusal or a blacklist pattern, each a 422, or the row beside
+    the pinned one that holds its key (409 PINNED_CONFLICT)."""
     from server.memory.app.restore import handle_memory_restore
 
     try:
@@ -571,7 +654,8 @@ async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestor
     except ValidationError:
         return None
     except HTTPException as e:
-        if e.status_code != 422:
+        pinned = isinstance(e.detail, dict) and e.detail.get("code") == "PINNED_CONFLICT"
+        if e.status_code != 422 and not pinned:
             raise
         return None
 

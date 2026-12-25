@@ -2,8 +2,19 @@
 // Edit card dialog show it. Pure: no request, no view. Every value is the one the server
 // sent: an admin's spend, rate and lint show only when the answer carries them, so what a
 // viewer sees is what the API answers them.
-import type { CatalogCard, ClockView, ClocksView, CostView, KnowledgeCatalogOutput, PushedSet } from "../api/catalog";
+import type {
+  CardExample,
+  CatalogCard,
+  ClockView,
+  ClocksView,
+  CostView,
+  KnowledgeCatalogOutput,
+  ModeMove,
+  ProbeView,
+  PushedSet,
+} from "../api/catalog";
 import { fmtDuration } from "./duration";
+import { fmtInt } from "./format";
 import { kindLabel } from "./knowledgeSources";
 import { stateWords } from "./sourceHealthWords";
 import { rungText, rungWords, wordLine } from "./sourceContract";
@@ -141,7 +152,7 @@ export const RESERVED_PREFIXES = [
 ];
 const RESERVED_PREFIX_START = "prop-";
 /** The item types whose copies carry their item's key, so an item's tags reach them. */
-export const TAGGABLE_ITEM_TYPES = ["channel"];
+export const TAGGABLE_ITEM_TYPES = ["channel", "team"];
 
 /** Why the server would refuse `tag`; "" for a tag it takes. */
 export function tagProblem(tag: string): string {
@@ -237,22 +248,84 @@ export function costLine(cost: CostView): string {
   return `Last ${cost.window_days} days: ${usd(cost.embedding_usd)} embedding, ${usd(cost.extraction_usd)} extraction`;
 }
 
-/** The warning of a card whose examples found nothing or whose fields are gone; "" when
- *  neither. An admin (the answer carries `card_lint`) reads each failing example and
- *  missing field; anyone else the counts alone. */
-export function probeLine(card: Pick<CatalogCard, "probe" | "missing_fields">, admin: boolean): string {
+// The reason of an example whose read was refused, before the refusal's code.
+const CALL_REFUSED = "call_refused:";
+
+/** Why an example failed, in words: its reason as the probe recorded it, with the hits its
+ *  expected property asks for. A reason a later server adds shows as itself. */
+export function failureWords(reason: string, example?: CardExample): string {
+  const wanted = example?.expected_property?.min_hits ?? 1;
+  if (reason === "" || (reason === "min_hits" && wanted === 1)) return "found nothing";
+  if (reason === "min_hits") return `found fewer than ${wanted} hits`;
+  if (reason === "from_source") return "no hit from this source";
+  if (reason === "contains") return "no hit contains the text";
+  if (reason.startsWith(CALL_REFUSED)) return `the call was refused: ${reason.slice(CALL_REFUSED.length)}`;
+  return reason;
+}
+
+/** The warnings of a card whose examples failed or whose fields are gone; none when
+ *  neither. An admin (the answer carries `card_lint`) reads each failing example, its
+ *  question and why, and each missing field; anyone else the counts alone. */
+export function probeLines(card: Pick<CatalogCard, "probe" | "missing_fields" | "examples">, admin: boolean): string[] {
   const failed = (card.probe?.failing ? card.probe.examples : []).filter((e) => e.outcome === "no_hit");
   const missing = card.missing_fields;
-  if (!failed.length && !missing.length) return "";
   if (admin)
     return [
-      ...failed.map((e) => `Example ${e.example + 1} found nothing (${e.reason || e.outcome})`),
+      ...failed.map((e) => {
+        const example = card.examples[e.example];
+        const asked = example ? ` “${example.query}”` : "";
+        return `Example ${e.example + 1}${asked}: ${failureWords(e.reason, example)}`;
+      }),
       ...missing.map((f) => `field ${f} is no longer provided`),
-    ].join("; ");
-  const parts = failed.length ? [`${failed.length} of ${card.probe?.examples.length ?? 0} examples found nothing`] : [];
+    ];
+  const lines = failed.length ? [`${failed.length} of ${card.probe?.examples.length ?? 0} examples failed`] : [];
   if (missing.length)
-    parts.push(missing.length === 1 ? "1 field no longer provided" : `${missing.length} fields no longer provided`);
-  return parts.join("; ");
+    lines.push(missing.length === 1 ? "1 field no longer provided" : `${missing.length} fields no longer provided`);
+  return lines;
+}
+
+/** "Hit@1 3 of 5": of the examples the probe ranked the card for, how many ranked it first
+ *  among the catalogue hits for their question; "" when it ranked it for none. An example
+ *  of an earlier server's probe, which has no `card_rank`, is not ranked. */
+export function hitAt1Line(probe: ProbeView | null): string {
+  const ranked = (probe?.examples ?? []).filter((e) => typeof e.card_rank === "number");
+  if (!ranked.length) return "";
+  return `Hit@1 ${ranked.filter((e) => e.card_rank === 1).length} of ${ranked.length}`;
+}
+
+/** What the Hit@1 line counts, its title. */
+export const HIT_AT_1_TITLE = "How many of the card's example questions find this card first among the catalogue hits.";
+
+const pct = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** Each reason code of a mode move in words, with its figure when the server sends the
+ *  figures (to an admin alone). */
+const MOVE_REASON_WORDS: Readonly<Record<string, (s: Readonly<Record<string, number>> | null) => string>> = {
+  reads_high: (s) =>
+    s?.live_calls_per_day !== undefined
+      ? `read live ${fmtInt(Math.round(s.live_calls_per_day))} times a day`
+      : "read live often",
+  latency_over_share: (s) =>
+    s?.live_p95_share !== undefined ? `p95 at ${pct(s.live_p95_share)} of the deadline` : "slow upstream",
+  rate_limited: (s) =>
+    s?.rate_limited_share !== undefined
+      ? `${pct(s.rate_limited_share)} of calls rate limited`
+      : "rate limited upstream",
+  repeats: (s) => (s?.repeat_share !== undefined ? `${pct(s.repeat_share)} of calls repeat` : "the same calls repeat"),
+  reads_low: (s) =>
+    s?.reads_per_week !== undefined ? `copies read ${s.reads_per_week.toFixed(1)} times a week` : "copies seldom read",
+  cost_high: (s) => (s?.sync_cost_usd !== undefined ? `${usd(s.sync_cost_usd)} to keep them` : "copies cost to keep"),
+  capped_by_terms: () => "as far as the terms allow",
+  capped_by_capability: () => "as far as its proven capabilities allow",
+};
+
+/** One mode move in words: "Move documents from live to rolling (28 days): read live 60
+ *  times a day, p95 at 60% of the deadline". A reason code this dashboard has no words for
+ *  shows as itself. */
+export function moveLine(move: ModeMove): string {
+  const why = move.reasons.map((r) => (Object.hasOwn(MOVE_REASON_WORDS, r) ? MOVE_REASON_WORDS[r](move.signals) : r));
+  const head = `Move ${move.data_set} from ${rungWords(move.current)} to ${rungWords(move.to)}`;
+  return why.length ? `${head}: ${why.join(", ")}` : head;
 }
 
 /** The rest of each `summary` line that names this card: "follows 500 channels". */

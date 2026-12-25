@@ -901,9 +901,9 @@ def _postgres(
     monkeypatch: pytest.MonkeyPatch, heads: dict[tuple[str, str], Any]
 ) -> list[tuple[str, str]]:
     """The Postgres authority, holding `heads` by `(namespace, key)`. Returns the reads
-    and head deletes it was sent, in order."""
+    it was sent, in order."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     calls: list[tuple[str, str]] = []
 
@@ -928,13 +928,24 @@ def _postgres(
         calls.append(("heads", namespace))
         return {uri: heads[(namespace, uri)] for uri in uris if (namespace, uri) in heads}
 
-    async def drop_unbacked(org: str, namespace: str, uri: str, version: int) -> None:
-        calls.append((f"drop {uri}@{version}", namespace))
+    async def text_at(
+        org: str,
+        namespace: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        # An owed head's text, as its commit's delivery holds it.
+        calls.append(("text", namespace))
+        owed = [u for u, (_, o) in at.items() if o]
+        rows = {u: {c: heads[(namespace, u)].row.get(c, "") for c in columns} for u in owed}
+        return rows
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", drop_unbacked)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     return calls
 
 
@@ -944,9 +955,9 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     """Under the Postgres authority each of the two reads also reads the heads: a
     readable namespace costs two ClickHouse and two Postgres statements, none of them
     sequential. A published head ClickHouse does not show costs the text read one more
-    ClickHouse read with sequential consistency, and the delete of that head when that
-    read does not find it either: what `get_many_by_uris` does for every reader. A
-    source with no head costs each read one more sequential ClickHouse read."""
+    ClickHouse read with sequential consistency and no Postgres statement more: what
+    `get_many_by_uris` does for every reader. A source with no head costs each read one
+    more sequential ClickHouse read."""
     from server.knowledge.store import pg_documents
 
     namespaces = [NS, "a", "b", "c"]
@@ -972,7 +983,7 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     assert await _check(_cite("one"), _cite("two")) == [FOUND] * 2
     assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 2
     assert ch.statements(TEXT_SQL)[1].params["uris"] == ["one"]
-    assert postgres == [("head_revisions", NS), ("heads", NS), ("drop one@999", NS)]
+    assert postgres == [("head_revisions", NS), ("heads", NS)]
     assert docs.sequential == [False, False, True]
 
     # No document has a head, as before the authority mover copies them: the worst case.
@@ -990,7 +1001,7 @@ async def test_under_postgres_a_source_with_no_head_is_confirmed_sequentially(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Postgres holds no head of a source with no row left (a commit taken back by
-    `drop_version`, a head `drop_unbacked` deleted), of an erased one, of one written
+    `drop_version`), of an erased one, of one written
     before the namespace had heads, or of a key it cannot store. A replica behind may
     still show such a source live, so a live answer read without sequential consistency
     is read again with it: a source since taken back or erased is missing, never
@@ -1466,7 +1477,7 @@ def test_help_row_requires_citations_and_purpose_fits() -> None:
 
     op = OPERATIONS_BY_NAME[OP]
     row = mcp_op._row(op, mcp_op._purpose(op))
-    assert row["required"] == ["citations"] and row["optional"] == ["include_turns"]
+    assert row["required"] == ["citations"] and row["optional"] == ["audience", "include_turns"]
     purpose = row["purpose"]
     assert purpose.endswith("citations=[{ref:{key,version},quote}].")
     assert TOOL_DESCRIPTIONS[OP].startswith(purpose + " ")
@@ -1622,15 +1633,22 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
 
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
-    found meeting quote, and nothing for a document that is no meeting or chat."""
-    from types import SimpleNamespace
+    found meeting quote, and nothing when the check passes no discussion kind."""
+    from server.knowledge.store.documents import DocumentRow
 
-    row = SimpleNamespace(
+    # a recording source's meeting
+    row = DocumentRow(
+        org="acme",
         namespace="team",
         source_uri="https://api.zoom.us/v2/meetings/abc/recordings",
-        revision=3,
+        doc_id="d",
         title="Weekly sync",
-        metadata='{"discussion_kind": "meeting", "source_link": "http://insecure", '
+        content=_MEETING,
+        version=1,
+        revision=3,
+        ingested_at=datetime.fromisoformat("2026-11-03T15:00:00"),
+        metadata='{"source_kind": "recording", "source_name": "weekly", '
+        '"ingested_format": "transcript", "source_link": "http://insecure", '
         '"source_modified_at": "2026-11-03T14:00:00+00:00"}',
     )
     answer = app._verdicts([_pending(0, "ship on Tuesday")], _MEETING, 3, place=True)[0]

@@ -4,7 +4,6 @@ import { load } from "js-yaml";
 
 import { withContentMetadata } from "./content-metadata.mjs";
 import {
-  escapeMdxPlaceholders,
   englishRoute,
   landingWithSearch,
   normalizeTranslatedTitle,
@@ -161,13 +160,6 @@ test("sets the search title and description on a translated docs homepage", () =
       '  description: "AI 에이전트를 위한 공유 메모리와 코드 인덱스."\n---\n\n' +
       `${stamp}\n\n문서 본문.\n`,
   );
-});
-
-test("escapes uppercase placeholders without rewriting HTML", () => {
-  const source = "<details>\n<summary>Schedule</summary>\nOn <YYYY-MM-DD>.\n</details>\n`<token>`\n";
-  const expected = "<details>\n<summary>Schedule</summary>\nOn &lt;YYYY-MM-DD&gt;.\n</details>\n`<token>`\n";
-
-  assert.equal(escapeMdxPlaceholders(source), expected);
 });
 
 test("renders numbered source sections as Steps only in prepared content", () => {

@@ -42,7 +42,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import hashlib
 import json
 import posixpath
 import re
@@ -67,13 +66,21 @@ if TYPE_CHECKING:
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
 # Every string a `loom docs` command prints of its own, by key; `loom call` prints
 # `cli.no_terminal` and `cli.declined` too, and a command that prints a refusal through
-# `refused_lines` prints `cli.refused_field` and `cli.refused_more` under it.
+# `refused_lines` prints `cli.refused_field`, `cli.refused_row` with its
+# `cli.refused_row_user` and `cli.refused_row_session`, and `cli.refused_more` under it.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     # One line a field of a refused request, under the refusal.
     "cli.refused_field": "  {where}: {message}",
-    # After the field lines: how many errors the server counted and did not list. The
-    # server package's commands and the dashboard count in the same words.
+    # One line a memory row a refused restore or rollback names, under the refusal: its
+    # key and agent, then the user and the session it has (`who`). Each name stands
+    # between quotes (`_quoted`), so a key that ends as the line does reads as a key.
+    "cli.refused_row": "  {key} (agent {agent}{who})",
+    "cli.refused_row_user": ", user {user}",
+    "cli.refused_row_session": ", session {session}",
+    # After the field lines: how many errors the server counted and did not list, and
+    # after the row lines how many rows. The server package's commands and the dashboard
+    # count in the same words.
     "cli.refused_more": "  and {n} more not listed",
     # What a command refuses before it sends a request.
     "cli.usage": "loom docs {cmd}: {message}",
@@ -313,7 +320,12 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
-    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines, -n or --fresh",
+    "cli.files.turns_one_address": "loom docs cat: --turns reads one address",
+    "cli.files.cat_orgs": (
+        "loom docs cat: the addresses are in more than one org ({orgs}); read each org's "
+        "documents in a cat of its own"
+    ),
     "cli.files.pages_alone": (
         "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns"
     ),
@@ -323,6 +335,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.cut_short": "the server cut its answer and names no call that reads on",
     "cli.files.changed": "the document changed between two pages, which do not join; read it again",
     "cli.files.unsupported": "this server does not support {field}",
+    # What --fresh says of each document printed, after the documents: `outcome` is
+    # changed or unchanged, or the state of one no longer present at its source.
+    "cli.files.fresh": "{address}: fresh: read {read_at}, {outcome}",
+    "cli.files.fresh_unavailable": "{address}: fresh unavailable: {reason}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (
@@ -332,9 +348,13 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.live_sources": (
         "live_sources is not read here: loom call knowledge.search prints the live section"
     ),
+    "cli.search.whole_alone": "--whole needs --exact",
     "cli.search.where_revision": "revision {n}",
     "cli.search.speakers_more": "{names} and {n} more",
-    "cli.search.where_from": "from {name}",
+    "cli.search.where_created": "created {at}",
+    "cli.search.where_from": "synced from {name}",
+    "cli.search.where_from_kind": "({kind})",
+    "cli.search.where_authority": "authority {authority}",
     "cli.search.where_recorded": "recorded {at}",
     "cli.search.where_key": "key {path}",
     "cli.search.where_page": "page {n}",
@@ -626,11 +646,19 @@ def add_parser(sub: Any) -> None:
     cli_docs_deleted.add_parser(actions, common)
 
 
+# The help of `--audience` on `loom call` and the `loom docs` commands.
+AUDIENCE_HELP = (
+    "Answer audience: who will read the answer (group:<id>, everyone, public or a person), "
+    "sent as X-Loom-Audience (default: LOOM_AUDIENCE)"
+)
+
+
 def common_options(namespace_help: str) -> argparse.ArgumentParser:
     """The options every `loom docs` command takes, with what `--namespace` means for it."""
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--namespace", help=namespace_help)
     common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument("--audience", help=AUDIENCE_HELP)
     common.add_argument(
         "--server",
         help=SERVER_HELP,
@@ -780,7 +808,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             # in the code plane's org. A document target may name its own namespace: the
             # token's default is asked only when it names none (`resolve_document`).
             code = args.action == "from-code"
-            later = not args.namespace and bool(_document_target(args))
+            later = not args.namespace and _names_document(args)
             async with docs_session(
                 args, base_url, defaults_namespace=not (code or later), plane=code
             ) as agent:
@@ -795,14 +823,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return asyncio.run(go())
 
 
-def _document_target(args: argparse.Namespace) -> str:
-    """The document the action names (`cat`'s address, a target, `--uri`), '' for none."""
-    return str(
-        getattr(args, "address", None)
-        or getattr(args, "target", None)
-        or getattr(args, "uri", None)
-        or ""
-    )
+def _names_document(args: argparse.Namespace) -> bool:
+    """Whether the action names a document: `cat`'s addresses, a target or `--uri`."""
+    return any(getattr(args, name, None) for name in ("address", "target", "uri"))
 
 
 @contextlib.asynccontextmanager
@@ -829,6 +852,8 @@ async def docs_session(
         base_url=base_url,
         profile=args.profile,
         consumer=consumer,
+        # A command outside `loom docs` takes no --audience; LOOM_AUDIENCE still applies.
+        audience=getattr(args, "audience", None),
         **agent_options(),
     )
     try:
@@ -889,7 +914,10 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
     refusal lists, in the server's order, as its field and what is wrong with it, then how
     many errors the server counted and did not list (`errors_more`, a whole number of 1 or
     more). An entry of `errors` that is not an object (a policy refusal lists texts) has
-    no line."""
+    no line. A refused namespace restore or rollback lists memory rows in place of errors
+    (`refused_rows`): each prints its key and agent, and its user and session when it
+    has one (`_refused_row`), then how many of the rows the server counted
+    (`refused_rows_total`) it did not list."""
     listed = detail.get("errors")
     lines = []
     for named in listed if isinstance(listed, list) else []:
@@ -899,10 +927,42 @@ def refused_lines(detail: Mapping[str, Any]) -> list[str]:
             # A refusal of the whole call names no field: its sentence alone.
             field = CLI_TEXT["cli.refused_field"].format(where=where, message=message)
             lines.append(field if where else f"  {message}")
-    more = detail.get("errors_more")
-    if isinstance(more, int) and not isinstance(more, bool) and more >= 1:
+    more = _whole(detail.get("errors_more"))
+    rows = detail.get("refused_rows")
+    if isinstance(rows, list):
+        lines += [_refused_row(row) for row in rows if isinstance(row, Mapping)]
+        more = _whole(detail.get("refused_rows_total")) - len(rows)
+    if more >= 1:
         lines.append(CLI_TEXT["cli.refused_more"].format(n=more))
     return [_escaped(text) for text in lines]
+
+
+def _whole(n: object) -> int:
+    """`n` when a refusal's detail holds a whole number there, else 0."""
+    return n if isinstance(n, int) and not isinstance(n, bool) else 0
+
+
+# The user and the session of a memory row that has none.
+_NO_ONE = ("", "-")
+
+
+def _refused_row(row: Mapping[str, Any]) -> str:
+    """The line of one entry of `refused_rows`: the row's key and agent, then its user
+    and its session when the row has one, each between quotes."""
+    who = ""
+    for word, column in (("user", "user_id"), ("session", "session_id")):
+        name = str(row.get(column) or "")
+        if name not in _NO_ONE:
+            who += CLI_TEXT[f"cli.refused_row_{word}"].format_map({word: _quoted(name)})
+    return CLI_TEXT["cli.refused_row"].format(
+        key=_quoted(row.get("memory_key") or ""), agent=_quoted(row.get("agent") or ""), who=who
+    )
+
+
+def _quoted(name: object) -> str:
+    """`name` between single quotes, with each backslash and each single quote of it
+    after a backslash: the text between the quotes is the name and nothing else."""
+    return "'" + str(name).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def refuse_not_applied(fields: Sequence[str], *, what: Done) -> int:
@@ -982,7 +1042,7 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
         wanted = ref.removeprefix("repo:")
         return [r for r in rows if wanted in (r["namespace"], _repo_id(r))]
     if hosted := _checkout.canonical_remote(ref):
-        rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
+        rid = _checkout.repo_id(ref)
         return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
     key = _checkout.owner_name(ref)
     if ":" in key:

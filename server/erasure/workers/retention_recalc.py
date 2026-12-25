@@ -17,6 +17,7 @@ from datetime import timedelta
 from typing import Any
 
 from server.core.ch import get_client
+from server.core.replicas import REPLICA_SKEW_S
 from server.erasure.domain.retention_restamp import Entry
 from server.erasure.store import retention_recalc as store
 from server.settings import settings
@@ -61,7 +62,7 @@ async def recalculate_table(
         return await _covered(ch, table, started)
     # Only a recalculation created after the lowering was on the table covers it.
     # A round's start and a mutation's create_time can come from two replicas' clocks.
-    margin = timedelta(seconds=retention_state.CLOCK_MARGIN_S)
+    margin = timedelta(seconds=REPLICA_SKEW_S)
     since = min(e.recalc_issued_at for e in started) - margin
     running = 0
     for partition in await store.partitions(table, started, ch=ch):
@@ -103,7 +104,7 @@ async def recalculate_default(ch: Any, state: retention_state.TableState) -> dic
             return await _default_covered(ch, state)
     elif not await retention_overrides.current_ttl(ch, table):
         return await _default_covered(ch, state)
-    since = state.recalc_issued_at - timedelta(seconds=retention_state.CLOCK_MARGIN_S)
+    since = state.recalc_issued_at - timedelta(seconds=REPLICA_SKEW_S)
     running = 0
     for partition in await store.all_partitions(table, ch=ch):
         if not await store.check_or_submit_recalculation(table, partition, since=since, ch=ch):

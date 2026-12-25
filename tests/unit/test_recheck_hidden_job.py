@@ -70,7 +70,12 @@ def copies(world: World, monkeypatch: pytest.MonkeyPatch) -> list[chunks_repo.Ch
     ) -> list[chunks_repo.RevisionChunk]:
         return [
             chunks_repo.RevisionChunk(
-                c["chunk_idx"], c["hidden_reason"], c["hidden_passage"], c["hidden"], c["content"]
+                c["chunk_idx"],
+                c["hidden_reason"],
+                c["hidden_passage"],
+                c["hidden"],
+                c["content"],
+                bool(c.get("keys")),
             )
             for c in _served(world, uri, upto_version)
         ]

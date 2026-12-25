@@ -1101,18 +1101,15 @@ async def _chat(
 ) -> str:
     # bench/judges.py shapes the request for the provider and model family
     # (reasoning models get output headroom and no temperature).
-    reply, u = await achat(
+    return await achat(
         client,
         model,
         prompt,
         max_tokens=max_tokens,
         system=system,
         api_key="" if is_claude(model) else api_key,
+        usage=usage,
     )
-    usage["tin"] += u["prompt_tokens"]
-    usage["tout"] += u["completion_tokens"]
-    usage["calls"] += 1
-    return reply
 
 
 async def judge_label(

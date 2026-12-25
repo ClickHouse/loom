@@ -283,7 +283,7 @@ def _judged(
         elif head is None:
             at = None
         else:
-            at = {"version": head.version, "content_sha256": head.content_sha256}
+            at = plans.row_read(head)
         why = plan_rules.stale_reason(item, at, answers)
         if why:
             stale.append(plan_rules.outcome(item["item"], plan_rules.ITEM_STALE, reason=why))
@@ -694,7 +694,7 @@ async def handle_knowledge_corrections_apply(
             "the accept ran out of its time; send it again to go on", retry_after_s=1
         ) from e
     return KnowledgeCorrectionsApplyOutput(
-        correction=await corrections.served_to(row, caller, checks),
+        correction=await corrections.served_to(row, caller, checks, written=True),
         outcomes=corrections.served_outcomes(row),
         reports=corrections.served_reports(row),
     )

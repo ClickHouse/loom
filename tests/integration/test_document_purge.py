@@ -106,8 +106,8 @@ async def _records(org: str, ns: str, state: str) -> list[Removal]:
 async def _purge(org: str, ns: str) -> tuple[int, int, int]:
     """The worker's batch over the namespace's removed records, purged and recorded:
     (purged, left, deferred)."""
-    batch = await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
-    counts = await worker._record_run([batch], "p_t2")
+    batch = await document_removals.purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    counts = await worker._record(batch, "p_t2")
     return counts["purged"], counts["left"], counts["deferred"]
 
 
@@ -656,3 +656,49 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     purged_hits = await through_the_index(purged_text)
     assert kept_hits[:1] == [kept]
     assert uri not in purged_hits
+
+
+def _hold_document(ch_client: Any, org: str, ns: str, uri: str) -> None:
+    """One active legal hold of the namespace on the address: the columns a hold needs;
+    the rest take their defaults."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.legal_holds",
+        [[org, ns, 1, "active", "Matter 14", [("document", uri, "")], ACTOR, now, 1]],
+        column_names=[
+            "org",
+            "namespace",
+            "hold_no",
+            "state",
+            "reason",
+            "targets",
+            "placed_by",
+            "placed_at",
+            "version",
+        ],
+    )
+
+
+async def test_a_purge_keeps_the_original_a_held_deleted_document_names(ch_client: Any) -> None:
+    """Two removed documents of one namespace name the same original bytes, and a legal
+    hold covers the address of the first. The purge pass writes the held document's
+    record `deferred` and purges the other; the original stays, as the stored head of
+    the held document names it."""
+    org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
+    held, free = "notes/held.md", "notes/free.md"
+    original = f"%PDF shared original {uuid.uuid4().hex}".encode()
+    sha = hashlib.sha256(original).hexdigest()
+    await _add(org, ns, held, "The plan as it was filed.", original=original)
+    await _add(org, ns, free, "A second filing of the same plan.", original=original)
+    for uri in (held, free):
+        assert (await _remove(org, ns, uri)).removed == [uri]
+    _hold_document(ch_client, org, ns, held)
+    assert await blobs.locate(org, ns, sha) is not None
+
+    assert await _purge(org, ns) == (1, 0, 1)
+    await _gone(ch_client, org, ns, free)
+    assert await blobs.locate(org, ns, sha) is not None
+    (deferred,) = await _records(org, ns, "deferred")
+    (purged,) = await _records(org, ns, "purged")
+    assert (deferred.source_uri, purged.source_uri) == (held, free)
+    assert "documents" in _left(ch_client, org, ns, held)

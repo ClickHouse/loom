@@ -35,6 +35,7 @@ def _row(namespace: str, uri: str) -> dict[str, Any]:
         "namespace": namespace,
         "source_uri": uri,
         "title": uri.upper(),
+        "source_class": "",
         "tags": [],
         "ingested_at": AT,
         "chunk_count": 2,

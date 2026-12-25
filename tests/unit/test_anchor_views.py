@@ -147,7 +147,7 @@ async def _outline(
     doc = doc or _doc()
     chunks = chunk_document(doc.content, spec=window_spec(500, 1.0))
     query = KnowledgeOutlineInput(org="acme", namespace="docs", source_uri=doc.source_uri)
-    output = _outline_output(query, doc.title, chunks, {})
+    output = _outline_output(query, doc.title, doc.source_class, chunks, {})
     return await anchor_views.outline(output, doc, chunks, found, marks)
 
 
@@ -428,6 +428,7 @@ def _list_row(uri: str) -> DocumentListRow:
         "namespace": "docs",
         "source_uri": uri,
         "title": "T",
+        "source_class": "",
         "tags": [],
         "ingested_at": T0,
         "superseded_at": None,

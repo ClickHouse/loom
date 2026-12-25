@@ -16,9 +16,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
@@ -29,7 +30,7 @@ DEFAULT_FETCH_CHARS = 4_000
 DEFAULT_TTL_SECONDS = 7 * 86_400
 
 
-class ContextOffloadInput(_Identity, PerItemInput):
+class ContextOffloadInput(_Identity, PerItemInput, AudienceInput):
     # The text to park; larger than `LOOM_CONTEXT_OFFLOAD_MAX_BYTES` (UTF-8 bytes) is a 413.
     content: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
     # Empty = content-addressed (`blob/<sha256 prefix>`): parking the same
@@ -44,7 +45,7 @@ class ContextOffloadInput(_Identity, PerItemInput):
     ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
 
 
-class ContextOffloadOutput(BaseModel):
+class ContextOffloadOutput(AudienceEcho):
     # The key to fetch the content by: the one given, or `blob/<sha256 prefix>`.
     blob_key: str
     # Size of the stored content in UTF-8 bytes.
@@ -62,7 +63,7 @@ class ContextOffloadOutput(BaseModel):
     pointer: Annotated[str, CONTENT]
 
 
-class ContextFetchInput(_Identity, ReplyChars, PerItemInput):
+class ContextFetchInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # The key `context.offload` returned.
     blob_key: str = Field(min_length=1, max_length=200)
     # Character offset to start the slice at; with `pattern`, how many matches to skip.
@@ -78,7 +79,7 @@ class ContextFetchInput(_Identity, ReplyChars, PerItemInput):
     context_lines: int = Field(default=0, ge=0, le=10)
 
 
-class ContextFetchOutput(BaseModel):
+class ContextFetchOutput(AudienceEcho):
     # False when no live, unexpired blob has this key in the namespace.
     found: bool
     # Echo of the input `blob_key`.

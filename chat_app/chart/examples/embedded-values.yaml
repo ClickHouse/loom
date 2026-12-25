@@ -1,0 +1,30 @@
+# A lint and render input only: the image and the addresses are placeholders.
+image: registry.example/loom/chat-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+config:
+  loom:
+    url: https://loom.example.com
+    org: acme
+    namespace: handbook
+    client_id: chat-app
+  platform:
+    adapter: slack
+  identity:
+    email_domains: [example.com]
+  ui:
+    help_pointer: "#help"
+secrets:
+  loomKey: { name: chat-app-loom-key, key: key.pem }
+  platform: { name: chat-app-platform }
+network:
+  dns:
+    nameservers: [192.0.2.53]
+    pods:
+      - namespace: kube-system
+        matchLabels:
+          k8s-app: kube-dns
+  # The platform's API and the Loom server.
+  httpsCidrs:
+    - cidr: 192.0.2.0/24
+      port: 443
+    - cidr: 198.51.100.10/32
+      port: 443

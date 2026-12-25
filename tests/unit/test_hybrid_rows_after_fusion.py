@@ -26,6 +26,7 @@ from server.knowledge.app import lexical_leg, pg_serving, search, search_legs
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import pg_documents
+from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 from tests.unit.test_lexical_ranked_page import Chunks, Key, Row, _key, _q
 
 _HIT_COLUMNS = ("content", "context", "tags", "chunk_metadata")
@@ -132,7 +133,7 @@ async def _fused(
     table = _Table(lexical, retired=retired)
     _serve(monkeypatch, table, vector)
     legs = await search_legs.collect(
-        _q(top_k=top_k), "hybrid", lexical_weight=1.0, pooled_rows=pooled_rows
+        _q(top_k=top_k), "hybrid", fusion=DEFAULT_FUSION, pooled_rows=pooled_rows
     )
     page, dropped = await legs.read(await legs.ranked(), keep)
     return page, dropped, table
@@ -336,7 +337,7 @@ async def test_a_stale_version_ranked_above_the_served_one_leaves_it_on_the_page
     captured: list[search_legs.LegPools] = []
 
     async def fetch(width: int) -> list[ChunkHit]:
-        legs = await search_legs.collect(_q(top_k=width), "hybrid", lexical_weight=1.0)
+        legs = await search_legs.collect(_q(top_k=width), "hybrid", fusion=DEFAULT_FUSION)
         captured[:] = [legs]
         return await legs.ranked()
 
@@ -391,7 +392,7 @@ async def test_lexical_mode_reads_the_page_as_before(monkeypatch: pytest.MonkeyP
     lexical, vector = _staggered()
     table = _Table(lexical)
     _serve(monkeypatch, table, vector)
-    legs = await search_legs.collect(_q(top_k=4), "lexical", lexical_weight=1.0)
+    legs = await search_legs.collect(_q(top_k=4), "lexical", fusion=DEFAULT_FUSION)
     ranked = await legs.ranked()
     assert table.sent() == ["ranking", "rows"]
     assert table.read("rows") == [_key(i) for i in range(4)]
@@ -429,6 +430,11 @@ async def test_a_hit_both_legs_return_takes_the_vector_legs_row() -> None:
         unread=True,
     )
     for semantic, keyed in (([read], []), ([], [read])):
-        (fused,) = search.fuse_rrf(semantic, [ranked], keyed=keyed, top_k=5)
+        (fused,) = search.fuse_rrf(
+            {"semantic": semantic, "lexical": [ranked], "keys": keyed},
+            top_k=5,
+            weights=DEFAULT_WEIGHTS,
+            k=DEFAULT_FUSION.k,
+        )
         assert (fused.content, fused.context, fused.tags) == ("text", "c", ["t"])
         assert fused.distance == 0.2 and fused.lexical_score == 3.0 and not fused.unread

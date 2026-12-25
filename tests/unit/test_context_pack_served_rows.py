@@ -639,6 +639,8 @@ def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
         "confidence": 0.7,
         "pinned": 0,
         "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "-",
         "updated_at": datetime(2026, 9, 11, 12, 0),
         "created_at": datetime(2026, 3, 2, 9, 0),
         "matched_files": [],
@@ -646,7 +648,7 @@ def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
 
     def memory_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         # The row names no file itself: only its link reaches it, in its own namespace.
-        reached = params["ns"] == home and "id-fix" in params.get("linked", [])
+        reached = params.get("ls_t0") == home and "id-fix" in params.get("linked", [])
         return [row] if reached else []
 
     async def for_paths(

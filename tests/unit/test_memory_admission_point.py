@@ -10,9 +10,12 @@ from typing import Any
 import pytest
 
 from server.core import content_keys
+from server.core.errors import LoomServerError
 from server.memory import store
 from server.memory.domain.admission import admit
 from server.memory.domain.proposal_review import enforce_review, reviewed_changes
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.review_policy import INDEPENDENT
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store.rows import identity_key
 from tests.unit.memory_rows import CONTENT_KEY, sealed
@@ -47,12 +50,13 @@ def calls(node: ast.AST, name: str) -> list[ast.Call]:
 
 
 def test_both_commit_functions_call_admit() -> None:
-    """Fails when a commit function drops its admission, or when the ClickHouse one
-    admits after it marked its holders as owing an insert."""
+    """Fails when a commit function drops its admission or hands it no memory protection,
+    or when the ClickHouse one admits after it marked its holders as owing an insert."""
     checked_write = function(WRITE_FENCE, "checked_write")
     commit_versions = function(PG_MEMORY, "commit_versions")
-    assert len(calls(checked_write, "admit")) == 1
-    assert len(calls(commit_versions, "admit")) == 1
+    for commit in (checked_write, commit_versions):
+        (admission,) = calls(commit, "admit")
+        assert "protection" in {k.arg for k in admission.keywords}
     marks = calls(checked_write, "mark")
     assert marks, "checked_write no longer marks its holders"
     assert calls(checked_write, "admit")[0].lineno < marks[0].lineno
@@ -152,8 +156,7 @@ async def _commit(
     from contextlib import asynccontextmanager
 
     from server.core import pg
-    from server.core.errors import LoomServerError
-    from server.memory.domain import review_policy
+    from server.memory.domain import protection
     from server.memory.store import pg_memory
 
     head = _row()
@@ -169,7 +172,11 @@ async def _commit(
     new = store.build_memory_version_row(head, value="new content", version=head.version + 1)
     try:
         await pg_memory.commit_versions(
-            [new], [{}], writer=writer, rules={("o", "ns"): review_policy.INDEPENDENT}
+            [new],
+            [{}],
+            writer=writer,
+            rules={("o", "ns"): INDEPENDENT},
+            protection=protection.NONE,
         )
     except LoomServerError as e:
         return conn.sent, e
@@ -288,10 +295,10 @@ def test_admit_refuses_what_enforce_review_refuses(
         with pytest.raises(PermissionError):
             enforce_review([row], heads)
         with pytest.raises(PermissionError, match="independent human administrator"):
-            admit([row], heads, writer="human:test", rules={}, suite=answer)
+            admit([row], heads, writer="human:test", rules={}, protection=frozenset(), suite=answer)
     else:
         enforce_review([row], heads)
-        admit([row], heads, writer="human:test", rules={}, suite=answer)
+        admit([row], heads, writer="human:test", rules={}, protection=frozenset(), suite=answer)
 
 
 def test_admit_passes_a_permitted_reviewed_change() -> None:
@@ -302,24 +309,64 @@ def test_admit_passes_a_permitted_reviewed_change() -> None:
     )
     heads = {identity_key(head): head}
     with pytest.raises(PermissionError):
-        admit([accepted], heads, writer="human:test", rules={}, suite=_uncovered(accepted))
+        admit(
+            [accepted],
+            heads,
+            writer="human:test",
+            rules={},
+            protection=frozenset(),
+            suite=_uncovered(accepted),
+        )
     with reviewed_changes([head], [accepted]):
         enforce_review([accepted], heads)
-        admit([accepted], heads, writer="human:test", rules={}, suite=_uncovered(accepted))
+        admit(
+            [accepted],
+            heads,
+            writer="human:test",
+            rules={},
+            protection=frozenset(),
+            suite=_uncovered(accepted),
+        )
 
 
 def test_an_empty_batch_is_admitted() -> None:
-    admit([], {}, writer="human:test", rules={}, suite=SuiteAnswer())
+    admit([], {}, writer="human:test", rules={}, protection=frozenset(), suite=SuiteAnswer())
 
 
 def test_the_docstring_states_the_order() -> None:
-    """Fails when the admission's docstring stops naming its three checks in order:
-    the permit, the review rule, the required suite."""
+    """Fails when the admission's docstring stops naming its four checks in order: the
+    permit, the memory protection, the review rule, the required suite."""
     doc = admit.__doc__ or ""
-    permit = doc.index("pending-content permit")
-    rule = doc.index("review rule")
-    suite = doc.index("required regression suite")
-    assert permit < rule < suite
+    checks = (
+        "pending-content permit",
+        "memory protection",
+        "namespace's review rule",
+        "required regression suite",
+    )
+    assert [doc.index(c) for c in checks] == sorted(doc.index(c) for c in checks)
+
+
+def test_protection_is_judged_before_the_review_rule() -> None:
+    """New shared text over a memory a person pinned earns both refusals. The agent is told
+    the memory is protected, not that a person must review its text."""
+    head = _row(pinned=True, status="active")
+    new = store.build_memory_version_row(head, value="new content", version=head.version + 1)
+    scope = (head.org, head.namespace)
+
+    def refusal(protection: frozenset[tuple[str, str]]) -> LoomServerError:
+        with pytest.raises(LoomServerError) as refused:
+            admit(
+                [new],
+                {identity_key(head): head},
+                writer="process:bot",
+                rules={scope: INDEPENDENT},
+                protection=protection,
+                suite=_uncovered(new),
+            )
+        return refused.value
+
+    assert isinstance(refusal(frozenset({scope})), MemoryProtectedError)
+    assert refusal(frozenset()).extra == {"reason": "review_required"}
 
 
 def test_a_check_is_a_required_keyword() -> None:

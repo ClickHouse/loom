@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import ch_names
+from server.core.naming import not_reserved_sql
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -35,13 +36,13 @@ _SOURCES = """WITH
 scope AS (SELECT r.1 AS org, r.2 AS namespace FROM (SELECT arrayJoin(scope_rows) AS r)),
 restricted AS (SELECT r.1 AS org, r.2 AS namespace FROM (SELECT arrayJoin(restricted_rows) AS r))"""
 
-# The namespaces the SQL user was granted, less restricted ones and the private ones. The
+# The namespaces the SQL user was granted, less restricted ones and reserved names. The
 # same text as the migrations' views.
-_SCOPE = """((org, namespace) IN (SELECT org, namespace FROM scope)
+_SCOPE = f"""((org, namespace) IN (SELECT org, namespace FROM scope)
            OR org IN (SELECT org FROM scope WHERE namespace = '*')
            OR (SELECT count() FROM scope WHERE org = '*') > 0)
       AND (org, namespace) NOT IN (SELECT org, namespace FROM restricted)
-      AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')"""
+      AND {not_reserved_sql()}"""
 
 # One row per message key, as the ClickHouse-only text gives. A key is left out when its
 # rows carry the ClickHouse stamp or a state version tombstones it, and its user is the

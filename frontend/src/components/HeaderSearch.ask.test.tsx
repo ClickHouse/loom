@@ -64,7 +64,7 @@ const panelViolations = async () =>
   );
 
 /** The scope of an answer that made no search. */
-const NO_SCOPE = { searched: [], coverage: [] };
+const NO_SCOPE = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
 
 /** The chat request answered: `text`, a supported label for one found source, the end. */
 async function answer(text: string) {
@@ -79,7 +79,20 @@ async function answer(text: string) {
       [{ kind: "memory", text: "[memory:billing/invoices@v1]", verified: true, reason: "", ref: "billing/invoices" }],
       "supported",
       [],
-      { steps: [{ op: "memory.search", text: "Searched memories", ok: true }], cut: false, listed: true },
+      {
+        steps: [
+          {
+            op: "memory.search",
+            ok: true,
+            origin: "host_context",
+            durationMs: 3,
+            phase: "searching",
+            label: "Searching memories",
+          },
+        ],
+        cut: false,
+        listed: true,
+      },
       NO_SCOPE,
     );
     c.end();

@@ -245,6 +245,36 @@ async def test_purpose_lines_read_the_calls_own_drafts(monkeypatch: pytest.Monke
     assert seen == [True, True]
 
 
+async def test_purpose_lines_read_a_hidden_module_as_not_drafted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a module whose newest row the label condition leaves out gives an index
+    page a purpose line, from its live document or from an open draft of it: it reads as
+    not drafted yet, as knowledge.get answers it, while a module beside it is served."""
+    drafted = replace(_meta("a" * 64), purpose="Takes uploads.")
+    live = replace(_meta("b" * 64), purpose="Reads books.")
+    asked: list[tuple[list[str], bool]] = []
+
+    async def of_documents(*_a: Any, **_k: Any) -> list[DraftRow]:
+        return [_draft(1, "human:alice", metadata=json.dumps(meta_json(drafted)))]
+
+    async def head_labels(*_a: Any, **_k: Any) -> dict[str, dict[str, Any]]:
+        head = {"revision": 1, "metadata": json.dumps(meta_json(live))}
+        return {"code-doc:lib": head, "code-doc:app": head}
+
+    async def label_hidden(org: str, namespace: str, uris: list[str], **_k: Any) -> set[str]:
+        asked.append((uris, sequential_reads_active()))
+        return {URI, "code-doc:lib"}
+
+    monkeypatch.setattr(store, "of_documents", of_documents)
+    monkeypatch.setattr(code_drafts.documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(code_drafts.documents_repo, "label_hidden", label_hidden)
+    uris = [URI, "code-doc:lib", "code-doc:app"]
+    lines = await code_drafts.purpose_lines("o", "ns", uris)
+    assert lines == {URI: None, "code-doc:lib": None, "code-doc:app": "Reads books."}
+    assert asked == [(uris, True)]
+
+
 async def test_refuse_protected_judges_an_agent_as_the_write_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

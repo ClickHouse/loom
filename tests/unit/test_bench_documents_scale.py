@@ -202,13 +202,24 @@ def test_one_system_log_is_flushed_alone() -> None:
     assert store.commands == ["SYSTEM FLUSH LOGS query_log", "SYSTEM FLUSH LOGS"]
 
 
-def test_a_server_on_a_paid_embedder_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_server_on_a_paid_embedder_or_another_width_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The run is free: a server that would embed each query with a provider must not start it.
-    health = {"embedding_model": "text-embedding-3-large", "build_commit": "b"}
+    health: dict[str, object] = {
+        "embedding_model": "text-embedding-3-large",
+        "embedding_dim_configured": 3072,
+        "build_commit": "b",
+    }
     monkeypatch.setattr(ds.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
     with pytest.raises(SystemExit, match="LOOM_EMBEDDING_MODEL=fake-ngram-3072"):
         ds.free_server("http://x")
-    health["embedding_model"] = "fake-ngram-3072"
+    # The fake embedder takes its width from LOOM_EMBEDDING_DIM: a stock `.env` sets 384,
+    # and its vectors would not be the width of the rows the run loads.
+    health.update(embedding_model="fake-ngram-3072", embedding_dim_configured=384)
+    with pytest.raises(SystemExit, match="at 384 dimensions.*LOOM_EMBEDDING_DIM=3072"):
+        ds.free_server("http://x")
+    health["embedding_dim_configured"] = 3072
     assert ds.free_server("http://x") == {"build": "b", "embedding_model": "fake-ngram-3072"}
 
 

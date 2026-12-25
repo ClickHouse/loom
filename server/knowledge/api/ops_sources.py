@@ -80,6 +80,8 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     named = ["confirm_channels"] if input.confirm_channels else []
     if input.members_notified:
         named.append("members_notified")
+    if (input.config or {}).get("participants_notified") is True:
+        named.append("participants_notified")
     # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")
@@ -92,14 +94,13 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Whose messages a chat source keeps out of its copies is an admin's choice too.
     if input.exclude_authors is not None:
         named.append("exclude_authors")
+    # Which bots read a mirrored source's documents is a namespace admin's choice.
+    if input.reads_as is not None:
+        named.append("reads_as")
+    # Trusting the org's directory for a source's groups widens who reads its copies.
+    if input.group_evidence is not None:
+        named.append("group_evidence")
     return tuple(named)
-
-
-def _add_person_fields(input: KnowledgeSourceAddInput) -> tuple[str, ...]:
-    # A person's statement (an audience attestation) is theirs to give; a dry run stores none.
-    if input.dry_run:
-        return ()
-    return tuple(sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY))
 
 
 def _remove_person_fields(input: KnowledgeSourceRemoveInput) -> tuple[str, ...]:
@@ -140,7 +141,6 @@ knowledge_source_add = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=source_add_audit_subject,
-    person_fields=_add_person_fields,
 )
 knowledge_source_update = Operation(
     name="knowledge.source.update",
@@ -153,6 +153,9 @@ knowledge_source_update = Operation(
     audit=True,
     audit_subject=source_update_audit_subject,
     person_fields=_update_person_fields,
+    # A dry run previews a `reads_as` mapping or a profile from what the caller may read
+    # now and changes nothing: a retry sent with its key runs it again.
+    dry_run_replays=False,
 )
 # No store request and nothing written: a reader may preview what links name.
 knowledge_source_parse_links = Operation(

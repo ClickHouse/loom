@@ -21,7 +21,7 @@ async def rule_on(org: str, namespace: str) -> bool:
     has every change of it, never from a cache, and a namespace with no row has none; a
     read that fails refuses with 503."""
     rules = await review_gate.rule_of(get_client(), org, namespace)
-    return review_policy.rule_on(rules[(org, namespace)])
+    return review_policy.rule_on(rules[(org, namespace)].review)
 
 
 async def refuse_non_person(

@@ -1,7 +1,8 @@
 """`search.query`'s `exclude` sends each ref to the section that serves it: a document
-hit's ref to the knowledge search, a conversation turn's ref to the conversation
-section, any other ref to the memory search as a key, the scoped repository's searches
-included; and `dedupe` and `collapse_documents` reach the knowledge search."""
+hit's ref to the knowledge search, a catalogue card hit's ref to the catalogue section,
+a conversation turn's ref to the conversation section, any other ref to the memory
+search as a key, the scoped repository's searches included; and `dedupe` and
+`collapse_documents` reach the knowledge search."""
 
 from __future__ import annotations
 
@@ -12,19 +13,20 @@ from typing import Any
 
 import pytest
 
-from server.core.evidence import hit_ref
+from server.core.evidence import card_ref, hit_ref
 from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX, _ConversationHit
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app.loom_search import fanout, handler, repo_decisions
+from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.sections import Seen
 from server.settings import Settings
 from tests.unit._search_plan import plan_of, search_plan, turns_found
 
 DOC = hit_ref("home", "handbook.md", 0, 1)
+CARD = card_ref("home", "source", "handbook")
 TURN = "session:s-1#3"
 
 
@@ -59,13 +61,29 @@ def _turn(ref: str) -> _ConversationHit:
         # A doc: prefix without a digest's form is no hit's ref.
         (["doc:handbook"], Seen(keys=("doc:handbook",))),
         (["session:s-1"], Seen(keys=("session:s-1",))),
-        ([DOC, TURN, "k", DOC, "k"], Seen((DOC,), frozenset({TURN}), ("k",))),
+        ([CARD], Seen(cards=frozenset({CARD}))),
+        # A card: prefix without a digest's form is no card hit's ref.
+        (["card:handbook"], Seen(keys=("card:handbook",))),
+        (
+            [DOC, TURN, "k", DOC, "k", CARD],
+            Seen((DOC,), frozenset({TURN}), ("k",), frozenset({CARD})),
+        ),
     ],
-    ids=["none", "document", "turn", "key", "doc-word", "no-turn", "mixed-once"],
+    ids=[
+        "none",
+        "document",
+        "turn",
+        "key",
+        "doc-word",
+        "no-turn",
+        "card",
+        "card-word",
+        "mixed-once",
+    ],
 )
 def test_each_ref_goes_to_the_section_that_serves_it(refs: list[str], seen: Seen) -> None:
-    # Fails when a document ref reaches the memory search as a key, a turn ref is sent
-    # to the knowledge search, or a ref repeated is excluded twice.
+    # Fails when a document or card ref reaches the memory search as a key, a turn ref
+    # is sent to the knowledge search, or a ref repeated is excluded twice.
     assert loom_plan.seen_refs(refs) == seen
 
 
@@ -118,8 +136,8 @@ def test_the_memory_search_takes_the_other_refs_as_keys() -> None:
 async def test_a_search_at_another_time_leaves_out_the_excluded_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when a search with a time field, which the memory search alone answers,
-    # serves again a key the caller has already seen.
+    # Fails when the memory section of a search with a time field serves again a key the
+    # caller has already seen.
     from server.memory.app.search import past_time
 
     asked: list[MemorySearchInput] = []
@@ -132,9 +150,9 @@ async def test_a_search_at_another_time_leaves_out_the_excluded_keys(
         raise _Asked
 
     monkeypatch.setattr(past_time, "search_at", search_at)
-    at = datetime(2026, 1, 1, tzinfo=UTC)
+    instants: Any = object()
     with pytest.raises(_Asked):
-        await handler.handle_search(_input(known_as_of=at, exclude=["prefs/editor", DOC, TURN]))
+        await fanout._memory_at(_plan(exclude=["prefs/editor", DOC, TURN]), instants)
     assert [i.exclude_keys for i in asked] == [["prefs/editor"]]
 
 

@@ -334,7 +334,7 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
         return None
 
     async def no_memories(*_a, **_k):
-        return [], 0
+        return [], 0, 0
 
     async def insert(rows, **_k):
         inserted.extend(rows)

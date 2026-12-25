@@ -7,6 +7,7 @@ import logging
 import uuid
 from typing import Any, NamedTuple
 
+from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.memory.app.graph_holders import as_text, carried_by, stated_by_live_rows
 from server.memory.app.projections import (
     end_triples_now,
@@ -256,7 +257,10 @@ async def _plan_chunk(
         """,
         params={"org": input.org, "ns": input.namespace, "txt": text, "linked": linked},
     )
-    return tfr.plan_follow(list(open_triples or []), sups), unread
+    # A fact stated with an alias is stored under its verb's name, and the row's text
+    # keeps the alias: a clause is read for the words of each form of the verb.
+    rmap = await relation_map_or_identity(input.org, input.namespace)
+    return tfr.plan_follow(list(open_triples or []), sups, forms=rmap.alias_forms), unread
 
 
 def _supersession(

@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a tracker source credential holding an app's client credentials
+-- (`LINEAR_APP_CREDENTIAL_MIGRATION` in server/knowledge/domain/sources.py).
+-- knowledge.source.add and knowledge.source.rotate accept such a credential only once
+-- every live process runs this version (`machines.fleet_at`): an older build would send
+-- the JSON object to the tracker as an API key.

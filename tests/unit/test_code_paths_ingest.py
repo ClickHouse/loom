@@ -825,9 +825,9 @@ def test_status_lists_the_missing_parts_and_the_indexed_commit(repo: _Repo) -> N
 def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Repo) -> None:
     """What an indexer reads before it ships: the format version and the shape this
     deployment holds the entry to, the stamps and row-shaping settings recorded on it,
-    and its newest batch."""
+    the batch it applied last and its newest batch."""
     out = _status(batch_id="")
-    assert (out.batch_id, out.status, out.total_parts) == ("", "", 0)
+    assert (out.batch_id, out.status, out.total_parts, out.index_shipment) == ("", "", 0, "")
     assert out.format_version == fmt.FORMAT_VERSION and out.shape == fmt.shape_of(_cfg())
     assert out.extractor_stamp == "" and out.settings == {}
     assert (out.stage_stamps, out.language_stamps) == ({}, {})
@@ -841,7 +841,9 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
     first, newest = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
     _ingest(0, batch_id=first)
     _ingest(0, batch_id=newest)
+    repo.state[(ORG, NS, "index_shipment")] = (first, json.dumps({"commit": kit.COMMIT}))
     out = _status(batch_id="")
+    assert out.index_shipment == first
     assert (out.batch_id, out.status, out.parts_received, out.total_parts) == (
         newest,
         "pending",

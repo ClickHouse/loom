@@ -393,16 +393,24 @@ def test_a_user_erasure_leaves_each_attestation_the_user_made_by_erased(
     assert [b["actor"] for b in confirmed["by"]] == ["<erased>"]
 
 
-def _bot_check(team: _Team, bot: str) -> dict[str, Any]:
-    """A memory of WRITER's that the service account `bot` checked, as `memory.get` and
-    then `memory.verify` answered it, read back by id."""
+# The facts a service account checks, by key.
+_CHECKED = {
+    "runner": "Runners use ubuntu.",
+    "disk": "Build disks are wiped after each job.",
+    "cache": "The dependency cache expires weekly.",
+}
+
+
+def _bot_check(team: _Team, bot: str, key: str = "runner") -> dict[str, Any]:
+    """WRITER's memory of `_CHECKED[key]` that the service account `bot` checked, as
+    `memory.get` and then `memory.verify` answered it, read back by id."""
     from server.auth.jwt import mint_token
 
     team.tokens[bot] = mint_token(
         bot, team.org, [team.ns], ["writer"], ttl_seconds=600, is_service_account=True
     )
-    team.call("memory.set", WRITER, agent=AGENT, memory_key="runner", value="Runners use ubuntu.")
-    fact = team.call("memory.get", WRITER, agent=AGENT, memory_key="runner")
+    team.call("memory.set", WRITER, agent=AGENT, memory_key=key, value=_CHECKED[key])
+    fact = team.call("memory.get", WRITER, agent=AGENT, memory_key=key)
     assert team.verify(bot, fact)["verified_by"] == f"process:{bot}"
     was = team.by_id(fact["memory_id"])
     assert (was["verified_by"], was["verification"]) == (f"process:{bot}", "process"), was
@@ -433,48 +441,67 @@ def test_a_user_erasure_rewrites_a_process_check(control_plane_url: str) -> None
 
 @pytest.mark.asyncio
 async def test_a_user_erasure_rewrites_a_process_check_in_the_postgres_heads_and_journal(
-    control_plane_url: str,
+    control_plane_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under the Postgres authority: fails when a user erasure leaves a service account as
-    the verifier in the memory's head or in one of its journal rows, records the check as
-    a person's or changes its time there, or when the rewrite bounded to a time before the
-    check takes one of them."""
+    """Under the Postgres authority: fails when the rewrite leaves a service account as the
+    verifier in a memory's head or in one of its journal rows, records the check as a
+    person's or changes its time there, when a page takes more than its heads and commits
+    or the pages leave a row, or when the rewrite bounded to a time before the checks
+    takes one of them. In pages of one head and one commit, the account's three checks
+    take several; the erasure then completes over the rows they left."""
     from uuid import UUID
 
     from server.core import pg
+    from server.core.ch import get_client
     from server.erasure.store import steps_pg
+    from server.settings import settings
 
     if _server_authority(control_plane_url) != "postgres":
         pytest.skip("the Postgres authority's heads and journal")
     assert pg.enabled(), "the pytest process needs the server's Postgres"
     team = _Team(control_plane_url, "decision-review-erased-bot-pg")
     bot = "ci-bot"
-    memory_id = UUID(_bot_check(team, bot)["memory_id"])
-    # The stored rows' attestations: the head's and each journal row's.
+    ids = [UUID(_bot_check(team, bot, key)["memory_id"]) for key in _CHECKED]
+    # The stored rows' attestations: each head's and each journal row's that has one.
     stored = (
-        "SELECT row->>'verified_by' AS by, row->>'verified_at' AS at FROM loom.memory_current "
-        "WHERE org = $1 AND memory_id = $2 UNION ALL "
-        "SELECT payload->'row'->>'verified_by', payload->'row'->>'verified_at' "
-        "FROM loom.memory_journal WHERE org = $1 AND memory_id = $2"
+        "SELECT memory_id, row->>'verified_by' AS by, row->>'verified_at' AS at "
+        "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[]) UNION ALL "
+        "SELECT memory_id, payload->'row'->>'verified_by', payload->'row'->>'verified_at' "
+        "FROM loom.memory_journal WHERE org = $1 AND memory_id = ANY($2::uuid[])"
     )
-    async with pg.connection() as conn:
-        at = await conn.fetchval(
-            "SELECT row->>'verified_at' FROM loom.memory_current WHERE org = $1 AND memory_id = $2",
-            team.org,
-            memory_id,
-        )
-        held = [(r["by"], r["at"]) for r in await conn.fetch(stored, team.org, memory_id)]
-    assert held.count((f"process:{bot}", at)) >= 2, held
-    # Bounded to a time before the check, the rewrite takes none of them.
-    cut = _at(at) - timedelta(days=1)
-    assert await steps_pg.scrub_pg_verifier(team.org, [bot], before=cut) == 0
+
+    async def attested() -> list[tuple[UUID, str, str]]:
+        async with pg.connection() as conn:
+            rows = await conn.fetch(stored, team.org, ids)
+        return sorted((r["memory_id"], r["by"], r["at"]) for r in rows if r["by"])
+
+    held = await attested()
+    assert {by for _, by, _ in held} == {f"process:{bot}"}, held
+    assert len(held) >= 2 * len(ids) and {i for i, _, _ in held} == set(ids), held
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
+    try:
+        # Bounded to a time before the checks, the rewrite takes none of them.
+        cut = min(_at(at) for _, _, at in held) - timedelta(days=1)
+        assert await steps_pg.scrub_pg_principals(team.org, [bot], before=cut) == 0
+
+        waited: list[list[float]] = []
+
+        async def wait_out(leases: list[float]) -> None:
+            waited.append(leases)  # recorded: the fence test waits out a held lease
+
+        monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        assert await steps_pg.scrub_pg_principals(team.org, [bot]) == len(held)
+    finally:
+        await ch.disconnect()
+    # A page per head and per commit, the last finding none left: each waited for.
+    assert len(waited) > len(ids), waited
+    assert await attested() == sorted((i, "process:<erased>", at) for i, _, at in held)
 
     _erase_user(team, bot)
-    async with pg.connection() as conn:
-        rows = [(r["by"], r["at"]) for r in await conn.fetch(stored, team.org, memory_id)]
-    attested = [r for r in rows if r[0]]
-    assert attested.count(("process:<erased>", at)) == held.count((f"process:{bot}", at))
-    assert all(by == "process:<erased>" for by, _ in attested), rows
+    assert await attested() == sorted((i, "process:<erased>", at) for i, _, at in held)
 
 
 @pytest.mark.asyncio

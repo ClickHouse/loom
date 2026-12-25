@@ -8,7 +8,7 @@ every ``BaseStore`` implementation is one class with two abstract methods,
 ``batch`` and ``abatch``, that execute a list of typed operations. This
 adapter is that class over a loom ``Agent``: a LangGraph namespace becomes a
 key prefix plus tags, a ``put`` is ``memory.set`` (dedup on write, conflict
-detection, TTL, bitemporal validity), a ``search`` with a query is
+detection, TTL, validity dates), a ``search`` with a query is
 ``memory.search`` (hybrid ranking, calibrated abstention) and without one is
 ``memory.list``, and the tenant boundary is loom's namespace authorisation —
 the graph never sees a partition key.

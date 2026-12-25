@@ -9,7 +9,8 @@ not name, so a new table states its class before any search ranks it.
 
 `CLASS_TABLES` names, for each base table of a class, the state table its method
 rows live in (memory's in `loom.memory_vector_state`, every other class's in
-`loom.chunk_vector_state`) and the graph index tables built from it.
+`loom.chunk_vector_state`), the graph index tables built from it and its narrow coded
+copy.
 
 Pure: no I/O.
 """
@@ -49,6 +50,9 @@ class ClassTables:
     state: str
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
+    # The narrow coded copy of the base table's vectors, one row per base row version;
+    # '' for a class with none.
+    copy: str = ""
 
 
 # (table, column) without the database. Every float-array column of schemas/schema.sql
@@ -57,6 +61,7 @@ class ClassTables:
 VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = MappingProxyType(
     {
         ("chunks", "embedding"): "documents",
+        ("chunk_ivf", "embedding"): "documents",
         ("memory_embeddings", "embedding"): "memory",
         ("memory_embeddings", "memory_key_embedding"): "memory",
         ("memory_chunks", "embedding"): "memory",
@@ -81,6 +86,10 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("embedding_cache", "embedding"): Excluded(
             "a cache of provider embeddings by text; no search ranks it"
         ),
+        ("vector_centroids", "centroid"): Excluded(
+            "the means of a clustered copy's vectors, read whole into the process to route a "
+            "query; no statement ranks them"
+        ),
         ("search_trace_log", "returned_scores"): Excluded("scores of returned hits, not a vector"),
         ("code_search_trace", "returned_scores"): Excluded("scores of returned hits, not a vector"),
         ("discussion_turns", "turn_confidence"): Excluded("per-turn confidences, not a vector"),
@@ -97,7 +106,11 @@ _MEMORY_STATE: Final = "loom.memory_vector_state"
 # One entry per base table of a class, the table of its base column first.
 CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProxyType(
     {
-        "documents": (ClassTables("loom.chunks", _CHUNK_STATE, ("loom.chunk_vectors",)),),
+        "documents": (
+            ClassTables(
+                "loom.chunks", _CHUNK_STATE, ("loom.chunk_vectors",), copy="loom.chunk_ivf"
+            ),
+        ),
         "memory": (
             ClassTables("loom.memory_embeddings", _MEMORY_STATE, ("loom.memory_vectors",)),
             ClassTables("loom.memory_chunks", _MEMORY_STATE),

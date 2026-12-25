@@ -1,13 +1,14 @@
 """The first Postgres-authority boot's task copy (server/tasks/app/tasks_boot.py, the
 chunked run in server/core/mode_steps.py `run_split`): every live task is copied once with
 its lease, chunks are taken by the processes booting together and a stopped one goes on from
-its cursor, a duplicate key stays on the first task, unstorable text is replaced or its
-inbox skipped, ended and escalated times come from the row, a question's `q_` columns from
-its brief, the retention and the unfinished erasures leave tasks out, a user's spellings
-are read from the registry head, which a page requires copied, and the finish truncates the
-lease KeeperMap and moves the task stamps past ClickHouse's before the pass, after which a
-boot reads nothing. The 16 chunks of a large inbox split random uuid4 ids in ClickHouse's
-own order (clickhouse-local)."""
+its cursor, a duplicate key stays on the first task, a key past what Postgres indexes is
+copied blank, unstorable text is replaced or its inbox skipped, ended and escalated times
+come from the row, a question's `q_` columns from its brief, the retention and the
+unfinished erasures leave tasks out, a user's spellings are read from the registry head,
+which a page requires copied, and the finish truncates the lease KeeperMap and moves the
+task stamps past ClickHouse's before the pass, after which a boot reads nothing. The 16
+chunks of a large inbox split random uuid4 ids in ClickHouse's own order
+(clickhouse-local)."""
 
 from __future__ import annotations
 
@@ -410,6 +411,22 @@ async def test_unstorable_text_is_replaced_or_its_inbox_left_out(
     assert db.tasks[nul_poster["task_id"]]["idempotency_key"] == ""
     assert db.tasks[surrogate["task_id"]]["brief"] == '{"a": "�"}'
     assert bad_namespace["task_id"] not in db.tasks and bad_org["task_id"] not in db.tasks
+
+
+@pytest.mark.asyncio
+async def test_a_key_past_what_postgres_indexes_is_copied_blank(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a task whose org, inbox, poster and idempotency key take more than
+    `pg.KEY_MAX_BYTES` together keeps its key, which the insert's index would refuse and
+    end the copy, or when a key at the bound is blanked."""
+    fixed = sum(len(_task()[c].encode()) for c in ("org", "inbox", "from_subject"))
+    over = _task(idempotency_key="é" * ((pg.KEY_MAX_BYTES - fixed) // 2 + 1))
+    at = _task(idempotency_key="k" * (pg.KEY_MAX_BYTES - fixed))
+    _source(monkeypatch, _ClickHouse([over, at]))
+    assert await _boot() == 2
+    assert db.tasks[over["task_id"]]["idempotency_key"] == ""
+    assert db.tasks[at["task_id"]]["idempotency_key"] == at["idempotency_key"]
 
 
 @pytest.mark.asyncio

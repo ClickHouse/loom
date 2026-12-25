@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_contract import DeclaredContract
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerLinkPatternCheck
 from server.knowledge.app import conformance, contract_view
 from server.knowledge.domain.contract_choice import (
     DEFAULT_DATA_SET,
@@ -25,7 +26,15 @@ from tests.unit.test_catalog_cards import world as world  # the fixture
 from tests.unit.test_declared_contract import DECLARED, _detail
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
-from tests.unit.test_source_conformance import DIGEST, _assigned, _report, _stored
+from tests.unit.test_source_conformance import (
+    DIGEST,
+    NOW,
+    OTHER,
+    RAN,
+    _assigned,
+    _report,
+    _stored,
+)
 
 
 # Fails when a reader who is no admin is shown the qualification report, the spec digest
@@ -194,3 +203,93 @@ def test_an_unread_card_answers_no_contract(world: Any) -> None:
     assert card.contract is None
     assert card.mode is not None and card.mode.computed.name == "none"
     assert {d.mode.computed.name for d in card.data_sets} == {"none"}
+
+
+_PATTERN = "https://docs.example.com/pages/{id}"
+_FAILED = KnowledgeSourceWorkerLinkPatternCheck(
+    outcome="failed", reason="link_pattern:no_match", fixture="e0/page-2.json"
+)
+_PASSED = KnowledgeSourceWorkerLinkPatternCheck(outcome="passed")
+
+
+def _linked(check: KnowledgeSourceWorkerLinkPatternCheck | None) -> dict[str, Any]:
+    """A sync state whose report of the assigned spec holds `check` of its pattern."""
+    detail, _ = conformance.recorded(
+        {},
+        _report(listing=("proven", "")),
+        profile_digest=DIGEST,
+        done=True,
+        now=NOW,
+        claimed_at=NOW,
+        check=check,
+    )
+    return conformance.pattern_recorded(detail, _PATTERN, profile_digest=DIGEST, done=True)
+
+
+# Fails when a pattern shows proven without a passed check under the assigned digest, when
+# the view and `link_pattern_for` disagree on it, or when a reader who is no admin is shown
+# why its check failed.
+def test_the_link_pattern_shows_whether_its_check_passed() -> None:
+    src = _assigned()
+    proven = contract_view.view(src, _linked(_PASSED), CardContract(), admin=False).link_pattern
+    assert proven is not None and (proven.pattern, proven.proven) == (_PATTERN, True)
+    assert proven.proven_at == RAN
+    failed = _linked(_FAILED)
+    admin = contract_view.view(src, failed, CardContract(), admin=True).link_pattern
+    reader = contract_view.view(src, failed, CardContract(), admin=False).link_pattern
+    assert admin is not None and reader is not None
+    assert (admin.proven, admin.reason) == (False, "link_pattern:no_match (fixture e0/page-2.json)")
+    assert (reader.proven, reader.reason) == (False, "")
+    unchecked = contract_view.view(src, _linked(None), CardContract(), admin=True).link_pattern
+    assert unchecked is not None and (unchecked.proven, unchecked.reason) == (False, "")
+    # The check of another digest's report proves nothing under this one.
+    moved = contract_view.view(_assigned(OTHER), _linked(_PASSED), CardContract(), admin=True)
+    assert moved.link_pattern is None
+    assert (
+        contract_view.view(src, _stored(_report()), CardContract(), admin=True).link_pattern is None
+    )
+    # A report this build cannot read, as one naming a word a later build added, proves
+    # the pattern neither on the view nor to the links it resolves.
+    unread = _linked(_PASSED)
+    later = {"word": "later_word", "outcome": "proven", "reason": "", "fixture": ""}
+    report = unread[conformance.REPORT_KEY]
+    unread[conformance.REPORT_KEY] = {**report, "results": [*report["results"], later]}
+    shown = contract_view.view(src, unread, CardContract(), admin=True).link_pattern
+    assert shown is not None and not shown.proven
+    assert conformance.link_pattern_for(src, unread) is None
+    assert conformance.link_pattern_for(src, _linked(_PASSED)) == _PATTERN
+
+
+# Fails when the revision that waits for approval is shown to anyone but an admin, shown
+# approvable before it qualified, or not shown approvable once an approval would pass.
+def test_an_admin_is_shown_the_revision_and_whether_it_would_be_approved() -> None:
+    src = _assigned()
+    detail = _stored(_report(listing=("proven", ""))) | conformance.revision_request(
+        OTHER, NOW.isoformat()
+    )
+    asked = contract_view.view(src, detail, CardContract(), admin=True).revision
+    assert asked is not None and (asked.spec_digest, asked.requested_at) == (OTHER, NOW)
+    assert (asked.approvable, asked.refusal, asked.qualification) == (
+        False,
+        "revision_unqualified",
+        None,
+    )
+    assert contract_view.view(src, detail, CardContract(), admin=False).revision is None
+    recorded, status = conformance.revision_recorded(
+        detail,
+        _report(OTHER, listing=("proven", "")),
+        digest=OTHER,
+        contract=None,
+        pattern=_PATTERN,
+        check=_PASSED,
+        now=NOW,
+        claimed_at=NOW,
+    )
+    assert status == "stored_revision"
+    shown = contract_view.view(src, recorded, CardContract(), admin=True).revision
+    assert shown is not None and (shown.approvable, shown.refusal) == (True, "")
+    assert shown.words["listing"].proven and shown.qualification is not None
+    assert shown.link_pattern is not None and shown.link_pattern.proven
+    kept = CardContract(mode_choices={DEFAULT_DATA_SET: Rung("live")})
+    held = contract_view.view(src, recorded, kept, admin=True).revision
+    assert held is not None and (held.approvable, held.refusal) == (False, "rung_unproven")

@@ -19,11 +19,15 @@ interface Sent {
 
 /**
  * A scripted server: what each route was sent; an upload refused `refused`
- * times with a 429; jobs that end in `state` after `running` polls.
+ * times with a 429; jobs that end in `state` after `running` polls in `waiting` at `stage`.
  */
 interface Script {
   state?: string;
   running?: number;
+  /** The state a job reports before it ends; `processing` when unset. */
+  waiting?: string;
+  /** The stage a job reports before it ends; none when unset. */
+  stage?: string;
   /** Uploads answered 429 before one is stored. */
   refused?: number;
   /** Uploads answered this status instead (once each, then stored). */
@@ -32,7 +36,7 @@ interface Script {
 }
 
 function server(opts: Script = {}) {
-  const { state = "ready", running = 1 } = opts;
+  const { state = "ready", running = 1, waiting = "processing", stage } = opts;
   let refused = opts.refused ?? 0;
   const failUpload = [...(opts.failUpload ?? [])];
   const sent: Sent[] = [];
@@ -57,7 +61,8 @@ function server(opts: Script = {}) {
     if (op === "knowledge.ingest_status") {
       if (state === "gone") return json({ found: false, ingestion_id: "job-1" });
       const polls = sent.filter((s) => s.url.pathname.endsWith("ingest_status")).length;
-      return json({ found: true, state: polls <= running ? "processing" : state, revision: 2 });
+      if (polls <= running) return json({ found: true, state: waiting, ...(stage ? { stage } : {}), revision: 2 });
+      return json({ found: true, state, revision: 2 });
     }
     return json({});
   };
@@ -206,8 +211,18 @@ describe("knowledge.waitForIngest", () => {
       .waitForIngest(scope, "job-1", { timeoutMs: 0 })
       .catch((e: unknown) => e)) as TimeoutError;
     expect([err.category, err.retryable]).toEqual(["capacity", true]);
-    await expect(loom.knowledge.waitForIngest(scope, "job-1", { timeoutMs: 0 })).rejects.toThrow(
-      /job-1 is still processing/,
+  });
+
+  it.each([
+    { waiting: "processing", stage: "transcribe", where: "processing (transcribe)" },
+    { waiting: "pending", stage: undefined, where: "pending" },
+  ])("names the job's state, and its stage only when it reports one: $where", async ({ waiting, stage, where }) => {
+    const { loom } = server({ running: 1_000, waiting, stage });
+    const err = (await loom.knowledge
+      .waitForIngest(scope, "job-1", { timeoutMs: 0 })
+      .catch((e: unknown) => e)) as TimeoutError;
+    expect(err.message).toBe(
+      `ingestion job-1 is still ${where} after 0 ms; it continues on the server, and knowledge.ingest_status follows it`,
     );
   });
 });

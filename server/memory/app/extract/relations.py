@@ -13,6 +13,7 @@ from server.llm import customer
 from server.llm.client import LLMResult, get_llm_client
 from server.llm.json_text import strip_code_fence
 from server.memory.app.extract.models import ExtractedFact
+from server.memory.app.extract.parse import relation_triple
 from server.observability import degradations
 from server.observability.genai import llm_stage
 
@@ -57,8 +58,8 @@ async def _backfill_relations(
     interval repair, supersession) is only as good as that field.
 
     Only facts with two or more entities and no relation are sent, with
-    their values and entities; the reply's triples are canonicalised like
-    the first pass's. Returns the facts (same order), the call's usage (None
+    their values and entities; the reply's triples keep their verbs as written,
+    like the first pass's. Returns the facts (same order), the call's usage (None
     when no call was made) and how many facts gained a relation. Fail-open:
     a parse failure or a provider error leaves the facts as they were."""
     todo = [i for i, f in enumerate(facts) if len(f.entities) >= 2 and not f.relations]
@@ -92,33 +93,30 @@ async def _backfill_relations(
         start, end = candidate.find("{"), candidate.rfind("}")
         payload = json.loads(candidate[start : end + 1]) if start != -1 and end != -1 else {}
         raw = payload.get("relations", []) if isinstance(payload, dict) else []
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         raw = []
     if not isinstance(raw, list):
         raw = []
-    from server.memory.domain.search_text import canonicalize_verb
-
-    gained: dict[int, list[tuple[str, str, str]]] = {}
+    # Per fact, each triple as written under the triple the writer stores, so two
+    # spellings of one triple are one entry (`acme's` and `acme`, `founded by` and
+    # `founded_by`).
+    gained: dict[int, dict[tuple[str, str, str], tuple[str, str, str]]] = {}
     for rel in raw:
         if not isinstance(rel, dict):
             continue
         try:
             n = int(rel.get("i", -1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # `1e999` is a float `int` refuses
             continue
-        if not 0 <= n < len(todo):
+        if not 0 <= n < len(todo) or (pair := relation_triple(rel)) is None:
             continue
-        s_ = str(rel.get("s", "")).strip().lower()
-        v_ = canonicalize_verb(str(rel.get("v", "")))
-        o_ = str(rel.get("o", "")).strip().lower()
-        if len(s_) < 2 or len(v_) < 2 or len(o_) < 1:
-            continue
-        bucket = gained.setdefault(todo[n], [])
-        if len(bucket) < 4 and (s_, v_, o_) not in bucket:
-            bucket.append((s_, v_, o_))
+        bucket = gained.setdefault(todo[n], {})
+        if len(bucket) < 4:
+            stored, written = pair
+            bucket.setdefault(stored, written)
     if not gained:
         return facts, result, 0
     out = list(facts)
     for i, rels in gained.items():
-        out[i] = replace(out[i], relations=rels)
+        out[i] = replace(out[i], relations=list(rels.values()))
     return out, result, len(gained)

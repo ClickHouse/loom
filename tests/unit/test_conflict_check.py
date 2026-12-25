@@ -29,6 +29,7 @@ def _row(mid: str, key: str, value: str, dist: float, pinned: int = 0, run_id: s
         "memory_key": key,
         "value": value,
         "pinned": pinned,
+        "namespace": "n",
         "agent": "ag",
         "user_id": "u",
         "session_id": "s",
@@ -634,7 +635,11 @@ async def test_a_peer_erased_from_the_postgres_authority_is_no_peer(
 
     async def _heads(keys: Any, **k: Any) -> dict[Any, Any]:
         # The candidates' heads, which stage B reads under this authority.
-        return {i: {**r, "memory_type": "semantic", "tags": []} for i, r in enumerate(env.rows)}
+        ns = keys[0][1]
+        return {
+            i: {**r, "namespace": ns, "memory_type": "semantic", "tags": []}
+            for i, r in enumerate(env.rows)
+        }
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "erased_ids", _erased)
