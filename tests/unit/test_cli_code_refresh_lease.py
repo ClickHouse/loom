@@ -12,7 +12,7 @@ import argparse
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -167,21 +167,12 @@ def test_a_backfill_refused_for_its_embedder_does_not_wait_for_the_lease(
     assert "refusing to backfill with the fake embedder" in capsys.readouterr().err
 
 
-@_MODES
-def test_a_backfill_that_loses_the_lease_stops_at_once(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-    capsys: pytest.CaptureFixture[str],
-    postgres: bool,
-) -> None:
-    """The mode's real lease, whose renewals the store refuses once the first batch is
-    written: `Lease.renewed` cancels the run in that batch, and it writes nothing after."""
-    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+def _lost_when(monkeypatch: pytest.MonkeyPatch, postgres: bool, lost: Callable[[], bool]) -> None:
+    """The mode's real lease, whose renewals the store refuses once `lost()` holds."""
     monkeypatch.setattr(leases, "cluster_lease", _CLUSTER_LEASE)
 
     async def renewal() -> bool:
-        return not plan["batches"]
+        return not lost()
 
     async def take(name: str, *, ttl_s: float, **_k: Any) -> leases.Lease:
         lease = leases.RowLease(name, ttl_s=3) if postgres else leases.Lease(name, ttl_s=3)
@@ -191,6 +182,20 @@ def test_a_backfill_that_loses_the_lease_stops_at_once(
         return lease
 
     monkeypatch.setattr(leases, "take", take)
+
+
+@_MODES
+def test_a_backfill_that_loses_the_lease_stops_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    postgres: bool,
+) -> None:
+    """The lease is lost once the first batch is written: `Lease.renewed` cancels the run
+    in that batch, and it writes nothing after."""
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    _lost_when(monkeypatch, postgres, lambda: bool(plan["batches"]))
     inner = code_backfill._held_batch
 
     async def batch(*a: Any, **k: Any) -> Any:
@@ -204,6 +209,35 @@ def test_a_backfill_that_loses_the_lease_stops_at_once(
     assert plan["edges"] == 0
     assert "git_head" not in store.state
     assert f"the lease {_NAME} was lost" in capsys.readouterr().err
+
+
+@_MODES
+def test_a_backfill_that_loses_the_lease_after_its_last_write_keeps_its_exit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    postgres: bool,
+) -> None:
+    """The lease is lost while the run's worker processes retire, after its watermark and
+    records are written: the run's own exit stands, with a note, and no rerun is asked
+    for. Fails while every loss exits 1."""
+    store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    retiring: list[bool] = []
+    _lost_when(monkeypatch, postgres, lambda: bool(retiring))
+
+    @contextlib.asynccontextmanager
+    async def workers(*_a: Any) -> AsyncIterator[None]:
+        yield None
+        retiring.append(True)
+        await asyncio.sleep(10)  # the next renewal, half a second away, loses the lease
+
+    monkeypatch.setattr(code_backfill, "_workers_for", workers)
+    assert _backfill() == 0
+    assert store.state["git_head"] == "f" * 40
+    err = capsys.readouterr().err
+    assert f"the lease {_NAME} was lost after the run's last write" in err
+    assert "run it again" not in err
 
 
 def _reconcile_harness(

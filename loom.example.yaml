@@ -2052,7 +2052,7 @@ settings:
   # without symbols. [live]
   # code_parse_memory_mb: 256
 
-  # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+  # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
   # `code_ingest_pass_budget_fraction` keeps a pass under it. [restart]
   # code_ingest_max_pass_seconds: 900
 

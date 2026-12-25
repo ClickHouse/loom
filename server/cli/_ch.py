@@ -45,6 +45,11 @@ class OrgNotHeld(SystemExit):
     exits with the message, as an operator error does, not with a traceback."""
 
 
+class CellStateUnanswered(OrgNotHeld):
+    """The cell state read found Postgres not answering: a later run may find it
+    answering, so a command with an exit for "try again" (`loom code ship`) takes it."""
+
+
 def dry_run_orgs(args: object) -> tuple[str | None, ...]:
     """The orgs a command with `--dry-run` writes: its `--org`, and none on a dry run,
     which only reads (a read records no org)."""
@@ -122,7 +127,8 @@ async def _read_state() -> tuple[str, str]:
 async def check_unset_cell() -> None:
     """With `LOOM_CELL` unset, refuse an org-declaring command once its deployment is a
     cell past `recording`, as the transports gate a server process with it unset; under
-    the ClickHouse authority no cell runs and nothing is read. A failed read refuses."""
+    the ClickHouse authority no cell runs and nothing is read. A failed read refuses,
+    with `CellStateUnanswered` when Postgres did not answer."""
     from server.core import cell, pg
 
     if not pg.enabled():
@@ -132,7 +138,8 @@ async def check_unset_cell() -> None:
     except pg.AuthorityMismatch:
         raise  # another deployment's Postgres: refused as `check_configured` refuses it
     except Exception as e:  # noqa: BLE001 — an unread cell state refuses the command
-        raise OrgNotHeld(
+        refusal = CellStateUnanswered if _outage(e) else OrgNotHeld
+        raise refusal(
             f"refusing: this deployment's cell state could not be read "
             f"({type(e).__name__}: {_read_failure(e)})"
         ) from None

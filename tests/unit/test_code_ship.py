@@ -635,6 +635,25 @@ async def test_under_clickhouse_alone_a_path_written_before_a_read_is_sent_again
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
 
 
+@pytest.mark.parametrize(("seconds", "accepted"), [(0, False), (59, False), (60, True)])
+def test_the_ingest_pass_deadline_that_sizes_the_read_slack_is_at_least_a_minute(
+    seconds: int, accepted: bool
+) -> None:
+    """At 0 the supervisor would cap the pass at its own default while the read slack under
+    ClickHouse alone, two of these deadlines, would be 0. Fails while the field takes any
+    value."""
+    from pydantic import ValidationError
+
+    from server.settings.catalog import CodeSettings
+
+    if accepted:
+        loaded = CodeSettings(code_ingest_max_pass_seconds=seconds)
+        assert loaded.code_ingest_max_pass_seconds == seconds
+    else:
+        with pytest.raises(ValidationError, match="code_ingest_max_pass_seconds"):
+            CodeSettings(code_ingest_max_pass_seconds=seconds)
+
+
 async def test_in_postgres_mode_a_path_is_sent_again_only_within_the_clock_slack(
     world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -749,6 +768,54 @@ async def test_a_ship_whose_connect_refuses_its_org_exits_2(
     args = SimpleNamespace(to="https://serving.example", paths_file="")
     assert await code_ship._ship_command(args) == code_ship.REFUSED
     assert "loom code ship: refusing: this cell does not hold org o" in capsys.readouterr().err
+
+
+def _denied() -> Exception:
+    e = Exception("permission denied for table cell_first")
+    e.sqlstate = "42501"  # type: ignore[attr-defined]
+    return e
+
+
+@pytest.mark.parametrize(
+    ("read", "exit"),
+    [
+        (TimeoutError(), code_ship.RETRY),
+        (pg.PostgresUnavailableError("Postgres is unavailable"), code_ship.RETRY),
+        (_denied(), code_ship.REFUSED),
+        (("partial", ""), code_ship.REFUSED),
+        (("enforced", "eu-1"), code_ship.REFUSED),
+    ],
+    ids=["timeout", "unavailable", "denied", "partial", "enforced"],
+)
+async def test_a_ship_whose_postgres_does_not_answer_at_its_start_exits_75(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    read: Any,
+    exit: int,
+) -> None:
+    """Under the Postgres authority with LOOM_CELL unset, the cell state read a ship makes
+    as it connects is retried when Postgres does not answer, as a Postgres failure later in
+    the run is; a missing grant or a state that refuses the command is refused. Fails while
+    every refusal of the read exits 2."""
+
+    async def state() -> tuple[str, str]:
+        if isinstance(read, BaseException):
+            raise read
+        return read
+
+    async def connect(ch: Any, args: Any) -> None:
+        await _ch.check_unset_cell()
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(_ch, "_read_state", state)
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: SimpleNamespace(label="o/repo"))
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    args = SimpleNamespace(to="https://serving.example", paths_file="")
+    assert await code_ship._ship_command(args) == exit
+    assert "loom code ship: refusing: this deployment" in capsys.readouterr().err
 
 
 async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(
