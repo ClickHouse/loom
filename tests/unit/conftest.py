@@ -711,12 +711,10 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     changes, rules, governance row, card and unread sample
     (`server.knowledge.store.source_controls`, `source_rules`, `source_governance`,
     `catalog`, `source_unread`), a write and a turn read its card and its card tags'
-    state, and list and inspect read the namespace's documents retention beside it. A
-    full listing's end reads its mirrored copies' access lists. The unit fakes hold none
-    of them: each read
-    finds no row and no namespace retention and each write is dropped, unless a test is
-    marked `source_controls` or patches the statement it runs. No `monkeypatch`, as
-    above."""
+    state, and list and inspect read the namespace's documents retention beside it. The
+    unit fakes hold none of them: each read finds no row and no namespace retention and
+    each write is dropped, unless a test is marked `source_controls` or patches the
+    statement it runs. No `monkeypatch`, as above."""
     from server.knowledge.app import source_controls as controls_app
     from server.knowledge.store import catalog as cards
     from server.knowledge.store import source_controls as controls
@@ -750,9 +748,6 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
 
     async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
         return 0, ""
-
-    async def _no_stale_copies(*_args: Any, **_kwargs: Any) -> tuple[list[str], int]:
-        return [], 0
 
     stubs: dict[Any, dict[str, Any]] = {
         controls: {
@@ -815,7 +810,6 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         unread: {
             "insert": _none,
             "read_listing": _no_rows,
-            "stale_copies": _no_stale_copies,
             "delete_namespaces": _none,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},

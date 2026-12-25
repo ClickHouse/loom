@@ -3036,9 +3036,9 @@ describes the last complete full listing.
 | `shared_channel` | A Slack channel shared with another organisation                                                                                      |
 | `pending_notice` | A followed Slack channel waiting for its notice                                                                                       |
 | `over_cap`       | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                              |
-| `acl_stale`      | A copy whose access list was read longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`                                           |
+| `acl_stale`      | Documents a worker did not send because their access list was read longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`          |
 | `too_large`      | Documents a worker did not send because they are over the size a copy may have                                                        |
-| `over_budget`    | Documents a worker's listing left past its budget                                                                                     |
+| `over_budget`    | Documents not imported because the model gateway refused the embedding call for the namespace's identity                              |
 
 `unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
 reason, `uncounted` for a reason whose count could not be read, and `items`: on list and

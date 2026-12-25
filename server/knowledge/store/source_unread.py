@@ -1,8 +1,7 @@
 """Every statement of `loom.knowledge_source_unread`: the addresses a document source's
 full listing saw and did not read, a sample of at most `UNREAD_SAMPLE_MAX` a part, each
 under the namespace its copies would be in (`server.knowledge.domain.source_unread`),
-with its row builder; and the one read of the copies whose access lists are past the
-source's permission lag. The caller sets the query tag."""
+with its row builder. The caller sets the query tag."""
 
 from __future__ import annotations
 
@@ -10,11 +9,9 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.source_unread import UNREAD_SAMPLE_MAX, Entry
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store.sources import LIST_CHECKED_MS
 
 TABLE: Final = "loom.knowledge_source_unread"
 UNREAD_MIGRATION: Final = 407  # the migration that creates the table
@@ -75,36 +72,6 @@ async def read_listing(
             "n": limit,
         },
     )
-
-
-async def stale_copies(
-    org: str,
-    namespace: str,
-    tag: str,
-    *,
-    cutoff: datetime,
-    limit: int = UNREAD_SAMPLE_MAX,
-    ch: _CHClient | None = None,
-) -> tuple[list[str], int]:
-    """The addresses of the first `limit` live copies under `tag` in `namespace` whose
-    access list was read before `cutoff`, or holds no time it was read, and how many such
-    copies there are. Run once a full listing, never by a request: it reads one source's
-    copies under FINAL, within 30 seconds."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri, count() OVER () AS total FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        f"AND superseded_at IS NULL AND {LIST_CHECKED_MS} < {{cut:Int64}} "
-        "ORDER BY source_uri LIMIT {n:UInt32}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "tag": tag,
-            "cut": int(as_aware_utc(cutoff).timestamp() * 1000),
-            "n": limit,
-        },
-        settings={"max_execution_time": 30},
-    )
-    return [str(r["source_uri"]) for r in rows], int(rows[0]["total"]) if rows else 0
 
 
 async def delete_namespaces(

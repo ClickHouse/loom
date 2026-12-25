@@ -1,8 +1,9 @@
 """A full listing's record says a part is truncated exactly when an address it noted is
-not stored: past the sample's bound across reasons, past the limit of the stale-copy read,
-in the private part of a source with no mirror, and before every live replica runs the
-table's migration; a part whose every noted address is stored is not. A reason the listing
-could not note whole is uncounted in both parts."""
+not stored: past the sample's bound across reasons, in the private part of a source with
+no mirror, and before every live replica runs the table's migration; a part whose every
+noted address is stored is not. A mirrored source's record holds what its listing noted,
+in the mirror, and counts no copy under `acl_stale`. A reason the listing could not note
+whole is uncounted in both parts."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.app import source_unread
-from server.knowledge.domain.source_unread import UNREAD_SAMPLE_MAX, Reason, Summary
+from server.knowledge.domain.source_unread import UNREAD_SAMPLE_MAX, Part, Reason, Summary
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 
 MIRROR = "acl-0123456789abcdef01234567"
@@ -37,8 +38,8 @@ def _pages(kind: str, n: int) -> list[str]:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The inserted rows in `rows`; every live replica at the table's migration while
-    `fleet`; the stale-copy read answers `stale` (its addresses and their total)."""
-    state: dict[str, Any] = {"rows": [], "fleet": True, "stale": ([], 0)}
+    `fleet`."""
+    state: dict[str, Any] = {"rows": [], "fleet": True}
 
     async def fleet_at_cached(migration: int) -> bool:
         return bool(state["fleet"])
@@ -46,12 +47,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def insert(rows: list[dict[str, Any]]) -> None:
         state["rows"].extend(rows)
 
-    async def stale_copies(*_args: Any, **_kwargs: Any) -> tuple[list[str], int]:
-        return state["stale"]
-
     monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
-    monkeypatch.setattr(source_unread.store, "stale_copies", stale_copies)
     return state
 
 
@@ -93,18 +90,18 @@ async def test_a_part_whose_every_address_is_stored_is_not_truncated(
     assert len(world["rows"]) == 3 and not summary.shared.truncated
 
 
-async def test_stale_copies_past_the_read_s_limit_truncate_the_private_part(
+async def test_a_mirrored_source_s_record_holds_what_its_listing_noted_and_no_stale_copy(
     world: dict[str, Any],
 ) -> None:
-    """Fails when the copies past the stale-copy read's limit are counted but the part
-    says its sample holds every one."""
-    world["stale"] = (_pages("stale", UNREAD_SAMPLE_MAX), 1200)
-    summary = await _record(_src(access=MIRRORED_ACCESS), {}, mirror=MIRROR)
-    assert summary.private.counts == {"acl_stale": 1200} and summary.private.truncated
-    assert {r["namespace"] for r in world["rows"]} == {MIRROR}
-    assert len(world["rows"]) == UNREAD_SAMPLE_MAX
-    world["stale"] = (_pages("stale", 3), 3)
-    assert not (await _record(_src(access=MIRRORED_ACCESS), {}, mirror=MIRROR)).private.truncated
+    """Fails when a mirrored source's record counts a copy under `acl_stale`, though the
+    listing it records is the evidence its copies' access lists carry, or stores its rows
+    outside its mirror."""
+    summary = await _record(
+        _src(access=MIRRORED_ACCESS), {"excluded": _pages("excluded", 2)}, mirror=MIRROR
+    )
+    assert summary.private == Part(counts={"excluded": 2})
+    assert summary.shared == Part()
+    assert [(r["namespace"], r["item_private"]) for r in world["rows"]] == [(MIRROR, True)] * 2
 
 
 async def test_the_private_part_of_a_source_with_no_mirror_stores_no_row_and_is_truncated(
@@ -130,10 +127,9 @@ async def test_before_every_replica_runs_the_migration_a_part_with_addresses_is_
 
 
 async def test_a_reason_the_listing_could_not_note_whole_is_uncounted_in_both_parts(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    world: dict[str, Any],
 ) -> None:
-    """Fails when a reason noted uncounted keeps a count in either part, or replaces the
-    reason a failed stale-copy read leaves uncounted."""
+    """Fails when a reason noted uncounted keeps a count in either part."""
 
     async def flush(src: KnowledgeSource) -> Summary:
         with source_unread.collecting(src) as col:
@@ -147,12 +143,7 @@ async def test_a_reason_the_listing_could_not_note_whole_is_uncounted_in_both_pa
     assert summary.shared.counts == {"not_member": 1}
     assert summary.shared.uncounted == summary.private.uncounted == ("excluded",)
     assert summary.private.counts == {}
-
-    async def unreadable(*_args: Any, **_kwargs: Any) -> tuple[list[str], int]:
-        raise RuntimeError("down")
-
-    monkeypatch.setattr(source_unread.store, "stale_copies", unreadable)
     summary = await flush(_src(access=MIRRORED_ACCESS))
     assert summary.private.counts == {"not_member": 1}
-    assert summary.private.uncounted == ("excluded", "acl_stale")
-    assert summary.shared.uncounted == ("excluded",) and summary.shared.counts == {}
+    assert summary.private.uncounted == summary.shared.uncounted == ("excluded",)
+    assert summary.shared.counts == {}

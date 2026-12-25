@@ -1,14 +1,15 @@
 """The unread sample of a document source's full listing against a real ClickHouse
-(`server.knowledge.store.source_unread`): rows read back by listing within their org and
-namespaces, a listing recorded again keeps one row an address, the read of the copies past
-the permission lag (the first by address, and how many past the limit), and the namespace
-erasure. What a caller is shown of them is `tests/unit/test_source_unread_view.py`'s."""
+(`server.knowledge.store.source_unread`): every column of a row reads back as written,
+rows read back by listing within their org and namespaces, a listing recorded again keeps
+one row an address, and the namespace erasure. What a caller is shown of them is
+`tests/unit/test_source_unread_view.py`'s."""
 
 from __future__ import annotations
 
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 
 import pytest
 
@@ -19,9 +20,8 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.core.ch import get_client, set_query_tag
     from server.core.datetimes import as_aware_utc
-    from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.source_unread import Entry
-    from server.knowledge.domain.sources import KnowledgeSource, source_id_tag
+    from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import source_unread as store
 
     ch = get_client()
@@ -43,13 +43,22 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
     try:
         await ch.connect()
         await store.insert(rows)
+        # Every column of each row as the row builder wrote it, the instant read back as
+        # the client reads a DateTime64 (naive UTC).
+        stored = await ch.query_all(
+            "SELECT * EXCEPT (version) FROM loom.knowledge_source_unread FINAL "
+            "WHERE org = {org:String} ORDER BY listing_id, namespace",
+            {"org": org},
+        )
+        assert [{**r, "seen_at": as_aware_utc(r["seen_at"])} for r in stored] == sorted(
+            rows, key=itemgetter("listing_id", "namespace")
+        )
         both = await store.read_listing(org, [ns, mirror], src.source_id, "pass-1")
         assert [(r["namespace"], r["reason"], r["address"], r["item_private"]) for r in both] == [
             (ns, "excluded", shared.address, False),
             (mirror, "too_large", private.address, True),
         ]
         assert [(r["rule_id"], r["item_key"]) for r in both] == [("r-1", "channel:C1"), ("", "")]
-        # The instant written, read back as the client reads a DateTime64 (naive UTC).
         assert [as_aware_utc(r["seen_at"]) for r in both] == [now, now]
         # One namespace, another org or another listing reads only its own rows.
         assert len(await store.read_listing(org, [ns], src.source_id, "pass-1")) == 1
@@ -58,46 +67,6 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
         # A listing recorded again keeps one row an address.
         await store.insert([store.unread_row(src, "pass-1", shared, namespace=ns, at=now)])
         assert len(await store.read_listing(org, [ns], src.source_id, "pass-1")) == 1
-        # The source's live copies whose access list was read before the cutoff, the
-        # first by address within the limit and how many in all; a list read since and
-        # another source's copy are not counted, and a source with no copy has none.
-        tag = source_id_tag(src.source_id)
-        read_long_ago, read_now = (now - timedelta(days=2)).isoformat(), now.isoformat()
-
-        def copy(uri: str, checked_at: str, owner: str = tag) -> dict[str, object]:
-            access = AccessList(unread=False, emails=("ana@example.com",), checked_at=checked_at)
-            return {
-                "org": org,
-                "namespace": mirror,
-                "source_uri": uri,
-                "doc_id": str(uuid.uuid4()),
-                "access_json": to_json(access),
-                "tags": [owner],
-                "version": 1,
-            }
-
-        other_tag = source_id_tag(str(uuid.uuid4()))
-        await ch.insert(
-            "loom.documents",
-            [
-                copy("gdrive:b", read_long_ago),
-                copy("gdrive:a", read_long_ago),
-                copy("gdrive:c", read_now),
-                copy("gdrive:d", read_long_ago, other_tag),
-            ],
-        )
-        cutoff = now - timedelta(days=1)
-        assert await store.stale_copies(org, mirror, tag, cutoff=cutoff, limit=1) == (
-            ["gdrive:a"],
-            2,
-        )
-        assert await store.stale_copies(org, mirror, tag, cutoff=cutoff) == (
-            ["gdrive:a", "gdrive:b"],
-            2,
-        )
-        unknown = source_id_tag(str(uuid.uuid4()))
-        assert await store.stale_copies(org, mirror, unknown, cutoff=cutoff) == ([], 0)
-
         # The namespace erasure, its mirror in scope, deletes them all, and no other org's.
         other = KnowledgeSource(
             org=other_org, namespace=ns, name="wiki", kind="gdrive", source_id=src.source_id

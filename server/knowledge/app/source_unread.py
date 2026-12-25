@@ -10,11 +10,13 @@ listing records it (`flush`): a delta turn's notes are partial, and dropped. A S
 listing spans many turns, and the one that ends it records every channel's reason but,
 of the items a rule, the retention or a keep-out entry kept out, only its own; when its
 channel listing failed or stopped at its page limit, `excluded` is uncounted
-(`note_uncounted`). The record is the copies whose access lists are past the source's
-permission lag, a sample of the addresses in `loom.knowledge_source_unread` and the
-summary the source's sync state keeps, in its namespace row or, for a source whose sync
-state lives in the mirror, in its mirror row. A worker source's last commit of a complete
-full listing records the counts it carried, with no address (`counted`).
+(`note_uncounted`). The record is a sample of the addresses in
+`loom.knowledge_source_unread` and the summary the source's sync state keeps, in its
+namespace row or, for a source whose sync state lives in the mirror, in its mirror row. A
+worker source's last commit of a complete full listing records the counts it carried,
+with no address (`counted`), `acl_stale` among them. A native listing counts no copy
+under `acl_stale`: the access lists its sync reads carry no read time of their own, their
+evidence being the listing's time, and a recorded listing has just completed.
 
 `knowledge.source.list` and `knowledge.source.inspect` serve the summary to namespace
 admins alone (`answers`): a platform admin both parts, any other admin the shared part
@@ -28,8 +30,8 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from server.auth import machines
@@ -56,15 +58,9 @@ from server.knowledge.domain.source_unread import (
     person_lines,
     sample,
 )
-from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
-    NAMESPACE_ACCESS,
-    KnowledgeSource,
-    home,
-)
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import source_unread as store
 from server.observability import degradations, metrics
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -157,24 +153,23 @@ def note_kept_out(entry_id: str, address: str) -> None:
 async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
     """Record `col`'s complete full listing `listing_id`, `mirror` being where a private
     entry's copies would be ('' when the source's namespace has none, whose private rows
-    are then not stored): the copies past the source's permission lag counted under
-    `acl_stale`, a sample of the addresses inserted once every live replica runs the
-    table's migration, and each keep-out entry's line dated. A part is truncated when an
-    address it noted is not stored, and leaves out the count of a reason the listing
-    could not note whole (`note_uncounted`). A failed read of the copies or the dates is
-    logged and leaves that reason uncounted or those dates ''; a failed insert raises,
-    and the caller keeps the summary it had."""
+    are then not stored): a sample of the addresses inserted once every live replica runs
+    the table's migration, and each keep-out entry's line dated. A part is truncated when
+    an address it noted is not stored, and leaves out the count of a reason the listing
+    could not note whole (`note_uncounted`). A failed read of the dates is logged and
+    leaves them ''; a failed insert raises, and the caller keeps the summary it had."""
     src, now = col.src, utc_now()
     with query_tag(QUERY_TAG):
-        stale = await _stale_copies(col, mirror, now)
         shared_rows, private_rows = await _insert(col, listing_id, mirror, now)
         shared = col.shared.part(
-            stored=shared_rows, uncounted=col.uncounted, person=await _lines(src, col.shared)
+            stored=shared_rows,
+            uncounted=col.uncounted,
+            person=await _dated_lines(src, col.shared),
         )
         private = col.private.part(
             stored=private_rows,
-            uncounted=col.uncounted.union(stale),
-            person=await _lines(src, col.private),
+            uncounted=col.uncounted,
+            person=await _dated_lines(src, col.private),
         )
     summary = Summary(listing_id, iso_seconds(now), shared, private)
     log.info(
@@ -184,28 +179,6 @@ async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
         dict(shared.counts),
     )
     return summary
-
-
-async def _stale_copies(col: Collector, mirror: str, now: datetime) -> tuple[str, ...]:
-    """Note the copies of a source whose copies carry access lists (a mirrored one's, in
-    its mirror) read before its permission lag, into the private part; the reasons that
-    read could not count."""
-    src = col.src
-    if src.access != MIRRORED_ACCESS or not mirror:
-        return ()
-    namespace, tag = home(replace(src, mirror=mirror))
-    cutoff = now - timedelta(seconds=settings.knowledge_source_acl_stale_seconds)
-    try:
-        with private_work():
-            addresses, total = await store.stale_copies(src.org, namespace, tag, cutoff=cutoff)
-    except Exception as e:  # noqa: BLE001 — an unread count is shown unknown, never fails the record
-        log.warning("source.unread: stale copies of %s unread: %s", src.source_id, type(e).__name__)
-        return ("acl_stale",)
-    for address in addresses:
-        col.private.note(Entry("acl_stale", address, item_private=True))
-    # The copies past the read's limit are counted, their addresses left out.
-    col.private.past_sample("acl_stale", total - len(addresses))
-    return ()
 
 
 async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -> tuple[int, int]:
@@ -230,7 +203,7 @@ async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -
     return len(shared), len(private)
 
 
-async def _lines(src: KnowledgeSource, tally: Tally) -> list[PersonLine]:
+async def _dated_lines(src: KnowledgeSource, tally: Tally) -> list[PersonLine]:
     """The part's keep-out lines: its lined entries dated by one read of the source's
     namespace, an entry removed since its holds left out; dates that could not be read
     leave the lines undated."""
@@ -260,7 +233,7 @@ def recorded(summary: Summary) -> None:
     metrics.record_source_unread(merged(summary.shared, summary.private).counts)
 
 
-def _lines_of(part: Part) -> list[UnreadItem]:
+def _kept_out_items(part: Part) -> list[UnreadItem]:
     return [
         UnreadItem(
             reason=PERSON_REASON,
@@ -295,7 +268,7 @@ async def _view(
     if summary is None:
         return None
     part = merged(summary.shared, summary.private) if whole else summary.shared
-    items = _lines_of(part)
+    items = _kept_out_items(part)
     if rows:
         reads_mirror = whole and bool(mirror)
         namespaces = [src.namespace, mirror] if reads_mirror else [src.namespace]

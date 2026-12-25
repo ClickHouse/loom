@@ -201,13 +201,6 @@ class Tally:
             if n > 0:
                 self.counts[reason] += n
 
-    def past_sample(self, reason: Reason, n: int) -> None:
-        """`n` more items of `reason` that have an address the sample has no room for,
-        such as the copies past the read of the stale ones: counted, and `cut`."""
-        if n > 0:
-            self.counts[reason] += n
-            self.cut = True
-
     def hold(self, entry_id: str, address: str) -> None:
         """One document the keep-out entry `entry_id` kept out whole at `address`: once on
         the entry's line, and once under `excluded` however many entries hold it. The

@@ -86,14 +86,10 @@ def test_a_repeated_reason_and_address_counts_once_and_an_address_less_one_every
     assert [e.address for e in t.per_reason["excluded"]] == ["https://docs.example.com/a"]
 
 
-def test_counts_with_no_address_never_truncate_the_sample_and_items_past_it_do() -> None:
+def test_counts_with_no_address_never_truncate_the_sample() -> None:
     t = Tally()
     t.add({"too_large": 4, "over_cap": 0})
     assert t.part() == Part(counts={"too_large": 4})
-    t.past_sample("acl_stale", 0)
-    assert not t.cut
-    t.past_sample("acl_stale", 700)
-    assert t.part() == Part(counts={"acl_stale": 700, "too_large": 4}, truncated=True)
 
 
 def test_a_part_is_truncated_when_an_address_it_sampled_is_not_stored() -> None:

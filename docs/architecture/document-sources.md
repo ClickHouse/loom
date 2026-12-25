@@ -206,21 +206,21 @@ listing saw and did not read, with a reason (`server/knowledge/domain/source_unr
 | `shared_channel`           | a Slack turn, for a channel shared with another organisation                                                                                                                                                                                                               |
 | `pending_notice`           | a Slack turn, for a followed channel waiting for its notice                                                                                                                                                                                                                |
 | `over_cap`                 | a Slack turn, for a channel past the follow limit; a worker's commit, from its count                                                                                                                                                                                       |
-| `acl_stale`                | the record itself, for a copy whose access list was read longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`; a worker's commit                                                                                                                                      |
+| `acl_stale`                | a worker's commit, from its count of documents whose access list was read longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`                                                                                                                                        |
 | `too_large`, `over_budget` | a worker's commit, from its counts                                                                                                                                                                                                                                         |
 
-Outside the collector a note does nothing, and a repeated (reason, address) counts once.
-Only the turn that ends a complete full listing records it, at its end and before its
-state is written (`flush`): a full turn that completed, or a Slack turn that dates a new
-`full_listed_at`. A delta turn's notes are partial and are dropped, so the record always
-describes the last complete full listing. A Slack listing spans many turns, each walking
-some channels: the turn that ends it notes every channel's reason, but of the items the
-sync gate or a keep-out entry kept out only those that turn saw, so a Slack record's
-`excluded` count is a lower bound. When that turn's channel listing for the follow item
-failed or stopped at its page limit, the channels its patterns refuse are not all known,
-and the record names `excluded` in `uncounted` (`note_uncounted`). A worker source's
-commit that ends a complete full listing records the counts it carried, with no address
-(`counted`).
+Outside the collector a note does nothing, and a repeated (reason, address) counts once
+while the part remembers fewer than 2,000 of them. Only the turn that ends a complete full
+listing records it, at its end and before its state is written (`flush`): a full turn that
+completed, or a Slack turn that dates a new `full_listed_at`. A delta turn's notes are
+partial and are dropped, so the record always describes the last complete full listing. A
+Slack listing spans many turns, each walking some channels: the turn that ends it notes
+every channel's reason, but of the items the sync gate or a keep-out entry kept out only
+those that turn saw, so a Slack record's `excluded` count is a lower bound. When that
+turn's channel listing for the follow item failed or stopped at its page limit, the
+channels its patterns refuse are not all known, and the record names `excluded` in
+`uncounted` (`note_uncounted`). A worker source's commit that ends a complete full listing
+records the counts it carried, with no address (`counted`).
 
 A record is a summary in the source's sync state and a sample of its addresses in a table.
 The summary lives under `unread`, in the namespace row or, for a source whose sync state
@@ -231,14 +231,14 @@ reasons whose count could not be read (`uncounted`), whether the sample left an 
 robin across the reasons so none crowds out another, goes into
 `loom.knowledge_source_unread`, the shared part's rows under the source's namespace and the
 private part's under its mirror; the rows expire after 30 days. A part is `truncated` when
-an address it noted is not stored: past the sample's bound or the limit of the stale-copy
-read, in the private part of a source with no mirror, or while the rows are not inserted
-yet (below). Each keep-out entry that held a document gets one line in its part, at most
-200 a part: the entry's id, its date and how many documents it held, never an address, a
-title or the person. The entries are those of the source's namespace, whose entries every
-write of the source applies, also where its copies live in the mirror, and the lines are
-dated from that namespace's entries. A held document the turn did not fetch, past the
-source's or the org's document bound, is not in the count.
+an address it noted is not stored: past the sample's bound, in the private part of a source
+with no mirror, or while the rows are not inserted yet (below). Each keep-out entry that
+held a document gets one line in its part, at most 200 a part: the entry's id, its date and
+how many documents it held, never an address, a title or the person. The entries are those
+of the source's namespace, whose entries every write of the source applies, also where its
+copies live in the mirror, and the lines are dated from that namespace's entries. A held
+document the turn did not fetch, past the source's or the org's document bound, is not in
+the count.
 
 An entry is private when every item of its source is a private entry (a source whose copies
 are not shown to every reader of its namespace, or live in the mirror: `all_private`), or
@@ -254,15 +254,16 @@ admin. Only a platform admin's request reads the mirror, once for the progress a
 record of every source whose sync state lives there (`source_passes.mirror_side`). A failed
 read answers `unread: null` and names `unread_failed` in `degraded`.
 
-The copies past the permission lag are read once per record, for a source whose copies
-carry access lists, from its mirror under `FINAL` within 30 seconds; a failed read leaves
-`acl_stale` in `uncounted`. A failed date read of the keep-out entries keeps their lines
-with no date. The rows are inserted only once every live replica runs migration 407, since
-an older build's namespace erasure has no step for the table; a failed insert keeps the
-summary the source had and never fails the turn. The namespace erasure deletes the rows
-of the namespace and of its mirrors (`knowledge_sources.retire`). The metric
-`loom.source.unread_items` counts the items each record did not read, by `reason`, once the
-sync state that holds the record is written (`recorded`).
+A native listing counts no copy under `acl_stale`: the access lists its sync reads carry no
+read time of their own, their evidence being the source's listing time, and a recorded
+listing has just completed. A worker reads each list apart from its listing and counts the
+documents whose list is past the source's lag itself. A failed date read of the keep-out
+entries keeps their lines with no date. The rows are inserted only once every live replica
+runs migration 407, since an older build's namespace erasure has no step for the table; a
+failed insert keeps the summary the source had and never fails the turn. The namespace
+erasure deletes the rows of the namespace and of its mirrors (`knowledge_sources.retire`).
+The metric `loom.source.unread_items` counts the items each record did not read, by
+`reason`, once the sync state that holds the record is written (`recorded`).
 
 ### A repository's own documents in a collection
 
