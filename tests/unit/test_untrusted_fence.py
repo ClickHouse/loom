@@ -3716,23 +3716,36 @@ async def test_a_tier_row_names_the_class_its_row_stores(
     _fences(sent, named, "content_excerpt", _SAID)
 
 
+# An external row's content hash, and an attestation that binds it, one that bound
+# earlier text (lapsed) and none, with whether each attests the row's text.
+_TEXT_SHA: Final = "a" * 64
+_ATTESTED: Final = pytest.mark.parametrize(
+    ("attestation", "attested"),
+    [
+        ({"verified_by": "human:r", "verified_sha256": _TEXT_SHA}, True),
+        ({"verified_by": "human:r", "verified_sha256": "b" * 64}, False),
+        ({}, False),
+    ],
+    ids=["attested", "lapsed", "unattested"],
+)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
+@_ATTESTED
 async def test_an_external_tier_row_speaks_in_memory_ask_only_when_attested(
-    monkeypatch: pytest.MonkeyPatch, attested: bool
+    monkeypatch: pytest.MonkeyPatch, attestation: dict[str, str], attested: bool
 ) -> None:
     """A tier row names its row's class and whether an attestation binds its text
     (`trust.attests`), so memory.ask's probation keeps an attested external row placed
-    first and holds an unattested one out. Fails when the tier names no attestation: an
-    attested external row it alone placed is then held."""
+    first and holds one whose attestation bound earlier text, or that has none, out. Fails
+    when the tier names no attestation, which holds an attested external row it alone
+    placed, or names one that bound earlier text, which lets an edited row speak."""
     from types import SimpleNamespace
 
     from server.memory.app.search import pg_validation, tiers
     from server.memory.domain.probation import exclude_unverified_external
 
-    sha = "a" * 64
-    attestation = {"verified_by": "human:r", "verified_sha256": sha} if attested else {}
-    row = _stored_row("external", content_sha256=sha, **attestation)
+    row = _stored_row("external", content_sha256=_TEXT_SHA, **attestation)
 
     async def _rows(*_: object, **__: object) -> list[object]:
         return [row]
@@ -3800,22 +3813,80 @@ def test_a_canonical_seated_for_a_duplicate_names_its_own_class(stored: str, nam
     _fences(sent, named, "content_excerpt", sent["content_excerpt"])
 
 
-@pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
+@_ATTESTED
 def test_an_external_canonical_seated_for_a_duplicate_speaks_in_memory_ask_only_when_attested(
-    attested: bool,
+    attestation: dict[str, str], attested: bool
 ) -> None:
     """A seated canonical names whether an attestation binds its text (`trust.attests` of
     the columns `canonical_rows_by_ids` reads with it), so memory.ask's probation keeps an
-    attested external canonical and holds an unattested one out. Fails when the seat names
-    no attestation: an attested external canonical is then held."""
+    attested external canonical and holds one whose attestation bound earlier text, or
+    that has none, out. Fails when the seat names no attestation, which holds an attested
+    external canonical, or names one that bound earlier text."""
     from server.memory.domain.probation import exclude_unverified_external
 
-    sha = "a" * 64
-    attestation = {"verified_by": "human:r", "verified_sha256": sha} if attested else {}
-    hit = _seated("external", content_sha256=sha, **attestation)
+    hit = _seated("external", content_sha256=_TEXT_SHA, **attestation)
     assert (hit.source_class, hit.verified) == ("external", attested)
     kept, held = exclude_unverified_external([hit])
     assert (len(kept), held) == ((1, 0) if attested else (0, 1))
+
+
+@_UNCLASSED
+def test_a_file_s_memory_names_imported_and_prints_fenced_for_a_row_that_names_no_class(
+    stored: str, named: str
+) -> None:
+    """`memory.for_file` names on each hit the class its row stores, `imported` for one
+    that stores none or a class Loom does not know, and its block fences such a row's text
+    on its line (`for_file._copied`), as `memory.instructions_plan` reads such a row as
+    copied. A row written in Loom prints as it is. Fails when either reads the stored
+    value as it is: an unclassed row's text then reaches a model unfenced."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file
+
+    row = _file_row(stored, memory_key="deploy/order", value=_SAID, check_flags=[])
+    printed: list[dict[str, Any]] = []
+    text, _, _ = for_file.render_block("a.py", [row], 10_000, shown=printed)
+    (shown,) = printed
+    copied = named != "asserted"
+    assert prompt_fence.has_fence(shown["line"]) is copied
+    assert (UNTRUSTED_NOTE in text.splitlines()) is copied
+    inp = MemoryForFileInput(org="o", namespace="ns", path="a.py")
+    sent = for_file._hit({**row, "use_guidance": None}, inp).model_dump(mode="json")
+    assert sent["source_class"] == named
+    _fences(sent, named, "value", _SAID)
+
+
+@pytest.mark.asyncio
+@_UNCLASSED
+async def test_a_memory_s_provenance_names_imported_for_a_row_that_names_no_class(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """`memory.provenance` names the class a row stores, `imported` for one that stores
+    none or a class Loom does not know, so over MCP such a row's trace and the words for it
+    (`source_label`), which for a convention Loom does not know repeat the trace, are
+    fenced as copied. Fails when it serves the stored value as it is: an unclassed row's
+    trace then reaches a model unfenced."""
+    from server.memory.api.models_lifecycle import MemoryProvenanceInput
+    from server.memory.app import evidence_reads
+
+    written = f"nightly sync: {_SAID}"
+
+    async def _row(*_: object, **__: object) -> Any:
+        return _stored_row(stored).model_copy(update={"source_trace": written})
+
+    class _NoEdges:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return []
+
+    monkeypatch.setattr("server.memory.store.get_by_key", _row)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _NoEdges())
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: None)
+    out = await evidence_reads.handle_memory_provenance(
+        MemoryProvenanceInput(org="o", namespace="n", agent="a", memory_key="deploy/order")
+    )
+    sent = out.model_dump(mode="json")
+    assert (sent["source_class"], sent["source_label"]) == (named, written)
+    _fences(sent, named, "source_trace", written)
+    _fences(sent, named, "source_label", written)
 
 
 def test_loom_search_fences_a_copied_memory_in_its_text_and_structure() -> None:

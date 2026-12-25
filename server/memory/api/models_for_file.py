@@ -173,8 +173,9 @@ class _MemoryForFileHit(
     # Where the row was cited from (a document section, a file, a URL); '' when unset.
     source_resource_id: str = ""
     # How the row's content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when unrecorded. Over MCP the value, tags and matched files of
-    # an `imported` or `external` row are fenced as data.
+    # imported | external, and `imported` for a row that stores no class or one this build
+    # does not know (`provenance.fenced_class`). Over MCP the value, tags and matched files
+    # of an `imported` or `external` row are fenced as data.
     source_class: str = ""
     # The row's attestation (`memory.verify`), as on memory.get; an attested row whose value
     # was cut and has no stored hash reads stale.

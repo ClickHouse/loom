@@ -177,6 +177,7 @@ def test_a_write_that_leaves_the_text_alone_does_not_move_the_printed_day(
             "pinned": True,
             "created_at": first,
             "updated_at": first,
+            "source_class": "asserted",  # written in Loom: its line prints unfenced
         }
     )
     row = rows.build_memory_version_row(head, version=2, updated_at=rows.written_now(), **write)
@@ -208,6 +209,7 @@ def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit(
             "value": json.dumps("Keep 32 buckets (src/a.cpp:8)."),
             "created_at": first,
             "updated_at": first,
+            "source_class": "asserted",  # written in Loom: its line prints unfenced
         }
     )
     row = rows.build_revision_row(

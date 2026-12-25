@@ -987,8 +987,10 @@ class _MemorySearchHit(
     # as copied. A governed definition names its source's class when that was copied
     # (`imported` or `external`, `imported` when unread) and '' for Loom's own text; a
     # shared copy a search at another time serves names `imported`, since the history of
-    # shared copies keeps no class. '' on a hit of no memory row (a chunk, a session
-    # digest, a record, a computed row).
+    # shared copies keeps no class. The hit that carries the derived aggregate names the
+    # copied class of the memories whose facts it counts (`imported` when unread), else
+    # `derived`. '' on another hit of no memory row (a chunk, a session digest, a record,
+    # the computed date interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row

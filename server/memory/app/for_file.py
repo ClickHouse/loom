@@ -78,6 +78,7 @@ from server.memory.domain.decision_schema import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
@@ -467,8 +468,9 @@ def _body(
 
 def _copied(hit: Mapping[str, Any]) -> bool:
     """Whether the row was copied from outside Loom (`UNTRUSTED_CLASSES`): an import, or a
-    row read back from an upstream, such as a merged PR description."""
-    return hit.get("source_class") in UNTRUSTED_CLASSES
+    row read back from an upstream, such as a merged PR description. A row that stores no
+    class, or one this build does not know, counts as copied (`provenance.fenced_class`)."""
+    return fenced_class(str(hit.get("source_class") or "")) in UNTRUSTED_CLASSES
 
 
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
@@ -1678,7 +1680,7 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         supersedes_kind=r.get("supersedes_kind") or "",
         matched_files=[str(f) for f in (r.get("matched_files") or [])],
         source_resource_id=str(r.get("source_resource_id") or ""),
-        source_class=str(r.get("source_class") or ""),
+        source_class=fenced_class(str(r.get("source_class") or "")),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
         use_guidance=r["use_guidance"],

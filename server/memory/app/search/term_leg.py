@@ -274,7 +274,8 @@ async def _read(
             d,
             namespace,
             whole=whole,
-            # a definition its source names no class for is fenced as copied text
+            # a definition whose source was not read, or does not hold its text, is named
+            # by no class here and is fenced as copied text
             source_class=named.classes.get(d.memory_key, "imported"),
             verified=d.memory_key in named.attested,
         )

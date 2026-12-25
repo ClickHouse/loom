@@ -19566,14 +19566,15 @@ in ClickHouse as before.
 
 814. **A memory read names `imported` for a row that names no class** (no migration; no
      wire field added or removed). On `memory.get`, `memory.bulk_get`, `memory.get_by_id`,
-     `memory.list` and `memory.search`, N names the class a row stores, and `imported` for
-     one that stores none, written before rows stored one, or a class N does not know
-     (`provenance.fenced_class`); N-1 names the stored value, `""` for none. So over MCP N
-     fences such a row's value, excerpt, trace and other text, and N-1 serves them
-     unfenced. N's anchor pool, key-match arm and digest descent select each row's class
-     and attestation (`verified`) and name them on their hits, its `anchor_first` and
-     `recent_first` rows name their row's class and attestation (`trust.attests`), and a
-     set chunk N makes the hit of its row names that row's class and attestation, read
+     `memory.list`, `memory.for_file`, `memory.provenance` and `memory.search`, N names
+     the class a row stores, and `imported` for one that stores none, written before rows
+     stored one, or a class N does not know (`provenance.fenced_class`); N-1 names the
+     stored value, `""` for none. So over MCP N fences such a row's value, excerpt, trace
+     and other text, and the line `memory.for_file`'s block prints for it, and N-1 serves
+     them unfenced. N's anchor pool, key-match arm and digest descent select each row's
+     class and attestation (`verified`) and name them on their hits, its `anchor_first`
+     and `recent_first` rows name their row's class and attestation (`trust.attests`), and
+     a set chunk N makes the hit of its row names that row's class and attestation, read
      with the row; N-1 names no class and no attestation on them, so it serves a copied
      row they reach unfenced. A canonical N seats in a hidden duplicate's slot names its
      class as those reads do and whether an attestation binds its text, read with the
@@ -19583,20 +19584,21 @@ in ClickHouse as before.
      class, `imported` when its source was not read and `""` for Loom's own text, and
      whether an attestation binds its source's text, and `imported` on a shared copy a
      search at another time serves, whose history keeps no class; N-1 names `""` on both.
-     `memory.ask` holds an unattested `external` row out of its answer
-     (`memory_ask_exclude_unverified_external`, on by default): on N that covers such a
-     row only those legs, the tiers, a set chunk or a governed definition found, which
-     N-1, naming no class there, used, and N keeps an attested one, a seated canonical
-     too, which N-1 held. A review record of a decision version that names no class names
-     `imported` on N and `""` on N-1. A `memory.search` page N-1 parked and N continues
-     serves its hits with the class N-1 stored in the page, but for a governed hit, whose
-     class N reads again with its text. The dashboard's pin and its edit of a definition's
-     scope send back the class they read, and a bundle `loom export` writes declares it,
-     so a version written from such a row read on N, or imported from a bundle exported on
-     N, stores `imported`, where from N-1 the write stores the class it derives,
-     `asserted` for a direct write. Nothing else is stored in another form, so a rollback
-     needs no step. `tests/unit/test_untrusted_fence.py`, `tests/unit/test_term_leg.py`,
-     `tests/unit/test_set_chunk_rows_sql.py`, `tests/unit/test_duplicates_not_served.py`,
+     `memory.ask` holds an unattested `external` row out of the hits of the question's own
+     search (`memory_ask_exclude_unverified_external`, on by default): on N that covers
+     such a row only that search's legs, the tiers, a set chunk or a governed definition
+     found, which N-1, naming no class there, used, and N keeps an attested one, a seated
+     canonical too, which N-1 held. A review record of a decision version that names no
+     class names `imported` on N and `""` on N-1. A `memory.search` page N-1 parked and N
+     continues serves its hits with the class N-1 stored in the page, but for a governed
+     hit, whose class N reads again with its text. The dashboard's pin and its edit of a
+     definition's scope send back the class they read, and a bundle `loom export` writes
+     declares it, so a version written from such a row read on N, or imported from a
+     bundle exported on N, stores `imported`, where from N-1 the write stores the class it
+     derives, `asserted` for a direct write. Nothing else is stored in another form, so a
+     rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_term_leg.py`, `tests/unit/test_set_chunk_rows_sql.py`,
+     `tests/unit/test_duplicates_not_served.py`,
      `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
      `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
      does not check this rule.
