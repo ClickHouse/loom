@@ -305,6 +305,30 @@ async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(
     ]
 
 
+@pytest.mark.parametrize("deadline_s", [None, 30.0], ids=["no_deadline", "deadline"])
+async def test_a_section_cancelled_on_its_own_escapes_once_the_others_stop(
+    deadline_s: float | None,
+) -> None:
+    """At once, not at the deadline, and with no deadline at all."""
+    sibling_stopped = asyncio.Event()
+
+    async def waits() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sibling_stopped.set()
+
+    async def cancels_itself() -> None:
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    until = None if deadline_s is None else asyncio.get_running_loop().time() + deadline_s
+    sections = {"memories": waits(), "profile": cancels_itself()}
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(context_pack._sections_by(until, sections, advisory=()), 10)
+    assert sibling_stopped.is_set()
+
+
 async def test_a_weekly_count_the_deadline_cuts_leaves_the_pack_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
