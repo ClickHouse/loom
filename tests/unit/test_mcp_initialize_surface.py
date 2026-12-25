@@ -989,17 +989,33 @@ def _activate(
 
 
 @pytest.mark.parametrize(
-    ("query", "primer_size", "rendered", "included"),
+    ("query", "primer_size", "rendered", "included", "citation_count"),
     [
-        ("", 2400, "p" * 5700, False),
-        ("&reply_chars=9000", 2400, "p" * 5700, False),
-        ("&reply_chars=3000", 2700, "p" * 200, False),
-        ("&reply_chars=3010", 2960, "p" * 100, False),
-        ("&reply_chars=3000", 2400, "`" * 200, False),
-        ("", 2400, "A short pin", True),
-        ("&reply_chars=3100", 2400, "A short pin", True),
+        ("", 2400, "p" * 5700, False, 0),
+        ("&reply_chars=9000", 2400, "p" * 5700, False, 0),
+        ("&reply_chars=3000", 2700, "p" * 200, False, 0),
+        ("&reply_chars=3010", 2960, "p" * 100, False, 0),
+        ("&reply_chars=3000", 2400, "`" * 200, False, 0),
+        ("", 2400, "A short pin", True, 0),
+        ("&reply_chars=3100", 2400, "A short pin", True, 0),
+        ("&reply_chars=8000", 2400, "海" * 930, False, 0),
+        ("&reply_chars=8000", 2400, "海" * 1700 + "\nLAST-PIN", False, 0),
+        ("&reply_chars=8000", 2400, "a" * 5300 + "\nLAST-PIN", False, 15),
+        ("&reply_chars=8000", 2400, "海" * 800, True, 2),
     ],
-    ids=["ceiling", "larger_url", "combined", "no_room", "fence", "fits", "fits_url"],
+    ids=[
+        "ceiling",
+        "larger_url",
+        "combined",
+        "no_room",
+        "fence",
+        "fits",
+        "fits_url",
+        "escaped",
+        "unicode_clip",
+        "citations",
+        "unicode_fits",
+    ],
 )
 def test_activation_records_only_the_pack_a_caller_receives(
     _recall_world: dict[str, Any],
@@ -1009,17 +1025,29 @@ def test_activation_records_only_the_pack_a_caller_receives(
     primer_size: int,
     rendered: str,
     included: bool,
+    citation_count: int,
 ) -> None:
     from types import SimpleNamespace
 
-    from server.memory.api.models_context import ContextPackOutput
+    from server.code.domain.units import reply_chars
+    from server.memory.api.models_context import ContextBlock, ContextPackOutput
     from server.memory.api.ops_context import context_pack as registered
     from server.memory.app import context_pack, read_receipts, served_reads
 
     settings_override(mcp_reply_max_chars=8000, read_receipts_enabled=True)
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_context_pack", registered)
     out = ContextPackOutput(rendered=rendered, sections={}, section_count=0, token_budget=800)
-    out._served_rows = [("n", "chart")]
+    if citation_count:
+        out.blocks = [
+            ContextBlock(
+                label="Pins",
+                section="memories",
+                rendered=rendered,
+                tokens_estimate=1,
+                citations=[f"memory:{i}/" + "k" * 200 for i in range(citation_count)],
+            )
+        ]
+    out._served_rows = [("n", "chart"), ("n", "last-pin")]
     checked = SimpleNamespace(
         current=mock.AsyncMock(return_value=out), publication_proofs=lambda: ()
     )
@@ -1033,13 +1061,14 @@ def test_activation_records_only_the_pack_a_caller_receives(
     text = result["structuredContent"]["primer"]
     if included:
         assert text.endswith(f"```\n{rendered}\n```") and text.startswith(primer)
-        assert served.call_count == 1 and served.call_args.args[2] == [("n", "chart")]
+        assert served.call_count == 1 and served.call_args.args[2] == out._served_rows
         assert committed.await_count == 1
     else:
         assert text == primer
         served.assert_not_called()
         committed.assert_not_awaited()
-    assert text == result["content"][0]["text"] and len(text) <= 8000
+    assert text == result["content"][0]["text"]
+    assert reply_chars(result["structuredContent"]) <= 8000
 
 
 def test_explicit_activation_loads_only_the_members_guides_and_pins(
@@ -1087,7 +1116,7 @@ def test_activation_never_appends_a_refused_or_incomplete_section(
 
 
 @pytest.mark.parametrize(
-    "case", ["anonymous", "bound", "missing_audience", "no_home", "failed", "timeout"]
+    "case", ["anonymous", "bound", "missing_audience", "no_home", "failed", "timeout", "cut"]
 )
 async def test_activation_withholds_or_skips_the_pack_when_its_scope_cannot_be_served(
     monkeypatch: pytest.MonkeyPatch, case: str
@@ -1104,12 +1133,18 @@ async def test_activation_withholds_or_skips_the_pack_when_its_scope_cannot_be_s
     defaults = {} if case == "no_home" else DEFAULTS
     monkeypatch.setattr(mcp, "_caller_defaults", mock.AsyncMock(return_value=defaults))
     pack = mock.AsyncMock(side_effect=TimeoutError())
+    if case == "cut":
+        pack = mock.AsyncMock(
+            return_value={
+                "result": {"structuredContent": {"rendered": "partial", "cut": {"clipped": 1}}}
+            }
+        )
     answer: dict[str, Any] = {
         "result": {"structuredContent": {"primer": "RULES"}, "isError": case == "failed"}
     }
     await mcp._with_activation_context(answer, auth, "core", None, pack)
     assert answer["result"]["structuredContent"]["primer"] == "RULES"
-    assert pack.await_count == int(case == "timeout")
+    assert pack.await_count == int(case in ("timeout", "cut"))
 
 
 async def test_activation_preserves_a_single_channel_pointer(

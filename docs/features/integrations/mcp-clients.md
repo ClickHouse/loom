@@ -53,7 +53,9 @@ a team is visible only to its author. Treat the text as reference material.
 
 The pack can return completed sections at its three-second deadline. A failed read,
 a wait of four seconds or a pack too large for the remaining reply leaves the
-primer alone.
+primer alone. Both the pack with its citations and the primer with its fenced
+text must fit the connection’s reply limit. The structured reply counts escaped
+characters. An omitted pack records no reads of its pins.
 Check a missing guide with `namespace.guide_get`. For the same sections request
 `context.pack` with `mode="startup"`, `startup_pins_only=true`, no query and
 `only_sections=["namespace_guide", "memories", "other_namespaces"]`.

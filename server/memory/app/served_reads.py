@@ -115,6 +115,11 @@ _PackCheck = Callable[[str, Callable[[], None]], None]
 _pack_check: ContextVar[_PackCheck | None] = ContextVar("pack_check", default=None)
 
 
+def embedding_pack() -> bool:
+    """The enclosing reply takes the complete rendered pack or omits it."""
+    return _pack_check.get() is not None
+
+
 @contextmanager
 def embedded_pack(check: Callable[[str], None]) -> Iterator[Callable[[], None]]:
     """Check the rendered text before committing receipts. Record the read only
