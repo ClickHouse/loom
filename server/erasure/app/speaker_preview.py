@@ -23,19 +23,18 @@ under the answer's `preview_id`, as addresses, revisions, name, turn and run has
 decision keys, never text, and the hash of each upstream id S10 found. A confirmation
 reads the record, so its request carries only the admin's edits. Once every block has
 ended, each also lists the documents, memories and shadow rows built from its listed
-documents, and the documents and shadow rows built from the person's items behind its
-mirror lines (`_mirrored`), that quote or name the person (`speaker_derived`), and the
-record holds every one found and each of those items. The audit row holds hashed
-identifiers. One deadline bounds the whole call: the upstream lookups take at most
-LOOKUP_S of it, no namespace block starts after it, and a namespace not searched is
-answered in `unchecked_namespaces`, never dropped. Blocks run
-PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds one page,
-the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many deleted)
-and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for the answer;
-the writer holds at most one insert. The call also holds one entry per derived row found,
-with the start of its text and its sources, from the page that finds it until
-`speaker_derived.finish_blocks` once every block has ended: whether a row is listed,
-past the cap, hidden or outside is known only then.
+documents that quote or name the person (`speaker_derived`), and the record holds every
+one found, with the rows built from the person's copies behind its mirror lines
+(`_mirrored`). The audit row holds hashed identifiers. One deadline bounds the whole
+call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
+it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
+Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
+one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many
+deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for
+the answer; the writer holds at most one insert. The call also holds one entry per
+derived row found, with the start of its text and its sources, from the page that finds
+it until `speaker_derived.finish_blocks` once every block has ended: whether a row is
+listed, past the cap, hidden or outside is known only then.
 """
 
 from __future__ import annotations
@@ -43,11 +42,20 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any, cast
 
-from server.auth import authz
+from server.auth import authz, machines
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
@@ -86,6 +94,7 @@ from server.erasure.app import speaker_added, speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import added_rows, keep_out
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
     label_hashes,
@@ -767,7 +776,8 @@ async def speaker_preview(
     )
     keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
     outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
-    return _output(preview_id, answered, unchecked_ns, {**outside, **added})
+    mirrors_cut = any(f.cut for f in finders.values())
+    return _output(preview_id, answered, unchecked_ns, {**outside, **added}, mirrors_cut)
 
 
 def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
@@ -783,10 +793,12 @@ def _output(
     answered: list[SpeakerPreviewNamespace],
     unchecked_ns: list[str],
     fields: Mapping[str, Any],
+    mirrors_cut: bool,
 ) -> ErasureSpeakerPreviewOutput:
     """The answer from the blocks answered, the namespaces left unsearched, and the fields
     of the rows outside the caller's reach (`_left_outside`) and of the record's added
-    rows (`_person_and_added`)."""
+    rows (`_person_and_added`); `mirrors_cut`: a search from a mirror line's copies was cut
+    where the caller is told so."""
     matched_any = any(b.documents or b.code_rows for b in answered)
     # A mirror whose count the caller may not see is a place the answer could not check.
     unchecked_any = bool(unchecked_ns) or any(
@@ -798,7 +810,8 @@ def _output(
         leads_with_unchecked=not matched_any and unchecked_any,
         as_of=naive_utc_now(),
         truncated=any(b.documents_more or b.code_rows_more or b.derived_more for b in answered)
-        or bool(unchecked_ns),
+        or bool(unchecked_ns)
+        or mirrors_cut,
         unchecked_namespaces=unchecked_ns,
         derived_line=DERIVED_LINE,
         **fields,
@@ -1868,40 +1881,49 @@ async def _mirrored(
     lines: Sequence[SpeakerMirrorLine],
     finder: speaker_derived.PreviewFinder,
 ) -> None:
-    """The person's items behind a block's mirror `lines`: the live copies there whose
-    turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror). The shadow rows whose
-    label carries one are found once, from the copies' addresses (`mirrored_items`); then,
-    a page at a time, each copy that matches is recorded under the mirror (`preview_doc`
-    with state `mirror`, and its run hashes as a listed document's are) and handed to the
-    block's `finder`, which judges the rows built from it. Nothing of a copy is answered: a
-    line reads the same whatever its mirror holds."""
-    org, keys = ctx.input.org, person.speaker_keys()
-    candidates = {
-        line.code: await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS)
-        for line in lines
-    }
-    if not any(candidates.values()):
+    """The rows built from the person's copies behind a block's mirror `lines`: the live
+    copies there whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror),
+    searched only once every live process checks such a row by its copies
+    (`PERSON_PER_ITEM_MIGRATION`), since an export on a build before it would serve the
+    row to any admin of its namespace. A page at a time, each matching copy goes to the
+    block's `finder` with the run hashes of their words there, which judges the documents
+    built from it; then the shadow rows whose label carries a matching copy are found once
+    (`mirrored_items`), and the copies they carry are read again, a page at a time, to judge
+    them. Nothing of a copy is answered or recorded: a line reads the same whatever its
+    mirror holds, and only a requester who sees its count is told the copies were cut."""
+    if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
-    await finder.mirrored_items([(code, u) for code, uris in candidates.items() for u in uris])
-    for code, uris in candidates.items():
-        for start in range(0, len(uris), PAGE):
-            loaded = await docs.load_current(org, code, uris[start : start + PAGE])
-            rows: list[Item] = []
-            hashes: dict[str, frozenset[str]] = {}
-            for uri, d in loaded.items():
-                m = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
-                if not m.basis:
-                    continue
+    keys = person.speaker_keys()
+    matched: list[tuple[str, str]] = []
+    for line in lines:
+        uris = await docs.candidate_uris(
+            ctx.input.org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1
+        )
+        finder.cut |= ctx.counts_mirrors and len(uris) > MAX_PREVIEW_DOCUMENTS
+        async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
+            await finder.mirrored_documents(line.code, hashes)
+            matched += [(line.code, uri) for uri in hashes]
+    carried = await finder.mirrored_items(matched)
+    for code, of_mirror in groupby(carried, key=lambda item: item[0]):
+        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
+            await finder.mirrored_shadows(code, hashes)
+
+
+async def _copy_runs(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[dict[str, frozenset[str]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
+    the person, with the keyed run hashes of their words there."""
+    org = ctx.input.org
+    for start in range(0, len(uris), PAGE):
+        hashes: dict[str, frozenset[str]] = {}
+        for uri, d in (await docs.load_current(org, mirror, uris[start : start + PAGE])).items():
+            m = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
+            if m.basis:
                 mine = set(m.turn_ids)
                 said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
                 hashes[uri] = sm.text_run_hashes(org, said)
-                value = {"state": speaker_items.PREVIEW_MIRRORED, "rev": d.row.revision}
-                rows.append((speaker_items.PREVIEW_DOC, code, uri, dumps(value)))
-                if hashes[uri]:
-                    runs = dumps({"runs": sorted(hashes[uri])})
-                    rows.append((speaker_items.PREVIEW_RUNS, code, uri, runs))
-            await ctx.record.add(rows)
-            await finder.mirrored_page(code, hashes)
+        yield hashes
 
 
 # ============================================================

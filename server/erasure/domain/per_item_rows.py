@@ -17,11 +17,13 @@ from typing import Final
 from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name, target_of
 
-# The migration that adds `per_item` to loom.speaker_outside_rows: the first build whose
-# person erasure tells per-item rows apart. A confirmation whose preview record holds one
-# is accepted only once every live replica runs it. tests/unit/test_erasure_census_speaker.py
-# ties it to the file. Not a setting.
-PERSON_PER_ITEM_MIGRATION: Final = 430
+# The first build whose person erasure tells per-item rows apart, a row built from one of
+# the person's copies behind a mirror line included: past the migration that adds
+# `per_item` to loom.speaker_outside_rows, the one that indexes `label_set_id` for the
+# preview's search from the copies. A confirmation whose preview record holds a per-item
+# row is accepted, and a preview searches the copies, only once every live replica runs it.
+# tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
+PERSON_PER_ITEM_MIGRATION: Final = 432
 
 
 def is_per_item(namespace: str, items: Collection[ItemRef]) -> bool:

@@ -21069,8 +21069,9 @@ in ClickHouse as before.
 
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
-     (`430_person_erasure_per_item_rows.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`).
-     The migration adds `per_item`, default 0, and `mirror_line`, default '', to
+     (`430_person_erasure_per_item_rows.sql`, `432_person_erasure_mirrored_rows.sql`;
+     `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which names 432).
+     Migration 430 adds `per_item`, default 0, and `mirror_line`, default '', to
      `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
      or whose label carries items with `per_item` and its mirror line, keeps the ones the
      requester's lists do not admit out of every figure but the line's, and N's saga
@@ -21085,25 +21086,35 @@ in ClickHouse as before.
      whose preview record holds a per-item row, in any state, with 503 `OVERLOADED`,
      reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 430 (`handlers.require_per_item_rollout`); the preview is served
-     meanwhile. No write stores a label that carries items yet. A row stored in a mirror
-     can exist while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica
-     counts such a row as any derived row. The new answer and status fields
-     (`mirrors[].derived` on the preview, `mirror_lines[].derived` on `erasure.status`,
-     `mirror_lines` on `erasure.list`) are additions an N-1 client ignores. A
-     rollback keeps the columns, which N-1 writes with their defaults and never reads,
-     and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
+     migration 432 (`handlers.require_per_item_rollout`); the preview is served
+     meanwhile. N's preview also finds the rows built from the person's copies behind a
+     mirror line, per-item by those copies, and its export serves such a row only when
+     the request's per-item check admits every copy; N-1's export checks no copy among a
+     recorded row's sources and would serve it to any admin of its namespace. So N's
+     preview searches the copies only once `machines.fleet_at` says every live process
+     runs migration 432, and finds no row through them before, as N-1's preview does;
+     N-1's saga keeps a row built only from copies, as N's does. Migration 432 also adds
+     the `label_set_bloom` skip index to `loom.memory` and `loom.memory_versions`, which
+     no statement of N-1 names. No write stores a label that carries items yet. A row
+     stored in a mirror can exist while N-1 runs, and N-1 has no gate: a confirmation
+     sent to an N-1 replica counts such a row as any derived row. The new answer and
+     status fields (`mirrors[].derived` on the preview, `mirror_lines[].derived` on
+     `erasure.status`, `mirror_lines` on `erasure.list`) are additions an N-1 client
+     ignores. A rollback keeps the columns, which N-1 writes with their defaults and never
+     reads, and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
      filter on no `per_item`, so its preview lists and counts the rows N recorded with
      `per_item` = 1 to any admin of their namespace, as it lists any row left outside;
      its `status_fields` reads no `per_item:<line>` wait key, so the receipt names a held
      per-item document in `held_derived` to any admin of its namespace while the
-     document waits and counts its release in `derived_erased`; and a saga it resumes
+     document waits and counts its release in `derived_erased`; a saga it resumes
      counts per-item rows in `derived_erased`, `derived_scrubbed`,
      `derived_outside_scope` and `outside_left`, and a replay it runs after a restore
-     writes the rows it left outside again with `per_item` = 0.
-     `tests/unit/test_speaker_derived_step.py` checks the
-     gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
-     the mixed-version gate does not check this rule.
+     writes the rows it left outside again with `per_item` = 0; and its export serves the
+     rows N recorded through a copy to any admin of their namespace.
+     `tests/unit/test_speaker_derived_step.py` checks the confirmation's gate,
+     `tests/unit/test_speaker_preview.py` the preview's, and
+     `tests/unit/test_erasure_census_speaker.py` ties the constant to the file; the
+     mixed-version gate does not check this rule.
 869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
      migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
      candidates its verdict already found and answers them with a `next`; N-1 answers without

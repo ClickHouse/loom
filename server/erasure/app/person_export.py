@@ -14,7 +14,7 @@ exported, as the requester reads it now:
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label
   and, for a label that carries items, every item's list admits it; a row built from the
-  person's items behind a mirror line only where every such item's list admits it; never
+  person's copies behind a mirror line only where every such copy's list admits it; never
   a row stored in a mirror), with their current text, each once however many namespaces'
   items it was found from. A row left out is in no figure of the export. A
   memory's text is its head in the memory authority (`_memory_heads`), and a
@@ -504,20 +504,20 @@ async def _derived_rows(
 
 
 def _copies(v: Mapping[str, Any]) -> list[ItemRef]:
-    """The person's items behind a mirror line among a recorded row's sources."""
+    """The person's copies behind a mirror line among a recorded row's sources."""
     return [ItemRef(str(n), str(u)) for n, u in v.get("sources") or () if is_mirror_name(str(n))]
 
 
 async def _copies_admitted(org: str, reached: Sequence[_Reached]) -> list[_Reached]:
-    """Those of `reached` that every one of the person's items behind a mirror line among
-    their sources, which the preview judged them by, admits: one run of the request's
-    per-item check over the rows' distinct items (none under a `none` ceiling), as the
-    preview lists such a row."""
-    wanted = per_item_rows.distinct_items(_copies(v) for _i, _key, v in reached)
+    """The rows of `reached` whose copies behind a mirror line the request's per-item
+    check all admits, as the preview lists such a row: one check over the page's distinct
+    copies (none under a `none` ceiling)."""
+    copies = [(r, _copies(r[2])) for r in reached]
+    wanted = per_item_rows.distinct_items(c for _r, c in copies)
     admitted: frozenset[ItemRef] = frozenset()
     if wanted and label_scope.lets_in_per_item():
         admitted = await namespace_labels.items_admitted(org, wanted)
-    return [r for r in reached if not (c := _copies(r[2])) or per_item_rows.admitted(c, admitted)]
+    return [r for r, c in copies if not c or per_item_rows.admitted(c, admitted)]
 
 
 async def _memory_heads(

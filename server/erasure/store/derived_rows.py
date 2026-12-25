@@ -3,8 +3,8 @@
 edge names an item (`loom.document_link_targets`), and a memory whose `derived_from` edge
 in `loom.operator_edges` points at an item's address, stored in the edge's namespace or
 in its derived shadow (a shadow row), and a shadow row whose label set carries one of the
-person's mirrored items (`labelled_keys`: a per-item label entry is recorded provenance,
-as an edge is). Never a row's text and never a run's reads: a row that records only its
+person's copies behind a mirror line (`labelled_keys`: a per-item label entry is recorded
+provenance, as an edge is). Never a row's text and never a run's reads: a row that records only its
 run is not found.
 
 Every statement binds the org; a derived row may sit in any namespace of it, and the
@@ -212,7 +212,9 @@ async def memory_edges(
 
 # The rows of the shadows asked any stored version of which carries one of the label sets
 # asked, by key and label set, in the sort key's order a page at a time from `after`: the
-# versions history keeps, which no merge drops, and the heads beside them.
+# versions history keeps, which no merge drops, and the heads beside them. Neither sort key
+# holds `label_set_id`: each table's `label_set_bloom` index keeps the read to the granules
+# holding the sets asked.
 _LABELLED_AT = (
     "org = {org:String} AND namespace IN {shadows:Array(String)}"
     " AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))}"
@@ -257,22 +259,12 @@ async def labelled_keys(
                     params | {"after": after, "lim": limit},
                     settings=decision_settings(),
                 )
-            found = [(_key(r), int(r["label_set_id"])) for r in rows]
+            found = [(_key_of(r), int(r["label_set_id"])) for r in rows]
             out += [(k, i) for k, i in found if k[1:4] != (EXTRACTOR_AGENT, "-", "-")]
             if len(rows) < limit:
                 break
             after = (*found[-1][0], found[-1][1])
     return out
-
-
-def _key(r: Mapping[str, Any]) -> MemoryKey:
-    return (
-        str(r["namespace"]),
-        str(r["agent"]),
-        str(r["user_id"]),
-        str(r["session_id"]),
-        str(r["memory_key"]),
-    )
 
 
 _MEMORY_HEADS = """
@@ -556,19 +548,7 @@ async def stored_versions(
                     _STORED_VERSIONS.format(at=_AT_KEYS),
                     {"org": org, "keys": wanted, "after": after, "lim": limit},
                 )
-            page = [
-                (
-                    (
-                        str(r["namespace"]),
-                        str(r["agent"]),
-                        str(r["user_id"]),
-                        str(r["session_id"]),
-                        str(r["memory_key"]),
-                    ),
-                    _version(r),
-                )
-                for r in rows
-            ]
+            page = [(_key_of(r), _version(r)) for r in rows]
             if page:
                 yield page
             if len(page) < limit:

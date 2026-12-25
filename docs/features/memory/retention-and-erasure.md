@@ -1673,18 +1673,17 @@ answers, per namespace:
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are;
 - the documents, memories and shadow rows built from the listed items (their recorded
-  `derived_from` link or edge), or from the person's copies behind a mirror line (a
-  document's `derived_from` link, or a shadow row whose label carries the copy; listed for
-  review, as the line is, since the erasure keeps a row built only from such copies),
-  that quote the person's words from those items, or only name them, each with its basis
-  and path, 500 of each kind listed. Those the erasure
+  `derived_from` link or edge) that quote the person's words from those items, or only
+  name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
   its reach in `derived_outside_scope`. A row stored in a mirror, whose label carries
-  per-item entries, or built from one of the person's copies behind a mirror line, is
+  per-item entries, or also built from one of the person's copies behind a mirror line (a
+  document's `derived_from` link, or a shadow row whose label carries the copy), is
   listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
-  `derived`, which a platform admin alone sees
+  `derived`, which a platform admin alone sees. A row whose words are the person's only
+  through their copies behind a mirror line is in none of them: the erasure keeps it
   ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
