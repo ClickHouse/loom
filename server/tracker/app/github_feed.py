@@ -652,9 +652,7 @@ async def sync(
     retention = await _retention(ch, org, first["repository"], version, deletes=deletes)
     target = await store.database_uuid(ch)
     counts: dict[str, int] = {}
-    # Retirement judges an item by its stored time, so it runs only once every stream
-    # read up to now: after a cut scan, it would retire an item updated since.
-    caught_up = True
+    caught_up = True  # every stream read up to now (`_retire_scanned`)
     deadline = time.monotonic() + TURN_TIMEOUT_S
     async with asyncio.timeout(TURN_TIMEOUT_S):
         access = _Access("")
@@ -695,24 +693,19 @@ async def sync(
             caught_up = caught_up and scan.caught_up
     row = await store.repository(ch, org, repo)
     if retention and row:
-        retired = 0
-        if caught_up:
-            # Before the rebuild, which then composes no document of a retired issue.
-            retired = await _retire(
-                ch,
-                spec,
-                org,
-                row["repository"],
-                owner_uuid,
-                target,
-                retention,
-                resume_until=deadline,
-            )
-        elif retention.cutoff is not None and say:
-            say("retirement waits for a run that reads every stream up to now")
-        counts["retired"] = retired
-        if retired and say:
-            say(f"retired {retired} items past retention")
+        # Before the rebuild, which then composes no document of a retired issue.
+        counts["retired"] = await _retire_scanned(
+            ch,
+            spec,
+            org,
+            row["repository"],
+            owner_uuid,
+            target,
+            retention,
+            caught_up=caught_up,
+            resume_until=deadline,
+            say=say,
+        )
     # A rebuild that a list change asked for, or that a cut `documents --rebuild` left,
     # goes on in the rest of the turn's time; the next turn takes what is left.
     if row and "documents" in json.loads(row["cursors"]):
@@ -1067,6 +1060,34 @@ async def unfollow(ch: _CHClient, *, org: str, owner_uuid: str, repo: str) -> di
                 await store.put_retention(ch, identity(org) | binding | cleared | {"deleted": 1})
                 uncertain(False)
     return {"repository": repo, "follows": None}
+
+
+async def _retire_scanned(
+    ch: _CHClient,
+    spec: _Provider,
+    org: str,
+    repo: str,
+    owner_uuid: str,
+    target: str,
+    retention: FeedRetention,
+    *,
+    caught_up: bool,
+    resume_until: float,
+    say: Callable[[str], None] | None,
+) -> int:
+    """Retire after a run's scans only when every stream read up to now (`caught_up`):
+    retirement judges an item by its stored time, so after a cut scan it would retire an
+    item updated since. How many it retired."""
+    if not caught_up:
+        if retention.cutoff is not None and say:
+            say("retirement waits for a run that reads every stream up to now")
+        return 0
+    retired = await _retire(
+        ch, spec, org, repo, owner_uuid, target, retention, resume_until=resume_until
+    )
+    if retired and say:
+        say(f"retired {retired} items past retention")
+    return retired
 
 
 async def _retire(
