@@ -29,6 +29,7 @@ import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
+from clickhouse_connect.driver.insert import InsertContext
 
 from server.core import (
     diagnostics,
@@ -681,17 +682,18 @@ def _check_attempt() -> None:
 
 @dataclass
 class WriteAttempts:
-    """The attempts of the inserts and statements a `write_attempts` block sent, reads
-    aside: how many started, and how many of those ClickHouse refused before the
-    statement ran (`refused_before_it_ran`)."""
+    """The attempts of the inserts and statements of a `write_attempts` block, reads
+    aside: how many started, and how many of those were a guarded batch, sent once, that
+    ClickHouse refused before the statement ran (`_count_guarded_sends`)."""
 
     started: int = 0
     refused: int = 0
 
     def none_may_land(self) -> bool:
-        """Every attempt that started was refused before its statement ran, so nothing
-        the block sent is in force or can still land. An attempt that ended any other
-        way may have written, whatever a later attempt was answered."""
+        """The block started no attempt, or each one it started was refused before its
+        statement ran, so nothing of the block is in force or can still land. An attempt
+        that ended any other way may have written, whatever a later attempt was answered;
+        one that a check of its own ended before the send counts as such an attempt."""
         return self.started == self.refused
 
 
@@ -701,11 +703,14 @@ _write_attempts: ContextVar[WriteAttempts | None] = ContextVar("ch_write_attempt
 
 @contextmanager
 def write_attempts() -> Iterator[WriteAttempts]:
-    """Count in the tally it yields every attempt of each insert and statement the block
-    sends, reads aside: a retry's, a resend's, and each send of a guarded batch (one
-    carried, or sent under a lease) that the driver makes again by itself. Not seen: the
-    driver's own resend of any other insert, and the attempts of a block inside this
-    one, which counts its own."""
+    """Count in the tally it yields every attempt of each insert and statement of the
+    block, reads aside: a retry's, a resend's, and each send of a guarded batch (one
+    carried, or sent under a lease) that the driver makes again by itself. The tally does
+    not see the driver send any other insert again by itself (after a peer close, or a
+    connection that timed out), or an `execute` statement (after a connection that timed
+    out), so only a guarded batch can read as refused. It does not see the attempts of a
+    block inside this one, which counts its own, or of a task started in
+    `shared_context()`."""
     tally = WriteAttempts()
     token = _write_attempts.set(tally)
     try:
@@ -726,30 +731,44 @@ def uncounted_attempts() -> Iterator[None]:
         _write_attempts.reset(token)
 
 
-@contextmanager
-def _counted_attempt(cls: str) -> Iterator[None]:
-    """One attempt of a statement that is not a read, counted in the `write_attempts`
-    block around it: as started, and as refused when ClickHouse answers it with an
-    access refusal."""
+def _count_attempt(cls: str) -> None:
+    """One attempt of a statement that is not a read starts: counted in the
+    `write_attempts` block around it, before the checks the attempt makes of its own."""
     tally = None if cls == "read" else _write_attempts.get()
     if tally is not None:
         tally.started += 1
-    try:
-        yield
-    except Exception as e:
-        if tally is not None and refused_before_it_ran(e):
-            tally.refused += 1
-        raise
 
 
-def _count_driver_resends(sends: int) -> None:
-    """`sends` more sends of one attempt's batch, each made by the driver after a send
-    that got no answer: counted as started in the `write_attempts` block around the
-    attempt and never as refused, so the answer to the last send does not stand for the
-    ones before it."""
+def _count_guarded_sends(resent: int, answer: BaseException | None, table: str) -> None:
+    """One attempt of a guarded insert into `table` ended, with `answer` when it failed,
+    after the driver sent its batch again `resent` times: counted in the `write_attempts`
+    block around it. Each resend counts as started. The attempt counts as refused only
+    when the driver sent it once and ClickHouse refused that send before it ran: after a
+    resend, the answer says nothing of the sends before it."""
     tally = _write_attempts.get()
-    if tally is not None and sends > 0:
-        tally.started += sends
+    if tally is None:
+        return
+    tally.started += resent
+    if resent or answer is None:
+        return
+    if refused_before_it_ran(answer, insert_into=qualify(table)):
+        tally.refused += 1
+
+
+class _GuardedBatch(InsertContext):
+    """The driver's context of a guarded batch, counting in `resent` the sends of it the
+    driver makes again by itself. Before each one the driver sets the context back to its
+    first block (`AsyncClient.data_insert`), on the event loop and before the send leaves,
+    so the count is complete when that send's answer is read there. A count of the bodies
+    built would not be: a thread builds each one."""
+
+    resent = 0
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # The data, as it is set or cleared, sets the block back too: no send.
+        if name == "current_block" and value == 0 and self.data is not None:
+            self.resent += 1
+        super().__setattr__(name, value)
 
 
 def _leading_keyword(sql: str) -> str:
@@ -1020,18 +1039,20 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block, its search's scan slot account (`scan_slots.counting`) or its
-    search leg run (`leg_work.search_leg`), for a task whose work outlives the block or is
-    shared beyond it: a load other requests join, a deferred write. Its statements hold
-    none of a best-effort claim's slots, are never refused for them and keep no deadline of
-    the claim's, take no slot of the pool's share or of the org's scan slots, are sent as
-    any read and are counted in no search's leg; a `statement_timeout()` around the block
-    (a claim's bound) still applies."""
+    """A copy of the current context without its `best_effort()`, `bulk_share()`,
+    `stops_when_cut()` or `write_attempts()` block, its search's scan slot account
+    (`scan_slots.counting`) or its search leg run (`leg_work.search_leg`), for a task whose
+    work outlives the block or is shared beyond it: a load other requests join, a deferred
+    write. Its statements hold none of a best-effort claim's slots, are never refused for
+    them and keep no deadline of the claim's, take no slot of the pool's share or of the
+    org's scan slots, are sent as any read and are counted in no search's leg and in no
+    block's write attempts; a `statement_timeout()` around the block (a claim's bound)
+    still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
+    ctx.run(_write_attempts.set, None)
     ctx.run(scan_slots.ACCOUNT.set, None)
     ctx.run(leg_work.RUN.set, None)
     return ctx
@@ -1877,8 +1898,8 @@ class CHClient:
         gen = int(self._generation)
         self._inflight[gen] = self._inflight.get(gen, 0) + 1
         limit = class_timeout_s(cls)
-        # The cut mark covers the retirement below too: it waits on the driver.
-        with _cut_may_leave_a_write(cls), _counted_attempt(cls):
+        _count_attempt(cls)
+        with _cut_may_leave_a_write(cls):  # the retirement below waits on the driver too
             try:
                 if limit <= 0:
                     return await fn()
@@ -2486,22 +2507,22 @@ class CHClient:
             )
         statement = _fenced_statement(table, list(ctx.column_names), types, condition).encode()
         blocks = ctx.next_block
-        bodies = 0
 
         def fenced() -> Any:
-            nonlocal bodies
-            bodies += 1
             for block in blocks():
                 yield block._replace(prefix=statement) if block.prefix else block
 
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
+        ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        answer: BaseException | None = None
         try:
             return await self.client.data_insert(ctx)
+        except Exception as e:
+            answer = e
+            raise
         finally:
-            # The driver builds the body once for each send, and after a peer close it
-            # sends the batch again by itself: the send before that one got no answer.
-            _count_driver_resends(bodies - 1)
+            _count_guarded_sends(cast(_GuardedBatch, ctx).resent, answer, table)
 
     async def _insert_rows(
         self,

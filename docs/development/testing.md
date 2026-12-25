@@ -431,10 +431,12 @@ Admission tests cover the derived effects too. A definite refusal before a memor
 leaves its search documents and existing search data unchanged. Test known commits and
 uncertain sends separately: privacy cleanup and lease retention depend on whether a send
 may have committed. Preserve the original backend exception, including cancellation. A
-memory write that fails with no ClickHouse attempt counted (`ch.write_attempts`)
+memory write that fails having started no ClickHouse attempt (`ch.write_attempts`)
 releases its fences, so a fake client that models an uncertain send raises inside
-`write_attempt()` of `tests/unit/ch_fake.py`, which counts one attempt as the real
-client does.
+`write_attempt()` of `tests/unit/ch_fake.py`, which counts one attempt as started, as
+the real client does. A refusal raised there keeps the fences whatever its code: only
+the real client reads one as preceding the statement, and only for a guarded batch it
+sent once (`ch_errors.refused_before_it_ran`).
 
 Pause fence release after the database acknowledges a write, then cancel the caller or
 fail the release. Verify that every owed audit receipt, announcement and privacy cleanup

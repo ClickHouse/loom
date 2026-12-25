@@ -16,8 +16,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import AbstractContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,14 +72,16 @@ def chdb_error(message: str, code: int = 395) -> DatabaseError:
     return DatabaseError(f"Code: {code}. DB::Exception: {message}", code=code)
 
 
-def write_attempt() -> AbstractContextManager[None]:
-    """One attempt of a write, counted as the real client counts each of its own
-    (`ch.write_attempts`). A fake client that models a send whose outcome is unknown
-    raises inside it: a memory write that fails with no attempt counted releases its
-    fences, as one that sent nothing."""
+@contextmanager
+def write_attempt() -> Iterator[None]:
+    """One attempt of a write, counted as started, as the real client counts each of its
+    own (`ch.write_attempts`). A fake client that models a send whose outcome is unknown
+    raises inside it: a memory write that fails having started no attempt releases its
+    fences."""
     from server.core import ch
 
-    return ch._counted_attempt("write")
+    ch._count_attempt("write")
+    yield
 
 
 @dataclass(frozen=True)

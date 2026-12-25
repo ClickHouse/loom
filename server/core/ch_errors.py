@@ -210,21 +210,42 @@ def refused_a_row(e: BaseException) -> bool:
     return isinstance(e, DatabaseError) and error_code(e) in _ROW_REFUSAL_CODES
 
 
-# The server's access checks, which it makes before a statement reads or writes its first
-# block: 164 READONLY, 497 ACCESS_DENIED, 516 AUTHENTICATION_FAILED
-_ACCESS_REFUSAL_CODES = frozenset({164, 497, 516})
+# What a server was measured to answer before the statement ran: 164 READONLY and 516
+# AUTHENTICATION_FAILED always, 497 ACCESS_DENIED only for the `INSERT` grant on an
+# insert's own target, which it checks before it builds the statement's pipeline. A view
+# of that table reads the inserted block under the caller's grants once the row is in the
+# table, and answers 497 too.
+_BEFORE_THE_STATEMENT_CODES = frozenset({164, 516})
+_ACCESS_DENIED_CODE = 497
 
 
-def refused_before_it_ran(e: BaseException) -> bool:
-    """ClickHouse refused the statement at an access check (a missing grant, a read-only
-    user, a sign-in it does not accept), which it makes before the statement's first
-    block: the statement wrote nothing and none of it runs on. It is the answer to one
-    attempt, and says nothing of an attempt sent before it."""
-    return isinstance(e, DatabaseError) and error_code(e) in _ACCESS_REFUSAL_CODES
+def refused_before_it_ran(e: BaseException, *, insert_into: str | None = None) -> bool:
+    """ClickHouse refused the statement before it ran, so it wrote nothing and none of it
+    runs on: a read-only user, a sign-in it does not accept or, for an insert into
+    `insert_into` (the table as the statement names it), the missing `INSERT` grant on
+    that table. Any other 497 is not one: it names another grant or another table, as
+    the read a view makes once the row is in the table does, it is in a wording
+    `_MISSING_INSERT_GRANT` does not know, or it answers a statement that is no insert.
+    It is the answer to one attempt, and says nothing of an attempt sent before it."""
+    if not isinstance(e, DatabaseError):
+        return False
+    code = error_code(e)
+    if code != _ACCESS_DENIED_CODE:
+        return code in _BEFORE_THE_STATEMENT_CODES
+    named = _MISSING_INSERT_GRANT.search(str(e))
+    return (
+        named is not None
+        and insert_into is not None
+        and named.group(1).replace("`", "") == insert_into.replace("`", "")
+    )
 
 
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
+# The table a 497 names when the one grant it misses is `INSERT`, on all or some columns.
+_MISSING_INSERT_GRANT = re.compile(
+    r"necessary to have the grant INSERT(?:\([^)]*\))? ON (\S+?)\.(?:\s|$)"
+)
 
 
 _DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
