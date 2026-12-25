@@ -13,11 +13,8 @@ from server.knowledge.app.source_worker_budget import PUSH_CONTRACT
 from server.knowledge.domain.assigned_source import PUSH_PROFILE_DIGEST, PUSH_READER
 
 ROOT = Path(__file__).resolve().parents[2]
-CLIENT_FILES = (
-    "sdk/python/loom/push_session.py",
-    "sdk/typescript/src/push-session.ts",
-    "frontend/src/lib/knowledgeSources.ts",
-)
+SDK_FILES = ("sdk/python/loom/push_session.py", "sdk/typescript/src/push-session.ts")
+CLIENT_FILES = (*SDK_FILES, "frontend/src/lib/knowledgeSources.ts")
 
 
 def _constant(path: str, name: str) -> str:
@@ -39,5 +36,5 @@ def test_each_client_names_the_servers_digest_and_reader() -> None:
 
 def test_each_sdk_names_the_servers_push_contract_feature() -> None:
     """A session ends its turn unless the claim's `server_features` list this name."""
-    for path in ("sdk/python/loom/push_session.py", "sdk/typescript/src/push-session.ts"):
+    for path in SDK_FILES:
         assert _constant(path, "PUSH_CONTRACT") == PUSH_CONTRACT, path

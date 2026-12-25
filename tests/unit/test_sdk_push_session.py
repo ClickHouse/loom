@@ -642,3 +642,28 @@ async def test_a_document_is_put_once_a_session() -> None:
         await push.put(_doc("a"))
         with pytest.raises(ValueError, match="once"):
             await push.put(_doc("a"))
+
+
+def test_a_push_error_carries_what_its_keywords_name_and_push_failed_by_default() -> None:
+    named = PushError(
+        "the provider is down",
+        code="PROVIDER_UNAVAILABLE",
+        retry_after_s=30,
+        documents=3,
+        request_id="req-1",
+    )
+    assert (named.code, named.retry_after_s, named.documents, named.request_id) == (
+        "PROVIDER_UNAVAILABLE",
+        30,
+        3,
+        "req-1",
+    )
+    assert named.retryable is True
+    bare = PushError("stopped")
+    assert (bare.code, bare.retry_after_s, bare.documents, bare.request_id) == (
+        "PUSH_FAILED",
+        0,
+        0,
+        "",
+    )
+    assert bare.retryable is False
