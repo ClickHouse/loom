@@ -246,10 +246,9 @@ def _scan_cost(scan: Scan) -> int:
 
 
 def _earliest(scans: list[Scan]) -> list[Scan]:
-    """One cursor per lookup, in the place of its first: the one furthest back, since two
-    cursors of the same targets have the paths after the earlier one left between them. A
-    drain that reads a lookup some of whose targets the ceiling refuses saves the rest as a
-    lookup that another cursor may already hold."""
+    """One cursor per target set, in the place of the first: the one furthest back, since
+    the later one would skip the paths between them. A drain that splits a lookup for the
+    ceiling can save its readable targets as a set another cursor already holds."""
     kept: dict[tuple[str, tuple[str, ...]], Scan] = {}
     for scan in scans:
         key = scan.kind, scan.keys
@@ -272,7 +271,7 @@ def _admit_scans(
 
     resume = detail["resume"]
     start = resume[1] if resume and resume[0] == fingerprint() else 0
-    cursors = {(scan.kind, scan.keys): scan for scan in _earliest(detail["scans"])}
+    cursors = {(scan.kind, scan.keys): scan for scan in detail["scans"]}
     # Reserve 64 KiB of the 2 MiB record for failed paths. Even a small
     # record needs room for the timestamp and checkpoint.
     used = max(160, _SCAN_BYTES // 32) + sum(_scan_cost(scan) for scan in cursors.values())

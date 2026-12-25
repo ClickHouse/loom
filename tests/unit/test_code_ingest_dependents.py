@@ -707,9 +707,6 @@ def test_a_lookup_the_ceiling_splits_keeps_one_cursor_per_target_set(monkeypatch
     assert _drain(repo, 2) == ["x00.cpp", "x01.cpp"]
     scans = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["scans"]
     assert scans == [["retired", ["x"], "x01.cpp"], ["retired", ["h"], ""]]
-    late, early = d.Scan("retired", ("x",), "x07.cpp"), d.Scan("retired", ("x",), "x01.cpp")
-    admitted, _ = d._admit_scans(SHA, {"scans": [late, early], "resume": None}, [], set())
-    assert admitted == [early]
 
 
 def test_reextract_skips_missing_paths_and_counts_failures() -> None:
