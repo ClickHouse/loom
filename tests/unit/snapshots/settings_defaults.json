@@ -1009,6 +1009,7 @@
  "mcp_loom_search_profile_min_similarity": 0.38,
  "mcp_loom_search_profile_soft_similarity": 0.3,
  "mcp_loom_search_tracker_timeout_s": 3.0,
+ "mcp_protocol_versions": "",
  "mcp_ratelimit_retry_max_wait_s": 2.0,
  "mcp_reply_max_chars": 48000,
  "mcp_schema_profile": "standard",

@@ -1250,6 +1250,34 @@ def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
         )
 
 
+def no_longer_holds(auth: AuthorizationClaims) -> bool:
+    """Whether a token verified earlier would be refused now: past its `exp`, or revoked
+    as verification judges it, by its id, its sign-in session, its holders or its org.
+    A revocation list that is not loaded or is stale refuses, as it does there. For an
+    answer that outlives the request that verified its token."""
+    if auth.expires_at is not None and time.time() >= auth.expires_at:
+        return True
+    claims: dict[str, Any] = {
+        "jti": auth.token_id,
+        "sid": auth.session_id,
+        "sub": auth.subject,
+        "iat": auth.issued_at,
+        "parents": list(auth.parents),
+        "parent_subjects": list(auth.parent_subjects),
+        "parent_iats": list(auth.parent_iats),
+        "creator": auth.creator,
+    }
+    try:
+        _check_not_revoked(claims)
+        if Role.ORG_ADMIN in auth.roles and auth.org not in ("", "*"):
+            _check_org_admin_kept(claims, auth.org)
+        _check_org_scim(claims, auth.org)
+        _check_revoked_in_org(claims, auth.org)
+    except TokenError:
+        return True
+    return False
+
+
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:
     value = decoded.get(claim, False)
     if not isinstance(value, bool):

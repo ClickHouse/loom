@@ -42,6 +42,7 @@ import httpx
 import jwt
 
 from server.auth import issuer_keys
+from server.auth.issuer_check import response_issuer_ok
 from server.core.principals import account_address_refusal
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -310,12 +311,15 @@ async def revoke(refresh_token: str, *, provider: Provider | None = None) -> boo
 
 
 async def check_callback_issuer(iss: str, *, provider: Provider | None = None) -> bool:
-    """RFC 9207: an IdP that names itself on the callback must be the one loom
-    sent the user to. Absent is fine (not every IdP sends it)."""
-    if not iss:
-        return True
+    """RFC 9207: an IdP that names itself on the callback must be the one loom sent the
+    user to, named exactly as its discovery document names it; one that advertises the
+    parameter must send it (`issuer_check.response_issuer_ok`)."""
     doc = await _discover(provider)
-    return iss.rstrip("/") == str(doc["issuer"]).rstrip("/")
+    return response_issuer_ok(
+        iss or None,
+        expected=str(doc["issuer"]),
+        advertised=bool(doc.get("authorization_response_iss_parameter_supported")),
+    )
 
 
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,

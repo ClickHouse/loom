@@ -13,6 +13,7 @@ import logging
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -188,6 +189,15 @@ if TYPE_CHECKING:
     from server.core.ratelimit import CheckResult
 
 log = logging.getLogger("server.transport.mcp")
+
+# The run a stateless (2026-07-28) request declares, bound per POST (`bind_stateless_run`):
+# such a request has no session, so its calls are filed under this run where a session
+# request's are filed under its session's run. '' on a session request.
+_STATELESS_RUN: ContextVar[str] = ContextVar("loom_mcp_stateless_run", default="")
+
+
+def bind_stateless_run(run_id: str) -> None:
+    _STATELESS_RUN.set(run_id)
 
 
 async def _ratelimit_retry_once(
@@ -968,7 +978,8 @@ async def _bind_session_run(
     for the ledger, so a refused call never writes a run row. Every admitted call but an
     assistant's also carries the id of its session's run, whether or not it takes that
     label itself: `run.begin` records it on the run it opens. An assistant call's session
-    has no run, so it binds none."""
+    has no run, so it binds none. A stateless call has no session: it is filed under the
+    run it declares (`bind_stateless_run`), as an HTTP call under its header's."""
     session_run_id = ""
     try:
         from server.auth.context import current_auth
@@ -986,7 +997,7 @@ async def _bind_session_run(
             auth = current_auth()
             subject, pin = _mcp_runs.subject_of(auth), pinned_user(auth)
             set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject, pin))
-        set_ledger_run(session_run_id)
+        set_ledger_run(session_run_id or _STATELESS_RUN.get())
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
 

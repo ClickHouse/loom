@@ -660,18 +660,21 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
     pooled Postgres statements and wait, and observed ask or code stages when the result
-    carries no partition of its own. A row emitted inside a step the request left after its
-    answer (`request_work.begin_step`) takes the step's provider wait. A row whose
-    arguments are `withheld` keeps only the closed columns (`private_work_columns`): a
-    section, a cut or an answer fact can name the labelled row its request touched."""
+    carries no partition of its own; and the MCP revision the request spoke, from the HTTP
+    request's owner bag. A row emitted inside a step the request left after its answer
+    (`request_work.begin_step`) takes the step's provider wait. A row whose arguments are
+    `withheld` keeps only the closed columns (`private_work_columns`): a section, a cut or
+    an answer fact can name the labelled row its request touched."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
+            mcp_request_columns,
             private_work_columns,
             request_work_columns,
             request_work_stage_columns,
         )
 
+        args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
         if _bag is not None and withheld:
             args.update(private_work_columns(request_work_columns(_bag)))
