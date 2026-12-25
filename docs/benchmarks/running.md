@@ -491,6 +491,20 @@ oracle split is the cheap smoke run and is not comparable to S:
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
 
+The read surface has two tiers. The regression tier is free and runs on every pull
+request: `tests/integration/test_read_surface_regression.py`, in the integration job
+under the fake embedder, searches the synthetic corpus of
+`bench/fixtures/read_surface_regression.jsonl` with `knowledge.search` and
+`search.query`. It fails when a search loses an expected identifier hit, returns a decoy
+(a text that holds the identifier only inside a longer one) as a hit or in `alternates`,
+returns a document outside its filter, shows two copies of one text as two hits, or
+returns another organization's document, and it lists every such case in one failure.
+Its identifier cases are judged by the identifier rule the [parity replay](#parity-replay)
+gates on, with decoys gated: anything but `pass` fails. The release tier is paid and
+runs on request: a judged run, such as the [claim verifier](#claim-verifier)'s, recorded
+as a regression suite result set of `tier: release` that names its judge
+([release-tier results](../features/regression-suites.md#release-tier-results)).
+
 A judged gate's verdict stands only under a passing trust snapshot of its judge's
 fingerprint ([judge trust](./methodology.md#judge-trust)); without one it reads
 `advisory`, with the statistical verdict beside it. Measure the judge against people's
@@ -566,6 +580,22 @@ answer with its repeat labels, each claim's decision and citations and no answer
 block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
 of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
 arm that judges one item and trial twice.
+
+`suite-body` writes the judgments of the arm that ran a candidate as the body of a
+release-tier regression suite result set, which names the judge's fingerprint, and calls
+no model. Each item is a case of the suite under its own id:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
+  --judgments bench/out/claims/judgments.jsonl --arm change --suite finance --revision 5 \
+  --memory-key billing/refund-window --content-sha256 <content_sha256> \
+  --model <model id> --out bench/out/claims/results.json
+loom suites submit bench/out/claims/results.json --namespace <ns> --apply
+```
+
+It exits 2 with nothing written when the rows name no judge or two, or when the file
+holds several arms and `--arm` names none ([release-tier
+results](../features/regression-suites.md#release-tier-results)).
 
 ### Replaying a ranking-neutral change
 
@@ -730,6 +760,26 @@ nowhere. The file keeps labelers apart without holding a key an erasure could no
 and nobody can recompute a person's pseudonym from their email; the same person gets a
 different pseudonym in each export. Without `--since` the export reads the list's default
 30 days.
+
+`relied_on_sweep.py` compares and gates each [query kind](./methodology.md#per-query-kind)
+with enough questions beside the overall bound, and `--op search.query` sweeps
+`search.query` in place of `memory.search`; that op has no evaluation-read field, so its
+memory section credits recall to the rows it serves. A server setting, such as a fusion
+weight, changes between runs rather than within one: sweep once before the change and
+once after, then gate the two saved reports, paired by question, with no server:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
+  --token "$TOK" --out /tmp/sweep_before.json
+loom settings set <setting> <value>
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
+  --token "$TOK" --out /tmp/sweep_after.json
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
+  --compare-runs /tmp/sweep_before.json /tmp/sweep_after.json --min-lb 0
+```
+
+`--compare-runs` exits 2 when the two reports answered other questions, of another
+dataset or in another order, or read another `--top-k`.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm

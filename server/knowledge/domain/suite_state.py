@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
 
@@ -25,6 +25,12 @@ Change = Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]
 # The pairs of a set's `config`: what a runner may name, and how much it may say.
 _CONFIG_KEY = re.compile(r"[a-z0-9_]{1,32}")
 _CONFIG_VALUE_MAX = 128  # not a setting: the wire model documents it
+# A set's `tier`: `ci` runs on every change, `release` is the judged run before a release.
+TIERS: Final = frozenset({"ci", "release"})
+# The judge fingerprint a release-tier set names in `judge`. It is judge_trust's
+# FINGERPRINT_RE, which a domain module cannot import; tests/unit/test_suite_state.py ties
+# the two.
+JUDGE_FINGERPRINT: Final = re.compile(r"jf1:[0-9a-f]{32}")
 # Case ids a refusal names, so its message stays short.
 _NAMED = 5
 
@@ -102,7 +108,8 @@ def change(baseline: str, candidate: str) -> Change:
 
 
 def check_config(config: Mapping[str, str]) -> None:
-    """Refuse a `config` with no model, or with a key or value out of shape. The runner
+    """Refuse a `config` with no model, with a key or value out of shape, with a `tier`
+    other than TIERS, or of a release-tier set without a well-formed `judge`. The runner
     states its trial rule here; the server computes no rate over it."""
     for key, value in config.items():
         if not _CONFIG_KEY.fullmatch(key):
@@ -115,6 +122,15 @@ def check_config(config: Mapping[str, str]) -> None:
             )
     if not config.get("model", "").strip():
         raise ValidationError("`config` needs a non-empty `model`: a result set names its model")
+    tier = config.get("tier")
+    if tier is not None and tier not in TIERS:
+        raise ValidationError(f"`config` key `tier` is {tier[:32]!r}: a tier is `ci` or `release`")
+    if tier == "release" and not JUDGE_FINGERPRINT.fullmatch(config.get("judge", "")):
+        raise ValidationError(
+            "`config` of a release-tier result needs `judge`, the judge fingerprint (`jf1:` "
+            "and 32 lower-case hex characters): a release-tier result names the judge that "
+            "graded it"
+        )
 
 
 def check_case_ids(case_ids: Sequence[str]) -> None:

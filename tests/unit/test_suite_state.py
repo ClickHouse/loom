@@ -9,6 +9,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.knowledge.domain import suite_state
 from server.knowledge.domain.suite_state import Counts
+from server.observability import judge_trust
 
 
 def test_a_set_with_every_case_passed_is_satisfied() -> None:
@@ -129,6 +130,32 @@ def test_a_config_names_its_model() -> None:
 def test_a_config_key_or_value_out_of_shape_is_refused(config: dict[str, str], names: str) -> None:
     with pytest.raises(ValidationError, match=names):
         suite_state.check_config(config)
+
+
+def test_a_tier_is_ci_or_release_and_a_release_names_its_judge() -> None:
+    suite_state.check_config({"model": "m", "tier": "ci"})
+    suite_state.check_config({"model": "m", "tier": "release", "judge": "jf1:" + "0" * 32})
+    # `judge` on a set that is not release-tier is any value within the bound
+    suite_state.check_config({"model": "m", "judge": "rubric v2"})
+    for judge in ("", "jf1:XYZ", "jf1:" + "A" * 32, "jf1:" + "0" * 31, "jf1:" + "0" * 33):
+        config = {"model": "m", "tier": "release"} | ({"judge": judge} if judge else {})
+        with pytest.raises(ValidationError, match="`judge`"):
+            suite_state.check_config(config)
+    with pytest.raises(ValidationError, match="`tier`"):
+        suite_state.check_config({"model": "m", "tier": "nightly"})
+
+
+def test_the_judge_fingerprint_is_the_one_judge_trust_writes() -> None:
+    """The domain module cannot import judge_trust, so this ties the two copies."""
+    assert suite_state.JUDGE_FINGERPRINT.pattern == judge_trust.FINGERPRINT_RE.pattern
+    config = judge_trust.JudgeConfig(
+        models=("judge-model",),
+        prompt_sha256="0" * 64,
+        rubric_sha256="1" * 64,
+        budgets=(("max_tokens", 512),),
+        scoring_sha256="2" * 64,
+    )
+    assert suite_state.JUDGE_FINGERPRINT.fullmatch(judge_trust.fingerprint(config))
 
 
 def test_outcomes_name_each_case_once() -> None:

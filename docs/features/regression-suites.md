@@ -458,12 +458,12 @@ The body, as a file for `loom call`:
 $ loom call knowledge.suites.submit_results --data @results.json | jq -e '.state == "satisfied"'
 ```
 
-| Field            | Meaning                                                                                                                                                                                                                           |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revision`       | The revision whose cases were run. It must be the suite's current revision.                                                                                                                                                       |
-| `content_sha256` | The hash the server served for the candidate's content: 64 lower-case hex characters. Send it as read; do not compute it.                                                                                                         |
-| `outcomes`       | One entry per case of the revision, each case once: `candidate` is `pass`, `fail` or `unavailable`; `baseline` is the same case on the published state in the same run, and may be left out.                                      |
-| `config`         | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. `model` is required; `grader`, `trials` and `candidate_read` are the other documented keys. |
+| Field            | Meaning                                                                                                                                                                                                                                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revision`       | The revision whose cases were run. It must be the suite's current revision.                                                                                                                                                                                                                                                       |
+| `content_sha256` | The hash the server served for the candidate's content: 64 lower-case hex characters. Send it as read; do not compute it.                                                                                                                                                                                                         |
+| `outcomes`       | One entry per case of the revision, each case once: `candidate` is `pass`, `fail` or `unavailable`; `baseline` is the same case on the published state in the same run, and may be left out.                                                                                                                                      |
+| `config`         | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. `model` is required. `grader`, `trials`, `candidate_read`, `tier` (`ci` or `release`) and `judge` (the judge fingerprint, required when `tier` is `release`) are the other documented keys. |
 
 For a document the suite covers, send `source_uri` in place of `memory_key`: the
 document's address exactly as it is stored, at most 1,024 characters. Read the hash of
@@ -502,12 +502,44 @@ The runner is recorded from its token, never from the body. Every call stores a 
 set and none is replaced; a retry sent with the same `Idempotency-Key` stores one. A
 submit that is refused stores nothing:
 
-| Status | When                                                                                                                                                                                                                                                                                                        |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 404    | The suite has no revision.                                                                                                                                                                                                                                                                                  |
-| 409    | `revision` is not the suite's current revision. The message names both; fetch the suite and run again.                                                                                                                                                                                                      |
-| 422    | The body names both `memory_key` and `source_uri`, or neither; the suite does not cover the key or the address; `outcomes` leaves out a case of the revision, names one it does not hold, or names one twice; `config` has no `model` or a pair out of shape; the hash is not 64 lower-case hex characters. |
-| 503    | A rolling upgrade is not finished ([rule 91](../architecture/rolling-upgrades.md#the-rules), and [rule 192](../architecture/rolling-upgrades.md#the-rules) for a document). Retry after `retry_after_s`.                                                                                                    |
+| Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 404    | The suite has no revision.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 409    | `revision` is not the suite's current revision. The message names both; fetch the suite and run again.                                                                                                                                                                                                                                                                                                                                               |
+| 422    | The body names both `memory_key` and `source_uri`, or neither; the suite does not cover the key or the address; `outcomes` leaves out a case of the revision, names one it does not hold, or names one twice; `config` has no `model` or a pair out of shape, a `tier` other than `ci` or `release`, or `tier: release` without a well-formed `judge` ([release-tier results](#release-tier-results)); the hash is not 64 lower-case hex characters. |
+| 503    | A rolling upgrade is not finished ([rule 91](../architecture/rolling-upgrades.md#the-rules), and [rule 192](../architecture/rolling-upgrades.md#the-rules) for a document). Retry after `retry_after_s`.                                                                                                                                                                                                                                             |
+
+### Release-tier results
+
+A result set may state its tier in `config.tier`: `ci` for the run on every change,
+`release` for the judged run that decides a release. A release-tier set must also name
+the judge that graded it in `judge`: its
+[fingerprint](../benchmarks/methodology.md#judge-fingerprints), `jf1:` and 32
+lower-case hex characters, which changes with any input of the judge (its models,
+prompts, rubric, budgets and scoring). A release-tier set without one is refused with
+422, so no release rests on outcomes whose judge cannot be named. A set without `tier`
+needs no `judge`, and `judge` on a set that is not release-tier may hold any value
+within the 128-character bound.
+
+`bench/claim_verifier.py suite-body` writes the body from the judgments of a
+[claim verifier](../benchmarks/running.md#claim-verifier) run, with one outcome per
+item, the item's id as `case_id`: `pass` when more than half of the item's judged
+answers are correct, `fail` when they are not, and `unavailable` when every judgment of
+the item failed. Its `config` names the model, `grader: claim_verifier`, the trial rule,
+`tier: release` and the fingerprint the judgments name:
+
+```console
+$ PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
+    --judgments bench/out/claims/judgments.jsonl --suite finance --revision 5 \
+    --memory-key billing/refund-window --content-sha256 <content_sha256> \
+    --model <model id> --out results.json
+$ loom suites submit results.json --namespace support --apply
+```
+
+The judgments must name one judge, and a file of several arms needs `--arm`, the arm
+whose answers ran the candidate. During a rolling upgrade a replica a release behind
+still stores a release-tier set without `judge`; the rule holds once every replica runs
+the release that has it. Stored sets are not checked again.
 
 ## Read the results of a proposal
 

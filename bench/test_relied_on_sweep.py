@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -11,8 +15,12 @@ from bench.relied_on_sweep import (
     ArmScores,
     cluster_keys,
     compare,
+    compare_kinds,
     ips_recall,
+    kinds_of,
+    main,
     per_question,
+    run_arm,
 )
 from bench.retrieval_recall import Row, score_one
 
@@ -101,3 +109,129 @@ def test_compare_adds_the_ips_metric_only_when_the_dataset_carries_shown_ranks()
     res = compare(base, other, k=5, clusters=None, resamples=300, questions=qs, propensity=prop)
     assert "ips_recall@5" in res and res["ips_recall@5"].mean > 0  # surfacing the deep key wins
     assert "ips_recall@5" not in compare(base, other, k=5, clusters=None, resamples=300)
+
+
+# ---------------------------------------------------------------- by query kind
+
+
+def _kinds(rows: list[Row], kinds: list[str]) -> list[Row]:
+    for row, kind in zip(rows, kinds, strict=True):
+        row.kind = kind
+    return rows
+
+
+def test_a_kind_below_the_minimum_is_reported_not_compared() -> None:
+    kinds = ["identifier"] * 30 + ["freshness"] * 12
+    base = ArmScores({}, _kinds(_rows([["x", "g"]] * 42, ["g"]), kinds))
+    other = ArmScores({"w": 1}, _kinds(_rows([["g"]] * 42, ["g"]), kinds))
+    res = compare_kinds(
+        base, other, kinds_of(base.rows), k=10, clusters=None, min_n=30, resamples=300
+    )
+    assert res["freshness"] == 12
+    ident = res["identifier"]
+    assert not isinstance(ident, int) and ident["mrr"].n == 30 and ident["mrr"].lb > 0
+
+
+def _saved(path: Path, ranks: list[tuple[str, str, int | None]], **report: Any) -> str:
+    """A saved `--out` report whose baseline arm answered (query, kind, gold rank)."""
+    rows = [
+        {"query": q, "kind": kind, "hit_rank": rank, "rr": 0.0, "returned": [], "error": ""}
+        for q, kind, rank in ranks
+    ]
+    body = {"dataset": "ds.json", "top_k": 10, "n": len(rows), "arms": [{"arm": {}, "rows": rows}]}
+    path.write_text(json.dumps(body | report))
+    return str(path)
+
+
+def _questions(kind: str, n: int, rank: int | None) -> list[tuple[str, str, int | None]]:
+    return [(f"{kind}-{i}", kind, rank) for i in range(n)]
+
+
+def test_compare_runs_gates_each_kind_beside_the_overall_bound(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A default that helps paraphrases and hurts identifiers fails on the identifier bound
+    while the overall bound clears; a kind under the minimum is reported, not gated."""
+    base = _saved(
+        tmp_path / "base.json",
+        _questions("identifier", 30, 1)
+        + _questions("paraphrase", 90, 2)
+        + _questions("freshness", 12, 1),
+    )
+    treat = _saved(
+        tmp_path / "treat.json",
+        _questions("identifier", 30, 2)
+        + _questions("paraphrase", 90, 1)
+        + _questions("freshness", 12, 2),
+    )
+    out = tmp_path / "out.json"
+    argv = ["--compare-runs", base, treat, "--min-lb", "0", "--resamples", "500", "--out", str(out)]
+    assert main(argv) == 1
+    printed = capsys.readouterr().out
+    assert "GATE: identifier MRR lower bound -0.500 <= 0.0" in printed
+    assert "GATE: last arm" not in printed and "GATE: paraphrase" not in printed
+    assert "freshness: n=12 below --min-kind-n; reported, not gated" in printed
+    report = json.loads(out.read_text())
+    # the saved rows carry their kind, and each arm its scores by kind
+    assert {r["kind"] for r in report["arms"][1]["rows"]} == {
+        "identifier",
+        "paraphrase",
+        "freshness",
+    }
+    treated = report["arms"][1]["kinds"]
+    assert treated["identifier"]["vs_baseline"]["mrr"]["lb"] == -0.5
+    assert treated["freshness"] == {"n": 12, "mrr": 0.5, "hit@10": 1.0}
+    # under a looser minimum the freshness kind is gated too
+    assert main([*argv, "--min-kind-n", "10"]) == 1
+    assert "GATE: freshness MRR lower bound -0.500 <= 0.0" in capsys.readouterr().out
+
+
+def test_compare_runs_refuses_runs_of_other_questions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ranks = _questions("identifier", 3, 1)
+    base = _saved(tmp_path / "base.json", ranks)
+    for name, other in {
+        "reordered": _saved(tmp_path / "r.json", ranks[::-1]),
+        "another dataset": _saved(tmp_path / "d.json", ranks, dataset="other.json"),
+    }.items():
+        assert main(["--compare-runs", base, other]) == 2, name
+        assert "runs answered different questions; compare runs of one dataset" in (
+            capsys.readouterr().err
+        )
+    assert main(["--compare-runs", base, _saved(tmp_path / "k.json", ranks, top_k=5)]) == 2
+    assert "runs read --top-k 10 and 5; use one" in capsys.readouterr().err
+
+
+def test_a_live_arm_scores_each_question_with_its_kind() -> None:
+    import httpx
+
+    dataset = {
+        "org": "acme",
+        "namespace": "ns",
+        "questions": [
+            {"query": "a", "gold_keys": ["doc://a"], "kind": "identifier"},
+            {"query": "b", "gold_keys": ["b"]},
+        ],
+    }
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"knowledge": {"results": [{"source_uri": "doc://a"}]}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        scored = run_arm(
+            client,
+            base_url="http://loom.example.test",
+            token="t",
+            dataset=dataset,
+            arm={},
+            top_k=10,
+            namespace_scope="this",
+            op="search.query",
+        )
+    assert [(r.kind, r.hit_rank) for r in scored.rows] == [("identifier", 1), ("unlabelled", None)]
+    assert {path for path, _ in sent} == {"/v1/search.query"}
+    # search.query has no evaluation-read field, so none is sent
+    assert all("auto_touch" not in body for _, body in sent)
