@@ -152,6 +152,17 @@ def test_the_docker_smoke_workflow_builds_the_stt_target_and_runs_the_smoke() ->
     assert any(s.get("with", {}).get("image-ref") == tag for s in steps)
 
 
+def test_the_smoke_names_the_cpu_features_that_pick_the_kernel(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flags = "flags\t\t: fpu sse4_1 avx avx2 avx512f avx512_vnni\nflags\t\t: fpu avx2\n"
+    assert smoke._kernel_features(flags) == "avx2 avx512f avx512_vnni"
+    assert smoke._kernel_features("flags\t\t: fpu sse4_1 avx avx2 bmi2\n") == "avx2"
+    assert smoke._kernel_features("Features\t: fp asimd evtstrm aes\n") == "none"
+    _run(monkeypatch, _Docker())
+    assert "the host CPU names: " in capsys.readouterr().out
+
+
 def test_startup_refusal_reaches_the_smoke_when_the_service_writes_to_stderr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

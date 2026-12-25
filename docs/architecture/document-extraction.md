@@ -627,18 +627,20 @@ the record qualifies, and with no format declared the check ends there. Then it 
 (`extractor/loom_extractor/stt/fixtures/`, a synthesized minute of two voices reading public-domain text) under a call's
 limits and stops the start when a declared capability does not come back: two speakers of at least 5 s each, word times
 in order inside their turns with a median error against the reference of at most 0.5 s, a confidence on every word, at
-most 35% word errors, and 60 s decoded. A refusal over word times or word errors names what it measured: the median
-error and the number of matched words, or the word error rate. `/healthz` answers only once it passed.
+most 35% word errors, and 60 s decoded. A refusal over the median error or the word errors names what it measured: the
+median and how many of the reference's words matched, or that none matched, or the word error rate. `/healthz` answers
+only once it passed.
 
 **Sizing.** The `cpu` profile runs a 0.6-billion-parameter transducer quantized to 8 bits, for 25 European languages
-recognized without a hint. On an x86-64 CPU with AVX2 or AVX-512 and no VNNI, the runtime's default kernel saturates an
-8-bit product and the model answers other words, so the recognizer asks for the kernel that does not
-(`session.x64quantprecision`). A job wants 2 cores; its model process needs 6 GiB of address space for media up to
-7,200 s and 8 GiB up to 10,800 s, as speaker clustering's memory grows with the square of the length, so
-`LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` is at most 10,800 and the service refuses to start with
-`LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB` under what that length needs. The image carries its decoder built from source on
-an FFmpeg of audio decoders and demuxers only, configured without GPL parts, and its model files, about 700 MB, under
-`/models`, owned by root and read-only to the service ([`extractor/README.md`](../../extractor/README.md#the-transcriber)).
+recognized without a hint. On an x86-64 CPU with AVX2 or AVX-512 and no VNNI, the runtime's default kernel saturates a
+product of 8-bit values and the model answers other words, so the recognizer asks for the kernel that does not
+(`session.x64quantprecision`), which the runtime calls the slower one. A job wants 2 cores; its model process needs
+6 GiB of address space for media up to 7,200 s and 8 GiB up to 10,800 s, as speaker clustering's memory grows with the
+square of the length, so `LOOM_EXTRACTOR_STT_MAX_MEDIA_SECONDS` is at most 10,800 and the service refuses to start with
+`LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB` under what that length needs. The image carries its decoder built from source on an
+FFmpeg of audio decoders and demuxers only, configured without GPL parts, and its model files, about 700 MB, under
+`/models`, owned by root and read-only to the service
+([`extractor/README.md`](../../extractor/README.md#the-transcriber)).
 
 **The remote backend.** With `LOOM_EXTRACTOR_STT_BACKEND=openai_compatible` the model process finds the speech regions
 and clusters the speakers as above and recognizes nothing. The service's own process, never a child, posts each region

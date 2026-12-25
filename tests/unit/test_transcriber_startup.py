@@ -299,7 +299,8 @@ def _other_words(turns: list[dict[str, Any]]) -> None:
         (
             _shifted,
             "word_times is declared but word times are off the reference: "
-            r"the median of \d+ matched words is 2\.00 s, over 0\.5 s$",
+            r"the median start error of the (\d+) of \1 reference words that matched "
+            r"is 2\.00 s, over 0\.5 s$",
         ),
         (
             _renamed,

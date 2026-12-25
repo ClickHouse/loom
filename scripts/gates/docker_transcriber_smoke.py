@@ -35,6 +35,9 @@ MEDIA = ROOT / "tests" / "fixtures" / "media"
 START_S = 900  # the startup check loads every model and transcribes a minute of speech
 CALL_S = 900
 QUALIFICATION, RECORD = "LOOM_EXTRACTOR_STT_QUALIFICATION_FILE", "/etc/loom/qualification.json"
+# The x86-64 features by which the runtime picks the kernel for the recognizer's 8-bit
+# products. The run prints which of them the host names, so its log says what it covered.
+_KERNEL_FEATURES = ("avx2", "avx512f", "avx_vnni", "avx512_vnni")
 # Run in the image: a record of its build whose every row clears its floor.
 _TEST_RECORD = """import sys
 from loom_extractor.stt import qualify
@@ -135,10 +138,24 @@ def _without_a_record(image: str, token: str) -> None:
         _docker("rm", "-f", name, check=False)
 
 
+def _kernel_features(cpuinfo: str) -> str:
+    """Which of `_KERNEL_FEATURES` a `/proc/cpuinfo` text names, in that order."""
+    named = set(cpuinfo.split())
+    return " ".join(f for f in _KERNEL_FEATURES if f in named) or "none"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image")
     image = parser.parse_args().image
+    try:
+        cpuinfo = Path("/proc/cpuinfo").read_text()
+    except OSError:  # no such file off Linux
+        cpuinfo = ""
+    print(
+        f"transcriber: of {', '.join(_KERNEL_FEATURES)} the host CPU names: "
+        f"{_kernel_features(cpuinfo)}"
+    )
     token = secrets.token_urlsafe(24)
     _without_a_record(image, token)
     record = _docker("run", "--rm", "--network", "none", image, "python", "-c", _TEST_RECORD)

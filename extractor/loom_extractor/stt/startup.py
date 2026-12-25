@@ -98,8 +98,8 @@ def _check_word_times(turns: Sequence[dict[str, Any]], reference: Sequence[dict[
         raise _failed(f"{off}: no word of the clip matched")
     if (median := statistics.median(errors)) > TIME_TOLERANCE_S:
         raise _failed(
-            f"{off}: the median of {len(errors)} matched words is {median:.2f} s, "
-            f"over {TIME_TOLERANCE_S} s"
+            f"{off}: the median start error of the {len(errors)} of {len(ref)} reference "
+            f"words that matched is {median:.2f} s, over {TIME_TOLERANCE_S} s"
         )
 
 
