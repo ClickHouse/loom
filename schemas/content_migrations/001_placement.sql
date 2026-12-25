@@ -1,7 +1,7 @@
 -- The content-shard schema's first file, applied to each content shard's database against
--- that database's own `_migrations` ledger (`apply_content_migrations` in
--- server/core/schema/migrate.py). Table names are unqualified: the runner connects to the
--- shard's database.
+-- that database's own `_migrations` ledger, by `apply` in
+-- server/core/schema/content_migrate.py. Table names are unqualified: the runner connects
+-- to the shard's database.
 
 -- One row per namespace the shard serves or served (docs/architecture/content-directory.md).
 -- The highest generation wins, so a writer's repeat of its `active` row never outranks the

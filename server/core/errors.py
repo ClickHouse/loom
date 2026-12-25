@@ -2488,6 +2488,11 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    On content shards (docs/architecture/content-directory.md), a read of a namespace's
+    documents answers it with `reason: "namespace_moved"` and a 1 s wait when the namespace
+    moved again after the read had read the directory a second time, and a namespace's
+    writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
+    restored: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and

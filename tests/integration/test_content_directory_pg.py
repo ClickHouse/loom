@@ -23,6 +23,7 @@ from server.core import (
     content_placement,
     leases,
     namespace_creation,
+    pg,
     pg_registry,
 )
 from server.core.content_directory import ShardRefused
@@ -42,8 +43,8 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 
 
 async def _place(org: str, namespace: str, shard: int | None = None) -> content_directory.Entry:
-    async with content_directory.writing() as w:
-        made = await content_directory.place(w, org, [namespace], shard=shard)
+    async with pg.transaction() as conn:
+        made = await content_directory.place(conn, org, [namespace], shard=shard)
     await content_placement.insert_placement(made)
     return made[0]
 
@@ -66,7 +67,7 @@ async def _set_sequences(shards: Shards, values: list[tuple[int, bool]]) -> None
 async def test_each_creation_commits_one_row_and_released_leases_and_a_rollback_neither(
     shards: Shards,
 ) -> None:
-    namespace_creation.register(content_directory.place_on_creation)
+    namespace_creation.register(content_placement.place_on_creation)
     org = unique_org("cd-create")
     await pg_registry.write([{"org": org, "namespace": "team"}])
     await pg_registry.autoregister([{"org": org, "namespace": "auto"}])
@@ -107,7 +108,7 @@ async def test_each_creation_commits_one_row_and_released_leases_and_a_rollback_
     )
     assert {(r["holder"], r["past"]) for r in held} == {("", True)}
     # Each new row's placement row went in once the registration committed.
-    client = await content_placement.client(pooled)
+    client = await content_directory.client(pooled)
     found = await content_placement.rows(client, org_id, [r["ns_id"] for r in rows])
     assert sorted((p.namespace, p.org, p.state, p.generation, p.cell) for p in found.values()) == [
         (n, org, "active", 1, 0) for n in names
@@ -149,7 +150,7 @@ async def test_place_takes_the_dedicated_shard_first_and_refuses_another_orgs(
     )
     with pytest.raises(ShardRefused, match="another org's"):
         async with content_directory.writing() as w:
-            warehouse = (await content_directory.shard(shards.dedicated)).warehouse
+            warehouse = (await content_directory.get_shard(shards.dedicated)).warehouse
             await content_directory.register_shard(w, "dedicated", other, warehouse, "x_db", 1)
 
 
@@ -160,7 +161,7 @@ async def test_ids_carry_the_cells_number_and_are_never_reused(
     a, b = unique_org("cd-ids-a"), unique_org("cd-ids-b")
     first = [await _place(a, "x"), await _place(a, "y"), await _place(b, "x")]
     for e in first:
-        assert content_directory.cell_of(e.org_id) == content_directory.cell_of(e.ns_id) == 3
+        assert e.org_id >> content_directory.ID_BITS == e.ns_id >> content_directory.ID_BITS == 3
     assert first[0].org_id == first[1].org_id != first[2].org_id
     async with content_directory.writing() as w:
         old, new = await content_directory.renumber(w, a, "x")
@@ -196,12 +197,20 @@ async def test_place_refuses_ids_a_shard_already_holds(shards: Shards) -> None:
     for table in ("content_namespaces", "content_orgs"):
         assert not await shards.fetch(f"SELECT 1 FROM loom.{table} WHERE org = $1", rewound)
     # An id-only `dropped` row, names cleared, holds its id as well.
-    upcoming = content_directory.fleet_id(0, after[1][0] + 1)
-    client = await content_placement.client(shard)
+    upcoming = after[1][0] + 1
+    client = await content_directory.client(shard)
     gone = content_placement.Placed(999, upcoming, 1, "dropped", 0, "", "")
     await content_placement.insert(client, [gone])
     with pytest.raises(ShardRefused, match="already holds"):
         await _place(held.org, "y", shard)
+    # A namespace erasure's fresh id is refused the same way: the refused placement drew
+    # `upcoming`, so the erasure draws the id after it.
+    next_gone = content_placement.Placed(999, upcoming + 1, 1, "dropped", 0, "", "")
+    await content_placement.insert(client, [next_gone])
+    with pytest.raises(ShardRefused, match="already holds"):
+        async with content_directory.writing() as w:
+            await content_directory.renumber(w, held.org, "x")
+    assert (await content_directory.read_for_write(held.org, "x")).ns_id == held.ns_id
 
 
 async def test_two_shards_of_a_warehouse_reach_its_inserting_member_each_in_its_database(
@@ -209,14 +218,14 @@ async def test_two_shards_of_a_warehouse_reach_its_inserting_member_each_in_its_
 ) -> None:
     a, b = shards.pooled
     for shard, database in ((a, shards.databases[0]), (b, shards.databases[1])):
-        client = await content_placement.client(shard)
+        client = await content_directory.client(shard)
         row = await client.query_one("SELECT currentDatabase() AS db")
         assert row["db"] == database
     # Another member marked as inserting, one statement: heard within the fence.
     monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 0.0)
     host, _, port = shards.member.rpartition(":")
     other = f"{'127.0.0.1' if host != '127.0.0.1' else 'localhost'}:{port}"
-    warehouse = (await content_directory.shard(a)).warehouse
+    warehouse = (await content_directory.get_shard(a)).warehouse
     async with content_directory.writing() as w:
         await w.conn.execute(
             "UPDATE loom.content_warehouses SET services = $2 WHERE warehouse = $1",
@@ -228,11 +237,12 @@ async def test_two_shards_of_a_warehouse_reach_its_inserting_member_each_in_its_
         )
         await w.bump("", content_directory.REGISTRY_KIND)
     for shard in (a, b):
-        found = await content_directory.shard(shard)
-        route = content_placement.route(found, await content_directory.warehouse(found.warehouse))
+        found = await content_directory.get_shard(shard)
+        warehouse = await content_directory.get_warehouse(found.warehouse)
+        route = content_directory.route(found, warehouse)
         assert route[:2] == (other.rpartition(":")[0], int(port))
         assert (
-            await (await content_placement.client(shard)).query_one(
+            await (await content_directory.client(shard)).query_one(
                 "SELECT currentDatabase() AS db"
             )
         )["db"] == found.database
@@ -242,7 +252,7 @@ async def test_a_reader_behind_the_shard_reads_again_once_then_refuses(shards: S
     org = unique_org("cd-moved")
     entry = await _place(org, "team")
     assert (await content_placement.served(org, ["team"])).placed["team"].generation == 1
-    client = await content_placement.client(entry.shard_ids()[0])
+    client = await content_directory.client(entry.shard_ids()[0])
     # The flip, unheard: the shard and the directory at generation 2, no generation bumped.
     await shards.fetch(
         "UPDATE loom.content_namespaces SET generation = 2 WHERE org = $1 AND namespace = $2",
@@ -265,7 +275,7 @@ async def test_a_dropping_row_outranks_an_active_reinsert_and_the_guard_refuses(
 ) -> None:
     org = unique_org("cd-dropping")
     entry = await _place(org, "team")
-    client = await content_placement.client(entry.shard_ids()[0])
+    client = await content_directory.client(entry.shard_ids()[0])
     assert await content_placement.admits(client, entry)
     await content_placement.insert(
         client, [content_placement.placed_row(entry, "dropping", generation=2)]
@@ -312,7 +322,7 @@ async def test_a_dropping_or_restoring_namespace_is_left_out_named_and_refused_t
 async def test_a_restoring_placement_row_leaves_the_namespace_out(shards: Shards) -> None:
     org = unique_org("cd-restoring")
     entry = await _place(org, "team")
-    client = await content_placement.client(entry.shard_ids()[0])
+    client = await content_directory.client(entry.shard_ids()[0])
     await content_placement.insert(client, [content_placement.placed_row(entry, "restoring")])
     found = await content_placement.served(org, ["team"])
     assert (dict(found.placed), found.left_out) == ({}, ("team",))
@@ -323,7 +333,7 @@ async def test_a_move_target_holding_the_ids_elsewhere_is_refused(shards: Shards
     entry = await _place(org, "team", shards.pooled[0])
     target = shards.pooled[1]
     await content_placement.check_target_shard(target, entry)
-    client = await content_placement.client(target)
+    client = await content_directory.client(target)
     left = content_placement.Placed(entry.org_id, entry.ns_id, 1, "dropped", 0, "", "")
     await content_placement.insert(client, [left])
     # The id-only row this namespace left there, naming this cell: admitted.

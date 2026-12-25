@@ -1019,10 +1019,11 @@ settings:
   # (docs/architecture/cells.md). [restart]
   # cell: ""
 
-  # This cell's number in the fleet (0 to 32767), unique among the fleet's cells: the
+  # This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the
   # high bits of every content org and namespace id the cell issues under the Postgres
   # authority, so no two cells issue one id (docs/architecture/content-directory.md). An
-  # org moved to another cell keeps its ids. 0 suits a deployment of one cell. [restart]
+  # org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with
+  # LOOM_CELL set, the cell issues no content id while this is 0. [restart]
   # cell_number: 0
 
   # The port of the probe listener, which answers the deployment id and the values under

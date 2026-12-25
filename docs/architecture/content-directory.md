@@ -28,14 +28,16 @@ shard with one, an unregistered warehouse, a warehouse whose shards are of the o
 of another org, and a database the warehouse already holds.
 
 A directory row's `shard` is a list of entries, each a range of writer buckets and the shard
-that holds them. A new namespace has one entry covering its one bucket. A namespace takes up
-to 16 buckets on one shard and up to 64 spread over shards; a document key's bucket is its
-range of the 64-bit key space, so doubling the count splits each range in two.
+that holds them. A new namespace has one entry covering its one bucket. A document key's
+bucket is its range of the 64-bit key space, so doubling the count splits each range in two.
+`check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
+16 on one shard or 64 spread over shards; `set_state` checks a move's target with it.
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
-form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A row
-changes only with its namespace's placement: creation, a move, a split, a change of writer
-buckets, a drop or a restore. A write batch never changes it.
+form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
+target names shards the namespace may use: never another org's dedicated shard or a closed
+one. A row changes only with its namespace's placement: creation, a move, a split, a change
+of writer buckets, a drop or a restore. A write batch never changes it.
 
 ## Ids
 
@@ -43,12 +45,15 @@ buckets, a drop or a restore. A write batch never changes it.
 `LOOM_CELL_NUMBER` (unique among the fleet's cells), fills the bits above the low 48, and the
 cell's Postgres sequence (`loom.content_org_ids`, `loom.content_ns_ids`) the low 48. A
 sequence never goes back, so a cell never issues an id twice, and no two cells issue the same
-one. An org moved to another cell keeps its ids.
+one. An org moved to another cell keeps its ids. A cell behind a router (`LOOM_CELL` set)
+issues no id while its number is 0, the default, since two cells left at 0 would issue the
+same ids.
 
 A shard's `placement` rows outlive the directory rows that named them: a deleted org's rows,
 and the row a namespace leaves on a shard it moved away from, stay as `dropped` rows with
 their names cleared. `place` refuses an id that the chosen shard's `placement` already holds,
-whatever its state, so a sequence rewound by a Postgres restore cannot issue an id again.
+whatever its state, and so does a namespace erasure's fresh id (`renumber`), so a sequence
+rewound by a Postgres restore cannot issue an id again.
 
 ## Placement at creation
 
@@ -56,25 +61,31 @@ A namespace is created by a registration (`pg_registry.put`), by a first write i
 unregistered name (`pg_registry.autoregister`) or as a document source's mirror
 (`pg_knowledge_mirrors.write`). Each calls the creation hooks of
 `server/core/namespace_creation.py` in its own transaction. With content shards the hook is
-`place_on_creation`, which calls `place`:
+`content_placement.place_on_creation`, which calls `place`:
 
 1. It draws `ns_id`, and `org_id` for an org with none.
-2. It picks the shard: the org's dedicated shard with the most free capacity if it has one,
-   else the pooled shard with the most. While no shard is metered it takes the first
-   registered pooled shard. It never picks another org's dedicated shard, and a placement
-   or a move that names one raises `ShardRefused`.
+2. It picks the shard: the org's dedicated shard if it has one, else a pooled shard. The
+   choice by free capacity reads the shards' metering rows; while no shard has any, it takes
+   the first registered. It never picks another org's dedicated shard, and a placement or a
+   move that names one raises `ShardRefused`.
 3. It refuses ids the shard's `placement` already holds.
 4. It inserts the directory row, `active` at generation 1, and a released row in
-   `loom.leases` for each writer bucket, `content-writer:<org_id>:<ns_id>:<bucket>`: an empty
-   holder, a random nonce, a token from `loom.lease_tokens` and an expiry already past. A
-   writer's take reads it (`ROW_STATE`) and replaces it (`ROW_TAKEOVER`) with no holder to
-   wait out.
-5. It raises the org's `content_directory` cache generation.
+   `loom.leases` for each writer bucket, `content-writer:<org_id>:<ns_id>:<bucket>`: an
+   empty holder, a random nonce, a token from `loom.lease_tokens` and an expiry already
+   past. A writer's take reads it (`ROW_STATE`) and replaces it (`ROW_TAKEOVER`) with no
+   holder to wait out. A creation raises no cache generation: no process caches a name that
+   has no row, and an org's creations do not queue on its generation row, as a first write
+   that registers a name moves none. A registration that rolls back leaves no row. Once the
+   transaction commits, the hook inserts each new namespace's `placement` row on its shard.
+   A `placement` row that fails to go in is logged; the namespace's writer inserts it before
+   its first batch, and a read finds the namespace empty meanwhile.
 
-A registration that rolls back leaves no row. Once the transaction commits, the hook sends
-the generation's notice and inserts each new namespace's `placement` row on its shard. A
-`placement` row that fails to go in is logged; the namespace's writer inserts it before its
-first batch, and a read finds the namespace empty meanwhile.
+Step 3 reads the chosen shard inside the creating transaction, while the registry row's lock
+is held. So a creation needs that shard to answer: while it does not, a registration, a
+first write into a new name and a new mirror answer 503 and write nothing, as any read or
+write of the namespace's documents would. This is intended: the check is what keeps a
+rewound sequence from issuing a held id in the window before the reconcile advances the
+sequences.
 
 ## The shards' `placement` rows
 
@@ -100,10 +111,10 @@ A reader checks its directory entry against the shard's row (`content_placement.
   it raises `NamespaceNotPlaced`, which only a bug causes.
 
 A namespace erasure inserts its `dropping` row one generation above the `active` one, so a
-writer's idempotent `active` re-insert at the old generation never outranks it. A head
-insert carries `ADMITS`, which passes only while the namespace's row is `active` at the
-writer's generation. Every `placement` statement sends `ch.decision_settings()` and reads
-under sequential consistency.
+writer's idempotent `active` re-insert at the old generation never outranks it.
+`content_placement.ADMITS` is the guard a writer's head insert carries: it passes only while
+the namespace's row is `active` at the writer's generation. Every `placement` statement
+sends `ch.decision_settings()` and reads under sequential consistency.
 
 A move's or a restore's target shard is checked first (`check_target_shard`): it refuses a
 target whose `placement` holds the namespace's ids under another org or another cell, or as
@@ -129,25 +140,32 @@ to the cell's own document tables.
 
 ## The cache
 
-Each process caches the rows it read, per org, and the shard and warehouse rows whole,
-kept as the grant cache keeps its rows ([storage authority](storage-authority.md)):
+Each process caches the rows it found, per org, and the shard and warehouse rows whole, kept
+as the grant cache keeps its rows ([storage authority](storage-authority.md)):
 
 - A web process hears a change of an org's `content_directory` generation, or of the
   registry's `content_registry` generation on org `''`, on its listen session and drops what
-  it read; the listener's poll is the fallback.
+  it read. A notice can be lost: it is sent best effort, and never by a process that dies at
+  its commit. So the process still reads the generation itself once
+  `acl_watermark_max_stale_seconds` passed since it last found it current.
 - A process with no listener, the workers child or the CLI, reads the org's generation
   itself at most every `acl_watermark_poll_seconds`.
-- Past `acl_watermark_max_stale_seconds` with neither a notice nor a good poll, nothing
-  cached is served and each call reads Postgres.
+- Past `acl_watermark_max_stale_seconds` with no good read, nothing cached is served and
+  each call reads Postgres.
+- When a call names a namespace the cache lacks, the read covers every name the call names,
+  and when the org's generation moved, its rows replace the cached ones.
+- A name with no row is not cached: each call that names it reads Postgres, and finds a
+  namespace created since at once.
 
 A shard's statements go to its database on the member its warehouse's row marks as
-inserting (`content_placement.route`), through a `ContentShardClient` that keeps Loom's
+inserting (`content_directory.route`), through a `ContentShardClient` that keeps Loom's
 statement settings, guards, query tags and quota key. A change of the warehouse's row is
 heard within the same fence, and the next statement goes to the member it names.
 
 The directory reads load the control cell's Postgres by the cache's misses: a read per org
-whose generation moved, per namespace a process has not read yet, and per poll of a process
-with no listener. A write batch adds none.
+whose generation moved, per namespace a process has not found yet, per call that names a
+name with no row, per poll of a process with no listener, and per org in use every
+`acl_watermark_max_stale_seconds` in a process with one. A write batch adds none.
 
 ## Org deletion and the census
 

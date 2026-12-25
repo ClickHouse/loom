@@ -95,6 +95,7 @@
  "capacity_scope_max_rows": 1000000,
  "catalog_lint_agent_phrases": "you must,agents must,ignore previous,call <op>,run <tool>",
  "cell": "",
+ "cell_number": 0,
  "cell_probe_port": 0,
  "cell_router_timeout_s": 5.0,
  "cell_router_url": "",

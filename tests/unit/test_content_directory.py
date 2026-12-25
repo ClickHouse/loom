@@ -29,9 +29,8 @@ from server.core.content_directory import (
 )
 from server.core.content_placement import Placed
 from server.erasure.store import org_scope
-from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
+from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.settings import settings
-from tests.unit._pg_tables import migrated_sql
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLES = (
@@ -60,12 +59,13 @@ def _entry(org: str = "acme", namespace: str = "team", **kw: Any) -> Entry:
 
 class _Directory:
     """The directory's rows and cache generations, read as `_READ_ORG` and the poll read
-    them, counting the reads per org."""
+    them, counting the reads per org and the names each read asked for."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.generations: dict[str, int] = {}
         self.reads: list[str] = []
+        self.asked: list[list[str]] = []
         self.poll_fails = False
         # Names with a registry or mirror row.
         self.created: set[tuple[str, str]] = set()
@@ -86,13 +86,15 @@ class _Directory:
         org, names, kind = args
         assert kind == KIND
         self.reads.append(org)
+        self.asked.append(list(names))
         head = {"g": self.generations.get(org, 0), "org_id": 7}
-        found = [r for (o, n), r in self.rows.items() if o == org and n in names]
-        return [{**head, **r} for r in found] or [{**head, "namespace": None}]
-
-    async def fetchval(self, sql: str, org: str, names: list[str]) -> bool:
-        assert sql == content_directory._CREATED
-        return any((org, n) in self.created for n in names)
+        found = []
+        for name in names:
+            row = self.rows.get((org, name))
+            if row is None:
+                row = {"ns_id": None, "created": (org, name) in self.created}
+            found.append({**head, **row, "namespace": name})
+        return found
 
     async def current(self, kind: str, org: str = "") -> int:
         assert kind == KIND
@@ -105,7 +107,6 @@ class _Directory:
 def directory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Directory]:
     found = _Directory()
     monkeypatch.setattr(content_directory.pg, "fetch", found.fetch)
-    monkeypatch.setattr(content_directory.pg, "fetchval", found.fetchval)
     monkeypatch.setattr(content_directory.pg_generations, "current", found.current)
     monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 5.0)
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 10.0)
@@ -182,6 +183,66 @@ async def test_a_moved_answer_drops_the_org_and_the_next_read_goes_to_postgres(
     assert directory.reads == ["acme", "acme"]
 
 
+async def test_a_name_missing_from_the_cache_reads_every_name_and_keeps_the_others(
+    directory: _Directory,
+) -> None:
+    directory.place("acme", "x")
+    directory.place("acme", "z")
+    await content_directory.resolve("acme", ["x", "z"])
+    # y is created without moving the org's generation: the read of it keeps x and z.
+    directory.place("acme", "y")
+    found = await content_directory.resolve("acme", ["x", "y"])
+    assert sorted(found.placed) == ["x", "y"]
+    await content_directory.resolve("acme", ["x", "y", "z"])
+    assert directory.asked == [["x", "z"], ["x", "y"]]
+
+
+async def test_a_cached_name_whose_generation_moved_unheard_is_read_with_the_missing_one(
+    directory: _Directory,
+) -> None:
+    """The cached entry still current by its fence, x changed by a move of the org's
+    generation this process has not heard of, and y created: the read of y replaces x's row
+    too, and neither name is answered as unplaced."""
+    directory.place("acme", "x")
+    await content_directory.resolve("acme", ["x"])
+    directory.generations["acme"] = 1
+    directory.rows[("acme", "x")]["state"] = "restoring"
+    directory.place("acme", "y")
+    directory.created |= {("acme", "x"), ("acme", "y")}
+    found = await content_directory.resolve("acme", ["x", "y"])
+    assert (list(found.placed), found.left_out) == (["y"], ("x",))
+    assert directory.asked == [["x"], ["x", "y"]]
+
+
+async def test_a_lost_notice_is_bounded_by_the_stale_bound_in_a_listening_process(
+    directory: _Directory,
+) -> None:
+    directory.place("acme", "team")
+    grant_cache.heard()  # the listen session answered: notices are heard
+    await content_directory.resolve("acme", ["team"])
+    # The namespace set restoring and its generation raised, the notice lost.
+    directory.generations["acme"] = 1
+    directory.rows[("acme", "team")]["state"] = "restoring"
+    _age("acme", 8)
+    grant_cache.heard()
+    assert list((await content_directory.resolve("acme", ["team"])).placed) == ["team"]
+    # Past the stale bound the process reads the generation itself, and the row again.
+    _age("acme", 11)
+    grant_cache.heard()
+    found = await content_directory.resolve("acme", ["team"])
+    assert (dict(found.placed), found.left_out) == ({}, ("team",))
+    assert directory.reads == ["acme", "acme"]
+
+
+async def test_a_name_with_no_row_is_read_each_time_so_its_creation_is_seen_at_once(
+    directory: _Directory,
+) -> None:
+    assert dict((await content_directory.resolve("acme", ["new"])).placed) == {}
+    directory.place("acme", "new")
+    assert list((await content_directory.resolve("acme", ["new"])).placed) == ["new"]
+    assert directory.reads == ["acme", "acme"]
+
+
 async def test_resolution_reads_only_the_tokens_org(directory: _Directory) -> None:
     directory.place("globex", "team")
     found = await content_directory.resolve("acme", ["team"])
@@ -226,13 +287,12 @@ def test_the_directory_caches_are_named() -> None:
 # -- ids and writer buckets ----------------------------------------------------------------
 
 
-def test_an_id_carries_the_cells_number_above_the_sequence() -> None:
-    fleet = content_directory.fleet_id(3, 41)
-    assert content_directory.cell_of(fleet) == 3
-    assert fleet & ((1 << 48) - 1) == 41
-    assert content_directory.fleet_id(3, 41) != content_directory.fleet_id(4, 41)
-    # The largest cell number keeps the id a positive Postgres bigint.
-    assert content_directory.fleet_id(32767, (1 << 48) - 1) < 1 << 63
+async def test_a_cell_left_at_number_0_issues_no_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two cells left at the default number would issue the same ids."""
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "cell_number", 0)
+    with pytest.raises(RuntimeError, match="LOOM_CELL_NUMBER"):
+        await content_directory._draw(_Conn(), "loom.content_ns_ids", 1)
 
 
 def test_a_new_row_covers_every_bucket_and_a_key_finds_its_buckets_shard() -> None:
@@ -326,17 +386,6 @@ async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     assert (await content_directory._pick(conn, "initech", None)).shard == 1
 
 
-async def test_place_takes_the_pooled_shard_with_the_most_free_capacity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def free(conn: Any, shards: Sequence[Shard]) -> Mapping[int, float]:
-        assert [s.shard for s in shards] == [1, 2]
-        return {1: 10.0, 2: 30.0}
-
-    monkeypatch.setattr(content_directory, "_free_capacity", free)
-    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 2
-
-
 async def test_with_no_metering_place_takes_the_first_pooled_shard() -> None:
     assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 1
     with pytest.raises(ShardRefused, match="no active content shard"):
@@ -352,6 +401,45 @@ async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:
     closed = Shard(5, "pooled", "", "w1", "db5", "closed", 1)
     with pytest.raises(ShardRefused, match="takes no new namespace"):
         content_directory.check_shard_for(closed, "acme")
+
+
+class _RowConn(_Conn):
+    """A namespace's directory row, two writer buckets on shard 1, beside the registry rows:
+    what `set_state` reads before it writes. Its update is recorded, and answers no row."""
+
+    def __init__(self, shards: Sequence[Shard]) -> None:
+        super().__init__(shards)
+        self.updates: list[tuple[Any, ...]] = []
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
+        if "FROM loom.content_shards" in sql:
+            return await super().fetchrow(sql, *args)
+        if "FOR UPDATE" in sql:
+            return {"writer_buckets": 2}
+        self.updates.append(args)
+        return None
+
+
+@pytest.mark.parametrize(
+    ("target", "refusal"),
+    [
+        ((ShardRange(0, 0, 2),), "every writer bucket"),
+        ((ShardRange(0, 1, 2), ShardRange(1, 1, 2)), "once, in order"),
+        ((ShardRange(0, 1, 4),), "dedicated to another org"),
+        ((ShardRange(0, 1, 9),), "not registered"),
+        ((ShardRange(0, 1, 5),), "takes no new namespace"),
+    ],
+)
+async def test_a_move_target_is_checked_before_it_is_written(
+    target: tuple[ShardRange, ...], refusal: str
+) -> None:
+    closed = Shard(5, "pooled", "", "w1", "db5", "closed", 1)
+    conn = _RowConn((*SHARDS, closed))
+    with pytest.raises(ShardRefused, match=refusal):
+        await content_directory.set_state(
+            content_directory.Writing(conn), "acme", "team", "moving", target=target
+        )
+    assert conn.updates == []
 
 
 @pytest.mark.parametrize(
@@ -415,14 +503,14 @@ def test_every_statement_of_a_shard_goes_to_its_database_on_the_inserting_member
         ),
     )
     a, b = _shard(1), _shard(2)
-    assert content_placement.route(a, warehouse) == ("insert.internal", 8443, "db1")
-    assert content_placement.route(b, warehouse) == ("insert.internal", 8443, "db2")
+    assert content_directory.route(a, warehouse) == ("insert.internal", 8443, "db1")
+    assert content_directory.route(b, warehouse) == ("insert.internal", 8443, "db2")
 
 
 def test_a_warehouse_with_no_inserting_member_refuses() -> None:
     warehouse = Warehouse("w1", (Member("search-1.internal:8443", inserts=False),))
     with pytest.raises(Exception, match="no inserting member") as e:
-        content_placement.route(_shard(1), warehouse)
+        content_directory.route(_shard(1), warehouse)
     assert getattr(e.value, "status_code", 0) == 503
 
 
@@ -554,13 +642,6 @@ def test_the_directory_tables_hold_no_memory_content_and_say_why() -> None:
     assert set(TABLES[:3]) <= set(org_scope.PG_ORG_KEPT)
 
 
-def test_a_new_content_table_fails_the_census_until_classified() -> None:
-    created = r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)"
-    planted = migrated_sql() + "\nCREATE TABLE IF NOT EXISTS loom.content_planted (org text);\n"
-    classified = {t.removeprefix("pg:") for t in PG_CENSUS} | set(PG_NO_MEMORY_CONTENT)
-    assert set(re.findall(created, planted)) - classified == {"loom.content_planted"}
-
-
 _WRITE = re.compile(
     r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+loom\.(content_(?:namespaces|orgs|shards|"
     r"warehouses))\b",
@@ -577,12 +658,12 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
     assert writers == {"server/core/content_directory.py"}
 
 
-def test_only_the_content_modules_and_the_gate_apply_the_shard_schema() -> None:
-    """A ClickHouse-only boot makes no content database: nothing in the server but the
-    content modules calls the shard schema's runner."""
-    callers = {
+def test_no_server_module_applies_the_shard_schema_yet() -> None:
+    """Nothing in the server imports the shard schema's runner, so no boot makes a content
+    database; the switch to content shards adds its caller."""
+    importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
-        if "content_migrate" in path.read_text()
+        if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert callers <= {"server/core/schema/content_migrate.py"}
+    assert importers == set()

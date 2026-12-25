@@ -11,10 +11,13 @@ directory-read-fails        a directory read cut mid-request refuses the read (5
 two-cells-one-shard         two orgs placed from two cells with the same sequence values on
                             one pooled shard get distinct ids, and neither reads the other's
 rewound-sequence            `place` refuses the ids a rewound sequence issues again
+
+Each child names its orgs apart (`_org`), so a case runs again on the same stores.
 """
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -28,6 +31,12 @@ from tests.integration._fault_proxy import FaultProxy
 DATABASE = "fg_directory"
 DEDICATED_ORG = "fg-dir-dedicated"
 _SEQUENCES = ("loom.content_org_ids", "loom.content_ns_ids")
+_RUN = secrets.token_hex(4)
+
+
+def _org(label: str) -> str:
+    """An org of this child's own."""
+    return f"fg-dir-{label}-{_RUN}"
 
 
 async def _shards(ports: Mapping[str, int]) -> dict[str, int]:
@@ -58,8 +67,8 @@ async def _shards(ports: Mapping[str, int]) -> dict[str, int]:
 
 async def _place(org: str, namespace: str, shard: int | None = None) -> Entry:
     """`namespace` of `org` placed, with its `placement` row."""
-    async with content_directory.writing() as w:
-        made = await content_directory.place(w, org, [namespace], shard=shard)
+    async with pg.transaction() as conn:
+        made = await content_directory.place(conn, org, [namespace], shard=shard)
     await content_placement.insert_placement(made)
     if made:
         return made[0]
@@ -84,7 +93,7 @@ def _low(fleet: int) -> int:
 
 
 async def stale_directory_after_flip(shards: Mapping[str, int]) -> list[str]:
-    org, ns = "fg-dir-stale", "ns-1"
+    org, ns = _org("stale"), "ns-1"
     problems: list[str] = []
     entry = await _place(org, ns, shards["pooled-1"])
     if ns not in (await content_placement.served(org, [ns])).placed:
@@ -98,7 +107,7 @@ async def stale_directory_after_flip(shards: Mapping[str, int]) -> list[str]:
         ns,
         flipped,
     )
-    shard = await content_placement.client(shards["pooled-1"])
+    shard = await content_directory.client(shards["pooled-1"])
     await content_placement.insert(shard, [content_placement.placed_row(entry, generation=flipped)])
     got = (await content_placement.served(org, [ns])).placed.get(ns)
     if got is None or got.generation != flipped:
@@ -117,7 +126,7 @@ async def stale_directory_after_flip(shards: Mapping[str, int]) -> list[str]:
 
 
 async def directory_read_fails(shards: Mapping[str, int]) -> list[str]:
-    org, ns = "fg-dir-fails", "ns-1"
+    org, ns = _org("fails"), "ns-1"
     problems: list[str] = []
     await _place(org, ns, shards["pooled-1"])
     dsn = settings.pg_dsn
@@ -170,9 +179,9 @@ async def two_cells_one_shard(shards: Mapping[str, int]) -> list[str]:
     problems: list[str] = []
     before = await _sequences()
     # No shard named: `place` picks a pooled one, never the dedicated shard.
-    a = await _as_cell(1, lambda: _place("fg-dir-cell-a", ns))
+    a = await _as_cell(1, lambda: _place(_org("cell-a"), ns))
     await _set_sequences(before)
-    b = await _as_cell(2, lambda: _place("fg-dir-cell-b", ns))
+    b = await _as_cell(2, lambda: _place(_org("cell-b"), ns))
     if a.shard_ids() != b.shard_ids():
         problems.append("setup: the two orgs were placed on different shards")
     if shards["dedicated"] in (*a.shard_ids(), *b.shard_ids()):
@@ -181,7 +190,7 @@ async def two_cells_one_shard(shards: Mapping[str, int]) -> list[str]:
         problems.append("setup: the two cells drew different sequence values")
     if a.org_id == b.org_id or a.ns_id == b.ns_id:
         problems.append(f"two cells issued one id: {a.org_id}/{a.ns_id}, {b.org_id}/{b.ns_id}")
-    shard = await content_placement.client(a.shard_ids()[0])
+    shard = await content_directory.client(a.shard_ids()[0])
     problems += await _reads_only_its_own(a, b, shard)
     problems += await _reads_only_its_own(b, a, shard)
     return problems
@@ -192,26 +201,26 @@ async def rewound_sequence(shards: Mapping[str, int]) -> list[str]:
     problems: list[str] = []
     shard = shards["pooled-2"]
     before = await _sequences()
-    c = await _place("fg-dir-rewound-c", ns, shard)
+    c = await _place(_org("rewound-c"), ns, shard)
     after = await _sequences()
     try:
         # Both sequences rewound: a new org draws the org id and the namespace id again.
         await _set_sequences(before)
         try:
-            await _place("fg-dir-rewound-d", ns, shard)
+            await _place(_org("rewound-d"), ns, shard)
             problems.append("a rewound sequence issued a held org id and namespace id again")
         except ShardRefused:
             pass
         # The namespace sequence alone: a new org with a fresh org id draws a held ns_id.
         await _set_sequences([after[0], before[1]])
         try:
-            await _place("fg-dir-rewound-e", ns, shard)
+            await _place(_org("rewound-e"), ns, shard)
             problems.append("a rewound sequence issued a held namespace id again")
         except ShardRefused:
             pass
     finally:
         await _set_sequences(after)
-    for org in ("fg-dir-rewound-d", "fg-dir-rewound-e"):
+    for org in (_org("rewound-d"), _org("rewound-e")):
         if await pg.fetchval("SELECT count(*) FROM loom.content_namespaces WHERE org = $1", org):
             problems.append(f"a refused placement left {org}'s directory row")
     got = (await content_placement.served(c.org, [ns])).placed.get(ns)

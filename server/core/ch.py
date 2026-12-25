@@ -64,7 +64,7 @@ from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
-from server.core.ch_target import connection_kwargs
+from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
@@ -3030,12 +3030,11 @@ class ContentShardClient(CHClient):
 
     def __init__(self, host: str, port: int, database: str) -> None:
         super().__init__()
-        secure = bool(settings.ch_secure) if settings.ch_secure is not None else port == 8443
         self._shard_connection = {
             **connection_kwargs(database=database),
             "host": host,
             "port": port,
-            "secure": secure,
+            "secure": ch_secure(port=port),
         }
         self._failed_connects = 0
 
@@ -3064,6 +3063,9 @@ class ContentShardClient(CHClient):
                 raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
 
 
+# One client per (member, database) this process reached, which the registry's members and
+# shards bound: a switch of a warehouse's inserting member adds the new member's, and the
+# old member's stays open until shutdown.
 _content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
 
 

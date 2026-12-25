@@ -14,7 +14,10 @@ plant     the self-check's defects planted in the stores
 directory a content directory case on the run's shards (directory_cases.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
-authority). It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
+authority). Only `plant`, `meetings` and `directory` write. `directory` works on orgs of its
+own, never the gate's (`fg-dir-*`): it registers the run's shards and their warehouses,
+places namespaces, rewinds the content id sequences and inserts `placement` rows. Every
+other command reads the gate's orgs alone.
 """
 
 from __future__ import annotations

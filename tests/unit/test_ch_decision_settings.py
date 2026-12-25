@@ -2162,7 +2162,7 @@ async def _content_placement(client: _SettingsRecorder) -> None:
         "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
     )
     await content_placement.rows(client, 7, [11])
-    await content_placement.held(client, 7, [11])
+    await content_directory.held(client, 7, [11])
     await content_placement.admits(client, entry)
 
 

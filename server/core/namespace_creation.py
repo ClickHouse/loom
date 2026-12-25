@@ -3,7 +3,7 @@ transaction that registers a namespace, a registry row (`pg_registry.put`, `auto
 or a mirror row (`pg_knowledge_mirrors.write`), each of which may hand back a step to run
 once that transaction commits.
 
-The content directory's placement (`server.core.content_directory.place_on_creation`) is the
+The content directory's placement (`server.core.content_placement.place_on_creation`) is the
 hook a deployment with content shards registers. With none registered the seam runs no
 statement, so ClickHouse-only and a Postgres deployment without content shards send nothing
 new here.

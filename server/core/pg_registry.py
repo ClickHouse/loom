@@ -619,7 +619,6 @@ async def put(
     *,
     grants: bool = False,
     keep_date: bool = False,
-    after: list[namespace_creation.After] | None = None,
 ) -> dict[str, list[int]]:
     """Write `rows` whole in the `writing` transaction `w`, in key order (the lock order),
     each owing its mirror delivery and recording its change, and with `grants` a change of
@@ -627,8 +626,8 @@ async def put(
     erasure's rewrite) each takes a second above the row it replaces whatever the clock
     says, so `updated_at` still dates the row's last write by a writer, which the check
     after a Postgres failover reads (`steps_pg._ACCESS_WRITES`). The namespaces written go
-    to the creation hooks (`namespace_creation`), whose steps for after the commit join
-    `after`."""
+    to the creation hooks (`namespace_creation`), whose steps run once `w` commits
+    (`grant_cache.Writing.after`)."""
     heads = sorted((head_values(r) for r in rows), key=lambda h: (h["org"], h["namespace"]))
     owed: dict[str, list[int]] = {}
     written: dict[str, list[str]] = {}
@@ -642,9 +641,7 @@ async def put(
         w.changing(org, kind=grant_cache.NAMESPACES, namespace=namespace)
         written.setdefault(org, []).append(namespace)
     for org, namespaces in written.items():
-        steps = await namespace_creation.created(w.conn, org, namespaces)
-        if after is not None:
-            after += steps
+        w.after += await namespace_creation.created(w.conn, org, namespaces)
     if grants:
         for org in owed:
             w.changing(org)
@@ -665,12 +662,10 @@ async def write(
     declares (`namespace._write_registered`)."""
     if not rows:
         return
-    after: list[namespace_creation.After] = []
     async with grant_cache.writing() as w:
-        owed = await put(w, rows, grants=grants, after=after)
+        owed = await put(w, rows, grants=grants)
         if beside is not None:
             await beside(w.conn)
-    await namespace_creation.committed(after)
     await land(owed)
 
 
@@ -707,7 +702,6 @@ async def change_all(
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
     key order, its write run through `journal` when given; the rows written. `keep_date`
     as `put` reads it."""
-    after: list[namespace_creation.After] = []
     async with grant_cache.writing() as w:
         held: list[dict[str, Any]] = []
         rows: list[dict[str, Any]] = []
@@ -720,10 +714,9 @@ async def change_all(
                     held.append(row)
 
         def write() -> Awaitable[Owed]:
-            return put(w, rows, grants=grants, keep_date=keep_date, after=after)
+            return put(w, rows, grants=grants, keep_date=keep_date)
 
         owed = await (write() if journal is None else journal(held, rows, write, w.conn))
-    await namespace_creation.committed(after)
     await land(owed)
     return rows
 
