@@ -544,7 +544,7 @@ async def test_a_refusal_with_no_text_refuses_the_read(monkeypatch: pytest.Monke
         await loom_gate.read_scope(_cfg())
     assert refused.value.__cause__ is None and refused.value.__context__ is None
     (note,) = degradations.current()
-    assert note.startswith("tracker: field_class_not_granted")
+    assert note == "tracker: field_class_not_granted"
 
 
 async def test_field_classes_that_cannot_be_read_make_the_read_unavailable(
