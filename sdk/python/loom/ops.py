@@ -16394,6 +16394,10 @@ class LabelPreview(TypedDict, total=False):
     admins_losing: NotRequired[list[str]]
     admins_losing_total: NotRequired[int]
     caller_keeps: NotRequired[bool]
+    working_for_rows: NotRequired[Optional[int]]
+    working_for_rows_not_by_named_bots: NotRequired[Optional[int]]
+    working_for_delegators_without_grant: NotRequired[Optional[int]]
+    working_for_delegators_capped: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -29937,6 +29941,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
+    absence_retires: NotRequired[bool]
     fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
@@ -29965,6 +29970,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_budget: NotRequired[int]
     absent: NotRequired[int]
     access_missing: NotRequired[int]
+    acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
@@ -30072,6 +30078,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
+    absence_retires: NotRequired[bool]
     fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]

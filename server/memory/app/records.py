@@ -1613,7 +1613,8 @@ async def handle_memory_record_conflicts(
 
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
-    """How many active records the namespace holds, and the newest write."""
+    """How many active records the namespace holds under the request's label scope, and
+    the newest write."""
     return await active_record_tally(org, namespace)
 
 

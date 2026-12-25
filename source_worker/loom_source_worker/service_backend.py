@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from . import link_pattern
 from ._startup import read_file, read_token
-from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
@@ -137,7 +137,8 @@ class Profile:
     """One approved profile. `config` holds the reader's own keys: the file without
     `reader`, `origin`, `credential_file`, `conformance` and `link_pattern`. `upstream`
     is None for a profile that names no origin, `conformance` for one that claims no
-    word; `link_pattern` is '' for one that declares none."""
+    word; `link_pattern` is '' for one that declares none. `name` is the file it was read
+    from, '' for one read from no directory."""
 
     reader: str
     digest: str
@@ -145,6 +146,7 @@ class Profile:
     upstream: Upstream | None
     conformance: Conformance | None = None
     link_pattern: str = ""
+    name: str = ""
 
 
 class ProfileReader(Protocol):
@@ -176,15 +178,6 @@ class ReaderClass(Protocol):
 
 # The readers a service runs, by the name a profile and an assignment give them.
 READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
-
-
-class ProfileRefused(ValueError):
-    """A profile `parse_profile` refuses: `where` is the JSON path of the key at fault,
-    `$` for the whole file. The message names no value."""
-
-    def __init__(self, message: str, where: str) -> None:
-        super().__init__(message)
-        self.where = where
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
@@ -250,7 +243,9 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     # `os.listdir` raises for a path that is absent, no directory or not readable; a
     # glob answers nothing for one, which would start a worker that claims nothing.
     profiles = {
-        name: parse_profile(read_file(directory / name, PROFILE_BYTES))
+        name: dataclasses.replace(
+            parse_profile(read_file(directory / name, PROFILE_BYTES)), name=name
+        )
         for name in sorted(os.listdir(directory))
         if name.endswith(".json")
     }
@@ -261,10 +256,22 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     return profiles
 
 
+def _reader_of(reader: ReaderClass, profile: Profile) -> ProfileReader:
+    """`reader` of `profile`. A refusal names the profile's file."""
+    try:
+        return reader(profile)
+    except ProfileRefused as refused:
+        if not profile.name:
+            raise
+        named = f"{profile.name}: {refused}"
+        raise ProfileRefused(named, refused.where, code=refused.code) from None
+
+
 class ServiceBackend:
     """`SyncBackend` over the profiles a service holds. Each profile whose reader has a
     class in `readers` is built here, so a profile its reader does not admit raises
-    `ValueError` before the first claim."""
+    `ValueError` before the first claim, and one that breaks its table contract
+    `ProfileRefused` with the rule's code, whose message names the profile's file."""
 
     def __init__(
         self, profiles: Iterable[Profile], readers: Mapping[str, ReaderClass] = READERS
@@ -272,7 +279,7 @@ class ServiceBackend:
         self._profiles = {profile.digest: profile for profile in profiles}
         self._readers = readers
         self._built = {
-            digest: readers[profile.reader](profile)
+            digest: _reader_of(readers[profile.reader], profile)
             for digest, profile in self._profiles.items()
             if profile.reader in readers
         }
