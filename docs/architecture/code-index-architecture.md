@@ -630,11 +630,18 @@ pass while reconciliation is off. The `dependents_pending` queue keeps up to
 `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans`
 holds the lookup keys and the last path covered. A drain with an empty queue
 stores one page of paths before advancing its cursor, staging one path at a
-time with the queue limit at zero. A restart can repeat a page. The cursor
-record has a 2 MiB limit including space reserved for paths. An overfull record
-fails the step. `code.index_status` warns while repairs remain.
-The value of `dependents_scans` counts pending lookups. Its `since` records
-when the backlog began in Unix seconds.
+time with the queue limit at zero. A restart can repeat a page. The drain
+puts failed paths behind outstanding lookups so a broken file cannot block
+other callers. Before the first index publishes `git_head`, each slice can
+drain two pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget
+with a minimum of one path.
+
+The cursor record has a 2 MiB limit including room for paths and retries.
+When only part of a commit fits, Loom saves the batches that fit and keeps
+the step owed. After a drain, a retry with the same revision and targets
+resumes at the first batch that did not fit. `code.index_status` warns
+while repairs remain. The value of `dependents_scans` counts pending lookups
+and retry batches. Its `since` records when the backlog began in Unix seconds.
 
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under

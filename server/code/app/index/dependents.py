@@ -41,6 +41,7 @@ tests/unit/test_code_ingest_dependents.py exercise it without a database.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -221,20 +222,73 @@ async def read_pending(repo: Any, org: str, ns: str) -> tuple[list[str], dict[st
         Scan(kind, tuple(keys), after) for kind, keys, after in scans.get("scans", [])
     ]
     detail["since"] = scans.get("since")
+    detail["resume"] = scans.get("resume")
     paths = [str(p) for p in (detail.get("paths") or []) if p]
     return paths, detail
 
 
-async def _write_scans(repo: Any, org: str, ns: str, scans: list[Scan], since: int | None) -> None:
+def _reserve(scan: Scan) -> int:
+    # A cursor can advance to a longer path. Retry lists only shrink.
+    return 0 if scan.kind == "retry" else max(0, 4096 - len(json.dumps(scan.after)))
+
+
+def _scan_cost(scan: Scan) -> int:
+    return len(json.dumps((scan.kind, scan.keys, scan.after))) + 2 + _reserve(scan)
+
+
+def _admit_scans(
+    head: str, detail: dict[str, Any], pages: list[Page], unqueued: set[str]
+) -> tuple[list[Scan], tuple[str, int] | None]:
+    """Checkpoint a prefix when one commit needs more than a whole record.
+    A different revision or set of targets must start at the first lookup."""
+
+    def fingerprint() -> str:
+        digest = hashlib.sha256(head.encode())
+        for page in pages:
+            digest.update(json.dumps((page.scan.kind, page.scan.keys)).encode())
+        return digest.hexdigest()
+
+    resume = detail["resume"]
+    start = resume[1] if resume and resume[0] == fingerprint() else 0
+    cursors = {(scan.kind, scan.keys): scan for scan in detail["scans"]}
+    # Reserve 64 KiB of the 2 MiB record for failed paths. Even a small
+    # record needs room for the timestamp and checkpoint.
+    used = max(160, _SCAN_BYTES // 32) + sum(_scan_cost(scan) for scan in cursors.values())
+    for i in range(start, len(pages)):
+        scan = pages[i].resume(unqueued)
+        if scan is None:
+            continue
+        key = scan.kind, scan.keys
+        previous = cursors.get(key)
+        # A second edit can invalidate an earlier path again.
+        if previous and previous.after <= scan.after:
+            continue
+        used += _scan_cost(scan) - (_scan_cost(previous) if previous else 0)
+        if used > _SCAN_BYTES:
+            if i == start:
+                raise RuntimeError("dependents scan queue full, retry after drain")
+            return list(cursors.values()), (fingerprint(), i)
+        cursors[key] = scan
+    return list(cursors.values()), None
+
+
+async def _write_scans(
+    repo: Any,
+    org: str,
+    ns: str,
+    scans: list[Scan],
+    since: int | None,
+    resume: tuple[str, int] | None,
+) -> None:
     # Older workers replace PENDING_KEY whole. Their drains leave this row alone.
     detail = json.dumps(
         {
             "since": (since or int(time.time())) if scans else None,
             "scans": [(scan.kind, scan.keys, scan.after) for scan in scans],
+            "resume": resume,
         }
     )
-    # Leave room for each scan to advance to a longer source path.
-    reserve = sum(max(0, 4096 - len(json.dumps(scan.after))) for scan in scans)
+    reserve = sum(_reserve(scan) for scan in scans)
     if len(detail) + reserve > _SCAN_BYTES:  # json.dumps escapes non-ASCII
         raise RuntimeError("dependents scan queue full, retry after drain")
     await repo.rewrite_state(org, ns, DEPENDENTS_SCANS_KEY, str(len(scans)), detail=detail)
@@ -376,16 +430,12 @@ async def enqueue_pending(
                 head=head,
                 dropped_total=int(detail.get("dropped_total") or 0),
             )
-        more = [scan for page in pages if (scan := page.resume(unqueued))]
-        if more:
-            # Replaying a commit after a lost acknowledgement must not grow
-            # the queue. A second edit can invalidate an earlier path again.
-            cursors: dict[tuple[str, tuple[str, ...]], str] = {}
-            for scan in [*scans, *more]:
-                key = scan.kind, scan.keys
-                cursors[key] = min(cursors.get(key, scan.after), scan.after)
-            scans = [Scan(kind, keys, after) for (kind, keys), after in cursors.items()]
-            await _write_scans(repo, org, ns, scans, detail["since"])
+        if pages and (detail["resume"] or any(page.resume(unqueued) for page in pages)):
+            scans, resume = _admit_scans(head, detail, pages, unqueued)
+            await _write_scans(repo, org, ns, scans, detail["since"], resume)
+            if resume:
+                # The owed record supplies the next batch after the drain.
+                raise RuntimeError("dependents scan queue full, retry after drain")
         return len(queued), len(existing) + len(queued), len(scans)
 
 
@@ -748,7 +798,7 @@ async def _stage_scan(repo: Any, org: str, ns: str, head: str) -> tuple[list[str
         rest = scans[1:]
         if cursor := page.resume(set()):
             rest.append(cursor)
-        await _write_scans(repo, org, ns, rest, detail["since"])
+        await _write_scans(repo, org, ns, rest, detail["since"], detail["resume"])
         return await read_pending(repo, org, ns)
 
 
@@ -767,8 +817,8 @@ async def drain_pending(
     stop_after: float | None = None,
 ) -> DrainResult:
     """Re-extract up to `budget` queued paths at `head` and write the rest
-    back. Called by reconcile ahead of its stale-path heal, inside the
-    heal's own per-pass budget."""
+    back. Reconciliation shares its budget with stale-path healing.
+    Bootstrap drains before indexing the next slice."""
     paths, detail = await read_pending(repo, org, ns)
     out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
@@ -794,13 +844,23 @@ async def drain_pending(
         denylist=denylist,
     )
     out.files, out.skipped, out.errors = res.reingested, res.skipped, res.errors
-    rest.extend(sorted(res.retry_paths))
     async with _record_claim(org, ns, PENDING_KEY):
         current, latest = await read_pending(repo, org, ns)
         out.scans = len(latest["scans"])
         if current != paths or latest.get("batch") != detail.get("batch"):
             out.remaining = len(current)
             return out
+        if res.errors and out.scans:
+            # A broken file must yield to the next lookup. Save its retry
+            # first so a crash before clearing the path queue cannot lose it.
+            retry = Scan("retry", tuple(sorted(res.retry_paths)))
+            if retry not in latest["scans"]:
+                await _write_scans(
+                    repo, org, ns, [*latest["scans"], retry], latest["since"], latest["resume"]
+                )
+                out.scans += 1
+        else:
+            rest.extend(sorted(res.retry_paths))
         await write_pending(
             repo,
             org,

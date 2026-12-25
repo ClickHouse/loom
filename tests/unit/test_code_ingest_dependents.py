@@ -190,6 +190,12 @@ class _Repo:
     async def insert_rows(self, table, rows):
         self.inserts.append((table, rows))
 
+    async def get_state(self, org, ns, key):
+        return self.state.get(key, {}).get("value", "")
+
+    async def chunk_embed_coverage(self, org, ns):
+        return 0, 0
+
     async def all_state(self, org, ns):
         return self.state
 
@@ -2139,3 +2145,87 @@ def test_a_full_cursor_record_leaves_the_first_lookup_intact(monkeypatch) -> Non
         _run(repo, d.CommitDelta(symbols_tombstoned={"y" * 150}), stop_after=0)
     paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
     assert paths == [] and [scan.keys for scan in detail["scans"]] == [("x",)]
+
+
+def test_a_failing_path_yields_to_the_next_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo(misses=[_miss("foo", p) for p in ("src/boom.cpp", "src/caller.cpp")])
+    _run(
+        repo,
+        d.CommitDelta(names_removed={"foo"}),
+        max_files=0,
+        pending_max=1,
+        closure_enabled=False,
+    )
+    assert _drain(repo, 3) == ["src/boom.cpp"]
+    assert _drain(repo, 3) == ["src/caller.cpp"]
+    assert _drain(repo, 3) == ["src/boom.cpp"]
+    paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    assert paths == ["src/boom.cpp"] and not detail["scans"]
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_drains_both_lookups_before_the_next_slice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import bootstrap, denylist, gitrepo
+    from server.code.domain.extract.treesitter import file_symbol_id
+    from server.embedding import embedder
+
+    # Just enough space for one slice's import and type-reader lookups.
+    monkeypatch.setattr(d, "_SCAN_BYTES", 9000)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 2)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+    modules = ["p0.py", "p1.py", "p2.py"]
+    repo = _Repo()
+    for i, key in enumerate(map(file_symbol_id, modules)):
+        repo.edges_to[key] = [
+            _edge(f"import{i}.py", key, 1, "includes"),
+            _edge(f"read{i}.py", key, 1, "uses_type"),
+        ]
+    rules = Denylist()
+    seen, show_file, ingest_file = _fakes()
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(gitrepo, "ls_tree", AsyncMock(return_value=modules))
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    monkeypatch.setattr(denylist, "load_denylist", AsyncMock(return_value=rules))
+    monkeypatch.setattr(bootstrap, "bootstrap_embedder", lambda: None)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    for i in range(3):
+        assert "git_head" not in repo.state
+        progress = await bootstrap.index_slice(cfg, repo, SHA, max_files=1)
+        assert progress["done"] == i + 1
+    assert repo.state["git_head"]["value"] == SHA
+    assert [p for p, _ in seen] == [
+        "p0.py",
+        "import0.py",
+        "read0.py",
+        "p1.py",
+        "import1.py",
+        "read1.py",
+        "p2.py",
+    ]
+    assert all(opts["denylist"] is rules for _, opts in seen)
+    _, detail = await d.read_pending(repo, "o", "n")
+    assert len(detail["scans"]) == 2
+
+
+def test_one_oversized_commit_admits_its_unread_batches_across_drains(monkeypatch) -> None:
+    # The first eight reads find no callers. Only one unread batch fits.
+    monkeypatch.setattr(d, "_SCAN_BYTES", 15000)
+    ids = [f"s{i:05}" for i in range(10001)]
+    delta = d.CommitDelta(symbols_tombstoned=set(ids))
+    repo = _Repo(edges_to={key: [_edge(f"{key}.cpp", key)] for key in ids[8000::1000]})
+    for key in ids[8000:10000:1000]:
+        with pytest.raises(RuntimeError, match="queue full"):
+            _run(repo, delta)
+        assert _drain(repo, 3) == [f"{key}.cpp"]
+    _run(repo, delta)
+    assert _drain(repo, 3) == ["s10000.cpp"]
+    assert not _drain(repo, 3)

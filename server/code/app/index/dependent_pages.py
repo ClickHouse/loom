@@ -34,6 +34,8 @@ class Scan:
 
     async def read(self, repo: Any, org: str, ns: str, limit: int) -> Page:
         """Look ahead one path. A full last page needs no empty follow-up read."""
+        if self.kind == "retry":
+            return Page(self, list(self.keys[:limit]), len(self.keys) > limit)
         # The sort key starts with the target. A path cursor alone cannot
         # bound the aggregation. A partial page must never advance the cursor.
         with statement_ceilings(
@@ -69,6 +71,10 @@ class Page:
 
     def resume(self, unqueued: set[str]) -> Scan | None:
         """Only step past a path once its repair or its queue entry is durable."""
+        if self.scan.kind == "retry":
+            # Retried paths are staged directly, with no reverse lookup.
+            rest = self.scan.keys[len(self.paths) :]
+            return Scan("retry", rest) if rest else None
         after = self.scan.after
         for path in self.paths:
             if path in unqueued:
