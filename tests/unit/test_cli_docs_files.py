@@ -827,6 +827,25 @@ def test_multi_namespace_paths_use_the_knowledge_address_and_cat_reads_it(
     assert (sent["namespace"], sent["source_uri"]) == ("zeta", "a.md")
 
 
+def test_a_namespace_list_acts_in_its_first_name_and_reads_the_others_with_those_of_in(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `ls` or `grep` sends `--namespace a,b` as one name, or drops the names
+    `--in` gives beside it."""
+    server = wired(
+        ScriptedServer(
+            knowledge_grep=[_page(_line(1, "hit"))],
+            knowledge_list=[{"prefixes": [], "rows": [_row("a.md")], "next_cursor": None}],
+        )
+    )
+    listed = ("--namespace", "team, docs,team", "--in", "zeta", "docs")
+    assert docs(capsys, "grep", "hit", *listed)[0] == 0
+    assert docs(capsys, "ls", *listed)[0] == 0
+    for op in ("knowledge.grep", "knowledge.list"):
+        (body,) = server.sent(op)
+        assert (body["namespace"], body["namespaces"]) == ("team", ["docs", "zeta"])
+
+
 def test_control_characters_are_escaped_only_on_a_terminal(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],

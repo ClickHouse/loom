@@ -11,8 +11,9 @@
 `loom call <op> --help` lists every field.
 
 A path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command
-reads more than one namespace (`--in`); `cat` reads either, and without --namespace a file
-of the current checkout as its repository's document. `cat -n` and `grep` print a line
+reads more than one namespace (`--in`, or a comma-separated `--namespace docs,docs-internal`
+that acts in the first); `cat` reads either, and without --namespace a file of the current
+checkout as its repository's document. `cat -n` and `grep` print a line
 as `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between
 groups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the
 first `:<digits>:`. On a terminal, a character that is not printable is shown escaped;

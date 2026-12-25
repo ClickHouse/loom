@@ -235,6 +235,94 @@ def test_a_token_the_operation_does_not_take_is_a_usage_error(
     assert server.sent(SEARCH) == []
 
 
+def _search_in(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str, *args: str
+) -> tuple[ScriptedServer, tuple[int, str, str]]:
+    """`loom docs search q` with `args` and `--namespace namespace`, its only one."""
+    server = wired(ScriptedServer(knowledge_search=[_answer(_hit())]))
+    return server, docs(capsys, "search", "q", *args, "--namespace", namespace)
+
+
+def test_a_namespace_list_is_the_namespace_and_the_namespaces(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--namespace a,b` is sent as the one name `a,b`, or the names after the
+    first are not the op's `namespaces`, in their order."""
+    server, (code, _, err) = _search_in(wired, capsys, "docs,docs-internal,team")
+    assert (code, err) == (0, "")
+    assert _sent(server) == {
+        "org": "acme",
+        "namespace": "docs",
+        "query": "q",
+        "namespaces": ["docs-internal", "team"],
+    }
+    searched = KnowledgeSearchInput.model_validate(server.sent(SEARCH)[0])
+    assert (searched.namespace, searched.namespaces) == ("docs", ["docs-internal", "team"])
+
+
+@pytest.mark.parametrize(
+    ("namespace", "sent"),
+    [
+        (" docs , docs-internal ", {"namespace": "docs", "namespaces": ["docs-internal"]}),
+        ("docs,,docs-internal,", {"namespace": "docs", "namespaces": ["docs-internal"]}),
+        # A repeat is read once, as the op reads it: the first is not sent again.
+        (
+            "docs,docs-internal,docs,docs-internal",
+            {"namespace": "docs", "namespaces": ["docs-internal"]},
+        ),
+        # A list of one name, its empty items and repeats left out, sends no `namespaces`.
+        ("docs,", {"namespace": "docs"}),
+        (" , docs", {"namespace": "docs"}),
+        ("docs,docs", {"namespace": "docs"}),
+    ],
+)
+def test_a_namespace_lists_names_are_stripped_and_an_empty_one_or_a_repeat_left_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str, sent: dict[str, Any]
+) -> None:
+    server, (code, _, err) = _search_in(wired, capsys, namespace)
+    assert (code, err) == (0, "")
+    assert _sent(server) == {"org": "acme", "query": "q", **sent}
+
+
+@pytest.mark.parametrize("namespace", [",", " , ,"])
+def test_a_namespace_list_of_no_name_is_refused_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str
+) -> None:
+    server, refused = _search_in(wired, capsys, namespace)
+    assert refused == (2, "", "loom docs search: --namespace lists no namespace\n")
+    assert server.sent(SEARCH) == []
+
+
+def test_a_namespace_list_beside_a_namespaces_token_is_refused_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the names of a `--namespace` list and a `namespaces=` token are joined or
+    one replaces the other: the field is given once."""
+    server, (code, out, err) = _search_in(wired, capsys, "docs,docs-internal", "namespaces=team")
+    assert (code, out) == (2, "")
+    assert err == "loom docs search: namespaces is set by a flag and by a field; give it once\n"
+    assert server.sent(SEARCH) == []
+
+
+@pytest.mark.parametrize(("namespace", "sent"), [("team", "team"), (" team ", " team ")])
+def test_a_single_namespace_is_sent_as_typed_beside_a_namespaces_token(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str, sent: str
+) -> None:
+    """Fails when a `--namespace` with no comma is changed or sends `namespaces`, or a
+    `namespaces=` token beside it is refused."""
+    server, (code, _, err) = _search_in(wired, capsys, namespace)
+    assert (code, err) == (0, "")
+    assert _sent(server) == {"org": "acme", "namespace": sent, "query": "q"}
+    server, (code, _, err) = _search_in(wired, capsys, "team", "namespaces=zeta")
+    assert (code, err) == (0, "")
+    assert _sent(server) == {
+        "org": "acme",
+        "namespace": "team",
+        "query": "q",
+        "namespaces": ["zeta"],
+    }
+
+
 def test_the_bodies_pass_the_operations_input_models(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
