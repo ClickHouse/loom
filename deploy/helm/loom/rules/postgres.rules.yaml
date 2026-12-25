@@ -1,12 +1,13 @@
 # The Postgres authority: connections, the retention sweeps, vacuum, held snapshots, the
-# standbys, the memory journal's partitions, the task events' late commits and the orgs
-# near a limit (docs/operations/monitoring.md, What to alert on and Retention sweeps). The
-# pool gauges are per process. The sweep, table and database gauges are dropped two export
-# periods after their reading, so the rules read them through max_over_time over 5
-# minutes, and every process that holds them exports the same reading, so they take the
-# max. A process that lost the workers lease exports a growing reading age, so those take
-# the min. The lanes check the standbys every second and the journal worker reads its
-# partitions every 10 seconds, so those rules read the last reading.
+# standbys, the memory journal's and the published copies' partitions, the task events'
+# late commits and the orgs near a limit (docs/operations/monitoring.md, What to alert on
+# and Retention sweeps). The pool gauges are per process. The sweep, table and database
+# gauges are dropped two export periods after their reading, so the rules read them
+# through max_over_time over 5 minutes, and every process that holds them exports the
+# same reading, so they take the max. A process that lost the workers lease exports a
+# growing reading age, so those take the min. The lanes check the standbys every second,
+# the journal worker reads its partitions every 10 seconds and the knowledge retention
+# worker reads the copies' at each pass, so those rules read the last reading.
 groups:
   - name: loom-postgres
     rules:
@@ -192,6 +193,34 @@ groups:
           summary: "A memory journal partition is more than 2 hours past the horizon"
           description: "The partition worker has not dropped a partition whose hour ended before the horizon."
           runbook_url: __RUNBOOK_URL__#loomjournalpasthorizon
+      # The published document copies' partitions, kept by the knowledge retention worker.
+      - alert: LoomPublishedPartitionRefused
+        expr: |
+          max(loom_pg_published_ahead_s_seconds{job="__JOB__"}) < 151200
+          or
+          (
+            absent_over_time(loom_pg_published_ahead_s_seconds{job="__JOB__"}[6h])
+            and on () count(present_over_time(loom_process_open_fds_ratio{job="__JOB__"}[6h]))
+            and on () count(loom_process_open_fds_ratio{job="__JOB__"} offset __STARTUP_SECONDS__s)
+          )
+        for: 5m
+        labels:
+          severity: high
+          job: __JOB__
+        annotations:
+          summary: "No published document copies partition has been added for at least 6 hours"
+          description: "The partitions run less than 42 of their 48 hours ahead, or no process has read them in the last 6 hours: the knowledge retention worker's DDL is refused pass after pass, its reads fail, or it does not run."
+          runbook_url: __RUNBOOK_URL__#loompublishedpartitionrefused
+      - alert: LoomPublishedPartitionsShort
+        expr: max(loom_pg_published_ahead_s_seconds{job="__JOB__"}) < 86400
+        for: 5m
+        labels:
+          severity: high
+          job: __JOB__
+        annotations:
+          summary: "The published document copies' partitions run less than 24 hours ahead"
+          description: "A document publication whose hour has no partition fails and leaves its delivery owed; the knowledge retention worker is not adding them."
+          runbook_url: __RUNBOOK_URL__#loompublishedpartitionsshort
       - alert: LoomTaskEventLateCommit
         expr: sum by (instance) (increase(loom_task_events_late_commits_total{job="__JOB__"}[15m])) > 0
         labels:

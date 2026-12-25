@@ -6,10 +6,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from server.core import request_work
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, MemoryRow
 from server.observability import pg_pipeline
+from server.observability.otel import traced
 
 
 def check_memory_rows(rows: Sequence[Mapping[str, Any]]) -> None:
@@ -101,11 +103,14 @@ async def insert_memory_versions(
     async with guard:
         if on_send is not None:
             on_send()
-        await ch.insert(
-            "loom.memory",
-            [dict(r) for r in rows],
-            settings=mirrored_insert_settings(),
-        )
+        with traced("memory.write.insert"):
+            await ch.insert(
+                "loom.memory",
+                [dict(r) for r in rows],
+                settings=mirrored_insert_settings(),
+            )
+        if not published:  # a publication lane's send is not the write's acceptance
+            request_work.note_accepted()
         if on_inserted is not None:
             on_inserted()
     pg_pipeline.record_insert("memory", len(rows))

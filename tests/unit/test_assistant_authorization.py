@@ -70,7 +70,9 @@ def world(monkeypatch):
         return bool(w.mirror_sources)
 
     class Delegated:
-        creator = "alice"
+        def __init__(self, parent):
+            # As `delegation.delegate`: the parent's creator, or its subject with none.
+            self.creator = parent.creator or parent.subject
 
         def mint(
             self,
@@ -79,19 +81,21 @@ def world(monkeypatch):
             consumer,
             jti,
             reads_as_creator=False,
+            live_accounts=False,
             reads_as_bot=False,
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
+            w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
             return "answer-token"
 
     async def delegate(parent, **kw):
         w.delegated.update(kw)
-        return Delegated()
+        return Delegated(parent)
 
     class Gate:
         def __init__(self, *args):
@@ -184,6 +188,7 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         # The answer's writes follow its asker's label rules.
         "credential_kind": "person",
         "minted": ("alice", "loom-assistant"),
+        "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
     }

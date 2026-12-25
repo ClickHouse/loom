@@ -119,7 +119,8 @@ read reaches a mirror.
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
-   else's names none.
+   else's names none, and neither does the refusal of a request
+   [narrowed to an audience](sharing.md#reading-for-an-audience).
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
    namespace it tombstones in and refuses a held address with the same 423. A derived
@@ -224,6 +225,16 @@ artifact of the versions it purged only when no live document, open upload or op
 needs it and no stored version of a document under an active hold of the namespace names
 it: the head, an older version whose row is stored, or the head of a deleted document
 (`legal_holds.held_originals`).
+An open job needs the file it was uploaded with, the transcript it reads and the artifact it
+stored.
+Ahead of this step a purge of every version of an address deletes the address's jobs created
+before its removal under the ClickHouse authority, unless the address was written since the
+purge's first read, and only the finished ones under the Postgres authority, where an open one
+stays until a later pass; a purge below a revision or of named revisions deletes no job.
+An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
+until it ends or its row is dropped after its retention (at a merge under the ClickHouse
+authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
+original-blob GC then deletes what nothing names, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.
@@ -391,7 +402,8 @@ and the audience are, as the hold ops answer no such request. In any other answe
 admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
 `fields` the call names; a `knowledge.get` that names `fields` answers them only when it
 names them. A writer whose delete is refused learns that a namespace admin preserves the
-document, and nothing about the matter.
+document, and nothing about the matter. A caller whose request is narrowed to an audience
+learns the same and no more, an admin included.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself, reads the
@@ -615,7 +627,12 @@ erasure at the waiting address alone, so a copy moved away would keep what the l
 rewrites there, and a document moved in would be deleted with what the leg deletes. The
 move reads the waiting rows where it reads the erasure ledger
 ([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the
-leg has written the row `done`.
+leg has written the row `done`. An instance export refuses while a `waiting` row, or a
+removal the hold deferred (a `deferred` row of `loom.document_removals`), names a
+document of a namespace it exports: the target would keep what the erasure or the removal
+deletes or rewrites once it runs, the document where the bundle carries it and the
+decisions the extractor took from it in any case
+([moving orgs](../operations/consolidation.md#procedure)).
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by

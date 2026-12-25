@@ -281,6 +281,7 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
     "pg:loom.knowledge_jobs",
+    "pg:loom.knowledge_published",
 }
 
 
@@ -443,6 +444,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.knowledge_held_items",
             "pg:loom.document_catalog",
             "pg:loom.knowledge_deliveries",
+            "pg:loom.knowledge_published",
         },
         "op",
         reason=(
@@ -496,6 +498,17 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the offload heads whose bytes a restore left in no store; no reader is "
             "served them, run by `loom reconcile` once the erasures ran again"
+        ),
+    ),
+    "knowledge.reconcile": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.knowledge_heads", "pg:loom.knowledge_published"}),
+        "cli",
+        reason=(
+            "deletes the head of a live document whose text a restore left in no store, past "
+            "the restore horizon with no row of its source in ClickHouse, and its source's "
+            "published copies; no reader is served it, run by `loom reconcile` once the "
+            "erasures ran again, which names its writer"
         ),
     ),
     # A record rewritten in place by an erasure (`records.restamp_records` with `scrub`)
@@ -988,6 +1001,7 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.memory_vector_stage",
                 "pg:loom.knowledge_deliveries",
                 "pg:loom.knowledge_jobs",
+                "pg:loom.knowledge_published",
                 "pg:loom.knowledge_uploads",
                 "pg:loom.conversation_threads",
                 "pg:loom.conversation_states",
@@ -1000,10 +1014,10 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, "
-            "run-read records past their expiry, which a reply writing their run key drops "
-            "too, and conversation heads and ended tasks past their retention, which a "
-            "restore brings back past it again"
+            "deliveries, published texts past the restore horizon, finished jobs, expired "
+            "replay keys, uploads and offload heads, run-read records past their expiry, "
+            "which a reply writing their run key drops too, and conversation heads and "
+            "ended tasks past their retention, which a restore brings back past it again"
         ),
     ),
     "entity.suggestion_expiry": PathRule(

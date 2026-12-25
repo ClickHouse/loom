@@ -1459,6 +1459,42 @@ async def test_a_record_gives_way_to_a_stronger_fact_of_its_key_whoever_wrote_it
     assert [(h.memory_key, h.source) for h in out] == [("profile_theme", "fact")]
 
 
+@pytest.mark.asyncio
+async def test_a_labelled_record_is_read_with_its_shadow_and_label() -> None:
+    """`memory_records` is a labelled head table: a labelled record is stored in its
+    target's derived shadow. The leg reads its namespace and label columns, notes them for
+    the run's record, as no receipt names a record, and keeps them on the hit, which a
+    parked page tests its reader against."""
+    from server.core import request_work
+    from server.memory.app.retrieval.side_legs import _search_memory_records
+
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "record_id": "r1",
+                "namespace": "ns~derived",
+                "label_set_id": 7,
+                "reach_removed": ["finance#0:default_label"],
+                "input_namespaces": ["finance"],
+                "parent_memory_key": "profile_theme",
+                "schema_name": "preference",
+                "record_json": '{"theme": "dark"}',
+                "lexical_score": 1.0,
+                "rank_score": 0.8,
+            }
+        ]
+    )
+    with request_work.collect_served() as served:
+        (hit,) = await _search_memory_records(ch, _q(query_text="what theme do I use"))
+    assert hit.row_namespace == "ns~derived"
+    assert hit.label == (7, ("finance#0:default_label",), ("finance",))
+    assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}
+    assert served.removals == {"finance#0"}
+    sql, _ = ch.query_all_calls[0]
+    assert "r.namespace AS namespace" in sql and "r.label_set_id AS label_set_id" in sql
+
+
 def test_a_record_hit_names_no_memory_row() -> None:
     from server.memory.app.retrieval.side_legs import _record_hits
     from server.memory.domain.search_types import RecordParent

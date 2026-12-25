@@ -3086,12 +3086,20 @@ async def _read(sql: str, *args: Any, durable: bool) -> list[Any]:
 
 # A head past its `expires_at`; false for one with none.
 _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false)"
+
+
+def _label_fields(prefix: str) -> str:
+    """A head's removal and label set columns, each named with `prefix`, which its `row`
+    holds when they are not the defaults."""
+    return (
+        f"row->'reach_removed' AS {prefix}reach_removed, "
+        f"(row->>'label_set_id')::numeric AS {prefix}label_set_id"
+    )
+
+
 # A head's label columns, which its `row` holds when they are not the defaults: what
 # `label_scope.admits` tests a fetched head by.
-_LABEL_FIELDS = (
-    "row->'input_namespaces' AS input_namespaces, row->'reach_removed' AS reach_removed, "
-    "(row->>'label_set_id')::numeric AS label_set_id"
-)
+_LABEL_FIELDS = f"row->'input_namespaces' AS input_namespaces, {_label_fields('')}"
 
 
 def _live_sql(include_tombstoned: bool, include_expired: bool) -> str:
@@ -3107,7 +3115,9 @@ async def key_heads_across_sessions(
     org: str, namespace: str, agent: str, user_id: str, memory_keys: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
-    across the identity's sessions in `scope`, tombstones and every status included."""
+    across the identity's sessions in `scope`, tombstones and every status included, with
+    its version and label fields (`head_version`, `head_label_set_id`,
+    `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
@@ -3122,7 +3132,8 @@ async def key_heads_across_sessions(
         "row->>'tombstoned_at' IS NOT NULL AS deleted, "
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
         "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
-        "(row->>'valid_to')::timestamp AS head_valid_to "
+        "(row->>'valid_to')::timestamp AS head_valid_to, "
+        f"version AS head_version, {_label_fields('head_')} "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -3343,6 +3354,24 @@ async def served_key_heads(
     )
     rows = await pg.fetch(_counted_pick(pick), *args)
     return {key_in_namespace(r): _counted(r) for r in rows}
+
+
+async def label_heads_by_identity_keys(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, dict[str, Any]]:
+    """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
+    key, expired ones included, with its identity, `version`, `input_namespaces` and label
+    columns alone; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.version, {_LABEL_FIELDS} "
+        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): dict(r) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
@@ -4442,33 +4471,47 @@ class ParentHead:
 
 
 @dataclass(frozen=True)
-class KeyDates:
-    """The newest `temporal_anchor` and `valid_at` over a key's live heads."""
+class KeyHeads:
+    """What a key's live heads say under any identity: their newest `temporal_anchor` and
+    `valid_at`, the classes they store, and whether one of them is an `external` head no
+    attestation covers."""
 
     temporal_anchor: datetime | None
     valid_at: datetime | None
+    classes: tuple[str, ...]
+    unattested_external: bool
 
 
 @dataclass(frozen=True)
 class ParentRead:
-    """A `parent_heads` read: the exact keys' heads, and the parent keys' dates."""
+    """A `parent_heads` read: the exact keys' heads, and what the parent keys' live heads
+    say."""
 
     heads: dict[KeyInNamespace, ParentHead]
-    dates: dict[str, KeyDates]
+    key_heads: dict[str, KeyHeads]
 
 
 # 'head' rows: the heads of exact keys ($1..$6, `_EXACT_KEYS`), a head the label condition
-# (`/*label*/`) leaves out read as deleted. 'dates' rows: the newest dates over the live
+# (`/*label*/`) leaves out read as deleted. 'key' rows: the newest dates, the classes and
+# whether one is an `external` head that does not attest its content (`trust.attests`: an
+# actor, and an attested hash that is set and equal to the content hash) over the live
 # heads of keys $8 under any identity of org $7 inside the label condition.
 _PARENT_HEADS = f"""
 SELECT 'head' AS kind, c.agent, c.user_id, c.session_id, c.memory_key,
        coalesce(c.row->>'status', 'active') AS status,
        c.row->>'tombstoned_at' IS NOT NULL OR NOT coalesce(/*label*/, false) AS deleted,
-       NULL::timestamp AS temporal_anchor, NULL::timestamp AS valid_at
+       NULL::timestamp AS temporal_anchor, NULL::timestamp AS valid_at,
+       NULL::text[] AS classes, NULL::boolean AS unattested_external
 {_EXACT_KEYS}
 UNION ALL
-SELECT 'dates', NULL, NULL, NULL, c.memory_key, NULL, NULL,
-       max((c.row->>'temporal_anchor')::timestamp), max((c.row->>'valid_at')::timestamp)
+SELECT 'key', NULL, NULL, NULL, c.memory_key, NULL, NULL,
+       max((c.row->>'temporal_anchor')::timestamp), max((c.row->>'valid_at')::timestamp),
+       array_agg(DISTINCT coalesce(c.row->>'source_class', '')),
+       coalesce(bool_or(c.row->>'source_class' = 'external'
+                        AND NOT coalesce(coalesce(c.row->>'verified_by', '') <> ''
+                            AND coalesce(c.row->>'verified_sha256', '') NOT IN ('', '0')
+                            AND c.row->>'verified_sha256' = c.content_sha256, false)),
+                false)
 FROM loom.memory_current c
 WHERE c.org = $7 AND /*label*/ AND c.memory_key = ANY($8::text[])
   AND c.row->>'tombstoned_at' IS NULL
@@ -4481,9 +4524,10 @@ async def parent_heads(
     """What the chunk leg reads of its chunks' parents, in one statement. `heads` holds the
     head of each (agent, user_id, session_id, memory_key) of `keys`, deleted ones included;
     a key with no head is absent, and a head the request's label scope leaves out reads as
-    deleted. `dates` holds, for each of `memory_keys`, the newest `temporal_anchor` and
-    `valid_at` over its live heads under any identity inside that scope, as ClickHouse's
-    parent-date join gives them; a key with no such head is absent."""
+    deleted. `key_heads` holds, for each of `memory_keys`, the newest `temporal_anchor` and
+    `valid_at`, the classes and whether one is an `external` head no attestation covers,
+    over its live heads under any identity inside that scope, as ClickHouse's parent-date
+    join gives them; a key with no such head is absent."""
     exact = [(org, namespace, *k) for k in keys if not pg.unstorable((org, namespace, *k))]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     out = ParentRead({}, {})
@@ -4493,8 +4537,13 @@ async def parent_heads(
     in_label = await label_scope.where_pg(args, org=org, targets=[namespace], alias="c")
     rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
     for r in rows:
-        if r["kind"] == "dates":
-            out.dates[r["memory_key"]] = KeyDates(r["temporal_anchor"], r["valid_at"])
+        if r["kind"] == "key":
+            out.key_heads[r["memory_key"]] = KeyHeads(
+                r["temporal_anchor"],
+                r["valid_at"],
+                tuple(r["classes"]),
+                bool(r["unattested_external"]),
+            )
         else:
             out.heads[key_in_namespace(r)] = ParentHead(str(r["status"]), bool(r["deleted"]))
     return out

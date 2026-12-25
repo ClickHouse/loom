@@ -697,6 +697,27 @@ def _passed(call: ast.Call, helper: _Helper) -> ast.expr | None:
     return None if any(isinstance(a, ast.Starred) for a in call.args[: at + 1]) else call.args[at]
 
 
+def _passed_on(passed: ast.expr | None) -> tuple[str, str] | None:
+    """The name a call's table argument reads and the `loom.` written before it, for the
+    two forms in which a function passes a table of its own on: `name` and
+    `f"loom.{name}"`. None for any other expression."""
+    if isinstance(passed, ast.Name):
+        return passed.id, ""
+    if not isinstance(passed, ast.JoinedStr) or len(passed.values) != 2:
+        return None
+    prefix, field = passed.values
+    if (
+        isinstance(prefix, ast.Constant)
+        and prefix.value == "loom."
+        and isinstance(field, ast.FormattedValue)
+        and isinstance(field.value, ast.Name)
+        and field.conversion == -1
+        and field.format_spec is None
+    ):
+        return field.value.id, "loom."
+    return None
+
+
 def _call_tables(
     bindings: _Bindings, scope: _Function | None, call: ast.Call, helper: _Helper
 ) -> tuple[str, ...] | None:
@@ -721,13 +742,26 @@ class _HelperCall(NamedTuple):
     table: str
 
 
+class _UnreadCall(NamedTuple):
+    """A call at `path`:`line`:`column`, made in `function` ("" outside any), that passes
+    `helper` a table the scan cannot read."""
+
+    path: str
+    line: int
+    column: int
+    function: str
+    helper: str
+
+
 class _HelperScan(NamedTuple):
     """What `helper_calls` found: the table parameters of each helper, by (module,
-    function); each call of a helper with a table it names; and the functions that pass
-    their own table on to a helper only under `_purge_guarded`, which are no helpers."""
+    function); each call of a helper with a table it names; each call whose table it
+    cannot read; and the functions that pass their own table on to a helper only under
+    `_purge_guarded`, which are no helpers."""
 
     helpers: dict[tuple[str, str], set[_Helper]]
     calls: set[_HelperCall]
+    unread: set[_UnreadCall]
     guarded: set[tuple[str, str]]
 
 
@@ -736,9 +770,9 @@ def helper_calls(
 ) -> _HelperScan:
     """The calls in `sources` ((path, text) of each module) of a helper: one of `helpers`,
     by module and function, or a module-level function that passes a parameter of its own
-    on to a helper as its table, other than under `_purge_guarded`. Each call is read for
-    the tables its table argument names (`_call_tables`)."""
-    found = _HelperScan({key: set(each) for key, each in helpers.items()}, set(), set())
+    on to a helper as its table (`_passed_on`), other than under `_purge_guarded`. Each
+    call is read for the tables its table argument names (`_call_tables`)."""
+    found = _HelperScan({key: set(each) for key, each in helpers.items()}, set(), set(), set())
     read: set[tuple[tuple[str, str], _Helper]] = set()
     # A round reads each module that names a helper found since the round before: a
     # function of it may pass its own table on to that helper.
@@ -752,8 +786,8 @@ def helper_calls(
 
 
 def _read_calls(path: str, tree: ast.Module, found: _HelperScan) -> None:
-    """Adds to `found` what the module at `path` holds: the calls of a helper with the
-    tables they pass, and the functions that pass their own table on to one."""
+    """Adds to `found` what the module at `path` holds: each call of a helper, with the
+    tables it passes or as unread, and the functions that pass their own table on to one."""
     module, bindings = _module_name(path), _bindings(tree)
     for call, scope in _calls(tree):
         dotted = _dotted(call.func)
@@ -761,16 +795,23 @@ def _read_calls(path: str, tree: ast.Module, found: _HelperScan) -> None:
         if defined is None:
             continue
         for helper in tuple(found.helpers.get((defined[0], defined[2]), ())):
-            passed = _passed(call, helper)
-            if scope is not None and scope in tree.body and isinstance(passed, ast.Name):
-                if on := _helper(bindings, scope, passed.id, helper.prefix):
+            on = _passed_on(_passed(call, helper))
+            if scope is not None and scope in tree.body and on:
+                parameter, prefix = on
+                if through := _helper(bindings, scope, parameter, helper.prefix + prefix):
                     key = (module, scope.name)
-                    if _purge_guarded(bindings, module, scope, call, passed.id):
+                    if _purge_guarded(bindings, module, scope, call, parameter):
                         found.guarded.add(key)
                     else:
-                        found.helpers.setdefault(key, set()).add(on)
+                        found.helpers.setdefault(key, set()).add(through)
                     continue
-            for table in _call_tables(bindings, scope, call, helper) or ():
+            tables = _call_tables(bindings, scope, call, helper)
+            if tables is None:
+                function = scope.name if scope else ""
+                found.unread.add(
+                    _UnreadCall(path, call.lineno, call.col_offset, function, defined[2])
+                )
+            for table in tables or ():
                 name = helper.prefix + table  # a name with no database is a `loom` table
                 if named := re.fullmatch(r"loom\.(\w+)", name if "." in name else f"loom.{name}"):
                     found.calls.add(_HelperCall(path, call.lineno, defined[2], named[1]))
@@ -806,8 +847,8 @@ def _purge_guarded(
     )
 
 
-# Every table whose dump declares a projection; `_UNRESOLVED_LIGHTWEIGHT_DELETES` says when
-# one joins.
+# Every table whose dump declares a projection; `_UNRESOLVED_LIGHTWEIGHT_DELETES` and
+# `_UNREAD_HELPER_CALLS` say when one joins.
 _PROJECTED = frozenset(
     {
         "code_call_sites_unresolved",
@@ -827,10 +868,10 @@ _PROJECTED = frozenset(
 # Every `DELETE FROM` under server/ whose table the scan cannot name, by module and
 # function, with why. The scan does not see the tables a loop among them walks
 # (`decision_purge._DERIVED_DELETES`). A helper among them deletes from the table its
-# caller passes: the helper test checks each call whose table it reads, and does not see
-# the table of a call it cannot read (a parameter, a loop over a list it does not
-# follow). None of those tables may be `_PROJECTED`: check that before listing a site,
-# adding a call or a list entry, or adding a table to `_PROJECTED`.
+# caller passes: the helper test checks each call whose table it reads, and
+# `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read. None of those tables
+# may be `_PROJECTED`: check that before listing a site, adding a list entry, or adding a
+# table to `_PROJECTED`.
 _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
     {
         # Postgres statements with no placeholder of their own: the authority copy's batch
@@ -879,9 +920,50 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
 )
 
 
+# Every call under server/ of a helper whose table the scan cannot read, by module,
+# calling function and helper, with why. The projection check does not see the tables
+# these pass, so none of them may be `_PROJECTED`: check that before listing a call or
+# adding a table to `_PROJECTED`.
+_UNREAD_HELPER_CALLS = Counter(
+    {
+        # A Postgres statement, for each table of the lists the loop unpacks.
+        ("server/core/authority_copy.py", "forget_org", "_batch_sql"): 1,
+        # A method's parameter: the ClickStack backend's OpenTelemetry tables, in the
+        # database it is configured with.
+        ("server/erasure/app/backends.py", "_delete_where", "run_lightweight_delete"): 1,
+        # An index spec's state table, an attribute: `loom.memory_vector_state` or
+        # `loom.chunk_vector_state`.
+        (
+            "server/erasure/app/saga_steps.py",
+            "_drop_index_by_ns",
+            "delete_index_state_by_namespace",
+        ): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_memory_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
+        # Each table of the tuple its caller passes: the alias, facet, derivation and
+        # audit tables.
+        ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
+        # A loop over a dict's keys: the document tables of `document_purge.DOCUMENT_KEYS`,
+        # the embedding tables of `reembed._TABLES`.
+        ("server/knowledge/workers/retired_purge.py", "purge_document_tombstones", "purge_page"): 1,
+        ("server/memory/app/reembed.py", "reembed_all", "delete_off_model"): 1,
+    }
+)
+
+
 def _projected() -> set[str]:
     """The tables whose dump declares a projection."""
     return {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
+
+
+@functools.cache
+def _server_helper_scan() -> _HelperScan:
+    """`helper_calls` over server/."""
+    sources = [(p.as_posix(), p.read_text()) for p in sorted(Path("server").rglob("*.py"))]
+    return helper_calls(sources, _server_deletes().helpers)
 
 
 def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None:
@@ -901,22 +983,21 @@ def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None
     assert sorted(projected & {t.removeprefix("loom.") for t in LIGHTWEIGHT_PURGE_TABLES}) == []
     assert projected == _PROJECTED, (
         "a projection changed: recheck the tables the sites of "
-        "_UNRESOLVED_LIGHTWEIGHT_DELETES reach, then update _PROJECTED"
+        "_UNRESOLVED_LIGHTWEIGHT_DELETES and the calls of _UNREAD_HELPER_CALLS reach, "
+        "then update _PROJECTED"
     )
 
 
 def test_no_helper_call_passes_a_table_that_carries_a_projection() -> None:
-    # A helper deletes from the table its caller passes: a module-level function whose
-    # `DELETE FROM` targets one of its parameters (`run_lightweight_delete`,
-    # `purge_tombstones`), or one that passes a parameter of its own on to a helper as its
-    # table (`delete_counted`, and `_strip` on to that), other than under
-    # `_purge_guarded`. Fails on a call under server/ that passes a helper a table that
-    # carries a projection, naming the call, when the scan reads that table (a constant, a
-    # loop over constants, the helper's default); the table of a call it cannot read (a
-    # parameter, a loop over a list it does not follow) stays unchecked. Fails too when the
-    # scan misses a known helper or guarded function, or reads no call's table.
-    sources = [(p.as_posix(), p.read_text()) for p in sorted(Path("server").rglob("*.py"))]
-    scan = helper_calls(sources, _server_deletes().helpers)
+    # A helper deletes from the table its caller passes, so the projection check above
+    # sees that table only at the call. A helper is a module-level function whose
+    # `DELETE FROM` targets one of its parameters (`run_lightweight_delete`), or one that
+    # passes a parameter of its own on to a helper (`delete_counted`, `_passed_on`) other
+    # than under `_purge_guarded`. Fails on a call under server/ whose table the scan
+    # reads and that carries a projection, naming the call; the next test checks the
+    # calls it cannot read. Fails too when the scan misses a known helper or guarded
+    # function, or reads no call.
+    scan = _server_helper_scan()
     assert {
         ("server.erasure.store.mutations", "run_lightweight_delete"),
         ("server.erasure.store.mutations", "delete_counted"),
@@ -933,6 +1014,14 @@ def test_no_helper_call_passes_a_table_that_carries_a_projection() -> None:
     assert scan.calls, "the scan read no helper call's table"
     projected = _projected()
     assert sorted(call for call in scan.calls if call.table in projected) == []
+
+
+def test_every_helper_call_reads_its_table_or_is_listed() -> None:
+    """Fails on a helper call under server/ whose table the scan cannot read and that
+    `_UNREAD_HELPER_CALLS` does not list, or on a listed one the scan now reads or that is
+    gone: the helper test above passes such a call unseen."""
+    unread = Counter((c.path, c.function, c.helper) for c in _server_helper_scan().unread)
+    assert unread == _UNREAD_HELPER_CALLS
 
 
 def test_every_lightweight_delete_names_its_table_or_is_listed() -> None:
@@ -1109,20 +1198,13 @@ def test_the_scan_names_each_table_a_loop_walks() -> None:
 def test_the_helper_scan_reads_the_table_a_call_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fails when the scan misses a helper or the table a call passes it: by position, by
-    # keyword, through the module or a function-local import (of the helper or of the
-    # constant), with no database (a `loom` table, as the client reads it), as the
-    # default (a pass-through's own too), to either table parameter, from module level,
-    # a method or a nested function, to a function that passes it on (with the `loom.`
-    # its helper writes) in the `else` of a purge-table guard, in an `or` with one or
-    # under another module's set of that name too, in a loop over constants (a module
-    # tuple read where it is assigned), or to a helper found rounds later, of a name
-    # another module's helper has. Fails too when it names a table where the deleted one
-    # may differ: a function that passes its table on only under `_purge_guarded` (an
-    # `if` or an `elif`), a parameter a helper, a method or a nested function's own
-    # function binds, a loop over a parameter, a lambda's parameter, an argument the
-    # scan cannot place. The caller is read before the helpers' module, so a function
-    # found in a later round is checked only if the scan reads its callers again.
+    # The projection check sees a helper's table only at its calls: a call the scan
+    # misses, or reads as another table than the one deleted from, can hide a table that
+    # carries a projection. The cases cover each form a call or a pass-through takes.
+    # Where the scan cannot tell the table, it names none and records the call as unread,
+    # so `_UNREAD_HELPER_CALLS` must list it. The caller is read before the helpers'
+    # module, so a helper found in a later round is checked only if the scan reads its
+    # callers again.
     helpers = (
         "from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES\n\n"
         'BARE = "skills"\n'
@@ -1165,7 +1247,11 @@ def test_the_helper_scan_reads_the_table_a_call_passes(
         '        await wipe(ch, table, "1")\n\n\n'
         "async def rebinds(ch, table):\n"
         '    table = f"loom.{table}"\n'
-        '    await ch.execute(f"DELETE FROM {table} WHERE 1")\n'
+        '    await ch.execute(f"DELETE FROM {table} WHERE 1")\n\n\n'
+        "async def qualified(ch, name=BARE):\n"  # passes its own table on after `loom.`
+        '    await wipe(ch, f"loom.{name}", "1")\n\n\n'
+        "async def suffixed(ch, name):\n"  # passes on another table than its own
+        '    await wipe(ch, f"loom.{name}_old", "1")\n'
     )
     cases: list[tuple[str, list[tuple[str, str]]]] = [
         ('await wipe(ch, EDGES, "1")', [("wipe", "entity_edge_rows")]),
@@ -1196,6 +1282,10 @@ def test_the_helper_scan_reads_the_table_a_call_passes(
         ("await w.guarded_else(ch, EDGES)", [("guarded_else", "entity_edge_rows")]),
         ("await w.guarded_or(ch, EDGES, False)", [("guarded_or", "entity_edge_rows")]),
         ("await own(ch, EDGES)", [("own", "entity_edge_rows")]),
+        ('await w.qualified(ch, "sso_links")', [("qualified", "sso_links")]),
+        ("await w.qualified(ch)", [("qualified", "skills")]),
+        ('await w.qualified(ch, "loom.sso_links")', []),  # deletes from `loom.loom.sso_links`
+        ("await w.suffixed(ch, EDGES)", []),
         ('await w.guarded(ch, EDGES, "DELETE")', []),
         ("await w.guarded_elif(ch, EDGES)", []),
         ("await w.rebinds(ch, EDGES)", []),
@@ -1262,6 +1352,28 @@ def test_the_helper_scan_reads_the_table_a_call_passes(
         for statement, expected in cases
         for helper, table in expected
     )
+    helper_lines = [line.strip() for line in helpers.splitlines()]
+    assert sorted((c.path, c.line, c.function, c.helper) for c in scan.unread) == sorted(
+        [
+            *(
+                ("server/caller.py", lines.index(statement) + 1, function, helper)
+                for statement, function, helper in (
+                    ('for n in names: await wipe(ch, n, "1")', "calls", "wipe"),
+                    ('await wipe(*names, EDGES, "1")', "calls", "wipe"),
+                    ("await w.wipe_bare(ch, **opts)", "calls", "wipe_bare"),
+                    ('return lambda q: wipe(ch, q, "1")', "lambdas", "wipe"),
+                    ('await wipe(ch, table, "3")', "clear", "wipe"),
+                    ('await wipe(ch, table, "4")', "inner", "wipe"),
+                )
+            ),
+            (
+                "server/wipes.py",
+                helper_lines.index('await wipe(ch, f"loom.{name}_old", "1")') + 1,
+                "suffixed",
+                "wipe",
+            ),
+        ]
+    )
     assert sorted(scan.helpers) == [("server.caller", "own"), ("server.caller", "purge")] + [
         ("server.wipes", name)
         for name in (
@@ -1270,6 +1382,7 @@ def test_the_helper_scan_reads_the_table_a_call_passes(
             "guarded_else",
             "guarded_or",
             "purge",
+            "qualified",
             "scoped",
             "unguarded",
             "wipe",

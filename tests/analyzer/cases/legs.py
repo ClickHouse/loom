@@ -67,6 +67,47 @@ async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _search_memory_chunks(ch, q, {"q": q.query_vec})
 
 
+async def _chunk_neighbours(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The chunk leg's own neighbour window, for an anchor its prefetch did not cover."""
+    from server.memory.app.retrieval.chunks import _chunk_anchor_windows
+
+    q = _q(top_k=5, user_id="alice" if c["user_id"] else None)
+    params = {"q": q.query_vec, "org": ORG, "ns": NS, "model": MODEL}
+    await _chunk_anchor_windows(
+        ch, [("s9", 2)], prefetched=[], window_rows=[], q=q, chunk_params=params
+    )
+
+
+async def _recency_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest rows of a tag-scoped recency read, joined to the pool before the rank."""
+    from server.memory.app.retrieval.pool import _recency_backfill as backfill
+
+    q = _q(
+        top_k=5,
+        recency_intent=True,
+        recency_pool_weight=0.5,
+        tags=["kind:lesson"],
+        user_id="alice" if c["user_id"] else None,
+    )
+    await backfill(ch, q, [])
+
+
+async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.ask's second hop: the bridge entity's own rows, read by the key slug."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.ask.completion import bridge_rows_by_key
+
+    asked = MemorySearchInput(
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        query="Where was Bernard Arnault born?",
+        user_id="alice" if c["user_id"] else None,
+        tags=["kind:fact"] if c["tags"] else [],
+    )
+    await bridge_rows_by_key(asked, "Bernard Arnault")
+
+
 async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval import vector_search_trace
 
@@ -758,6 +799,11 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent=AGENT,
         ch=ch,
     )
+    # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
+    # their chunk reads.
+    await M.with_parent_classes(
+        [{"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}], org=ORG, namespace=NS, ch=ch
+    )
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     copy_key = (ORG, NS, AGENT, "-", "-", "k1")
     await M.copy_traces(copy_key, "00000000-0000-0000-0000-000000000001", 8, 9, ch=ch)
@@ -1102,25 +1148,54 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.apply_entities_batch([item], ch=ch)
 
 
-async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads behind hits that name their row, behind records that cite a memory or
-    name no agent, and behind both."""
-    from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.deep_evidence import fetch_raw_evidence
-
+def _memory_hits(c: dict[str, Any]) -> list[SimpleNamespace]:
+    """Hits that name their row, records that cite a memory or name no agent, or both."""
     cited = "00000000-0000-0000-0000-000000000002"
     named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
     records = [
         SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
         SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
     ]
+    return {"named": [named], "record": records, "both": [named, *records]}[c["hits"]]
+
+
+async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind the memories the hits name."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.deep_evidence import fetch_raw_evidence
+
     asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
         search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
-        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
+        hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
+    )
+
+
+# One link, so the evidence read runs.
+_LINK_ROWS = rows_by_substring(
+    {
+        "loom.memory_belief_sources": [
+            {
+                "name": [NS, "a", "u", "-", "k1"],
+                "evidence_id": "00000000-0000-0000-0000-000000000003",
+            }
+        ]
+    }
+)
+
+
+async def _source_bodies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind the passages of `bodies="source"`."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.payload import _expand_source_bodies
+
+    asked = {"agent": "a", "user_id": "u", "session_id": "s", "run_id": "r"} if c["asked"] else {}
+    await _expand_source_bodies(
+        _memory_hits(c),
+        MemorySearchInput(org=ORG, namespace=NS, query="q", bodies="source", **asked),
     )
 
 
@@ -1459,6 +1534,14 @@ def cases() -> list[Case]:
             },
             rows=_CHUNK_ROWS,
         ),
+        Case("chunk_neighbours", f"{MS}.chunks", _chunk_neighbours, {"user_id": (False, True)}),
+        Case("recency_backfill", f"{MS}.pool", _recency_backfill, {"user_id": (False, True)}),
+        Case(
+            "ask_bridge",
+            "server.memory.app.ask.completion",
+            _ask_bridge,
+            {"user_id": (False, True), "tags": (False, True)},
+        ),
         Case(
             "search_trace",
             f"{MS}.search",
@@ -1611,6 +1694,13 @@ def cases() -> list[Case]:
             DE,
             _deep_evidence,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
+        ),
+        Case(
+            "source_bodies",
+            "server.memory.app.search.payload",
+            _source_bodies,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
+            rows=_LINK_ROWS,
         ),
         Case(
             "summary_sources.stored_session_digest",

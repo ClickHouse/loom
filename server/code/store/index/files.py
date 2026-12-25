@@ -12,6 +12,7 @@ from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.repair_evidence import RetiredRow
 from server.code.store.index.sql import SYMBOL_KEY, _batched, _gather_batched, _hex
+from server.core import ch_params
 from server.core.final_reads import keyed_by_index
 
 REPAIR_DONE_TABLE = "loom.code_repair_done"
@@ -981,31 +982,34 @@ class FilesMixin(CodeRepoBase):
         """Path to language, indexed revision, blob hash, line count, source chunk count
         and the index error its ingest recorded ('' for none).
 
-        A result requires a live file record. A cited line beyond `loc`
-        is outside that file. Point reads on
-        the (org, namespace, path) key, 200 paths per statement."""
-        out: dict[str, dict[str, Any]] = {}
+        A result requires a live file record. A cited line beyond `loc` is outside that
+        file. One read on the (org, namespace, path) key, the list bound by
+        `ch_params.one_of`, so each granule is read once however many of the paths fall in
+        it."""
         wanted = list(dict.fromkeys(p for p in paths if p))
-        for i in range(0, len(wanted), 200):
-            rows = await self._ch.query_all(
-                """
-                SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error
-                FROM loom.code_files FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                """,
-                {"org": org, "ns": ns, "paths": wanted[i : i + 200]},
-            )
-            for r in rows:
-                out[str(r["path"])] = {
-                    "lang": str(r.get("lang") or ""),
-                    "loc": int(r.get("loc") or 0),
-                    "indexed_commit": _hex(r.get("indexed_commit")),
-                    "blob_sha": _hex(r.get("blob_sha")),
-                    "chunk_count": int(r.get("chunk_count") or 0),
-                    "index_error": str(r.get("index_error") or ""),
-                }
-        return out
+        if not wanted:
+            return {}
+        in_paths, params = ch_params.one_of("path", wanted, "paths")
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error
+            FROM loom.code_files FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND {in_paths} AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns, **params},
+        )
+        return {
+            str(r["path"]): {
+                "lang": str(r.get("lang") or ""),
+                "loc": int(r.get("loc") or 0),
+                "indexed_commit": _hex(r.get("indexed_commit")),
+                "blob_sha": _hex(r.get("blob_sha")),
+                "chunk_count": int(r.get("chunk_count") or 0),
+                "index_error": str(r.get("index_error") or ""),
+            }
+            for r in rows
+        }
 
     async def paths_by_suffix(
         self, org: str, ns: str, suffixes: list[str], *, limit: int = 1000

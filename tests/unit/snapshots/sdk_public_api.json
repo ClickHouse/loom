@@ -3839,11 +3839,16 @@
           "scope_value",
           "requester",
           "include_tombstoned",
-          "section_limit"
+          "section_limit",
+          "cursor",
+          "last_cursor"
         ],
         "export_namespace": [
           "namespace",
           "requester"
+        ],
+        "export_pages": [
+          "first"
         ],
         "export_user_id": [
           "user_id",

@@ -37,9 +37,10 @@ async def standing(
 
     - `unverified`: sign-in is not required here, so nothing vouches for a person, or a
       read the decision needs failed. Never a refusal that names a cause.
-    - `restricted`: the source or the destination is restricted, or the source's settings
-      carry a default label. A restricted namespace opens only to a token that names it,
-      so this is decided before any grant is read.
+    - `restricted`: the source or the destination is restricted, or the source has a
+      default label. A restricted namespace opens only to a token that names it, and a
+      copy carries no label (`namespace_labels.refuse_labelled_source`), so this is decided
+      before any grant is read.
     - `owner_revoked`: the owner, under any verified spelling, is revoked outright or
       cut off after the consent, or is deactivated in the directory.
     - `owner_lost_access`: the owner's grants, read past every cache, give less than
@@ -68,9 +69,8 @@ async def _decided(
     for namespace in (source, destination):
         if await directory().is_restricted(org, namespace):
             return "restricted"
-    # A copy from a source with a default label would carry none: this build cannot write
-    # one, so such a source stands as a restricted one does.
-    if source in await namespace_labels.hidden_names(org):
+    # A copy carries no label: a source with a default label stands as a restricted one.
+    if await namespace_labels.has_default_label(org, source):
         return "restricted"
     issued_at = int(as_aware_utc(consented_at).timestamp())
     # No namespace and no role: nothing a token carries admits these claims.

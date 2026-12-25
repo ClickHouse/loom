@@ -134,6 +134,7 @@ from server.memory.store.lookups import (
     find_chunks_by_identifier,
     find_chunks_by_session_date,
     normalize_key_prefix,
+    with_parent_classes,
 )
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
@@ -158,6 +159,7 @@ from server.memory.store.reads import (
     key_heads_across_sessions,
     key_holds_established_fact,
     keys_holding_facts,
+    label_heads_by_identity_keys,
     label_heads_by_keys,
     list_by_namespace,
     live_heads,
@@ -382,6 +384,7 @@ __all__ = [
     "pending_heads_by_keys",
     "rows_at_keys",
     "whole_rows",
+    "with_parent_classes",
     "evidence_marks",
     "EvidenceMarks",
     "high_memory_ids",
@@ -405,6 +408,7 @@ __all__ = [
     "MEMORY_PERSISTED_COLS",
     "memory_mirror_rows_for_keys",
     "memory_rows_by_identity_keys",
+    "label_heads_by_identity_keys",
     "clickhouse_head_versions",
     "served_key_rows",
     "MemoryRow",

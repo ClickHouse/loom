@@ -16,6 +16,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth import namespace_labels
+from server.core import grant_cache
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -33,6 +35,7 @@ from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
 from server.memory.store.copy_rules import candidates as read_candidates
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.settings import settings
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -187,6 +190,34 @@ async def test_a_paused_rule_previews_and_writes_nothing(writes: Any) -> None:
     assert (writes.asked, writes.calls, writes.written) == ([], [], [])
     out = await run(ALICE)
     assert (out.dry_run, out.would_apply, out.applied, writes.written) == (True, 1, 0, [])
+
+
+@pytest.fixture
+def labelled_source(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Sign-in on, and the rule's source with a default label."""
+    rows = [{"namespace": SOURCE, "default_label": ["hr"]}]
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of(rows)
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    yield
+    grant_cache.clear()
+
+
+async def test_a_rule_out_of_a_labelled_source_neither_runs_nor_previews(
+    writes: Any, labelled_source: None
+) -> None:
+    """A copy carries no label: a run would propose the source's rows to readers of the
+    destination who do not hold it, and a preview would count proposals no run makes."""
+    writes.read = [_memory("a")]
+    for call in (real, run):
+        with pytest.raises(ValidationError) as refused:
+            await call(ALICE)
+        assert refused.value.extra == {"reason": "source_labelled"}
+    assert (writes.calls, writes.written) == ([], [])
 
 
 async def test_a_rule_too_wide_writes_nothing(writes: Any) -> None:

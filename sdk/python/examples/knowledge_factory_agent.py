@@ -423,8 +423,8 @@ async def wrote_nothing(run: Any, role: str, run_id: str, began: str, completed:
     if not (first and last):
         run.check(name, False, "not_visible_in_time")
         return
-    # A call that got no usable answer is listed with no id, and a memory write's
-    # receipt carries none either: the empty id names no request.
+    # A call that got no usable answer is listed with no id: the empty id names no
+    # request.
     sent = {found for entry in run.result["stages"] for found in entry.get("request_ids") or []}
     sent.discard("")
     actors = run.spellings(run.subjects[role], "process")

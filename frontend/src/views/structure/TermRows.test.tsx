@@ -68,3 +68,47 @@ it("offers Drop this namespace's copy under the reason of the op it sends", asyn
   expect(drop).toHaveAttribute("aria-disabled", "true");
   expect(drop).toHaveAccessibleDescription("Needs the inherited-term role.");
 });
+
+// Fails if a subtype's row names it without its parent type, whose indent the eye alone sees.
+it("names a subtype with its parent type and indents it by the parent types above it", () => {
+  const subtype: OntologyEntry = {
+    ...shadowed,
+    kind: "entity_type",
+    name: "microservice",
+    parent_type: "service",
+    origin: "namespace",
+    reserved: false,
+    shadowed: false,
+    copy_of: undefined,
+    memory_facts: undefined,
+    inverse: "",
+  };
+  render(
+    <ul>
+      <TermRow
+        scope={{ org: "acme", namespace: "team" }}
+        entry={subtype}
+        depth={2}
+        namesakes={new Set()}
+        decisions={new Set()}
+        registerReason={null}
+        confirmReason={null}
+        inheritedReason={null}
+        busy={false}
+        expanded={false}
+        settled={null}
+        onEdit={vi.fn()}
+        onEditKind={vi.fn()}
+        onAct={vi.fn()}
+        onInherited={vi.fn()}
+        onToggle={vi.fn()}
+        onConfirmed={vi.fn()}
+        onChanged={vi.fn()}
+        onDropCopy={vi.fn()}
+      />
+    </ul>,
+  );
+  expect(screen.getByRole("button", { name: "Edit microservice, a kind of service" })).toBeInTheDocument();
+  expect(screen.getByText("a kind of service")).toBeInTheDocument();
+  expect(screen.getByRole("listitem")).toHaveStyle({ paddingInlineStart: "3rem" });
+});

@@ -364,18 +364,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
         ),
-        "knowledge.source.worker_enroll": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, Worker accounts, Enroll connection "
-            "on a profile an operator provisions"
-        ),
-        "knowledge.source.worker_link": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, a team source's row menu, Read with "
-            "my account"
-        ),
-        "knowledge.source.worker_unlink": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, a team source's row menu, Stop "
-            "reading with my account and End a reader's link"
-        ),
     },
     {"live.query": AGENT_READ},
     # ---- a bot reading as a person

@@ -16,6 +16,7 @@ const PREVIEW: Preview = {
     { key: "meeting_maps", n: 3 },
     { key: "held", n: 1 },
   ],
+  answer: {},
 };
 const stale = new ApiError({
   status: 409,

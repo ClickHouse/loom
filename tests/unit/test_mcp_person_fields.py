@@ -1,9 +1,12 @@
 """The fields only a person gives, over MCP: a call that sends one is refused with
 OP_NOT_ON_MCP before its handler runs, naming the first such field, and the refusal names
 where a person gives it, a command naming its namespace and source in full. A never-save
-pattern for a whole org or deployment is one: MCP serves the namespace's."""
+pattern for a whole org or deployment is one: MCP serves the namespace's. An export of
+a person's words and items is refused, and the export's other scopes are served."""
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -141,3 +144,47 @@ def test_a_recording_config_that_states_the_notice_is_refused_over_mcp() -> None
     assert "--participants-notified" in shown["instead"]
     unstated = op.input_model(org=ORG, namespace=NS, name="calls", config=people)
     assert mcp_call._person_field_refusal(1, op, unstated, {}, "req-1") is None
+
+
+_PERSON_SCOPE = json.dumps(
+    {
+        "preview_id": "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10",
+        "namespaces": [NS],
+        "identifiers": {"emails": ["ana@example.com"]},
+    }
+)
+
+
+def test_a_person_export_is_refused_over_mcp_and_names_where_a_person_exports() -> None:
+    """Fails when an agent's export of a person's words and items reaches the handler, or
+    the refusal reads as a refusal of the whole op: its text says only the speaker scope is
+    refused, names the dashboard tab and the command, and the scopes MCP still serves."""
+    op = OPERATIONS_BY_NAME["erasure.export"]
+    given = op.input_model(
+        org=ORG, scope_type="speaker", scope_value=_PERSON_SCOPE, requester="ops@example.com"
+    )
+
+    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope_type"])
+    instead = shown["instead"]
+    assert instead.startswith("Only the speaker scope is refused here")
+    assert "Erasures tab of Holds and erasures" in instead
+    assert "`loom erasure speaker export --preview-file <file>`" in instead
+    assert "user_id, namespace and namespace_list scopes stay callable through loom_op" in instead
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"),
+    [("user_id", "u-42"), ("namespace", NS), ("namespace_list", json.dumps([NS, "ops"]))],
+)
+def test_every_other_export_scope_stays_callable_over_mcp(
+    scope_type: str, scope_value: str
+) -> None:
+    op = OPERATIONS_BY_NAME["erasure.export"]
+    given = op.input_model(
+        org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"
+    )
+    assert mcp_call._person_field_refusal(1, op, given, {}, "req-1") is None

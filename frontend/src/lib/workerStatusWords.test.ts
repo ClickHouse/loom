@@ -4,6 +4,8 @@ import {
   workerAccountStatusWords,
   workerApprovalStatusWords,
   workerCapabilityStatusWords,
+  workerEnrollStatusWords,
+  workerLinkStatusWords,
   workerModeLabel,
   workerResourcesStatusWords,
   workerStatusWords,
@@ -110,6 +112,43 @@ describe("workerStatusWords", () => {
       expect(workerResourcesStatusWords("timeout", searched)).toBe("The source worker did not answer in time");
       expect(workerResourcesStatusWords("quarantined", searched)).toBe("quarantined");
       expect(workerResourcesStatusWords("toString", searched)).toBe("toString");
+    }
+  });
+
+  // Fails when a refused enrollment guesses which check refused or reads as a sync's
+  // status, or when a word with no sentence of its own loses the shared one.
+  it("an enrollment's answer is worded for the connection, and any other word as a status", () => {
+    expect(workerEnrollStatusWords("ok")).toBe("Your account is connected.");
+    expect(workerEnrollStatusWords("denied")).toBe(
+      "This connection cannot be enrolled here. Check the ID and the generation with your operator.",
+    );
+    expect(workerEnrollStatusWords("overloaded")).toBe(
+      "An enrollment is still running or the worker is busy: try again in a moment.",
+    );
+    expect(workerEnrollStatusWords("unavailable")).toBe("This profile cannot enroll accounts now.");
+    expect(workerEnrollStatusWords("timeout")).toBe("The source worker did not answer in time");
+    expect(workerEnrollStatusWords("toString")).toBe("toString");
+  });
+
+  // Fails when a refused link or unlink is worded with another act's sentence, names the
+  // check that refused, or when a word with no sentence of its own loses the shared one.
+  it("a link's and an unlink's refusal are each worded for their act", () => {
+    expect(workerLinkStatusWords("denied", "link")).toBe(
+      "This account cannot be linked to this source. Choose another of your accounts, or ask the source's owner or your operator.",
+    );
+    expect(workerLinkStatusWords("overloaded", "link")).toBe("Loom was busy and changed nothing: try again.");
+    expect(workerLinkStatusWords("unavailable", "link")).toBe("This deployment serves no team reads.");
+    expect(workerLinkStatusWords("denied", "unlink")).toBe("Loom refused: you cannot unlink from this source here.");
+    expect(workerLinkStatusWords("denied", "unlink-reader")).toBe(
+      "Loom refused: you cannot end that reader's link here, or the source is gone.",
+    );
+    for (const verb of ["link", "unlink", "unlink-reader"] as const) {
+      if (verb !== "link") {
+        expect(workerLinkStatusWords("overloaded", verb)).toBe("Another change to the link landed first: try again.");
+        expect(workerLinkStatusWords("unavailable", verb)).toBe("This deployment provisions no source workers.");
+      }
+      expect(workerLinkStatusWords("timeout", verb)).toBe("The source worker did not answer in time");
+      expect(workerLinkStatusWords("toString", verb)).toBe("toString");
     }
   });
 });

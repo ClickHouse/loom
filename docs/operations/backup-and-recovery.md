@@ -968,11 +968,11 @@ says; then:
    `conflict` for a write or a delete with `expected_revision`) and a privacy removal that
    names it (409, with no removal record written); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
-   removal record reads `purged`, with the deliveries of its address and its source's
-   content key, and takes a live one from the org's document count; the dry run counts them
-   ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
-   which that restore left as it was. The reconcile of a ClickHouse restore does not
-   publish such a head.
+   removal record reads `purged`, with the deliveries and published copies of its address
+   and its source's content key, and takes a live one from the org's document count; the
+   dry run counts them ("heads of documents whose privacy removal is purged"). The record
+   is in ClickHouse, which that restore left as it was. The reconcile of a ClickHouse
+   restore does not publish such a head.
    The delivery worker and that reconcile's publication send no delivery of such a
    document: it is parked with the `last_error`
    `not published: a purged privacy removal at its address`
@@ -1283,17 +1283,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   kept. The dry run prints the count;
 - after a Postgres restore, after those requests (step `purged_heads`): deletes the head,
   live or deleted, of each document whose privacy removal record in ClickHouse reads
-  `purged`, with the deliveries of its address and its source's content key, keeps the
-  document's id as deletion evidence and takes a live head from the org's document
-  count. A head is such a document's when it carries the document id the record names,
-  or when it was committed before the record entered `purged` and ClickHouse holds no
-  row of the address at or above its version, as the head of a text written before the
-  one the record names is. A document written at the address between the removal and
-  the purge, whose row ClickHouse holds, or since the purge, is kept; under a head
-  committed before the purge that is kept, the deliveries of older versions are
-  deleted. One written between the removal and the purge whose delivery ClickHouse has
-  not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  `purged`, with the deliveries and published copies of its address and its source's
+  content key, keeps the document's id as deletion evidence and takes a live head from
+  the org's document count. A head is such a document's when it carries the document id
+  the record names, or when it was committed before the record entered `purged` and
+  ClickHouse holds no row of the address at or above its version, as the head of a text
+  written before the one the record names is. A document written at the address between
+  the removal and the purge, whose row ClickHouse holds, or since the purge, is kept;
+  under a head committed before the purge that is kept, the deliveries and published
+  copies of older versions are deleted. One written between the removal and the purge whose
+  delivery ClickHouse has not taken carries another id, was committed before the record
+  entered `purged` and has no row in ClickHouse, so its head, that delivery and its key are
+  deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
   restore's reconcile) sends no delivery at such an address whose row carries the
   document id the record names, or a version older than the moment the record entered
@@ -2027,6 +2028,24 @@ and not in the restored `memory_versions`, and `loom reconcile` publishes them a
 the journal. The journal's partition worker stops with the deployment at step 1 of
 [restoring one store](#restoring-one-store), so choose a backup that started less than the
 horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
+
+Knowledge documents follow the same horizon. A document head holds no text, so Postgres
+keeps a published version's text, sealed, in `loom.knowledge_published` for the horizon
+after its publication
+([published copies](../architecture/storage-authority.md#published-copies)), dropped by the
+knowledge retention worker's partition pass. After a ClickHouse restore `loom reconcile`
+publishes again each head committed since the point, or that the restored ClickHouse holds
+at an older version, from the delivery still held for its version or from its version's
+copy. A head with neither was published before the horizon. One the restored ClickHouse
+holds at its version or a newer one keeps that row; for the others neither store holds the
+text, and the dry run counts them, deleted and live. Once the erasures ran, a deleted one is
+published again without text, so the document stays deleted and `knowledge.restore` answers
+`not_restorable` for it; a live one moves onto the row the restored ClickHouse holds of its
+source, or is dropped where it holds none, the run counting the two apart, and prints it
+with its writer (`to write again: ...`): ingest the file again, or sync its source in full.
+After a Postgres restore, `loom reconcile --restored postgres` moves each head ClickHouse
+holds a newer row of onto that row, whether or not a delivery is still owed for it, read in
+one scan of the rows written since the point (`documents_ahead`).
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
 starts. The journal keeps a revision for the horizon after its commit, or after its

@@ -441,7 +441,7 @@ async def handle_memory_provenance(
         run_id=getattr(row, "run_id", "") or "",
         written_at=str(getattr(row, "created_at", "") or ""),
         actor=getattr(row, "actor", "") or "",
-        source_class=getattr(row, "source_class", "") or "",
+        source_class=fenced_class(getattr(row, "source_class", "") or ""),
         copied_from_namespace=copied_from if copy_named else "",
         copied_from_memory_id=copied_id if copy_named else "",
         copied_from_key=copied_key,
