@@ -453,6 +453,7 @@ describe("PushSession", () => {
     expect(err).toBeInstanceOf(PushNotDue);
     expect(slept).toEqual(waits);
     expect((err as PushNotDue).retryAfterS).toBe(retryAfterS);
+    expect((err as PushNotDue).retryable).toBe(retryAfterS > 0);
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(waits.length + 1);
     if ("attention" in answer) expect((err as Error).message).toContain("waits for a person: blocked (x)");
   });
@@ -525,7 +526,10 @@ describe("PushSession", () => {
   it("keeps documents only in a full session", async () => {
     const { bot } = harness();
     await PushSession.run(bot, OPTS, async (push) => {
-      await expect(push.keep(["a"])).rejects.toThrow("full session");
+      await expect(push.keep(["a"])).rejects.toMatchObject({
+        category: "input",
+        message: expect.stringContaining("full session"),
+      });
     });
   });
 
@@ -533,7 +537,10 @@ describe("PushSession", () => {
     const { bot } = harness();
     await PushSession.run(bot, OPTS, async (push) => {
       await push.put(doc("a"));
-      await expect(push.put(doc("a"))).rejects.toThrow("once");
+      await expect(push.put(doc("a"))).rejects.toMatchObject({
+        category: "input",
+        message: expect.stringContaining("once"),
+      });
     });
   });
 
