@@ -33,7 +33,6 @@ from server.memory.app.auto_resolution import (
 )
 from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.memory_types import is_namespace_definition
-from server.memory.domain.temporal_sql import past_end
 from server.memory.store import pg_memory
 from server.memory.store.reads import CURRENT_ROWS
 
@@ -94,15 +93,15 @@ def same_key_victims(
     (`memory_stage.row_stage`; the last row for a key is the newest when a caller sent a
     key twice); `live_rows` are the namespace's live rows for those keys with their
     embedding identity (`namespace`, `agent`, `user_id`, `session_id`) and `pinned`; both
-    carry their ends (`past_end`). A live row retires when it shares a key with a new row,
-    is not one of the new rows, is not pinned, is not past its end and is not a
-    definition's namespace-wide row (`live_rows` carry `memory_type`); `superseded_by` is
-    the new row's id. A key whose newest new row is undecided or past its end retires
-    nothing: neither disputes a standing row. A live row retires only behind a new row of
-    its own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which both
-    sides carry): an everywhere row and a session note of one key never retire each other,
-    and a live row whose tags were not read retires behind none. Nor does the same text
-    learned in another repository: the new row is not served there
+    carry their ends (`memory_stage.row_ended`). A live row retires when it shares a key
+    with a new row, is not one of the new rows, is not pinned, is not past its end and is
+    not a definition's namespace-wide row (`live_rows` carry `memory_type`);
+    `superseded_by` is the new row's id. A key whose newest new row is undecided or past its
+    end retires nothing: neither disputes a standing row. A live row retires only behind a
+    new row of its own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which
+    both sides carry): an everywhere row and a session note of one key never retire each
+    other, and a live row whose tags were not read retires behind none. Nor does the same
+    text learned in another repository: the new row is not served there
     (`fact_scope.covers_repositories`)."""
     newest_by_key: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
     new_ids: set[str] = set()
@@ -112,7 +111,7 @@ def same_key_victims(
         if not key or not mid:
             continue
         new_ids.add(mid)
-        if memory_stage.row_stage(r) == "undecided" or _ended(r):
+        if memory_stage.row_stage(r) == "undecided" or memory_stage.row_ended(r):
             newest_by_key.pop(key, None)
         else:
             scope = fact_scope.scope_key(r.get("tags") or (), str(r.get("session_id") or ""))
@@ -123,7 +122,7 @@ def same_key_victims(
         mid = str(m.get("memory_id") or "")
         if key not in newest_by_key or not mid or mid in new_ids or bool(m.get("pinned")):
             continue
-        if _ended(m):
+        if memory_stage.row_ended(m):
             continue  # it says what held until then, beside what holds now
         if is_namespace_definition(m):
             continue  # only a write of the namespace-wide row itself revises it
@@ -136,10 +135,6 @@ def same_key_victims(
             continue
         out.append(victim(m, str(newest["memory_id"])))
     return out
-
-
-def _ended(row: Mapping[str, Any]) -> bool:
-    return past_end(row.get("expires_at"), row.get("valid_to"))
 
 
 def victim(row: Mapping[str, Any], superseded_by: str) -> dict[str, Any]:
@@ -198,7 +193,7 @@ async def keys_held_elsewhere(
             and not (str(h["agent"]) == params["own_agent"] and str(h["session_id"]) in own)
             and h.get("sensitivity") != "high"
             and h.get("status") in ("active", "conflicted")
-            and not _ended(h)
+            and not memory_stage.row_ended(h)
             and memory_stage.row_stage(h) != "undecided"
         }
     in_scope = scope_and(scope, params)

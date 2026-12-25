@@ -113,7 +113,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.sensitivity import receipt_hash
-from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
+from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
     conflict_candidates,
@@ -314,10 +314,10 @@ async def _bulk_identity_dupes(
 ) -> IdentityDupes:
     """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
     any key) whose current version has one of `statuses` (live by default), is not past its
-    end (`past_end`) and holds an entry's exact bytes; a row judged alone (a definition,
-    requirement, hypothesis or experiment) is never a keeper, and a keeper holds the bytes
-    under its own scope key (`fact_scope.scope_key`), which an entry must share. Empty when
-    the scope is not `identity` or the read failed, which is noted
+    end (`memory_stage.row_ended`) and holds an entry's exact bytes; a row judged alone (a
+    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper holds
+    the bytes under its own scope key (`fact_scope.scope_key`), which an entry must share.
+    Empty when the scope is not `identity` or the read failed, which is noted
     (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
@@ -459,7 +459,7 @@ async def _keepers_on_the_authority(
         for k, r in zip(keys, rows, strict=True)
         if (h := heads.get(k)) is not None
         and str(h.get("status") or "active") in statuses
-        and not past_end(h.get("expires_at"), h.get("valid_to"))
+        and not memory_stage.row_ended(h)
         and str(h.get("content_sha256") or "") == hash_text(r["head_sha"])
         and label_scope.admits(h, label)
     ]
@@ -777,7 +777,7 @@ async def _bulk_intra_batch_pairs(
                     # A row that disputes nothing retires no sibling.
                     and not memory_stage.disputes_nothing(rows[j])
                     # Nor is one past its end retired: what it says held until then.
-                    and not past_end(rows[i].get("expires_at"), rows[i].get("valid_to"))
+                    and not memory_stage.row_ended(rows[i])
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
@@ -1030,7 +1030,8 @@ async def _commit_batch(
     writer = str(first["user_id"])
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
-        # batch of unsearchable rows, or only rows judged alone, never waits on search.
+        # batch of unsearchable rows, or only rows whose verdict reads no peer
+        # (`memory_stage.reads_no_peer`), never waits on search.
         generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:

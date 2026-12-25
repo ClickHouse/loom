@@ -76,7 +76,7 @@ from server.memory.domain.memory_types import (
     judged_alone,
 )
 from server.memory.domain.provenance import is_okf_trace
-from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
+from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
 from server.memory.store import usage as usage_store
@@ -694,8 +694,9 @@ async def check_on_commit(
 
     `write_tags`, `undecided`: the new row's tags and whether it reads undecided
     (`memory_stage`): which peers may stand for it.
-    `ended`: the new row is past its end as it is written (`past_end`: a fact stored as over,
-    or a save that only ends one). No search serves it, so it is clear and reads no peer.
+    `ended`: the new row is past its end as it is written (`memory_stage.row_ended`: a fact
+    stored as over, or a save that only ends one). No search serves it, so it is clear and
+    reads no peer.
     `label_set_id`: the label set the new row is stored with (0: unlabelled). Only rows
     whose readers are the write's are peers: the namespace's own rows, and for a labelled
     write the shadow rows of its own set (`label_scope.beside_write`).
@@ -1566,14 +1567,14 @@ def trim_peers(
 def _live_peer(row: Mapping[str, Any]) -> bool:
     """Whether a stored row is live as a peer: not deleted, with a search document (a 'high'
     row is never a peer, so its value never reaches the LLM, and a redacted one holds no
-    value), active or conflicted, and not past its end (`past_end`)."""
+    value), active or conflicted, and not past its end (`memory_stage.row_ended`)."""
     from server.memory.store import pg_memory
 
     return (
         row.get("tombstoned_at") is None
         and pg_memory.embedded(row)
         and str(row.get("status") or "active") in ("active", "conflicted")
-        and not past_end(row.get("expires_at"), row.get("valid_to"))
+        and not memory_stage.row_ended(row)
     )
 
 

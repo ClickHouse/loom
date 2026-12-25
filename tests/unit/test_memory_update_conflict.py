@@ -300,6 +300,19 @@ async def test_a_revision_keeps_the_rows_end_in_its_check(
 
 
 @pytest.mark.asyncio
+async def test_a_revived_rows_revision_is_judged_but_probes_no_replaced_value(
+    wired, probes
+) -> None:
+    """The version clears the expiry, so a search serves it; none served the text it replaced."""
+    expired = _row(expires_at=_NOW - timedelta(days=1))
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=expired)
+    await update_mod.handle_memory_update(_input(revive=True))
+    assert [kw["ended"] for kw in calls.check] == [False]
+    assert [row["expires_at"] for (row,) in calls.superseded] == [None]
+    assert probes == []
+
+
+@pytest.mark.asyncio
 async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, monkeypatch) -> None:
     """A person's attestation of the text the revision keeps still decides the row: its
     conflict stands, the peer is flagged and the resolver owes the pair a judgement."""

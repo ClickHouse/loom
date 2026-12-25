@@ -5,8 +5,9 @@ capture said by the assistant alone that would read as a rule (a preference, a d
 or a constraint) and no person attests its current text. A pin is a person standing
 behind the row, so a pinned row is never undecided. `UNDECIDED_SQL` is the ClickHouse
 twin of `stage_of(...) == "undecided"` (tests/unit/test_memory_stage.py checks both on
-the same rows). An undecided row, and an event distilled from a run, dispute nothing:
-`undisputed` clears the conflict verdict a write of one would get.
+the same rows). An undecided row, an event distilled from a run and a row past its end
+(`row_ended`) dispute nothing: `undisputed` clears the conflict verdict a write of one of
+the first two would get, and the check of the third reads no peer (`reads_no_peer`).
 
 `decisions.stage_of` is another function: it reads a decision record's own stage. Call
 this module's as `memory_stage.stage_of`.
@@ -141,23 +142,29 @@ def is_distilled_event(source_trace: Any) -> bool:
     return str(source_trace or "").startswith(EVENT_SOURCE_TRACE)
 
 
+def row_ended(row: Any) -> bool:
+    """Whether a row (as `row_stage` takes it) is past its expiry or its validity now
+    (`past_end`), so no search serves it."""
+    return past_end(_field(row, "expires_at"), _field(row, "valid_to"))
+
+
 def disputes_nothing(row: Any) -> bool:
     """Whether a row (as `row_stage` takes it) disputes nothing: an undecided row, a
-    distilled event, or one past its end (`past_end`), which no search serves. Its conflict
+    distilled event, or one past its end (`row_ended`), which no search serves. Its conflict
     lands clear (`undisputed`; the check reads no peer for one past its end), it retires no
     row, probes no restatement and owes the conflict resolver no judgement."""
     return (
         is_distilled_event(_field(row, "source_trace"))
         or row_stage(row) == "undecided"
-        or past_end(_field(row, "expires_at"), _field(row, "valid_to"))
+        or row_ended(row)
     )
 
 
 def reads_no_peer(row: Any) -> bool:
     """Whether the conflict check of a row about to be written is clear without reading a
     peer: the row is judged alone (a definition, requirement, hypothesis or experiment), or
-    past its end (`past_end`)."""
-    return judged_alone(row) or past_end(_field(row, "expires_at"), _field(row, "valid_to"))
+    past its end (`row_ended`)."""
+    return judged_alone(row) or row_ended(row)
 
 
 # The hedge after an undecided option, to the end of the value: a separator (a spaced dash

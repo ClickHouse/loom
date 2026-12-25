@@ -1414,7 +1414,6 @@ async def _embed_and_check(
     ended = past_end(None, existing.valid_to)
     embed_retired = (
         probe
-        and not ended
         and stage != "undecided"
         and not memory_stage.is_distilled_event(existing.source_trace)
         and existing.status in SERVED_STATUSES

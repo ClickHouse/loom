@@ -31,7 +31,6 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_peer
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.sensitivity import reads_high, value_reads_high
-from server.memory.domain.temporal_sql import past_end
 from server.memory.domain.trust import subject_of
 from server.memory.store import conflict_resolver as queue
 from server.memory.store import protection_gate
@@ -191,7 +190,7 @@ def _live(row: Any) -> bool:
         row is not None
         and str(row.status) in _LIVE
         and row.tombstoned_at is None
-        and not past_end(row.expires_at, row.valid_to)
+        and not memory_stage.row_ended(row)
     )
 
 

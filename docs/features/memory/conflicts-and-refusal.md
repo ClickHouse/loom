@@ -44,8 +44,10 @@ the standing rule it sets aside, nor the other way round. A row past its
 (a pinned one still [guards its key](#pinned-facts) from its own writer), and a write that
 is itself past its end answers `clear`, unless it would replace the text of a row its own
 writer pinned. Neither retires another row nor is retired by one: not by key under
-`newest_wins`, by the value-update pass or by a templated pair inside one batch. Each
-write is judged:
+`newest_wins`, by the value-update pass or by a templated pair inside one batch.
+`memory.bulk_set` of the text its own ended key holds writes nothing, as for any unchanged
+entry, so a replayed extraction or import brings no ended fact back; `memory.set` of that
+text does. Each write is judged:
 
 - A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
   "C#" match) is a **merge**: nothing is written.
@@ -465,8 +467,9 @@ Replacements that are judged so:
 None is judged when the write is a dry run, a proposal, a `definition`, `requirement`,
 `hypothesis` or `experiment`, an undecided write, a write past its `valid_to` or
 `expires_at`, an unchanged value, a write the verdict made a merge or a duplicate, a
-pipeline's revision, or under `append_only`, nor when the new row or the replaced one
-has no vector (`high`, or of type `episodic` or `profile`).
+pipeline's revision, or under `append_only`, nor when the replaced row is past its
+`valid_to` or `expires_at`, nor when the new row or the replaced one has no vector
+(`high`, or of type `episodic` or `profile`).
 A pinned row and an undecided row are never flagged, nor a row the write's own verdict
 already flagged, nor one whose pair is allowed against the new text
 ([what an exception binds](#what-an-exception-binds)). A row whose pair was allowed

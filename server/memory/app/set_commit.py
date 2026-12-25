@@ -69,7 +69,6 @@ from server.memory.domain.request_repo import (
     repo_of_save,
 )
 from server.memory.domain.sensitivity import receipt_hash
-from server.memory.domain.temporal_sql import past_end
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish, refusals
 from server.memory.store.inserts import insert_memory_versions
@@ -1026,7 +1025,7 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
-            ended=past_end(w.memory_row.get("expires_at"), w.memory_row.get("valid_to")),
+            ended=memory_stage.row_ended(w.memory_row),
             label_set_id=_label_set_id(input),
             **check_kwargs,
         )

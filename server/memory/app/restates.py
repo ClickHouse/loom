@@ -114,13 +114,14 @@ type _Marks = list[tuple[RestateProbe, list[dict[str, Any]]]]
 def retired_text(retired: MemoryRow, new_value: str) -> str:
     """The text memory.set embeds for `retired`'s value, or "" when `new_value` replaces
     nothing searchable: the same value (by content hash, so keys written in another order
-    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), or a row that has no
-    vector."""
+    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), a row that has no vector, or
+    a row past its end (`memory_stage.row_ended`), which no search served."""
     stored = memory_repo.stored_value_text(retired)
     if (
         sha256_value_json(stored) == sha256_value_json(new_value)
         or retired.memory_type in JUDGED_ALONE_TYPES
         or not is_embedded(retired.memory_type, str(retired.sensitivity or ""))
+        or memory_stage.row_ended(retired)
     ):
         return ""
     return embedding_texts(retired.memory_type, retired.value, stored, retired.memory_key)[1]

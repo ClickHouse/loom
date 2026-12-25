@@ -636,11 +636,12 @@ def _bulk_skip_gate(
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     """Whether an entry repeating the stored value also keeps its sensitivity and pin and
     sets no expiry, so the skip gate counts it unchanged. The other fields
-    `set_commit._only_reinforces` compares, status among them, are not checked: a replayed
-    extraction must not revive a row a later write retired. An entry that does change one
-    of the three writes the row as active, as memory.set does. Only a level the entry names
-    counts: an extracted fact names none, and keeps the stored one. The same bytes with
-    another scope or stage are a revision (`_says_otherwise`)."""
+    `set_commit._only_reinforces` compares, status and the row's end among them, are not
+    checked: a replayed extraction must not revive a row a later write retired, nor bring an
+    ended one back. An entry that does change one of the three writes the row as active, as
+    memory.set does. Only a level the entry names counts: an extracted fact names none, and
+    keeps the stored one. The same bytes with another scope or stage are a revision
+    (`_says_otherwise`)."""
     live = state.existing_rows.get(entry.memory_key)
     held = _stored_held(state, entry.memory_key)
     if live is not None and _says_otherwise(state, entry, held, live.session_id):

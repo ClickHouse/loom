@@ -110,6 +110,24 @@ async def test_a_batch_folds_no_entry_into_a_memory_past_its_end(agent: Any, how
     assert (await agent.memory.get(SAVED))["value"] == FACT
 
 
+@pytest.mark.parametrize("how", ["ended", "expired"])
+async def test_a_set_brings_the_ended_text_of_its_key_back_and_a_batch_does_not(
+    agent: Any, how: str
+) -> None:
+    """A replayed extraction or import repeats the text without saying that it holds again."""
+    await _store(agent, how)
+    out = await agent.memory.bulk_set([{"memory_key": STORED, "value": FACT, **SEMANTIC}])
+    assert [r["version"] for r in out["written"]] == [0]
+    assert not await _served(agent, STORED, FACT)
+    out = await agent.memory.set(STORED, FACT, **SEMANTIC)
+    assert out["status"] == "active"
+
+    async def served() -> bool:
+        return await _served(agent, STORED, FACT)
+
+    await eventually(served, description="the memory is found again")
+
+
 @pytest.mark.parametrize("how", ["live", "ended"])
 async def test_a_pinned_memory_refuses_a_close_save_only_until_its_end(
     agent: Any, how: str
