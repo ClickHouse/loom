@@ -1,13 +1,16 @@
 // Ask AI's "Reads:" chip and its popover: the namespaces an answer reads besides its home
 // one, listed from what the asker reads (list_mine and collection.list), started from the
 // home's default set within that, bounded by the server's limit, remembered per person and
-// home, and what an ask sends.
+// home, read again as the panel opens and after a save, and what an ask sends.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CollectionEntry, MyNamespaceEntry } from "../../api";
+import { ANSWER_SET_TOO_MANY } from "../../lib/answerSetWords";
 import { useDock } from "../../lib/assistantDock";
+import { COLLECTIONS_PAGES } from "../../lib/collections";
 import { settingsSaved } from "../../lib/settingsSaved";
+import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { AssistantChat } from "./Chat";
@@ -81,6 +84,8 @@ beforeEach(() => {
   echo = { namespaces_read: ["docs"], namespaces_unread_count: 0 };
   settings = { assistant_default_namespaces: ["docs-public", "docs-restricted"], assistant_max_namespaces: 16 };
   mineAgain = async () => json({ rows: [] });
+  // The collections are a shared read: each test reads its own.
+  invalidateShared();
   localStorage.clear();
   // Alice's token, under this tab's epoch: the picker may remember her choice.
   localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: "acme" }));
@@ -303,7 +308,7 @@ describe("the Reads chip", () => {
     await waitFor(() => expect(box("docs-public")).toBeChecked());
   });
 
-  it("reads the home's settings again as the panel opens and after a save of them here", async () => {
+  it("reads the home's settings again as the panel opens 30 s after the last read, and after a save of them here", async () => {
     show();
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
     expect(settingsReads).toBe(1);
@@ -312,9 +317,14 @@ describe("the Reads chip", () => {
     // An admin elsewhere added a member; the panel, kept mounted, closes and opens again.
     settings = { assistant_default_namespaces: ["docs-public", "col-ab12"], assistant_max_namespaces: 16 };
     act(() => useDock.setState({ open: false }));
+    act(() => useDock.setState({ open: true }));
+    // At once: the last read stands.
     expect(settingsReads).toBe(1);
+    act(() => useDock.setState({ open: false }));
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_000);
     act(() => useDock.setState({ open: true }));
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +2"));
+    later.mockRestore();
     expect(collectionReads).toBe(2);
     expect((await ask()).loom).toEqual({ namespaces: ["docs-public", "col-ab12"] });
 
@@ -325,6 +335,38 @@ describe("the Reads chip", () => {
     act(() => settingsSaved("acme", "docs"));
     await waitFor(() => expect(chip()).toHaveTextContent(/^Reads: docs$/));
     expect((await ask()).loom).toEqual({ namespaces: [] });
+  });
+
+  it("keeps the last read and the choice made on it when a read again fails", async () => {
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    await user.click(box("docs-public"));
+    await user.keyboard("{Escape}");
+
+    settings = async () => json({ detail: { code: "INTERNAL_ERROR", message: "down" } }, 500);
+    act(() => settingsSaved("acme", "docs"));
+    await waitFor(() => expect(settingsReads).toBe(2));
+    // The ask sends the choice, never no set, which would read the member it took off.
+    expect((await ask(user)).loom).toEqual({ namespaces: [] });
+    expect(chip()).toHaveTextContent(/^Reads: docs$/);
+    await open(user);
+    expect(box("docs-public")).not.toBeChecked();
+    expect(popover()).not.toHaveTextContent("Couldn't load namespaces");
+  });
+
+  it("sends no set for a person who reads more collections than the list holds", async () => {
+    // Every page names a next one: a default member may sit past the last page read.
+    collections = async () => json({ collections: [shared("col-hb", "Handbook")], next_cursor: "more" });
+    settings = { assistant_default_namespaces: ["docs-public", "col-hb"], assistant_max_namespaces: 16 };
+    show();
+    const user = await open();
+    await within(popover()).findByText(ANSWER_SET_TOO_MANY);
+    expect(collectionReads).toBe(COLLECTIONS_PAGES);
+    expect(within(popover()).queryAllByRole("checkbox")).toEqual([]);
+    expect(chip()).toHaveTextContent("Reads: default set");
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
   });
 
   it("filters a long list by name or title", async () => {

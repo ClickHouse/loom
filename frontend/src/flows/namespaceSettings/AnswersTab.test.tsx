@@ -1,12 +1,15 @@
 /** The Answers tab of a namespace's and a collection's settings: the default answer set as a
  *  checklist of the namespaces its admin reads (list_mine and collection.list), a stored
- *  member neither lists marked, bounded by the server's limit, saved through `namespace.register` or
- *  `collection.settings_set`, shown only to whoever manages the subject, and locked for one
- *  who does not administer it or whom `namespace.get` served the set filtered. */
+ *  member in neither list marked, bounded by the server's limit, saved through
+ *  `namespace.register` or `collection.settings_set`, shown only to whoever manages the
+ *  subject, its collections read once the tab is shown, and locked for one who does not
+ *  administer it or whom `namespace.get` served the set filtered. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { CollectionEntry, MyNamespaceEntry, NamespaceInfo } from "../../api";
+import { ANSWERS_TAB_TOO_MANY } from "../../lib/answerSetWords";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
+import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState } from "../../test/renderAsRoles";
@@ -98,6 +101,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   answers = [];
   collections = [];
+  // The collections are a shared read: each test reads its own.
+  invalidateShared();
   const admin = roleState("admin");
   useStore.setState({
     ...admin,
@@ -161,6 +166,15 @@ describe("the Answers tab", () => {
     expect(box("Handbook")).toBeChecked();
     expect(within(field()).getByRole("group", { name: "Collections" })).toHaveTextContent("Handbook");
     expect(field()).not.toHaveTextContent("not in your namespaces");
+  });
+
+  it("says a list cut at the Library's bound is cut, and leaves a stored collection past it unmarked", async () => {
+    // Every page names a next one: the stored collection may sit past the last page read.
+    collections = async () => json({ collections: [], next_cursor: "more" });
+    await tab(NAMESPACE, { ...INFO, assistant_default_namespaces: ["col-past", "elsewhere"] });
+    expect(field()).toHaveTextContent(ANSWERS_TAB_TOO_MANY);
+    expect(box("col-past")).toBeChecked();
+    expect(box("elsewhere (not in your namespaces)")).toBeChecked();
   });
 
   it("says the namespaces are loading while the collections are read, and that they failed after", async () => {
@@ -275,7 +289,10 @@ describe("the Answers tab", () => {
     const collection = { namespace: "col-plans", parent: "", personal: false, role: "admin" as const };
     render(<CollectionSettingsDialog org="dev" collection={collection} open onOpenChange={() => {}} />);
     await settle();
+    // The collections are read once the tab is shown, not as the dialog opens.
+    expect(fetchMock.mock.calls.some(([path]) => path === "/v1/collection.list")).toBe(false);
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
+    await settle();
     expect(screen.queryByText("Only an admin of the collection changes this set.") !== null).toBe(locked);
     expect(box("docs-public")).toHaveProperty("disabled", locked);
     expect(box("scratch")).toHaveProperty("disabled", locked);
@@ -286,9 +303,13 @@ describe("the Answers tab", () => {
     const open = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;
     await renderAsRoles(open, ["admin"], async (_role, view) => {
       await settle();
+      // The collections are read once the tab is shown, not as the dialog opens.
+      expect(fetchMock.mock.calls.some(([path]) => path === "/v1/collection.list")).toBe(false);
       fireEvent.mouseDown(view.getByRole("tab", { name: "Answers" }));
       const panel = view.getByRole("tabpanel", { name: "Answers" });
       expect(within(panel).getByRole("group", { name: "Default answer set" })).toBeInTheDocument();
+      await settle();
+      expect(within(panel).getByRole("checkbox", { name: "docs-public (not in your namespaces)" })).toBeChecked();
     });
     await renderAsRoles(open, ["viewer"], async (_role, view) => {
       await settle();

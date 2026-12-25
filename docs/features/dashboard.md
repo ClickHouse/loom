@@ -813,16 +813,18 @@ grouping, opt-out and label fields as a namespace's, saved through
 has nothing to set yet. A server without `collection.settings_set` is said: "This server
 does not serve collection settings yet."
 
-On both, Answers' **Default answer set** lists, as tick boxes, the namespaces its admin
-reads besides the namespace or collection itself: those in their namespace list and the
-collections they read, one shared with them through a parent collection, a group or
-everyone included. They are grouped as Collections and Personal and working namespaces and
-named as the Library names them, with a filter above a long list: the namespaces an answer
-there reads when its question names none, each reader seeing only the ones they can read.
-A stored member neither holds stays ticked, marked "not in your namespaces"; an org
-admin's namespace list holds the namespaces they belong to or opened, so a namespace they
-read only through the org is marked too. Once the set reaches the server's limit, the
-namespace or collection itself counted, every unticked box is unavailable under
+On both, Answers' **Default answer set** is the namespaces an answer there reads when its
+question names none, each reader seeing only the ones they can read. It lists, as tick
+boxes, the namespaces its admin reads besides the namespace or collection itself: those in
+their namespace list and the collections they read, one shared with them through a parent
+collection, a group or everyone included, read the first time the tab is shown. They are
+grouped as Collections and Personal and working namespaces and named as the Library names
+them, with a filter above a long list. A stored member in neither list stays ticked,
+marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
+belong to or opened, so a namespace they read only through the org is marked too. For an
+admin who reads more than 10,000 collections the tab says only the first 10,000 are
+listed, and a stored collection past them is not marked. Once the set reaches the server's
+limit, the namespace or collection itself counted, every unticked box is unavailable under
 "Up to <limit> namespaces, this namespace included." ("this collection included." on a
 collection's), and a save over the limit says the same. **Save changes** sends the set
 through `namespace.register` or `collection.settings_set`; until every replica runs the
@@ -3220,17 +3222,21 @@ with every later question on that namespace, and is remembered in this browser f
 person and namespace until **Use default** forgets it; signing out forgets it too, as does
 another person signing in here. Until the namespace's settings, the person's namespaces
 and the collections they read are read, the chip says "Reads: default set" and a question
-sends no set, so the server reads the default one; when a read fails the popover says so
-and offers **Try again**. The settings and the collections are read again each time the
-panel opens and after a save of the settings in this tab, so a default set, limit or share
-changed meanwhile is the one the next question follows. Against a server a release behind,
-which reads the namespace alone, the popover offers only that namespace, and it does so
-after an answer comes back without the set it read, which the answer then says, until a
-later answer names what it read. An answer that left some of its set unread, as namespaces
-the person cannot read or that do not exist, says so under it. A set longer than the
-server's limit is refused with the limit, and a stored default longer than it with Loom's
-words that an admin must shorten it. The chip is absent while the panel cannot ask on the
-conversation's namespace.
+sends no set, so the server reads the default one; when one of those reads fails the
+popover says so and offers **Try again**. A question from a person who reads more than
+10,000 collections sends no set either, and the popover says so, since a set picked from
+part of them could leave out a default member. The settings and the collections are read
+again when the panel opens 30 seconds or more after the last read, and after a save of the
+settings in this tab, so a default set, limit or share changed meanwhile is the one the
+next question follows; a read again that fails keeps the last one and the person's choice.
+Against a server a release behind, which reads the namespace alone, the popover offers
+only that namespace. After an answer comes back without the set it read, the popover
+offers only that namespace too, and the answer says so; this lasts until an answer names
+what it read. An answer that left some of its set unread, as namespaces the person cannot
+read or that do not exist, says so under it. A set longer than the server's limit is
+refused with the limit, and a stored default longer than it with Loom's words that an
+admin must shorten it. The chip is absent while the panel cannot ask on the conversation's
+namespace.
 
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),

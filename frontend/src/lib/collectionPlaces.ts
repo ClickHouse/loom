@@ -9,7 +9,6 @@
 import { useEffect, useState } from "react";
 import { listCollections, type CollectionEntry, type CollectionListPage, type MyNamespaceEntry } from "../api";
 import { COLLECTIONS_PAGES, collectionTitle, looksRepeated, repeatedLooks, rowTitle } from "./collections";
-import { useAbortableEffect } from "./hooks";
 import { isCollectionName, isPersonalCollection, type LandingTarget } from "./namespace";
 import { offersCollection } from "./tokenScope";
 import { invalidateShared, shared } from "./sharedReads";
@@ -22,13 +21,20 @@ export function sharedCollections(org: string): Promise<CollectionListPage> {
   return shared(`${COLLECTIONS_KEY}${org}`, 30_000, () => listCollections(org));
 }
 
+/** Every collection the caller reads, as far as the Library lists them. */
+export interface EveryCollection {
+  rows: CollectionEntry[];
+  /** More pages follow the Library's bound (`COLLECTIONS_LISTED`). */
+  truncated: boolean;
+}
+
 /** Every collection the caller can read in `org` (`collection.list`), page by page up to
  *  the Library's bound (`COLLECTIONS_PAGES`), one row per name: pages read from replicas
- *  that disagree can list one twice. `truncated`: more pages follow. */
+ *  that disagree can list one twice. */
 export async function readCollections(
   org: string,
   opts: { signal?: AbortSignal; includeDocumentCounts?: boolean } = {},
-): Promise<{ rows: CollectionEntry[]; truncated: boolean }> {
+): Promise<EveryCollection> {
   const byName = new Map<string, CollectionEntry>();
   let cursor: string | null = null;
   for (let page = 0; page < COLLECTIONS_PAGES; page++) {
@@ -40,22 +46,29 @@ export async function readCollections(
   return { rows: [...byName.values()], truncated: !!cursor };
 }
 
-/** `readCollections` for a view, once per org: the rows, null while the read is out, or
- *  "failed". */
-export function useEveryCollection(org: string): CollectionEntry[] | "failed" | null {
+/** `readCollections` without document counts: one shared read per org per 30 s, however
+ *  many views ask (Ask AI's answer set, the Answers tab). A write to a collection forgets
+ *  it (`invalidateSharedCollections`). No org name holds a colon, so its key never equals
+ *  a `sharedCollections` key. */
+export function sharedEveryCollection(org: string): Promise<EveryCollection> {
+  return shared(`${COLLECTIONS_KEY}${org}:every`, 30_000, () => readCollections(org));
+}
+
+/** `sharedEveryCollection` for a view: the read, null while it is out, or "failed". */
+export function useEveryCollection(org: string): EveryCollection | "failed" | null {
   // Kept with the org it answers for, so another org's rows never show for this one.
-  const [read, setRead] = useState<{ org: string; rows: CollectionEntry[] | "failed" } | null>(null);
-  useAbortableEffect(
-    async (signal, live) => {
-      const rows = await readCollections(org, { signal }).then(
-        (r) => r.rows,
-        () => "failed" as const,
-      );
-      if (live()) setRead({ org, rows });
-    },
-    [org],
-  );
-  return read?.org === org ? read.rows : null;
+  const [read, setRead] = useState<{ org: string; every: EveryCollection | "failed" } | null>(null);
+  useEffect(() => {
+    let live = true;
+    sharedEveryCollection(org).then(
+      (every) => live && setRead({ org, every }),
+      () => live && setRead({ org, every: "failed" }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [org]);
+  return read?.org === org ? read.every : null;
 }
 
 /** A collection a write just created, which the Library's lists wait for: its name and org. */

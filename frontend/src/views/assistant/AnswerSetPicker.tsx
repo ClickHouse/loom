@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Popover } from "@clickhouse/click-ui/Popover";
-import { getNamespace, type CollectionEntry, type NamespaceInfo } from "../../api";
+import { getNamespace, type NamespaceInfo } from "../../api";
 import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { CHIP_OUTLINE_CLASS } from "../../components/ui/Chip";
 import { PopoverTrigger } from "../../components/ui/Menu";
@@ -14,16 +14,21 @@ import {
   ANSWER_SET_LABEL,
   ANSWER_SET_LOADING,
   ANSWER_SET_READ_FAILED,
+  ANSWER_SET_TOO_MANY,
   ANSWER_SET_USE_DEFAULT,
 } from "../../lib/answerSetWords";
 import { useDock } from "../../lib/assistantDock";
-import { readCollections } from "../../lib/collectionPlaces";
+import { type EveryCollection, sharedEveryCollection } from "../../lib/collectionPlaces";
 import { onSettingsSaved } from "../../lib/settingsSaved";
 import { sharedMine } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { sendsChosen, setChosen, useChat } from "./chatStore";
 import { forgetChosen, readChosen, saveChosen } from "./conversations";
 import { useScopedRead } from "./useScopedRead";
+
+/** How long a read of the home's settings and the collections stands when the panel opens
+ *  again: as long as the shared read of the collections. */
+const FRESH_MS = 30_000;
 
 /**
  * Ask AI's "Reads:" chip, first in the composer's chip row, and its popover: the namespaces
@@ -32,10 +37,12 @@ import { useScopedRead } from "./useScopedRead";
  * reached through a parent, a group or everyone) and starts from the home's default set
  * within that (`namespace.get`, which serves a reader only the members it reads; a home it
  * does not find has none), bounded by the server's limit; the collections and the home's
- * settings are read again as the panel opens and after a save of the home's settings here.
- * A change is remembered per person and home in this browser, and "Use default" forgets it.
- * Until every read answers, or after one failed, nothing is chosen: an ask then sends no
- * set, and the server reads the home's default set.
+ * settings are read again as the panel opens, unless read in the last 30 s, and after a
+ * save of the home's settings here. A change is remembered per person and home in this
+ * browser, and "Use default" forgets it. Until every read answers, after a first read
+ * failed, or for a person who reads more collections than the list holds, nothing is
+ * chosen: an ask then sends no set, and the server reads the home's default set. A later
+ * read that fails keeps the last one, and the choice made on it.
  * Against a server a release behind, which reads the home alone, the popover offers the home
  * alone.
  */
@@ -46,7 +53,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
   const owner = useChat((s) => s.owner);
   const homeOnlyServer = useChat((s) => s.homeOnly);
   const sending = useChat((s) => s.chosen);
-  const { data, error, busy, run } = useScopedRead<{ info: NamespaceInfo | null; collections: CollectionEntry[] }>(
+  const { data, error, busy, run } = useScopedRead<{ info: NamespaceInfo | null; collections: EveryCollection }>(
     JSON.stringify([org, home]),
   );
   // list_mine read again here after the boot's read failed.
@@ -62,16 +69,20 @@ export function AnswerSetPicker({ home }: { home: string }) {
 
   // The home's settings and the collections once the list is in, since the preselection
   // needs all of them whole; then again each time the panel opens (its body stays mounted
-  // once it first opened) and each time this tab saves the settings, so the next ask follows
-  // a default set, limit or share changed meanwhile.
+  // once it first opened) `FRESH_MS` or more after the last read, and each time this tab
+  // saves the settings, so the next ask follows a default set, limit or share changed
+  // meanwhile. The collections come from a shared read: when `namespace.get` fails, their
+  // pages still land for the next asker.
+  const readAt = useRef(0);
   const readSettings = useCallback(
     () =>
       run(async (signal) => {
         const [info, collections] = await Promise.all([
           getNamespace({ org, namespace: home }, { signal }),
-          readCollections(org, { signal }),
+          sharedEveryCollection(org),
         ]);
-        return { info, collections: collections.rows };
+        readAt.current = Date.now();
+        return { info, collections };
       }),
     [run, org, home],
   );
@@ -80,7 +91,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
     if (!listIn) return;
     readSettings();
     const offOpen = useDock.subscribe((s, prev) => {
-      if (s.open && !prev.open) readSettings();
+      if (s.open && !prev.open && Date.now() - readAt.current >= FRESH_MS) readSettings();
     });
     const offSaved = onSettingsSaved((savedOrg, namespace) => {
       if (savedOrg === org && namespace === home) readSettings();
@@ -93,18 +104,22 @@ export function AnswerSetPicker({ home }: { home: string }) {
 
   // A home namespace.get does not find (`info` null) has no settings, so no default set.
   const info = data?.info ?? null;
-  const failed = (mine === null && settled && !listing) || (error !== null && !busy);
+  // Only a read before any answered fails the picker: a later one keeps the last read.
+  const failed = (mine === null && settled && !listing) || (error !== null && !busy && data === null);
   const loaded = !failed && mine !== null && data !== null;
+  // More collections than the list holds: a set picked from part of them could leave out a
+  // default member past the list.
+  const tooMany = data?.collections.truncated === true;
   // A server a release behind returns no default set, and reads the home alone.
   const homeOnly = homeOnlyServer || (loaded && info !== null && !("assistant_default_namespaces" in info));
-  const names = useMemo(() => readNames(mine ?? [], data?.collections ?? []), [mine, data]);
+  const names = useMemo(() => readNames(mine ?? [], data?.collections.rows ?? []), [mine, data]);
   const titles = useMemo(() => titlesOf(names), [names]);
   const { groups, listed } = useMemo(() => pickerGroups(names, home), [names, home]);
   const limit = info?.assistant_max_namespaces ?? 0;
   const chosen = useMemo(() => {
-    if (!loaded || homeOnly) return null;
+    if (!loaded || homeOnly || tooMany) return null;
     return chosenFor(remembered, preselected(info?.assistant_default_namespaces ?? null, listed), listed, limit);
-  }, [loaded, homeOnly, listed, remembered, info, limit]);
+  }, [loaded, homeOnly, tooMany, listed, remembered, info, limit]);
 
   // What an ask on this home sends: set whenever it changes, and again when a reset of the
   // chat dropped it (another tab's Delete all, a new owner whose choice reads the same).
@@ -161,6 +176,8 @@ export function AnswerSetPicker({ home }: { home: string }) {
               Try again
             </Button>
           </>
+        ) : tooMany ? (
+          <p className="m-0 text-xs text-text-muted">{ANSWER_SET_TOO_MANY}</p>
         ) : chosen === null ? (
           <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LOADING}</p>
         ) : (

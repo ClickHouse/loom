@@ -1,6 +1,8 @@
 // The words of an answer's namespace set: Ask AI's "Reads:" chip and its popover, the note
 // under an answer, and a namespace's Answers tab. A line about the home itself names its
 // kind, so a collection is never called a namespace.
+import { COLLECTIONS_LISTED } from "./collections";
+import { fmtInt } from "./format";
 
 /** What the home of a set is: the namespace or collection an answer there always reads. */
 export type HomeKind = "namespace" | "collection";
@@ -18,6 +20,9 @@ export const ANSWER_SET_FILTER = "Filter namespaces";
 export const ANSWER_SET_NO_MATCH = "No namespace matches.";
 export const ANSWER_SET_LOADING = "Loading namespaces…";
 export const ANSWER_SET_READ_FAILED = "Couldn't load namespaces; answering from the default set.";
+/** A person who reads more collections than the list holds: a set picked from part of them
+ *  could leave out a default member past the list. */
+export const ANSWER_SET_TOO_MANY = `You read more than ${fmtInt(COLLECTIONS_LISTED)} collections; answering from the default set.`;
 /** The bound one answer reads, the home counted. */
 export const ANSWER_SET_LIMIT = (limit: number, kind: HomeKind): string =>
   `Up to ${limit} namespaces, this ${kind} included.`;
@@ -32,6 +37,9 @@ export const ANSWERS_TAB_HELP =
   "Namespaces an answer here reads when the question names none. Each reader sees only the ones they can read.";
 /** Beside a stored member of the default set that the caller's namespaces do not list. */
 export const ANSWERS_TAB_NOT_LISTED = "not in your namespaces";
+/** The Answers tab of an admin who reads more collections than the list holds: a stored
+ *  collection past the list is not marked, since they may read it. */
+export const ANSWERS_TAB_TOO_MANY = `Only the first ${fmtInt(COLLECTIONS_LISTED)} collections you read are listed here.`;
 /** The Answers tab while the namespaces the caller reads could not be read. */
 export const ANSWERS_TAB_LIST_FAILED = "Couldn't load the namespaces you read; reload the page to try again.";
 /** The Answers tab of a caller who does not administer the subject, to whom `namespace.get`
