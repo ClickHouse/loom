@@ -6,7 +6,8 @@ delta, the final check, the seal and its acknowledgement, step 8a's synced re-ch
 8b) and stale-cache C1 process S, which sends one kind of write a scenario: sync inserts
 and waited async inserts (`fence_inserts`), a `ch.mutate_org` call, retried, resent by the
 driver and answered late (`fence_mutation`), a row for a table with no constraint
-(`fence_unfenced`), or another org's rows in a fire-and-forget buffer (`fence_other_org`).
+(`fence_unfenced`), or X's rows in a fire-and-forget buffer it shares with other orgs
+(`fence_fire_and_forget`).
 Guarantee: I1.
 """
 
@@ -71,7 +72,7 @@ class Fence(NamedTuple):
     # "queued" or "late" (in the async queue before or after the acknowledgement),
     # "flushed", "dropped"
     req: str = ""
-    off: str = ""  # a fire-and-forget buffer of X's and O's rows: "queued", "flushed"
+    off: str = ""  # X's rows in a fire-and-forget buffer: "queued", "flushed"
     stopped: bool = False  # S is recorded retired, so its `cell_readers` row counts as gone
     flipped: bool = False
 
@@ -215,8 +216,8 @@ def _stale_process(s: Fence, v: str, scenario: str, out: Steps[Fence]) -> None:
         _mutation(s, v, writes, out)
     if scenario == "unfenced":
         _unfenced(s, guarded, out)
-    if scenario == "other_org":
-        _other_org(s, writes, out)
+    if scenario == "fire_and_forget":
+        _fire_and_forget(s, writes, out)
 
 
 def _inserts(s: Fence, writes: bool, out: Steps[Fence]) -> None:
@@ -338,16 +339,16 @@ def _unfenced(s: Fence, guarded: bool, out: Steps[Fence]) -> None:
         out.go("the unfenced row flushes at C1", s._replace(req="flushed", unf1=s.unf1 | {"t"}))
 
 
-def _other_org(s: Fence, writes: bool, out: Steps[Fence]) -> None:
+def _fire_and_forget(s: Fence, writes: bool, out: Steps[Fence]) -> None:
     if s.off == "" and writes:
         out.go(
-            "an X row and an O row enter a fire-and-forget buffer, both answered",
+            "an X row and another org's row enter a fire-and-forget buffer, both answered",
             s._replace(off="queued"),
         )
     if s.off == "queued":
         # A `wait_for_async_insert = 0` table carries no constraint: a refused flush would
-        # drop O's rows with X's and tell no caller. So the buffer flushes whole, and step
-        # 8b waits for it.
+        # drop the other orgs' rows with X's and tell no caller. So the buffer flushes
+        # whole, and step 8b waits for it.
         _after_flip(s)
         out.go("the buffer flushes", s._replace(off="flushed", unf1=s.unf1 | {"f"}))
 
@@ -374,15 +375,15 @@ def fence_unfenced_model(variant: str = "") -> Outcome:
     return _fence_model("unfenced", variant)
 
 
-def fence_other_org_model(variant: str = "") -> Outcome:
-    return _fence_model("other_org", variant)
+def fence_fire_and_forget_model(variant: str = "") -> Outcome:
+    return _fence_model("fire_and_forget", variant)
 
 
 MODELS = {
     "fence_inserts": fence_inserts_model,
     "fence_mutation": fence_mutation_model,
     "fence_unfenced": fence_unfenced_model,
-    "fence_other_org": fence_other_org_model,
+    "fence_fire_and_forget": fence_fire_and_forget_model,
 }
 
 BROKEN = (
@@ -429,7 +430,7 @@ BROKEN = (
     # S is recorded retired while its read can still send its row
     ("fence_unfenced", "row_deleted_in_flight", I1_ACK),
     # the buffer of X's rows flushes after step 8b's copy
-    ("fence_other_org", "no_unfenced_flush_wait", I1_ACK),
+    ("fence_fire_and_forget", "no_unfenced_flush_wait", I1_ACK),
 )
 
 
