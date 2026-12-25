@@ -8,20 +8,23 @@ one `knowledge.get` serves the caller at its address: the namespace's own head t
 request's label scope admits, under the namespace or its derived shadow
 (`source_claims.served_documents`), else a copy in the namespace's mirrors the caller's
 access list admits now (`source_documents.admitted_copies`). Its turn map and text are
-read at the revision found, as the review queue reads them (`discussion_reads`). Each
-document whose turns are sent to the model is noted as the request's read as
-`knowledge.get` notes it (`read_receipts.note_document`), beside the call's own
+read at the revision found, as the review queue reads them (`discussion_reads`); a
+copy's as `source_documents.get` reads its text, as private work with sequential
+consistency. Each document whose turns are sent to the model is noted as the request's
+read as `knowledge.get` notes it (`read_receipts.note_document`), beside the call's own
 namespace, so the run's record holds them (`server.memory.app.run_reads`). One model call
-per record asks, for each field, for the words that state it; a field is stated only when
-its words are found in a reference's turns (`decision_extract.quote_range`), hold at least
-MIN_SPAN_CHARS and a word beyond the value and the speakers' labels, and name its value. A
-reference in a namespace the caller cannot read, one that names a mirror, a code store or
-a derived shadow itself, a head the label scope does not admit, a copy the caller's list
-does not admit, and a document that is gone, withheld or holds no turn map support nothing
-and are never named back. A read that fails (a mirror's admission that could not be
-checked included), or a call that fails, is refused by the org's model-call switch, runs
-past `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable reply, supports nothing either, and
-notes `decision_evidence: unread` in the answer's `degraded`.
+per record asks, for each field, for the words that state it, as private work once the
+request planned a mirror read, as `knowledge.synthesize` calls a model. A field is stated
+only when its words are found in a reference's turns (`decision_extract.quote_range`),
+hold at least MIN_SPAN_CHARS and a word beyond the value and the speakers' labels, and
+name its value. A reference in a namespace the caller cannot read, one that names a
+mirror, a code store or a derived shadow itself, a head the label scope does not admit, a
+copy the caller's list does not admit, and a document that is gone, withheld or holds no
+turn map support nothing and are never named back. A read that fails (a mirror's
+admission that could not be checked included), or a call that fails, is refused by the
+org's model-call switch, runs past `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable
+reply, supports nothing either, and notes `decision_evidence: unread` in the answer's
+`degraded`.
 """
 
 from __future__ import annotations
@@ -29,7 +32,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final
@@ -37,7 +41,9 @@ from typing import Any, Final
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import naming, request_work
+from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc_second
+from server.core.diagnostics import private_work
 from server.knowledge.app import (
     copy_freshness,
     discussion_reads,
@@ -112,7 +118,8 @@ async def check(
     windows = [w for _head, w in found]
     asked = {name: v.isoformat() if isinstance(v, date) else v for name, v in fields.items()}
     try:
-        quotes = await _quotes(asked, [w.text for w in windows])
+        with private_work() if request_work.mirror_marked() else nullcontext():
+            quotes = await _quotes(asked, [w.text for w in windows])
     except ModelCallsDisabled:
         return _unread("the org's model calls are switched off", calls_off=True)
     except Exception as e:  # noqa: BLE001 — a failed check leaves the fields asserted
@@ -253,22 +260,14 @@ async def _mirrored_heads(org: str, namespace: str, uris: Sequence[str]) -> dict
 
 
 async def _turns(org: str, heads: Sequence[_Head]) -> dict[_Head, tuple[TurnMap, str]]:
-    """The turn map and text of each head that has both at its revision: per namespace
-    read, the maps and texts side by side."""
+    """The turn map and text of each head that has both at its revision, read per
+    namespace."""
     by_ns: defaultdict[str, list[_Head]] = defaultdict(list)
     for h in heads:
         by_ns[h.namespace].append(h)
     names = sorted(by_ns)
     pairs = {n: [(h.source_uri, h.revision) for h in by_ns[n]] for n in names}
-    found = await asyncio.gather(
-        *(
-            asyncio.gather(
-                discussion_reads.turn_maps(org, n, pairs[n]),
-                discussion_reads.turn_texts(org, n, pairs[n]),
-            )
-            for n in names
-        )
-    )
+    found = await asyncio.gather(*(_namespace_turns(org, n, pairs[n]) for n in names))
     out: dict[_Head, tuple[TurnMap, str]] = {}
     for n, (maps, texts) in zip(names, found, strict=True):
         for h, pair in zip(by_ns[n], pairs[n], strict=True):
@@ -276,6 +275,26 @@ async def _turns(org: str, heads: Sequence[_Head]) -> dict[_Head, tuple[TurnMap,
             if turn_map is not None and text is not None:
                 out[h] = (turn_map, text)
     return out
+
+
+async def _namespace_turns(
+    org: str, namespace: str, pairs: list[tuple[str, int]]
+) -> tuple[dict[tuple[str, int], TurnMap], dict[tuple[str, int], str]]:
+    """The turn maps and texts of `pairs`, all in `namespace`, side by side. A mirror's
+    copy is read as `source_documents.get` reads its text."""
+    with _copy_reads() if naming.is_mirror_name(namespace) else nullcontext():
+        return await asyncio.gather(
+            discussion_reads.turn_maps(org, namespace, pairs),
+            discussion_reads.turn_texts(org, namespace, pairs),
+        )
+
+
+@contextmanager
+def _copy_reads() -> Iterator[None]:
+    """A mirrored copy's reads: private work, and sequentially consistent, so a lagging
+    replica cannot answer the copy at another revision than its admission read."""
+    with private_work(), sequential_reads():
+        yield
 
 
 async def _quotes(asked: Mapping[str, str], windows: Sequence[str]) -> dict[str, str] | None:

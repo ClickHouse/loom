@@ -1065,11 +1065,15 @@ each reference's document as `knowledge.get` serves it: the namespace's own head
 request's label scope admits, under the namespace or its derived shadow
 (`source_claims.served_documents`), else the copy in one of its mirrors the caller's
 access list admits now (`source_documents.admitted_copies`). It reads the turn map and the
-text at the revision found, as the review queue does (`discussion_reads`). Of each
-document it reads the turn and its neighbours or the turns within 30 seconds of an offset,
-at most 6,000 characters of them, the named turn or those said across the offset kept
-first, and makes one model call (stage `decision_evidence`) bounded at 10 seconds that
-quotes the words stating each field. Each document whose turns the model is sent is noted
+text at the revision found, as the review queue does (`discussion_reads`), and a copy's as
+`source_documents.get` reads its text: as private work
+(`server.core.diagnostics.private_work`), with sequential consistency, so the replica
+answers the revision the admission read. Of each document it reads the turn and its
+neighbours or the turns within 30 seconds of an offset, at most 6,000 characters of them,
+the named turn or those said across the offset kept first, and makes one model call
+(stage `decision_evidence`) bounded at 10 seconds that quotes the words stating each
+field, as private work once the request planned a mirror read, as `knowledge.synthesize`
+calls a model. Each document whose turns the model is sent is noted
 as the request's read, with its revision and label columns and a mirrored copy as a
 served item (`read_receipts.note_document`), so the run's record holds them beside the
 call's own namespace. A quote counts only when it is found in the window, holds at least
@@ -1082,12 +1086,13 @@ people prefixes that its caller passes, in any case, adds the people tags of the
 writes, and writes them as the row's owner of those prefixes (`record_kinds.state_writer`),
 so they replace the stored row's. Once every live server runs the revision migration
 (`decision_gates.revision_ready`), it stamps the record's `revision`: the key's ordinal
-plus one, read from the record history (`records.held_decision_record_history`) just
-before the record write, inside the write's own consistency scope. A build before it
-writes a record with no revision, or with the revision of the record it replaces, so no
-key holds a stamp beside such a build. Nothing serializes two writes at one key, since
-`decision.record` takes no lease per key: two that read the same ordinal both stamp it
-plus one, so two records share a revision and the key's revision rises by one for both.
+plus one, read from the record history (`records.held_decision_record_history`) with
+sequential consistency before the row write, which adds no record, so a read that fails
+writes nothing. A build before it writes a record with no revision, or with the revision
+of the record it replaces, so no key holds a stamp beside such a build. Nothing
+serializes two writes at one key, since `decision.record` takes no lease per key: two
+that read the same ordinal both stamp it plus one, so two records share a revision and
+the key's revision rises by one for both.
 Its readers stay right: the second write still moves the newest record version, which the
 key's state fingerprint holds, and a document's decision mark is decided by the claims and
 outcome digests (`decision_marks.classify`), not by the revision.

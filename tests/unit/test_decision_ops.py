@@ -2228,18 +2228,18 @@ def test_a_decision_maker_the_server_proved_is_self_without_sign_in(env, monkeyp
     assert _value(calls["record"][-1].fields, "decision_maker_basis") == "self"
 
 
-def test_the_record_stamps_the_next_revision_read_with_the_write(env, monkeypatch) -> None:
-    """After the revision mark the record carries the key's revision plus one, read inside
-    the record write's own consistency scope and before the record write; before the mark,
-    the lineage and people marks held included, nothing is read or stamped."""
+def test_the_record_stamps_the_next_revision_read_before_the_writes(env, monkeypatch) -> None:
+    """After the revision mark the record carries the key's revision plus one, read with
+    sequential consistency before the row write, so a read that fails writes nothing; before
+    the mark, the lineage and people marks held included, nothing is read or stamped."""
     from server.core import ch as ch_mod
     from server.memory.store import records
 
     _, calls, h = env
-    seen: list[tuple[int, bool]] = []
+    seen: list[tuple[int, int, bool]] = []
 
     async def history(org, namespace, keys, *, ch=None):
-        seen.append((len(calls["record"]), ch_mod.sequential_reads_active()))
+        seen.append((len(calls["set"]), len(calls["record"]), ch_mod.sequential_reads_active()))
         return {keys[0]: SimpleNamespace(ordinal=4)}
 
     _marks(monkeypatch, h, revision=False)
@@ -2248,10 +2248,19 @@ def test_the_record_stamps_the_next_revision_read_with_the_write(env, monkeypatc
     assert seen == [] and _value(calls["record"][-1].fields, "revision") is None
     _marks(monkeypatch, h, people=False)
     monkeypatch.setattr(records, "held_decision_record_history", history)
-    written = len(calls["record"])
+    rows, written = len(calls["set"]), len(calls["record"])
     asyncio.run(h.handle_decision_record(record_input(outcome="hotfix forward")))
-    assert seen == [(written, True)] and len(calls["record"]) == written + 1
+    assert seen == [(rows, written, True)] and len(calls["record"]) == written + 1
     assert _value(calls["record"][-1].fields, "revision") == 5
+
+    async def unread(org, namespace, keys, *, ch=None):
+        raise ConnectionError("store")
+
+    monkeypatch.setattr(records, "held_decision_record_history", unread)
+    rows = len(calls["set"])
+    with pytest.raises(ConnectionError):
+        asyncio.run(h.handle_decision_record(record_input(outcome="roll back first")))
+    assert (len(calls["set"]), len(calls["record"])) == (rows, written + 1)
 
 
 def test_the_row_carries_the_people_tags_of_the_record_it_writes(env, monkeypatch) -> None:

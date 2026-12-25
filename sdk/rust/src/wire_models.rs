@@ -47264,7 +47264,7 @@ pub struct DecisionRecordOutput {
     #[serde(default = "default_decision_record_output_resting_documents_total")]
     pub resting_documents_total: Integer,
     #[serde(default = "default_decision_record_output_people")]
-    pub people: Option<DecisionPeopleOut>,
+    pub people: DecisionPeopleOut,
     #[serde(default = "default_decision_record_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_decision_record_output_degraded")]
@@ -168329,8 +168329,8 @@ fn default_decision_people_out_due() -> Option<String> {
 fn default_decision_people_out_due_basis() -> Option<DecisionPeopleOutDueBasis> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_decision_record_output_people() -> Option<DecisionPeopleOut> {
-    serde_json::from_str("null").expect("schema default")
+fn default_decision_record_output_people() -> DecisionPeopleOut {
+    serde_json::from_str("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"owner\":\"\",\"owner_basis\":null,\"due\":null,\"due_basis\":null}").expect("schema default")
 }
 fn default_decision_record_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

@@ -222,8 +222,8 @@ class DecisionRecordOutput(AudienceEcho):
     resting_documents_total: int = 0
     # The people fields as stored, each with the basis the server set; a field not stored
     # is left out. A basis sent in the request is never stored and is named in
-    # `ignored_args`. Every answer of this release carries it.
-    people: DecisionPeopleOut | None = None
+    # `ignored_args`.
+    people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
     # Request fields not applied: `answered_via` when it was not stored as sent, and
     # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.
     ignored_args: list[str] = Field(default_factory=list)

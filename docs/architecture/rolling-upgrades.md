@@ -21893,8 +21893,8 @@ in ClickHouse as before.
      (`449_decision_revision_gate.sql`, no statement; `DECISION_REVISION_MIGRATION` in
      `server/memory/domain/decision_schema.py`). N's decision write (`decision.record`,
      `decision.outcome`, a `decision.review` correction) stores `revision` in the record:
-     the key's revision plus one, read from its record history just before the record
-     write; two writes at one key at once can read the same revision and store the same
+     the key's revision plus one, read from its record history before the row and record
+     writes; two writes at one key at once can read the same revision and store the same
      one ([decision lineage](decision-lineage.md)). N-1, which may already hold the key in its decision schema (rule 537), writes
      a record with no revision from `decision.record` and one with the revision of the
      record it replaces from `decision.outcome`, so neither raises the key's revision, and

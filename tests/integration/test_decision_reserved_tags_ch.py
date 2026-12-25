@@ -4,9 +4,11 @@ alone, from the record it writes, and no wire write stores one.
 
 - A people tag sent on `decision.record`, `memory.set`, `memory.bulk_set`, `memory.update`
   or `memory.update_by_id`, in any case, is not stored; the call's other tags are.
+  `memory.append_batch` takes no tags.
 - The row of a record whose people have person keys holds exactly their people tags;
-  `memory.update_by_id` setting other tags keeps them, `decision.outcome` writes them again,
-  and a record naming another owner replaces the owner's tag.
+  `memory.set` at its key with people tags of its own and `memory.update_by_id` setting
+  other tags keep them, `decision.outcome` writes them again, and a record naming another
+  owner replaces the owner's tag.
 - A people tag a client stored on an older build gives way to the people tags of the next
   record `decision.record` writes at its key.
 - Once every live server runs the revision migration, each `decision.record` and
@@ -103,6 +105,68 @@ async def test_no_wire_write_stores_a_people_tag(
     assert "release" in tags and _people_tags(tags) == [], (op, tags)
 
 
+KEYED = "decision:release:who_runs_the_export_rollout"
+
+
+async def _write_keyed(org: str, owner_key: str) -> None:
+    """The decision at KEYED through the decision row writer, its maker keyed `m1` and its
+    owner `owner_key`, as a record whose people have person keys stores them."""
+    from server.memory.app import decision
+
+    payload = {
+        **{k: v for k, v in DECISION.items() if k != "agent"},
+        "scenario": "Who runs the export rollout",
+        "decision_maker": "Ben Ode",
+        "decision_maker_ref": json.dumps({"name": "Ben Ode", "keys": ["m1"], "group": ""}),
+        "decision_maker_basis": "reviewed",
+        "owner": "Ana Ruiz",
+        "owner_ref": json.dumps({"name": "Ana Ruiz", "keys": [owner_key], "group": ""}),
+        "owner_basis": "reviewed",
+    }
+    await decision._write_decision(
+        org=org,
+        namespace=NS,
+        agent=AGENT,
+        user_id="-",
+        session_id="-",
+        run_id="",
+        key=KEYED,
+        payload=payload,
+        tags=["decision", *FORGED],
+        valid_at=None,
+        files=None,
+        source_class=None,
+        source_resource_id="",
+    )
+
+
+async def test_a_wire_set_on_a_decision_keeps_the_people_tags_written(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.set` at a decision's key stores people tags it sends, in any case,
+    or drops the ones the decision row writer wrote."""
+    await _write_keyed(org, "k1")
+    async with people.served(monkeypatch) as client:
+        await people.over_http(
+            client,
+            "memory.set",
+            {
+                "org": org,
+                "namespace": NS,
+                "agent": AGENT,
+                "memory_key": KEYED,
+                "memory_type": "decision",
+                "value": "Ana Ruiz runs the export rollout.",
+                "tags": FORGED,
+            },
+        )
+    tags = await people.tags(org, KEYED)
+    assert "release" in tags and sorted(_people_tags(tags)) == [
+        "decision:maker:m1",
+        "decision:owner:k1",
+    ]
+
+
 async def test_the_row_holds_the_people_tags_of_the_record_it_writes(org: str) -> None:
     """Fails when the row of a record whose people have person keys holds other people tags
     than theirs, when `memory.update_by_id` setting other tags drops them, when
@@ -113,57 +177,28 @@ async def test_the_row_holds_the_people_tags_of_the_record_it_writes(org: str) -
     from server.memory.app import decision
     from server.memory.app.update import handle_memory_update_by_id
 
-    key = "decision:release:who_runs_the_export_rollout"
-
-    async def write(owner_key: str) -> None:
-        payload = {
-            **{k: v for k, v in DECISION.items() if k != "agent"},
-            "scenario": "Who runs the export rollout",
-            "decision_maker": "Ben Ode",
-            "decision_maker_ref": json.dumps({"name": "Ben Ode", "keys": ["m1"], "group": ""}),
-            "decision_maker_basis": "reviewed",
-            "owner": "Ana Ruiz",
-            "owner_ref": json.dumps({"name": "Ana Ruiz", "keys": [owner_key], "group": ""}),
-            "owner_basis": "reviewed",
-        }
-        await decision._write_decision(
-            org=org,
-            namespace=NS,
-            agent=AGENT,
-            user_id="-",
-            session_id="-",
-            run_id="",
-            key=key,
-            payload=payload,
-            tags=["decision", *FORGED],
-            valid_at=None,
-            files=None,
-            source_class=None,
-            source_resource_id="",
-        )
-
-    await write("k1")
-    assert sorted(_people_tags(await people.tags(org, key))) == [
+    await _write_keyed(org, "k1")
+    assert sorted(_people_tags(await people.tags(org, KEYED))) == [
         "decision:maker:m1",
         "decision:owner:k1",
     ]
     await handle_memory_update_by_id(
-        MemoryUpdateByIdInput(org=org, memory_id=await _memory_id(org, key), tags=["shipped"])
+        MemoryUpdateByIdInput(org=org, memory_id=await _memory_id(org, KEYED), tags=["shipped"])
     )
-    kept = await people.tags(org, key)
+    kept = await people.tags(org, KEYED)
     assert "shipped" in kept and sorted(_people_tags(kept)) == [
         "decision:maker:m1",
         "decision:owner:k1",
     ]
     await decision.handle_decision_outcome(
-        DecisionOutcomeInput(org=org, namespace=NS, memory_key=key, realized_outcome="Shipped")
+        DecisionOutcomeInput(org=org, namespace=NS, memory_key=KEYED, realized_outcome="Shipped")
     )
-    assert sorted(_people_tags(await people.tags(org, key))) == [
+    assert sorted(_people_tags(await people.tags(org, KEYED))) == [
         "decision:maker:m1",
         "decision:owner:k1",
     ]
-    await write("k2")
-    assert sorted(_people_tags(await people.tags(org, key))) == [
+    await _write_keyed(org, "k2")
+    assert sorted(_people_tags(await people.tags(org, KEYED))) == [
         "decision:maker:m1",
         "decision:owner:k2",
     ]

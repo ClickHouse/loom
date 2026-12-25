@@ -390,6 +390,8 @@ def mirror(docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def prepare(org: str, namespaces: list[str]) -> _Plan:
         plan = world["plan"]
         plan.discovery_sources = {(MIRROR, SOURCE): "other", (MIRROR, "s2"): "elsewhere"}
+        if plan.marked:
+            request_work.mark_mirrored()  # as a plan with a mirrored source marks the request
         return plan
 
     async def admitted_copies(plan: _Plan, namespace: str, copies: list) -> list:
@@ -425,6 +427,46 @@ def test_an_admitted_mirrored_copy_is_read_and_noted_as_a_served_item(
     # Only the copies of the sources registered on the namespace are checked.
     assert mirror["asked"] == [("other", [(MIRROR, COPY)])]
     assert noted.items == {ItemRef(MIRROR, COPY)} and noted.namespaces == {NS, MIRROR}
+
+
+def test_a_mirrored_copy_is_read_and_sent_to_the_model_as_private_work(
+    docs, mirror, monkeypatch
+) -> None:
+    """Fails when a mirrored copy's turns are read outside private work or without
+    sequential consistency, where a lagging replica can answer the copy at another revision
+    than its admission read, or when the model call of a request that planned a mirror read
+    is not private work, so its spans and logs are kept as ordinary work."""
+    from server.core import ch
+    from server.core.diagnostics import codes_only
+    from server.knowledge.app import discussion_reads
+
+    reads: dict[str, tuple[bool, bool]] = {}
+    turn_maps = discussion_reads.turn_maps
+
+    async def scoped_maps(org: str, namespace: str, pairs: list[tuple[str, int]]) -> dict:
+        reads[namespace] = (codes_only(), ch.sequential_reads_active())
+        return await turn_maps(org, namespace, pairs)
+
+    monkeypatch.setattr(discussion_reads, "turn_maps", scoped_maps)
+    llm = _llm(monkeypatch, *[_reply(owner="Ana Ruiz owns the rollout")] * 2)
+    private_calls: list[bool] = []
+    complete = llm.complete
+
+    async def noted_complete(*a: Any, **k: Any) -> Any:
+        private_calls.append(codes_only())
+        return await complete(*a, **k)
+
+    monkeypatch.setattr(llm, "complete", noted_complete)
+
+    async def run(*refs: EvidenceRef) -> decision_evidence.EvidenceVerdicts:
+        request_work.begin()
+        with degradations.scoped(), request_work.collect_served():
+            return await decision_evidence.check("o", NS, list(refs), {"owner": "Ana Ruiz"})
+
+    assert asyncio.run(run(REF)).supported == {"owner"}
+    assert reads == {NS: (False, False)} and private_calls == [False]
+    assert asyncio.run(run(REF, MIRRORED)).supported == {"owner"}
+    assert reads == {NS: (False, False), MIRROR: (True, True)} and private_calls == [False, True]
 
 
 def test_a_mirrored_copy_the_list_does_not_admit_states_nothing(docs, mirror, monkeypatch) -> None:

@@ -414,8 +414,9 @@ async def _write_decision(
     The one writer of the row's people tags: whatever `tags` holds under their prefixes
     gives way to `people_tags` of the record written, which replace the stored row's. Once
     every live server stamps it (`decision_gates.revision_ready`), the record carries
-    `revision`, the key's revision before it plus one, read just before the record write
-    with the write's own consistency, whatever the payload carried."""
+    `revision`, the key's revision before it plus one, whatever the payload carried. It is
+    read with the reads of the caller's own writes before the row write, which adds no
+    record, so a read that fails writes nothing."""
     from server.memory.app.records import write_record
 
     with own_write_reads():
@@ -444,6 +445,10 @@ async def _write_decision(
             raise _decision_changed()
 
     await check_revised()
+    # Before the row write, which adds no record: a read that fails writes nothing.
+    with own_write_reads():
+        if await decision_gates.revision_ready():
+            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
     conf = payload.get("confidence")
     row = MemorySetInput(
         org=org,
@@ -473,8 +478,6 @@ async def _write_decision(
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
-        if await decision_gates.revision_ready():
-            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
         rec_out = await write_record(
             MemoryRecordWriteInput(
                 org=org,
@@ -758,15 +761,15 @@ async def _people(
     is sent the evidence, the record's fields with the owner pass the blacklist the row
     write applies, so a refused call pays for no model call."""
     maker: str = payload["decision_maker"]
-    owner, sent_maker = input.owner.strip(), input.decision_maker.strip()
+    owner = input.owner.strip()
     if not await decision_gates.people_ready():
         if owner or input.due is not None or input.evidence:
             raise machines.rollout_refusal()
         return None, ""
     person = is_primary_session(current_auth())
-    # A decision maker stored as sent and not the writer; the writer is `self` however sent.
+    # A decision maker not the writer is the one sent; the writer is `self` however sent.
     sent: dict[str, str | date] = {
-        "decision_maker": sent_maker if maker == sent_maker and not maker_is_writer else "",
+        "decision_maker": "" if maker_is_writer else maker,
         "owner": owner,
     }
     if input.due is not None:

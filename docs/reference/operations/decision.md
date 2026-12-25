@@ -168,7 +168,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys not superseded, each with why. |
 | `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed). |
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on those decisions, in (namespace, source_uri) order. |
-| `people` | `DecisionPeopleOut \| None` | The people fields as stored, each with the basis the server set; a field not stored is left out. |
+| `people` | `DecisionPeopleOut` | The people fields as stored, each with the basis the server set; a field not stored is left out. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent, and `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets. |
 | `degraded` | `list[str]` | Reads that failed and what they left out, as "<plane>: <effect>" notes: `decision_evidence: unread` when the evidence could not be read or checked, so no field was stored as `stated`. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |

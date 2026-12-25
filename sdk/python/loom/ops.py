@@ -19506,7 +19506,7 @@ class DecisionRecordOutput(TypedDict, total=False):
     supersedes_skipped: NotRequired[list["SupersedeSkipped"]]
     resting_documents: NotRequired[list["RestingDocumentOut"]]
     resting_documents_total: NotRequired[int]
-    people: NotRequired[Optional["DecisionPeopleOut"]]
+    people: NotRequired["DecisionPeopleOut"]
     ignored_args: NotRequired[list[str]]
     degraded: NotRequired[list[str]]
     next: NotRequired[str]

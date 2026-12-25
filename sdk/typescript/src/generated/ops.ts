@@ -6782,7 +6782,7 @@ export interface DecisionRecordOutput {
   supersedes_skipped?: SupersedeSkipped[];
   resting_documents?: RestingDocumentOut[];
   resting_documents_total?: number;
-  people?: DecisionPeopleOut | null;
+  people?: DecisionPeopleOut;
   ignored_args?: string[];
   degraded?: string[];
   next?: string;
