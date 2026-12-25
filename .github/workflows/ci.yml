@@ -3247,13 +3247,18 @@ jobs:
 
   langflow-extension:
     needs: validate-ref
-    name: Langflow extension wheel (py ${{ matrix.python }})
+    name: Langflow extension wheel (py ${{ matrix.python }}, LFX ${{ matrix.lfx }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The lowest LFX the extension allows, and the newest release of its newest minor.
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"]
+        include:
+          - python: "3.11"
+            lfx: "1.13.3"
+          - python: "3.12"
+            lfx: "1.14.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3272,15 +3277,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP"/langflow-extension-dist/*.tar.gz -C "$RUNNER_TEMP/langflow-sdist"
           uv build "$RUNNER_TEMP"/langflow-sdist/* --wheel --out-dir "$RUNNER_TEMP/langflow-rebuilt-dist"
       - name: Install and discover the extension outside the checkout
+        env:
+          LFX_VERSION: ${{ matrix.lfx }}
         run: |
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/langflow-extension-venv"
           uv pip install --python "$RUNNER_TEMP/langflow-extension-venv/bin/python" \
             "$RUNNER_TEMP"/langflow-sdk-dist/*.whl \
-            "$RUNNER_TEMP"/langflow-rebuilt-dist/*.whl "lfx==1.13.3"
+            "$RUNNER_TEMP"/langflow-rebuilt-dist/*.whl "lfx==$LFX_VERSION"
           uv pip check --python "$RUNNER_TEMP/langflow-extension-venv/bin/python"
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH "$RUNNER_TEMP/langflow-extension-venv/bin/python" -I \
             "$GITHUB_WORKSPACE/scripts/gates/langflow_extension_smoke.py" \
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/langflow-extension-dist" \
             "$RUNNER_TEMP/langflow-rebuilt-dist" \
-            "$RUNNER_TEMP/langflow-sdk-dist"
+            "$RUNNER_TEMP/langflow-sdk-dist" "$LFX_VERSION"
