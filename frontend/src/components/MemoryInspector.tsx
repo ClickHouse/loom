@@ -262,7 +262,7 @@ const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) =
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links" | "why";
 // A tag or expiry change refused because the row it would restate is not the one the
-// drawer shows or holds other text, or could not be read again (`keptRecheck`).
+// drawer shows or holds other text (`keptRecheck`).
 const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
 /** The read before a save failed: nothing was sent. */
 class ReadFailed extends Error {
@@ -1339,7 +1339,7 @@ export function MemoryInspector({
   const stillTrueButton =
     repository || stillTrueHidden ? null : (
       <Unavailable reason={stillTrueReason}>
-        <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue()}>
+        <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
           Still true
         </Button>
       </Unavailable>
@@ -1671,7 +1671,8 @@ export function MemoryInspector({
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
   // checked: it sends the row's own time back, which keeps it where it is. The row is read
   // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
-  // that fails, finds another row of the key or other text than `d` holds refuses the change.
+  // that fails refuses the change with its error, and one that finds another row of the key
+  // or other text than `d` holds refuses it as changed.
   // The text this drawer's own save wrote over it is not other text: the write restates the
   // row the read found. The write carries the text's hash, so text changed after that read
   // refuses it too. A cadence always has a time. A save (`save`) holds the row to the row and
@@ -1681,20 +1682,18 @@ export function MemoryInspector({
   const keptRecheck = async (d: MemoryDetail, save?: { held: EditedRow; session: number }) => {
     const sha = save ? save.held.sha : d.content_sha256;
     const id = save ? save.held.id : d.memory_id;
-    const now = save
-      ? await readMemory().catch((e: unknown) => {
-          throw new ReadFailed(e);
-        })
-      : await readMemory().catch(() => null);
+    const now = await readMemory().catch((e: unknown) => {
+      throw save ? new ReadFailed(e) : e;
+    });
     const saved = savedOver.current;
     const own =
       !!saved &&
       savedOn(now) &&
       saved.from === sha &&
-      saved.to === now?.content_sha256 &&
+      saved.to === now.content_sha256 &&
       (!save || saved.session === save.session);
     if (
-      !now?.found ||
+      !now.found ||
       now.memory_id !== id ||
       (save && !sameWriter(now, save.held.writer)) ||
       (now.content_sha256 !== sha && !own)

@@ -863,6 +863,19 @@ describe("MemoryInspector recheck due", () => {
     expect(api.setMemory).not.toHaveBeenCalled();
   });
 
+  it("says a failed read before a tag change failed, not that the memory changed", async () => {
+    const down = new Error("network down");
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockRejectedValueOnce(down);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Tag update failed", down));
+    expect(toast).not.toHaveBeenCalledWith(
+      "This memory changed since it was opened. Check the current content, then try again.",
+      "info",
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+  });
+
   it("reads the memory again when the text changed after the read before a tag change", async () => {
     const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
     await openDrawer({ ...DUE, tags: ["release"] });

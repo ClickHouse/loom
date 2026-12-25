@@ -15,7 +15,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { MemoryReadScope } from "../components/MemoryReadScope";
 import { Select } from "@clickhouse/click-ui/Select";
 import { getMemory, pinMemory, isAuthDisabled, storedToken, type Identity, type MemoryListEntry } from "../api";
-import { pathnameView, setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { pathnameView, reviewDecided, setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useTrunkRepository } from "../lib/trunkRepository";
 import { loadDockRuntime, useDock } from "../lib/assistantDock";
 import { STARTERS_WAIT } from "./assistant/startersWait";
@@ -767,6 +767,8 @@ function MemoryList({
     if (fail) toastErrorLine(line, failure);
     else if (lagging) toastCommitted(lagging, line);
     else toast(line, "ok");
+    // A pin confirms a row's recheck time: the Review queue's counts read again.
+    if (ok) reviewDecided();
     bumpMemoriesVersion();
   };
 

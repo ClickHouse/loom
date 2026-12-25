@@ -20,8 +20,7 @@ import { inTurn, sharedTurn } from "./inTurn";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
-import { andList, truncate } from "./format";
-import { clauseList } from "./outOfDate";
+import { andList, clauseList, truncate } from "./format";
 import { displaySubject } from "./grantSubject";
 import { knownUpstreamEdges, shared } from "./sharedReads";
 

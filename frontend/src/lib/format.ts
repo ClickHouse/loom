@@ -330,3 +330,8 @@ export function tagLabel(tag: string, userSaid: boolean): string {
 export function andList(parts: readonly string[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? "");
 }
+
+/** Clauses as one list, with a comma before the last: "a", "a, and b", "a, b, and c". */
+export function clauseList(clauses: readonly string[]): string {
+  return clauses.length < 2 ? (clauses[0] ?? "") : `${clauses.slice(0, -1).join(", ")}, and ${clauses.at(-1)}`;
+}

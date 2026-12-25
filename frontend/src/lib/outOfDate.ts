@@ -7,7 +7,7 @@ import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
 import { codeMark } from "./codeState";
 import { eventPhrase, utcDate } from "./eventPhrase";
-import { andList } from "./format";
+import { andList, clauseList } from "./format";
 import { actorName } from "./grantSubject";
 
 // ===== The Memory inspector =====
@@ -95,11 +95,6 @@ export function clearedMarks(marks: StandingMarks): string[] {
     ...(cleared.length > 0 ? [`${andList(cleared)} ${cleared.length > 1 ? "are" : "is"} cleared`] : []),
     ...(marks.recheck ? ["it is no longer due for a recheck"] : []),
   ];
-}
-
-/** Clauses as one list: "a", "a, and b", "a, b, and c". */
-export function clauseList(clauses: string[]): string {
-  return clauses.length < 2 ? (clauses[0] ?? "") : `${clauses.slice(0, -1).join(", ")}, and ${clauses.at(-1)}`;
 }
 
 /** Still true's done line on a memory that rests on no changed upstream: "Marked still
