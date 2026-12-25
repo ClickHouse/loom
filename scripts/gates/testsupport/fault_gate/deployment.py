@@ -693,7 +693,7 @@ class PostgresDeployment(ReplicatedDeployment):
         return {
             **super().base_env(),
             "LOOM_CELL": CELL,
-            "LOOM_CELL_ROUTER_URL": f"http://127.0.0.1:{self.router_port}",
+            "LOOM_CELL_ROUTER_URL": f"http://{self.router_host}",
             # The address the cell hands out: its fingerprint must name the host the cell is
             # prepared at (`--host`), the router's.
             "LOOM_PUBLIC_BASE_URL": f"http://{self.router_host}",

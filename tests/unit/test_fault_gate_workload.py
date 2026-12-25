@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import time
 
+import httpx
 import pytest
 
-from scripts.gates.testsupport.fault_gate.workload import Answer, Tokens
+from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens
 
 
 def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
@@ -23,7 +24,14 @@ def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
     assert tokens.get("fg-a") not in ("", token)
 
 
-def test_an_answer_that_never_came_names_the_client_exception() -> None:
+async def test_an_answer_that_never_came_names_the_client_exception() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = Client(Tokens())
+    client.http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    answer = await client.call("http://cell", "memory.set", {}, org="fg-a")
+    await client.close()
+    assert answer.unknown
+    assert str(answer) == "0 CONNECTION (ConnectError: refused)"
     assert str(Answer(503, None, "BACKEND_UNAVAILABLE")) == "503 BACKEND_UNAVAILABLE"
-    lost = Answer(0, None, "CONNECTION", error="ReadError: reset")
-    assert str(lost) == "0 CONNECTION (ReadError: reset)"
