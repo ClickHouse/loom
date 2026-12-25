@@ -42,6 +42,7 @@ from server.memory.domain.decision_people import People
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import alternatives
 from server.memory.domain.lineage import (
+    DISCUSSION_ORIGINS,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     LineageEdge,
@@ -454,7 +455,7 @@ async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
     it), a served edge first, then the newest; a decision citing none is in no answer."""
     out: dict[MemoryKey, str] = {}
     for key, edges in (await store.edges_of_decisions(org, keys)).items():
-        own = [e for e in edges if e.doc_namespace == key[0] and e.origin in ("meeting", "chat")]
+        own = [e for e in edges if e.doc_namespace == key[0] and e.origin in DISCUSSION_ORIGINS]
         if own:
             best = max(own, key=lambda e: (e.state in _SERVED_EDGES, e.changed_at or _EPOCH))
             out[key] = best.source_uri

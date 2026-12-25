@@ -41,7 +41,13 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
-from server.memory.app import decision_causes, decision_lineage, decision_purge, decision_review
+from server.memory.app import (
+    decision_causes,
+    decision_gates,
+    decision_lineage,
+    decision_purge,
+    decision_review,
+)
 from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
@@ -736,6 +742,7 @@ async def _backfill_batch(
         stored = await store.edges_of_decisions(
             org, [decision_lineage.memory_key_of(r) for r in rows]
         )
+    widened = await decision_gates.versions_ready()
     authors = await store.content_authors(
         org,
         namespace,
@@ -772,7 +779,7 @@ async def _backfill_batch(
             memory_id=row.memory_id,
             section=cited_section(row.source_resource_id, doc_ns, uri),
             doc_revision=0,
-            origin=origin_of(md),
+            origin=origin_of(md, widened=widened),
             item_type=item_type_of(md),
             item_time=item_time_of(md),
             quotes=(),

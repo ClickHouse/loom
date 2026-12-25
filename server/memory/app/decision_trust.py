@@ -40,6 +40,7 @@ from server.memory.api.models_trust import (
     QuoteOut,
     ReviewEntry,
 )
+from server.memory.app import decision_gates
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.provenance import deciding_actor
@@ -95,7 +96,17 @@ ACTION_WIRE: Final = frozenset(
 )
 # The wire fields `trust_fields` computes; `want` names those a read serves.
 TRUST_WIRE: Final = (
-    frozenset({"origin", "check_flags", "quote", "source_gone", "confirmation", "reviews"})
+    frozenset(
+        {
+            "origin",
+            "check_flags",
+            "quote",
+            "source_gone",
+            "confirmation",
+            "reviews",
+            "lineage_folded",
+        }
+    )
     | ACTION_WIRE
 )
 # The fields read from a decision's review records: a check flag's `reviewed` is.
@@ -124,7 +135,7 @@ DocAddress = tuple[str, str]  # (doc_namespace, source_uri)
 
 @dataclass(slots=True)
 class TrustFields:
-    origin: str  # meeting | chat | document | recorded
+    origin: str  # meeting | chat | email | issue | document | recorded
     check_flags: list[CheckFlagOut] = field(default_factory=list)
     quote: QuoteOut | None = None  # the outcome quote (the edge's first) with its turn
     # The quoted document's title and address, set only where the read of its facts found
@@ -140,6 +151,8 @@ class TrustFields:
     review_refusal_text: dict[str, str] | None = None  # action -> its sentence
     caller_participant: bool | None = None
     caller_review: str | None = None  # the action of the caller's standing review, or ''
+    # The decision's sources folded past the lineage cap: its live and kept folded edges.
+    lineage_folded: int = 0
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -453,9 +466,15 @@ async def fallback_origins(
         if cite is not None:
             by_ns.setdefault(cite[0], set()).update(cite[1])
     namespaces = sorted(by_ns)
+    if not namespaces:
+        return dict.fromkeys(cites, "document")
     try:
+        widened = await decision_gates.versions_ready()
         answers = await asyncio.gather(
-            *(discussion_reads.document_origins(org, ns, sorted(by_ns[ns])) for ns in namespaces)
+            *(
+                discussion_reads.document_origins(org, ns, sorted(by_ns[ns]), widened=widened)
+                for ns in namespaces
+            )
         )
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "origins_unread", e)
@@ -594,6 +613,7 @@ async def trust_fields(
             out[mid] = TrustFields(origin="recorded")
         elif edge is not None:
             out[mid] = _edge_fields(edge, docs.facts, docs.readable | page)
+            out[mid].lineage_folded = folded_count(edges.get(_key(mined[mid]), ()))
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
     # Each mined decision's cited document's facts, for whether the caller took part;
@@ -875,6 +895,12 @@ async def _read_round(
         degradations.partial("decision_trust", "item_facts_unread", docs)
         docs = CitedDocs(set(), {}, set(cited))
     return edges, docs
+
+
+def folded_count(edges: Iterable[LineageEdge]) -> int:
+    """How many of a decision's sources were folded past the lineage cap: its live and
+    kept edges with stance `folded`."""
+    return sum(1 for e in edges if e.stance == "folded" and e.state in ("live", "kept"))
 
 
 def _edge_fields(

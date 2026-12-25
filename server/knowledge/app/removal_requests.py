@@ -55,8 +55,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The origins of a decision mined from a meeting or a chat.
-_DISCUSSION_ORIGINS = ("meeting", "chat")
+# The origins of a decision mined from a discussion: a meeting, a chat or a thread.
+_DISCUSSION_ORIGINS = ("meeting", "chat", "email", "issue")
 # The document actions a removal record settles.
 _RECORD_KINDS = ("rule_added", "deleted_for_good")
 _GONE = ("removed", "purged")

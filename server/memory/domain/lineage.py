@@ -16,6 +16,7 @@ from typing import Any, Final, Literal, Protocol
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -37,7 +38,9 @@ EXTRACTOR_ACTORS: Final = frozenset(
 CASCADE_ACTOR: Final = "worker:decision-cascade"
 MemoryKey = tuple[str, str, str, str, str]  # (namespace, agent, user_id, session_id, memory_key)
 # A PR description's edge reads `document`: every read serves `origin` as this closed list.
-ORIGINS: Final = ("meeting", "chat", "document", "recorded")
+ORIGINS: Final = ("meeting", "chat", "email", "issue", "document", "recorded")
+# The origins of a discussion: a meeting and every written thread, whose quotes fall in turns.
+DISCUSSION_ORIGINS: Final = ("meeting", "chat", "email", "issue")
 ITEM_TYPES: Final = (
     "meeting_transcript",
     "slack_thread",
@@ -170,9 +173,20 @@ class LineageEdge:
         return (self.doc_namespace, self.source_uri)
 
 
-def origin_of(md: Mapping[str, Any]) -> str:
-    """Where a document's words were said: a meeting transcript, a chat, or a document."""
-    return discussion_kind(md) or "document"
+def origin_of(md: Mapping[str, Any], *, widened: bool) -> str:
+    """Where a document's words were said: a meeting transcript, a chat, or a document;
+    with `widened` (every live server serves the email and issue origins), an issue thread
+    reads `issue` and an email thread `email`. Without it an issue or email thread reads
+    `chat`, as `discussion_kind` answers, and any other kind `document`, so no row holds an
+    origin an older server refuses."""
+    kind: str = discussion_kind(md)
+    if widened:
+        stated = md.get(ITEM_TYPE_KEY)
+        if stated == "issue_thread":
+            return "issue"
+        if stated == "email_thread" or kind == "email":
+            return "email"
+    return kind if kind in ("meeting", "chat") else "document"
 
 
 def item_type_of(md: Mapping[str, Any]) -> str:

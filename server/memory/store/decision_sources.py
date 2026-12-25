@@ -510,7 +510,8 @@ async def _delete_keys(org: str, edges: Sequence[LineageEdge], ch: _CHClient) ->
 
 
 # The columns a rewrite takes from the caller's edge, with their types: one tuple per
-# edge in {vals}, in this order. The rest are the stored head's.
+# edge in {vals}, in this order. The rest are the stored head's: `stance`, set when the
+# edge is written, and `record_ids`, which only a version write pins (`pin_edges`).
 _REWRITTEN: Final = (
     ("memory_id", "UUID"),
     ("source_name", "String"),
@@ -528,6 +529,10 @@ _REWRITTEN: Final = (
     ("kept_by", "String"),
     ("pass_id", "String"),
     ("judged_version", "UInt64"),
+    ("said_at", "Nullable(DateTime64(3, 'UTC'))"),
+    ("speaker", "String"),
+    ("speaker_keys", "Array(String)"),
+    ("scope", "String"),
 )
 _AT: Final = {column: n for n, (column, _type) in enumerate(_REWRITTEN, 1)}
 # `v` is the edge's tuple, picked in the inner read beside `i`, so {vals} is bound once.
@@ -712,6 +717,85 @@ async def stamp_versions(
                 values[0],
             )
     return written
+
+
+_FOLDED: Final = {**_NO_TEXT, "stance": "'folded'", "version": "version + 1"}
+_FOLD_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, stance, quotes
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+async def fold_edges(
+    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
+) -> list[LineageEdge]:
+    """Fold each edge in place: its stored head rewritten at its read version + 1 with no
+    quotes, check flags, speaker or person keys and stance `folded`, its state and address
+    kept, only while that head is still at the version read. Answers the edges folded,
+    read back: one rewritten since its read is left for the next fold."""
+    if not edges:
+        return []
+    _read_copies(edges)
+    client = ch or _default_client()
+    sql = _rewrite_sql(_FOLDED)
+    out: list[LineageEdge] = []
+    for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
+        bound = {
+            "org": org,
+            "keys": [edge_key(e) for e in part],
+            "vers": [e.version for e in part],
+        }
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_FOLD_BACK, {"org": org, "keys": bound["keys"]})
+        heads = {_key_of(r): r for r in back}
+        for e in part:
+            head = heads.get(edge_key(e))
+            if head is not None and (int(head["version"]), str(head["stance"])) == (
+                e.version + 1,
+                "folded",
+            ):
+                out.append(e)
+    return out
+
+
+_PINNED: Final = {"record_ids": "{rids:Array(String)}", "version": "version + 1"}
+_PIN_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, record_ids
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+async def pin_edges(
+    org: str, edges: Sequence[LineageEdge], record_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Name `record_id` as the one version each edge supports, on those of `edges` that
+    name none (they support the key's active version, which a new version is about to
+    replace), each over its read version, only while its head is still there. Answers
+    the edges pinned, read back."""
+    todo = [e for e in edges if not e.record_ids]
+    if not todo:
+        return 0
+    _read_copies(todo)
+    client = ch or _default_client()
+    sql = _rewrite_sql(_PINNED)
+    pinned = 0
+    for part in ch_params.chunks_multi(todo, widths=_drop_widths):
+        bound = {
+            "org": org,
+            "keys": [edge_key(e) for e in part],
+            "vers": [e.version for e in part],
+            "rids": [record_id],
+        }
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_PIN_BACK, {"org": org, "keys": bound["keys"]})
+        heads = {_key_of(r): r for r in back}
+        for e in part:
+            head = heads.get(edge_key(e))
+            pinned += head is not None and (
+                int(head["version"]),
+                [str(i) for i in head["record_ids"]],
+            ) == (e.version + 1, [record_id])
+    return pinned
 
 
 def _drop_widths(edge: LineageEdge) -> tuple[int, int]:

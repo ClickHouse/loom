@@ -27,7 +27,7 @@ from server.memory.domain.review_state import MarkedWrong as MarkedWrong
 from server.memory.domain.review_state import ReviewRecord
 
 # Where a decision came from (lineage.ORIGINS).
-Origin = Literal["meeting", "chat", "document", "recorded"]
+Origin = Literal["meeting", "chat", "email", "issue", "document", "recorded"]
 
 
 class QuoteOut(BaseModel):
@@ -174,6 +174,9 @@ class DecisionPeopleOut(BaseModel):
         for name in PEOPLE_WIRE:
             if getattr(self, name) in (None, ""):
                 data.pop(name, None)
+        # A decision row's count of folded sources is left out at 0.
+        if data.get("lineage_folded") == 0:
+            data.pop("lineage_folded")
         return data
 
     # Who decided, a person or an agent, as stored; '' when no one is known.
@@ -204,8 +207,8 @@ class DecisionTrustOut(DecisionPeopleOut):
     """The fields every decision row carries."""
 
     # Where the decision came from: meeting (a meeting transcript), chat (a Slack thread or
-    # channel-day), document (any other document), recorded (decision.record by an agent or
-    # a person).
+    # channel-day), email (an email thread), issue (an issue thread), document (any other
+    # document), recorded (decision.record by an agent or a person).
     origin: Origin = "recorded"
     # Whether a person stands behind the decision at its current content, folded from its
     # review records.
@@ -241,8 +244,8 @@ class DecisionTrustOptional(BaseModel):
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return without_unset_trust(handler(self), self)
 
-    # A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out
-    # for a row that is no decision.
+    # A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or
+    # recorded; left out for a row that is no decision.
     origin: Origin | None = None
     # Whether a person stands behind a decision at its current content, as DecisionRow's;
     # left out for a row that is no decision.

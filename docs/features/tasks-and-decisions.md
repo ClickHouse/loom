@@ -1282,6 +1282,17 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   again, and so does a row with no verdict (one past the known-decision cap, or one a check left out or lost). The
   verdict reads the extractor's own record: a key whose active record another identity wrote is left alone. A
   decision whose statement spans two windows of a long document can read as no longer stated in each.
+- **Several sources**: once every live server keeps one record per mined decision, a candidate is first compared, in
+  one model call, with the extractor's decisions of its namespace under its key or closest by meaning. One another
+  document already states becomes an edge from this document (`restated`); a change to one becomes a version ordered by
+  when it was said: the current one (`version`), one in its history when said before the current one (`history`), or a
+  proposal a reviewer decides when a person stands behind the current one (`proposal`). A lost call leaves the
+  candidate for the next run (`deferred`). Another writer's decision is never compared. When this document stops
+  stating a decision another document still states, only this document's edge goes (`dropped this source`), with
+  each version no other source supports, and the version said latest among the rest becomes current. Past
+  `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` sources, the earliest restating ones are folded: they stay sources
+  without quotes, and a read serves their count as `lineage_folded`
+  ([versions and scopes](../architecture/decision-lineage.md#versions-and-scopes)).
 - **Citing the document**: each row the run writes, revises or finds unchanged gets a lineage edge on the document,
   with the section, the quotes that ground it and the document's revision
   ([decision lineage](../architecture/decision-lineage.md)). The edge keeps up to six quotes, the outcome's first,

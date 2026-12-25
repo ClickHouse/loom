@@ -90,11 +90,13 @@ def fresh_edge(
     doc_metadata: Mapping[str, Any],
     quotes: Sequence[Quote],
     check_flags: Sequence[CheckFlag],
+    widened: bool = False,
 ) -> LineageEdge:
-    """The `live` edge of an extractor row just written from a document: origin, item type
-    and time from `doc_metadata`, the source name from its `_tags` and the uploader from
-    its `_user_id` ('' when absent), `judged_version` the row's version, at most
-    QUOTES_MAX quotes and FLAGS_MAX flags, each quote cut, and the outcome hash taken
+    """The `live` edge of an extractor row just written from a document: origin
+    (`origin_of`, `widened` once every live server serves the email and issue origins),
+    item type and time from `doc_metadata`, the source name from its `_tags` and the
+    uploader from its `_user_id` ('' when absent), `judged_version` the row's version, at
+    most QUOTES_MAX quotes and FLAGS_MAX flags, each quote cut, and the outcome hash taken
     from the first quote as cut. The caller passes it to `record_mined`."""
     cut = tuple(replace(q, text=cut_quote(q.text)) for q in quotes[:QUOTES_MAX])
     return LineageEdge(
@@ -105,7 +107,7 @@ def fresh_edge(
         memory_id=row.memory_id,
         section=section,
         doc_revision=doc_revision,
-        origin=origin_of(doc_metadata),
+        origin=origin_of(doc_metadata, widened=widened),
         item_type=item_type_of(doc_metadata),
         item_time=item_time_of(doc_metadata),
         quotes=cut,

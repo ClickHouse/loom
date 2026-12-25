@@ -400,6 +400,7 @@ def test_the_journal_files() -> None:
         "408_person_decision_versions_gate.sql",
         "409_run_read_items.sql",
         "410_namespace_decision_categories.sql",
+        "411_decision_versions_gate.sql",
     ]
 
 

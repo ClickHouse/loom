@@ -268,6 +268,10 @@ class DecisionRow(DecisionTrustOut):
     # The id of the record version this row reads; a later decision on the same key
     # supersedes it, and the version stays readable by this id.
     record_id: str = ""
+    # How many of the decision's sources were folded past the lineage cap
+    # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept as sources with their quotes
+    # emptied, the first and the latest never among them; left out at 0.
+    lineage_folded: int = 0
 
 
 class DecisionPrecedentsInput(ReplyChars, AudienceInput):
