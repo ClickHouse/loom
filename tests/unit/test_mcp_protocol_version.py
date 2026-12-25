@@ -153,11 +153,11 @@ def test_a_subset_of_the_built_revisions_is_accepted(value: str) -> None:
     assert settings_overrides.check("mcp_protocol_versions", value) == value
 
 
-def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_value(
+def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_changed_value(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
     caplog.set_level(logging.WARNING, logger=mcp_config.log.name)
-    monkeypatch.setattr(mcp_config, "_WARNED", set())
+    monkeypatch.setattr(mcp_config, "_LAST_NARROWED", {"value": None})
     for value in ("", "2026-07-28,2025-11-25"):
         settings_override(mcp_protocol_versions=value)
         warn_if_narrowed_past_clients()
@@ -173,6 +173,13 @@ def test_a_narrowed_list_without_the_widely_spoken_revision_warns_once_per_value
         settings_override(mcp_protocol_versions=value)
         warn_if_narrowed_past_clients()
     assert len(caplog.records) == 2
+    # Narrowed to another value and back, each change warns.
+    for value in ("2025-06-18", "2025-06-18", MODERN):
+        settings_override(mcp_protocol_versions=value)
+        warn_if_narrowed_past_clients()
+    warned = [r.getMessage() for r in caplog.records[2:]]
+    assert len(warned) == 2, warned
+    assert "='2025-06-18'" in warned[0] and f"='{MODERN}'" in warned[1], warned
 
 
 def test_the_attached_transport_checks_the_served_revisions_at_every_adopt() -> None:

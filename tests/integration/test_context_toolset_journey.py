@@ -11,12 +11,16 @@ source registered on the test's own ClickHouse and one runbook document:
 4. `loom_query` with the operation's `next` arguments returns its rows.
 5. `loom_op` sends `insights.query` over a document set of the namespace, which counts its
    documents.
-6. The same reads over HTTP, the Python SDK and `loom call` answer the same documents,
-   items, rows and count as MCP. Each answer shape is compared in full by the read parity
-   vectors (`test_read_op_parity`).
+6. The same reads over HTTP, the Python SDK and `loom call`, and the operation's through
+   `loom live query`, answer the same documents, items, rows and count as MCP. Each answer
+   shape is compared in full by the read parity vectors (`test_read_op_parity`).
 7. After 50 more sources of the namespace, `tools/list` is byte-identical.
 8. A 2026-07-28 client lists byte-equal tools and gets the search answer a 2025-11-25
    client gets.
+9. Every example call the docs mark (`test_docs_tool_examples`) is answered by its tool on
+   its toolset, with any namespace it names read as the test's: none is refused. The one
+   that continues a parked page is answered that the page expired, as any call outside
+   the search that parked it is.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -36,7 +41,7 @@ from tests.integration._cli_in_process import answer_here, run_cli, served_by
 from tests.integration._eventually import eventually
 from tests.integration._live_targets import LiveTargets, live_targets, post, token  # noqa: F401
 from tests.integration._mcp_revisions import in_session, opened, stateless
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
     API_ERRORS,
     CREDENTIAL,
@@ -47,6 +52,7 @@ from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
     live_app,
     registered,
 )
+from tests.unit.test_docs_tool_examples import PAGES, documented_examples
 
 pytestmark = pytest.mark.lite_differs(
     "creates ClickHouse users and counts as the analyst user; chDB runs every statement as "
@@ -60,6 +66,8 @@ RUNBOOK = "runbooks/errors.md"
 RUNBOOK_TEXT = "# Error triage\n\nThe error count for service api is read from the errors table.\n"
 MORE_SOURCES = 50
 COUNTED = {"sql": "SELECT count() FROM docs_all", "doc_sets": {"all": {}}}
+# What a search answers a page handle no search of the caller's parked.
+PAGE_EXPIRED = "page_expired"
 
 
 def _documents(answer: dict[str, Any]) -> set[str]:
@@ -94,6 +102,27 @@ def _count(answer: dict[str, Any]) -> int:
     return int(documents)
 
 
+async def _analyst_probed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The analyst user `insights.query` runs as, written and probed as each replica does
+    in the background of its start, which the server in this process does not run. The
+    probe's findings are put back when the test ends."""
+    from server.insights.app import analysis
+
+    for name in ("_ready", "_problem", "_fix", "_doc_set_form"):
+        monkeypatch.setattr(analysis, name, getattr(analysis, name))
+    assert await analysis.provision(), analysis._problem
+    assert analysis._ready is True, analysis._problem
+
+
+def _on_corpus(value: Any) -> Any:
+    """A documented example's arguments with every namespace they name read as the test's."""
+    if isinstance(value, dict):
+        return {k: NAMESPACE if k == "namespace" else _on_corpus(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_on_corpus(v) for v in value]
+    return value
+
+
 async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
     live_app: httpx.AsyncClient,
     live_targets: LiveTargets,
@@ -126,6 +155,7 @@ async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
     r = await post(live_app, owner, "knowledge.add", runbook)
     assert r.status_code == 200, r.text[:300]
     viewer = token(mint_test_token, org, NAMESPACE, "viewer")
+    await _analyst_probed(monkeypatch)
 
     # 1. The listing.
     session = await opened(live_app, viewer, "journey", query=CONTEXT)
@@ -162,20 +192,9 @@ async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
     [(status, [row])] = _rows(queried)
     assert status == "ok" and row["service"] == "api" and int(row["n"]) == API_ERRORS, queried
 
-    # 5. The count of a document set, through `loom_op`; the first probe of a set's form
-    # may answer OVERLOADED with a retry.
+    # 5. The count of a document set, through `loom_op`.
     insights = {"namespace": NAMESPACE, **COUNTED}
-
-    async def counted_once() -> dict[str, Any] | None:
-        params = {"name": "loom_op", "arguments": {"op": "insights.query", "arguments": insights}}
-        r = await in_session(live_app, viewer, session, "tools/call", params, query=CONTEXT)
-        result = r.json()["result"]
-        if result["isError"] and "OVERLOADED" in json.dumps(result["structuredContent"]):
-            return None
-        assert result["isError"] is False, str(result)[:500]
-        return dict(result["structuredContent"])
-
-    counted = await eventually(counted_once, max_wait=60, interval=1.0, description="the count")
+    counted = await tool("loom_op", {"op": "insights.query", "arguments": insights})
     assert _count(counted) >= 2, counted
 
     # 6. Every other transport answers the same reads alike.
@@ -212,6 +231,13 @@ async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
                 "python": await in_thread(sdk),
                 "loom call": json.loads(printed),
             }
+            if op == "live.query":
+                calls = tmp_path / "calls.json"
+                calls.write_text(json.dumps(arguments["calls"]), encoding="utf-8")
+                argv = ["live", "query", "--calls-json", str(calls), "--json", "--org", org]
+                code, printed, err = await run_cli(argv, capsys)
+                assert code == 0, f"loom live query: {err[:300]}"
+                legs["loom live query"] = json.loads(printed)
             seen = {leg: substance(answer) for leg, answer in legs.items()}
             assert seen == dict.fromkeys(legs, substance(shown)), op
 
@@ -230,7 +256,9 @@ async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
             "credential": CREDENTIAL,
             "description": f"Team notes, part {i}.",
         }
-        r = await post(live_app, owner, "knowledge.source.add", body)
+        r = await past_rate_limit(
+            lambda body=body: post(live_app, owner, "knowledge.source.add", body)
+        )
         assert r.status_code == 200, r.text[:300]
     assert await background.drain_task_sets(timeout_s=120)
     again = await in_session(live_app, viewer, session, "tools/list", {}, query=CONTEXT)
@@ -249,3 +277,19 @@ async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
     assert _searched(address)(asked.json()["result"]["structuredContent"]) == _searched(address)(
         by_session
     )
+
+    # 9. The documented example calls, each on its own toolset.
+    for page in PAGES:
+        for name, toolset, _, arguments in documented_examples(page):
+            sent = _on_corpus(arguments)
+            on = "?" + urlencode({"toolset": toolset})
+            r = await stateless(
+                live_app, viewer, "tools/call", {"name": name, "arguments": sent}, query=on
+            )
+            assert r.status_code == 200, (page, name, r.text[:300])
+            result = r.json()["result"]
+            where = (page, name, toolset, str(result)[:500])
+            if "page" in sent:
+                assert result["structuredContent"]["abstain_code"] == PAGE_EXPIRED, where
+            else:
+                assert result["isError"] is False, where

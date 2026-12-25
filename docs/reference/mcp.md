@@ -301,7 +301,9 @@ error `-32602`. The answer is a `text/event-stream`:
 
 A stream holds one of the process's held slots and one of its org's until its last
 frame; with either pool full the request is HTTP 429 with `Retry-After` and error
-`-32000` naming `retry_after_s`. A stream writes no ledger row.
+`-32000` naming `retry_after_s`. Of the process's body pool it holds only its request's
+bytes: a listen body over 16 KiB is HTTP 413 with error `-32600` naming `limit_bytes`,
+before it takes a slot. A stream writes no ledger row.
 
 **What the connection serves.** The `initialize` result's `_meta.loom` names the toolset
 the connection lists (`toolset`), in canonical form: lower-cased, its parts joined with
