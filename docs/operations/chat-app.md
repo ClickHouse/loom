@@ -235,7 +235,7 @@ the app refuses, telling the asker privately:
 | "You don't have access to any source I answer from yet; ask for access." | Loom says they hold no grant of their own (`required_grant`)           |
 | "I answer in direct messages."                                           | a direct conversation of several people                                |
 | "I don't answer in conversations shared with other organisations."       | a conversation shared with, or pending to, another organisation        |
-| "I couldn't check this conversation; please try again."                  | the platform did not answer the conversation's lookup, or its members' |
+| "I couldn't check this conversation; please try again."                  | a lookup of the conversation or its members failed, or it has too many |
 
 The sentences a person cannot act on alone end with "For help: `<pointer>`.".
 
@@ -307,10 +307,15 @@ guest, deactivated and email flags come from the workspace's directory, which ea
 replica reads every `audience.group_check_s` and serves for up to two periods. It reads
 a directory of at most 200,000 people: past that the read logs `directory_read_failed`
 with `too_many_people` and is tried again a period later, no group is ever counted, and
-the groups' answers narrow as for a group with someone outside. A listed automation
-asking where the answer would go to the asker alone gets no answer: a bot cannot be sent
-a direct message, and the turn settles `skipped` with the reason
-`automation_restricted`.
+the groups' answers narrow as for a group with someone outside. While no directory
+serves (past that bound, before a replica's first read lands, or after two periods of
+failed reads), a question looks up at most 32 members one by one, once it waited up to
+30 seconds for a read in flight: a question in a larger conversation whose members are
+read gets "I couldn't check this conversation; please try again." and logs
+`members_lookup_failed` with `directory_unread`, since each lookup spends the platform
+budget every asker's own check needs. A listed automation asking where the answer would
+go to the asker alone gets no answer: a bot cannot be sent a direct message, and the
+turn settles `skipped` with the reason `automation_restricted`.
 
 The app refuses `audience.map` entries that are not groups (`audience_map_not_group`),
 a conversation listed twice (`audience_map_duplicate`) and `@me` in `loom.namespaces`
@@ -413,7 +418,8 @@ registered for the group, or none succeeded for two periods and none runs. A fai
 count's reason is in its `group_check_failed` log line and the owner's alert; the last
 count is used until it is two periods old.
 `loom_chat_app_readiness_warnings{warning}` reads 1 for each, and
-`loom_chat_app_audience_group_outside_members{group}` the count.
+`loom_chat_app_audience_group_outside_members{group}` the count the answers use: 1 while
+the group is unchecked, as they then count it.
 
 ## Alerts
 

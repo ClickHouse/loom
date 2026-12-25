@@ -497,6 +497,23 @@ async def test_a_directory_read_that_lands_between_lookups_serves_the_rest(
     assert platform.lookups["person"] == audience.LOOKUPS_AT_ONCE
 
 
+async def test_a_turn_may_look_up_only_a_few_members_alone_while_no_directory_serves(
+    platform: MemoryPlatform,
+) -> None:
+    platform.people_error = PlatformError("too_many_people", retryable=False)
+    ids = [f"p{i}" for i in range(audience.LOOKUPS_WITHOUT_DIRECTORY + 1)]
+    platform.members_of["channel-1"] = ids
+    directory = audience.Directory(platform, AudienceConfig(), clock=Clock())
+    with pytest.raises(PlatformError) as failed:
+        await directory.members(REF)
+    assert failed.value.code == audience.DIRECTORY_UNREAD
+    assert platform.lookups["person"] == 0
+    # As many as it may look up alone are.
+    platform.members_of["channel-1"] = ids[1:]
+    assert [p.user_id for p in await directory.members(REF, fresh=True)] == ids[1:]
+    assert platform.lookups["person"] == audience.LOOKUPS_WITHOUT_DIRECTORY
+
+
 async def test_a_directory_the_platform_cannot_give_is_read_again_a_period_later(
     platform: MemoryPlatform,
 ) -> None:
@@ -869,6 +886,7 @@ def map_check(
     platform: MemoryPlatform,
     store: Store,
     cfg: dict[str, Any] = MAP,
+    holder: str = "replica-a",
     *,
     slept: list[float] | None = None,
 ) -> audience.MapCheck:
@@ -877,9 +895,7 @@ def map_check(
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    return audience.MapCheck(
-        AudienceConfig(**cfg), store, platform, holder="replica-a", sleep=sleep
-    )
+    return audience.MapCheck(AudienceConfig(**cfg), store, platform, holder=holder, sleep=sleep)
 
 
 @pytest_backend
@@ -925,10 +941,17 @@ async def test_a_map_read_whose_lease_another_replica_took_stores_nothing(
 
 
 @pytest_backend
-async def test_a_conversation_the_map_no_longer_lists_is_not_named_public(
-    platform: MemoryPlatform, store: Store
+async def test_a_replica_reads_and_stores_only_the_conversations_its_own_map_lists(
+    platform: MemoryPlatform, store: Store, backend: Backend
 ) -> None:
     platform.conversations["channel-1"] = ConversationInfo("public", external=False)
-    await map_check(platform, store).run()
-    # A replica whose map dropped the entry, as during a config rollout.
-    assert await map_check(platform, store, {"map": {"channel-2": "group:eng"}}).public() == []
+    first = map_check(platform, store)
+    await first.run()
+    # A replica whose map dropped the entry, as during a config rollout, takes the next
+    # period: it never names the entry public, and leaves it as the first found it.
+    backend.clock.advance(3601)
+    other = map_check(platform, store, {"map": {"channel-2": "group:eng"}}, "replica-b")
+    await other.run()
+    assert platform.lookups["conversation"] == len(MAP["map"]) + 1
+    assert await other.public() == []
+    assert await first.public() == ["channel-1"]

@@ -80,6 +80,7 @@ class Gauges:
         self.not_ready: dict[str, int] = {}
         self.failures: dict[str, int] = {}
         self.days: list[float] = []
+        self.outside: dict[str, int] = {}
 
 
 @pytest.fixture
@@ -103,10 +104,15 @@ def gauges(monkeypatch: pytest.MonkeyPatch) -> Gauges:
         def set(self, value: float, attributes: dict[str, str] | None = None) -> None:
             seen.days.append(value)
 
+    class Outside:
+        def set(self, value: int, attributes: dict[str, str]) -> None:
+            seen.outside[attributes["group"]] = value
+
     monkeypatch.setattr(metrics, "READY", Ready())
     monkeypatch.setattr(metrics, "NOT_READY", NotReady())
     monkeypatch.setattr(metrics, "READINESS_FAILURES", Failures())
     monkeypatch.setattr(metrics, "TOKEN_DAYS_LEFT", Days())
+    monkeypatch.setattr(metrics, "AUDIENCE_GROUP_OUTSIDE", Outside())
     return seen
 
 
@@ -687,13 +693,14 @@ async def test_a_group_whose_count_failed_warns_and_alerts_the_owner_once(
 
 
 async def test_a_count_that_fails_after_one_stood_warns_and_the_group_falls_back_later(
-    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom, gauges: Gauges
 ) -> None:
     world.platform.people = {"ana": member("ana")}
     fake_loom.members["group:staff"] = {"ana@example.com"}
     check = make_readiness(OWNER, {"private": "group:staff"})
     await audience_pass(check)
     assert (await passed(check)).warnings == ()
+    assert gauges.outside == {"group:staff": 0}
     fake_loom.members_error = NOT_REGISTERED
     world.backend.clock.advance(3601)  # the period's lease ends
     world.clock.now += 3600
@@ -712,6 +719,8 @@ async def test_a_count_that_fails_after_one_stood_warns_and_the_group_falls_back
     assert state.groups == {
         "group:staff": GroupState(1, checked=False, failed="group_not_registered")
     }
+    # The gauge holds the count the answers use, not the last count that succeeded.
+    assert gauges.outside == {"group:staff": 1}
     assert owner_posts(world.platform) == [UNCHECKED_ALERT]
 
 
@@ -789,12 +798,20 @@ async def test_a_replica_whose_map_lacks_an_entry_leaves_its_alert_to_the_others
     first = make_readiness(OWNER, MAP)
     await audience_pass(first)
     await passed(first)
-    # A replica of the next config, without the entry, beside it during a rolling change.
-    second = make_readiness(OWNER, {})
+    # A replica of the next config, without the entry, beside it during a rolling change,
+    # reads the next period's map: the entry stays as the first found it.
+    second = make_readiness(OWNER, {"map": {"channel-3": "group:eng"}})
+    world.backend.clock.advance(3601)  # the period's lease ends
+    await audience_pass(second)
     for _ in range(2):
-        await passed(second)
-        await passed(first)
+        assert (await passed(second)).warnings == ()
+        state = await passed(first)
+        assert [(w.name, w.detail) for w in state.warnings] == [
+            ("audience_map_public", "channel-2")
+        ]
     assert owner_posts(world.platform) == [MAP_ALERT]
+    # A replica whose map lists nothing reads none and takes no lease.
+    assert "audience_map" not in make_readiness(OWNER, {}).audience_jobs()
     # A claim no config of its own names goes once a day old: an entry back after leaving
     # every config alerts again.
     world.backend.clock.advance(alerts.STALE_CLAIM_S)

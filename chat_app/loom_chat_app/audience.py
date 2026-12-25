@@ -64,6 +64,11 @@ LOOKUPS_AT_ONCE: Final = 8
 # How long a turn with more members than that to look up waits for the directory's read
 # in flight, when the directory was never read or is two periods old.
 DIRECTORY_WAIT_S: Final = 30.0
+# How many members one turn may look up alone while no directory under two periods old
+# serves them: each lookup spends the budget every turn's check of its asker needs.
+LOOKUPS_WITHOUT_DIRECTORY: Final = 4 * LOOKUPS_AT_ONCE
+# The code a read of more members than that fails with.
+DIRECTORY_UNREAD: Final = "directory_unread"
 _CACHE_MAX: Final = 10_000
 
 Rule = Literal["direct", "guests", "workspace", "map", "private", "asker", "group_incomplete"]
@@ -204,10 +209,11 @@ class Directory:
     that old. A person it does not hold is looked up alone, `LOOKUPS_AT_ONCE` at a time,
     as the adapter keeps them. A turn with more than that to look up because the
     directory was never read, or is two periods old, first waits up to `DIRECTORY_WAIT_S`
-    for the read in flight, and a read that lands between lookups serves the rest. A read
-    that fails is tried again `DIRECTORY_RETRY_S` later, or a period later when the
-    directory is past the adapter's bound (`TOO_MANY_PEOPLE`). A conversation's members
-    are kept `membership_cache_s`."""
+    for the read in flight, and a read that lands between lookups serves the rest. With
+    none landed, a turn with more than `LOOKUPS_WITHOUT_DIRECTORY` to look up fails
+    `DIRECTORY_UNREAD`. A read that fails is tried again `DIRECTORY_RETRY_S` later, or a
+    period later when the directory is past the adapter's bound (`TOO_MANY_PEOPLE`). A
+    conversation's members are kept `membership_cache_s`."""
 
     def __init__(
         self,
@@ -241,7 +247,8 @@ class Directory:
 
     async def members(self, ref: ConversationRef, *, fresh: bool = False) -> list[Person]:
         """The conversation's members, as kept or, when `fresh`, as the platform answers
-        now; `PlatformError` when a lookup fails."""
+        now; `PlatformError` when a lookup fails, `DIRECTORY_UNREAD` when more than
+        `LOOKUPS_WITHOUT_DIRECTORY` of them would be looked up alone."""
         ids = None if fresh else self._members.get(ref)
         if ids is None:
             ids = tuple(await self._adapter.members(ref))
@@ -249,10 +256,12 @@ class Directory:
         self.refresh()
         found: dict[str, Person] = {}
         missing = self._serve(ids, found)
-        if len(missing) > LOOKUPS_AT_ONCE and self._age() >= 2 * self._refresh_s:
+        if len(missing) > LOOKUPS_AT_ONCE and not self._serves():
             # Each lookup spends the platform's budget for them: the read serves all at once.
             await self._landed()
             missing = self._serve(missing, found)
+            if len(missing) > LOOKUPS_WITHOUT_DIRECTORY and not self._serves():
+                raise PlatformError(DIRECTORY_UNREAD, retryable=True)
         while missing:
             read_at = self._read_at
             batch, missing = missing[:LOOKUPS_AT_ONCE], missing[LOOKUPS_AT_ONCE:]
@@ -276,10 +285,14 @@ class Directory:
     def _age(self) -> float:
         return self._clock() - self._read_at
 
+    def _serves(self) -> bool:
+        """Whether the last read serves its people: it is under two periods old."""
+        return self._age() < 2 * self._refresh_s
+
     def _serve(self, ids: Sequence[str], found: dict[str, Person]) -> list[str]:
-        """Put in `found` each of `ids` the last read holds while it is under two periods
-        old; the others."""
-        people = self._people if self._age() < 2 * self._refresh_s else {}
+        """Put in `found` each of `ids` the last read holds while it serves them; the
+        others."""
+        people = self._people if self._serves() else {}
         missing = []
         for user_id in ids:
             if (person := people.get(user_id)) is not None:
@@ -555,11 +568,13 @@ _MAP_LEASE: Final = "map_check_lease"
 class MapCheck:
     """Which conversations `audience.map` lists are public: the map is never used for
     one, and readiness warns of each and alerts the owner. One replica per
-    `audience.group_check_s` reads every listed conversation and stores the set, a
-    conversation it cannot read kept as it was last found. Its reads are paced as the
-    group count's calls, since every turn's conversation lookup spends the same budget.
-    Every replica reads the set, so each warns and settles the owner's alerts from the
-    same fact."""
+    `audience.group_check_s` reads every conversation its map lists and stores the set,
+    a conversation it cannot read kept as it was last found. It adds and drops only the
+    entries its own map lists, so during a rolling change of config a replica whose map
+    lacks an entry leaves it as the replicas that list it found it. Its reads are paced
+    as the group count's calls, since every turn's conversation lookup spends the same
+    budget. Every replica reads the set, so each warns and settles the owner's alerts
+    from the same fact."""
 
     def __init__(
         self,
@@ -582,7 +597,7 @@ class MapCheck:
         nothing."""
         if not await self._store.meta_lease(_MAP_LEASE, self._holder, self._cfg.group_check_s):
             return
-        public = set(await self.public())
+        public = set(await self._stored())
         paced = _Paced(self._store, _MAP_LEASE, self._holder, self._sleep)
         for conversation in self._cfg.map:
             if not await paced.turn():
@@ -601,11 +616,15 @@ class MapCheck:
     async def public(self) -> list[str]:
         """The conversations this replica's map lists that were last found public, as
         stored."""
+        if not self._cfg.map:
+            return []
+        return [c for c in await self._stored() if c in self._cfg.map]
+
+    async def _stored(self) -> list[str]:
+        """Every conversation stored as public, whichever map listed it."""
         stored = await self._store.meta_get(_MAP_KEY)
         try:
             found = json.loads(stored) if stored is not None else []
         except ValueError:
             found = []
-        if not isinstance(found, list):
-            return []
-        return [c for c in found if isinstance(c, str) and c in self._cfg.map]
+        return [c for c in found if isinstance(c, str)] if isinstance(found, list) else []

@@ -258,7 +258,9 @@ email flags may be that old. A person it does not hold is looked up alone, eight
 time, as the adapter keeps them (600 seconds). A turn with more than eight to look up
 because the directory was never read, or is two periods old, first waits up to 30
 seconds for the read in flight, and a read that lands between its lookups serves the
-rest.
+rest. With no read landed, a turn with more than 32 to look up fails
+`directory_unread` and refuses with `check_failed`: each lookup spends the platform
+budget every turn's check of its asker needs.
 
 **Delivery to the asker.** The answer goes to the asker's direct conversation with the
 app (`Target.dm`), and the turn records where it landed (`dm_conversation`,
@@ -296,12 +298,14 @@ alerts in the background after each pass, so a slow or rate-limited post never d
 the readiness state. The map's public conversations are read by one replica per
 `audience.group_check_s` (`MapCheck`), paced as a count's calls with its lease renewed at
 each, since every turn's conversation lookup spends the same platform budget. It stores
-the set, a conversation it cannot read kept as last found. Every replica alerts from
-that stored set, less the entries its own map does not list, and from the stored group
-counts, so replicas never disagree on a cause. A replica drops only the claims of the
-map entries and groups its own config names: during a rolling change of config, a
-replica without an entry leaves its claim to the replicas that still raise it, and drops
-it once it is a day old, so an entry added back after it left every config alerts again.
+the set, a conversation it cannot read kept as last found. A replica reads, adds and
+drops only the entries its own map lists, and one whose map lists none takes no lease.
+Every replica alerts from that stored set, less the entries its own map does not list,
+and from the stored group counts, so replicas never disagree on a cause. A replica drops
+only the claims of the map entries and groups its own config names: during a rolling
+change of config, a replica without an entry leaves the entry and its claim to the
+replicas that still list it, and drops the claim once it is a day old, so an entry added
+back after it left every config alerts again.
 A group's `owner_audience_group_incomplete` claim stands while the group is unchecked:
 only a count that finds no one outside clears it. A post that fails, or is cancelled as
 the loop stops, drops its claim, so the next pass tries again.
@@ -515,8 +519,10 @@ past it.
   people the directory's read fails `too_many_people` and is tried again a period later:
   a group an audience names is never counted, so its answers narrow as for a group with
   someone outside, readiness warns `audience_group_incomplete` with `unchecked`, the
-  owner is alerted, every person is looked up alone, and the log shows
-  `directory_read_failed` and `group_check_failed`.
+  owner is alerted, and the log shows `directory_read_failed` and `group_check_failed`.
+  Members are then looked up alone, at most 32 for a turn: a question in a conversation
+  whose members are read and number more is refused `check_failed`, logging
+  `members_lookup_failed` with `directory_unread`.
 
 ## Posting only verified answers
 
@@ -655,28 +661,28 @@ An adapter shows no node whose text is empty. `{help}` is
 `inventory.help_text(ui.help_pointer)` where an entry names it: " For help: `<pointer>`."
 or nothing.
 
-| Entry                             | Visibility | Posted when                                                                         |
-| --------------------------------- | ---------- | ----------------------------------------------------------------------------------- |
-| `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources                 |
-| `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                  |
-| `unavailable`                     | `thread`   | Loom failed with no next step, answered with no text, or refused the app's setup    |
-| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                 |
-| `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains            |
-| `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                   |
-| `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                |
-| `check_failed`                    | `private`  | the platform did not answer the lookup of the conversation                          |
-| `guest_refused`                   | `private`  | the asker is a guest of the workspace                                               |
-| `revoked`                         | `private`  | the platform deactivated the asker, or Loom refuses to act for them                 |
-| `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from |
-| `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                   |
-| `question_too_long`               | `private`  | the question is over 20,000 characters                                              |
-| `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`            |
-| `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation       |
-| `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                    |
-| `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                       |
-| `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                       |
-| `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs   |
-| `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted  |
+| Entry                             | Visibility | Posted when                                                                                                                                        |
+| --------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources                                                                                |
+| `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                                                                                 |
+| `unavailable`                     | `thread`   | the replica is not ready; Loom failed with no next step, answered with no text, refused the app's setup or broke the echo; or the audience changed |
+| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                                                                                |
+| `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains                                                                           |
+| `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                                                                                  |
+| `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                                                                               |
+| `check_failed`                    | `private`  | a lookup of the conversation or its members failed, or it has too many members to read or to look up alone                                         |
+| `guest_refused`                   | `private`  | the asker is a guest of the workspace                                                                                                              |
+| `revoked`                         | `private`  | the platform deactivated the asker, or Loom refuses to act for them                                                                                |
+| `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from                                                                |
+| `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                                                                                  |
+| `question_too_long`               | `private`  | the question is over 20,000 characters                                                                                                             |
+| `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                                           |
+| `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                                                      |
+| `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                                                   |
+| `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                                                                                      |
+| `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                                                      |
+| `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                                                  |
+| `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted                                                                 |
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
@@ -850,7 +856,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.readiness_failures{check}`             | counter | readiness failures, one per failing check and pass                                  |
 | `loom.chat_app.token_days_left`                       | gauge   | days until the app's token ends, at the last pass                                   |
 | `loom.chat_app.readiness_warnings{warning}`           | gauge   | 1 for each readiness warning active at the last pass, 0 for each cleared one        |
-| `loom.chat_app.audience_group_outside_members{group}` | gauge   | full workspace members outside each audience group, at the last count read          |
+| `loom.chat_app.audience_group_outside_members{group}` | gauge   | full workspace members outside each audience group, as the answers count them       |
 | `loom.chat_app.audience_map_fallback`                 | counter | answered turns in a conversation `audience.map` lists, answered under another rule  |
 | `loom.chat_app.audience_mismatch`                     | counter | answers not posted because Loom did not echo the audience or read outside the set   |
 | `loom.chat_app.withheld_notes`                        | counter | notes telling the asker the audience left out sources they may read                 |

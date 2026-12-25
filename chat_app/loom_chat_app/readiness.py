@@ -311,9 +311,10 @@ class Readiness:
             await asyncio.gather(*running, return_exceptions=True)
 
     def audience_jobs(self) -> dict[str, Job]:
-        """The map's read and each group's count, by name, each where this replica takes
-        the period's lease: apart, so a long map read never delays a count."""
-        jobs: dict[str, Job] = {"audience_map": self._map.run}
+        """The map's read, when the map lists any conversation, and each group's count,
+        by name, each where this replica takes the period's lease: apart, so a long map
+        read never delays a count."""
+        jobs: dict[str, Job] = {"audience_map": self._map.run} if self._cfg.audience.map else {}
         for group in self._cfg.audience.groups():
             jobs[f"group_count:{group}"] = functools.partial(self._count, group)
         return jobs
@@ -441,9 +442,9 @@ class Readiness:
         for warning_name in WARNINGS:
             active = int(warning_name in warned)
             metrics.READINESS_WARNINGS.set(active, {"warning": warning_name})
+        # Each group's count as the turns use it: 1 while it is unchecked.
         for group, counted in state.groups.items():
-            if counted.checked:
-                metrics.AUDIENCE_GROUP_OUTSIDE.set(counted.outside, {"group": group})
+            metrics.AUDIENCE_GROUP_OUTSIDE.set(counted.outside, {"group": group})
         described = [f.described for f in state.failures]
         previous = self._state
         if previous is None or [f.described for f in previous.failures] != described:

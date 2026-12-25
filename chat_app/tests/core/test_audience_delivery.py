@@ -14,11 +14,12 @@ from typing import Any
 import pytest
 from conftest import Backend, ask
 from fake_loom import ABSENT, FakeLoom
-from loom_chat_app import intake
+from loom_chat_app import audience, intake
 from loom_chat_app.adapters.base import (
     ConversationInfo,
     ConversationKind,
     ConversationRef,
+    Person,
     PlatformError,
     Target,
 )
@@ -154,6 +155,36 @@ async def test_a_conversation_whose_members_cannot_be_read_is_refused_before_loo
     # refuses the turn, and no read repeats it.
     assert len(reads) == 1
     assert (fake_loom.requests, fake_loom.members_asked) == ([], [])
+
+
+async def test_a_large_conversation_is_refused_while_the_directory_cannot_be_read(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    others = [f"member-{i}" for i in range(2, audience.LOOKUPS_WITHOUT_DIRECTORY + 2)]
+    in_channel(platform, "public", *others)
+    looked_up: list[str] = []
+    person = platform.person
+
+    async def too_many() -> list[Person]:
+        raise PlatformError("too_many_people", retryable=False)
+
+    async def counted_person(user_id: str) -> Person:
+        looked_up.append(user_id)
+        return await person(user_id)
+
+    monkeypatch.setattr(platform, "everyone", too_many)
+    monkeypatch.setattr(platform, "person", counted_person)
+    done = await mention(store, platform, make_runner(identity=OWNER))
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "conversation_lookup")
+    assert placed(platform) == [("check_failed", THREAD, "member-1")]
+    # None of its members is looked up alone, each a call of the budget the askers'
+    # own lookups need.
+    assert not set(looked_up) & set(others)
+    assert fake_loom.requests == []
 
 
 @pytest.mark.parametrize(
