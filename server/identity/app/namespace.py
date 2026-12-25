@@ -1169,6 +1169,27 @@ async def _record_rule_changes(
         )
 
 
+async def _registration_previews(
+    input: NamespaceRegisterInput,
+    existing: dict[str, Any] | None,
+    ch: CHClient,
+    caller: str,
+) -> tuple[
+    attribution_settings.Change | None, label_settings.Plan | None, settings_preview.Verdict
+]:
+    """Check both previews against one confirmation value before writing either change."""
+    opt_out = await attribution_settings.plan(input, existing, ch, actor=writer_actor(caller))
+    labels = await label_settings.plan(
+        input, ch, caller=caller, collection=False, fresh=existing is None
+    )
+    verdict = settings_preview.judge(
+        input,
+        attribution=opt_out.hash if opt_out is not None else "",
+        labels=labels.labels_hash if labels is not None else "",
+    )
+    return opt_out, labels, verdict
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1219,19 +1240,7 @@ async def handle_namespace_register(
             await refuse_taken_name(input.org, input.namespace, caller, ch)
         input = await _with_owner(input, existing, caller)
 
-        # A previewed change (the attribution opt-out list, the default label or the bots
-        # it works for) is planned before anything is judged or written: its dry run, or
-        # a call sent without the dry run's value, answers the previews and writes nothing
-        # at all, and a stale value refuses the call whole.
-        opt_out = await attribution_settings.plan(input, existing, ch, actor=writer_actor(caller))
-        labels = await label_settings.plan(
-            input, ch, caller=caller, collection=False, fresh=existing is None
-        )
-        verdict = settings_preview.judge(
-            input,
-            attribution=opt_out.hash if opt_out is not None else "",
-            labels=labels.labels_hash if labels is not None else "",
-        )
+        opt_out, labels, verdict = await _registration_previews(input, existing, ch, caller)
         if verdict.dry_run:
             return await _dry_run(input, existing, opt_out, labels, verdict)
         await _refuse_foreign_inboxes(input)
