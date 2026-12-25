@@ -239,7 +239,9 @@ most.
   outcome, the upstream calls of a mapped reader and the counts, and for a turn a share
   paced a second,
   `budget: rps=<r> renewals=<n> paused=<s>s`. A turn that an error from Loom ended has
-  one more, `source turn failed: source='<namespace>/<name>' code=<CODE>`, with the
+  one more, `source turn failed: source='<namespace>/<name>' code=<CODE>`, and one
+  whose last commit Loom did not take
+  `source turn not committed: source='<namespace>/<name>' code=<CODE>`, each with the
   code as for a claim that fails (below). No claim, title, text or header value is
   logged, and the process has no health endpoint.
 
@@ -280,8 +282,9 @@ no file in `profiles_dir` has the assignment's `profile_digest`: `loom-source-sy
 A worker whose claim fails syncs nothing and shows no status either. Its log has the
 line `source claim failed: code=<CODE>`, once a day for each code: `AUTH_INVALID` for a
 token Loom does not accept, such as one that expired, `UNAVAILABLE` when Loom cannot be
-reached or the token file cannot be read, and `UNREADABLE` for an answer that is not
-Loom's, such as a proxy's error page. Any other code is the error code Loom answered
+reached or the token file cannot be read, and `UNREADABLE` for an answer the worker
+cannot read: one that is not Loom's, such as a proxy's error page, or one of Loom's
+that the worker's build does not read. Any other code is the error code Loom answered
 the claim with.
 
 ### A held retirement

@@ -1498,9 +1498,13 @@ again every `poll_seconds` and logged about once a day. A claim that fails is
 sent again after `poll_seconds` at most and logged as
 `source claim failed: code=<CODE>`, once a day for each code. A turn that an
 error from Loom ended is logged as
-`source turn failed: source='<namespace>/<name>' code=<CODE>`. With no profile
-the worker sends no claim. A document whose upload is over the request cap of
-Loom, or of a proxy in front of it, is counted `too_large` and the turn goes on.
+`source turn failed: source='<namespace>/<name>' code=<CODE>`, and one whose
+last commit Loom did not take as
+`source turn not committed: source='<namespace>/<name>' code=<CODE>`; a turn
+that reads users and groups logs `identity turn failed` and
+`identity turn not committed` the same way. With no profile the worker sends no
+claim. A document whose upload is over the request cap of Loom, or of a proxy in
+front of it, is counted `too_large` and the turn goes on.
 
 **Stopping.** `SIGTERM` stops the process. A request to Loom in flight is
 awaited to its answer and none is sent after it; a wait a rate limit asked for
@@ -1509,8 +1513,9 @@ request to Loom, within the turn's lease. The turn's lease ends by its age and
 the next claim resumes from the committed checkpoint.
 
 The worker logs one line a turn, with the source's namespace and name, the
-outcome and the counts, and never a claim, a title or a document's text. It
-exposes no health endpoint: a source's status is read in Loom.
+outcome and the counts, beside the lines above for a claim or a turn that
+failed, and never a claim, a title or a document's text. It exposes no health
+endpoint: a source's status is read in Loom.
 
 A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
 claims a source of its own: the turn lease a claim takes holds a source to one

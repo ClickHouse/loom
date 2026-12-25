@@ -1812,7 +1812,45 @@ async def test_a_turn_a_refusal_ends_names_its_code_in_the_log(
     assert [line for line in lines if line.startswith("source turn failed")] == [
         "source turn failed: source='team/wiki' code=MODEL_ENDPOINT_INSECURE"
     ]
-    assert not any("plain HTTP" in line for line in lines)
+    assert not any("plain HTTP" in line or "secret-claim" in line for line in lines)
+
+
+async def test_a_turn_whose_last_commit_loom_refuses_names_its_code_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server = _four(), _Server()
+    server.scripted["commit"] = [_ok({"status": "ok"}), _ok({"status": "ok"})]
+    server.scripted["commit"].append(_refused("BACKEND_UNAVAILABLE", message="the store is down"))
+
+    report = await _turn(server, upstream)
+
+    # No status in Loom records such a turn: the log names the code, never the text.
+    assert report.outcome == "stopped"
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+    assert [line for line in lines if " code=" in line] == [
+        "source turn not committed: source='team/wiki' code=BACKEND_UNAVAILABLE"
+    ]
+    assert not any("the store is down" in line or "secret-claim" in line for line in lines)
+
+
+async def test_a_claim_answer_the_engine_does_not_read_is_logged_once_a_day(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server, clock = _four(), _Server(), _Clock()
+
+    # The lease is taken and no turn runs: without a line nothing says why nothing syncs.
+    for at, logged in ((0.0, 1), (60.0, 1), (86_400.0, 2)):
+        clock.t = at
+        server.scripted["claim"] = [
+            _ok({"status": "claimed", "claim": "w1.1.c", "turn_ends_in_s": 600})
+        ]
+        report = await _turn(server, upstream, clock=clock)
+        assert report == TurnReport("stopped")
+        lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+        assert lines == ["source claim failed: code=UNREADABLE"] * logged
+    assert upstream.started == []
 
 
 async def test_the_engine_is_quiet_against_a_server_without_the_ops(

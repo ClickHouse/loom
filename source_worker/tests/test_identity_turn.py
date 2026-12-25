@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -15,6 +16,7 @@ import jsonschema
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.budget import FEATURE
+from loom_source_worker.loom_client import LoomError
 from loom_source_worker.sync import (
     EMAILS_PER_GROUP,
     EMAILS_PER_USER,
@@ -501,6 +503,43 @@ def test_a_reader_error_ends_the_turn_with_its_code_and_what_was_read() -> None:
     assert (only["done"], only["complete"], only["error"]) == (True, False, "timeout")
     assert [u["id"] for u in only["users"]] == ["u0"]
     assert report.error == "timeout"
+
+
+class _Refusing(IdentityLoom):
+    """An identity server that refuses the puts before the last, the last put, or both."""
+
+    def __init__(self, *, pages: bool = False, last: bool = False) -> None:
+        super().__init__()
+        self.pages, self.last = pages, last
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.last if arguments["done"] else self.pages:
+            raise LoomError("BACKEND_UNAVAILABLE")
+        return await super().put_identities(arguments)
+
+
+def test_an_identity_turn_loom_refuses_names_its_code_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def lines() -> list[str]:
+        logged = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+        return [line for line in logged if " code=" in line]
+
+    # A put before the last is refused: the identity status says only `failed`.
+    report = _turn(
+        _Refusing(pages=True), Directory([IdentityPage(users=_users(0, USERS_PER_PUT + 1))])
+    )
+    assert (report.outcome, report.error) == ("done", "internal")
+    assert lines() == ["identity turn failed: source='team/directory' code=BACKEND_UNAVAILABLE"]
+    # The last put is refused: no status in Loom records the turn.
+    caplog.clear()
+    report = _turn(_Refusing(last=True), Directory([IdentityPage(users=_users(0, 1))]))
+    assert report.outcome == "stopped"
+    assert lines() == [
+        "identity turn not committed: source='team/directory' code=BACKEND_UNAVAILABLE"
+    ]
 
 
 def test_each_page_waits_for_the_share_and_a_renewal_rides_the_put_of_held_pages() -> None:
