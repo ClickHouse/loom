@@ -2383,7 +2383,8 @@ class BackendUnavailableError(LoomServerError):
     identifier search that the erasure changes could not be read: nothing was stored;
     resend the call. It answers it with the same reason for a `namespace` or
     `namespace_list` scope, and `collection.delete` does too, when the admin check of a
-    namespace that holds rows labelled with an erased name could not be read: no
+    namespace that holds rows labelled with an erased name, the label sets of its derived
+    shadow, or the grant of a namespace one of those sets names could not be read: no
     erasure was started; resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
