@@ -1,7 +1,8 @@
 """A full listing's record says a part is truncated exactly when an address it noted is
 not stored: past the sample's bound across reasons, past the limit of the stale-copy read,
 in the private part of a source with no mirror, and before every live replica runs the
-table's migration; a part whose every noted address is stored is not."""
+table's migration; a part whose every noted address is stored is not. A reason the listing
+could not note whole is uncounted in both parts."""
 
 from __future__ import annotations
 
@@ -126,3 +127,32 @@ async def test_before_every_replica_runs_the_migration_a_part_with_addresses_is_
     summary = await _record(_src(), {"excluded": _pages("excluded", 2)})
     assert world["rows"] == [] and summary.shared.truncated
     assert not summary.private.truncated  # nothing noted, nothing left out
+
+
+async def test_a_reason_the_listing_could_not_note_whole_is_uncounted_in_both_parts(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reason noted uncounted keeps a count in either part, or replaces the
+    reason a failed stale-copy read leaves uncounted."""
+
+    async def flush(src: KnowledgeSource) -> Summary:
+        with source_unread.collecting(src) as col:
+            source_unread.note("excluded", "https://docs.example.com/a")
+            source_unread.note("not_member", "https://docs.example.com/b")
+            source_unread.note("excluded", "https://docs.example.com/c", item_private=True)
+            source_unread.note_uncounted("excluded")
+        return await source_unread.flush(col, listing_id="pass-1", mirror=MIRROR)
+
+    summary = await flush(_src())
+    assert summary.shared.counts == {"not_member": 1}
+    assert summary.shared.uncounted == summary.private.uncounted == ("excluded",)
+    assert summary.private.counts == {}
+
+    async def unreadable(*_args: Any, **_kwargs: Any) -> tuple[list[str], int]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(source_unread.store, "stale_copies", unreadable)
+    summary = await flush(_src(access=MIRRORED_ACCESS))
+    assert summary.private.counts == {"not_member": 1}
+    assert summary.private.uncounted == ("excluded", "acl_stale")
+    assert summary.shared.uncounted == ("excluded",) and summary.shared.counts == {}

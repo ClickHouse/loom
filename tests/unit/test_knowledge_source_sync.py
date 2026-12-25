@@ -3865,13 +3865,15 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a full listing's notes are not recorded at its end, a delta turn's are, a
-    record that cannot be written fails the turn instead of keeping the last one, or a
-    sample is stored before every live replica runs the table's migration."""
+    record that cannot be written fails the turn instead of keeping the last one, a sample
+    is stored before every live replica runs the table's migration, or a record is
+    counted (`source_unread.recorded`) other than once its sync state is written."""
     src = _source()
     world.sources = [src]
     world.states[src.name] = {"state_value": "", "detail": json.dumps({})}
     inserted: list[dict[str, Any]] = []
-    full = {"on": True, "insert_fails": False, "fleet": True}
+    counted: list[str] = []
+    full = {"on": True, "insert_fails": False, "fleet": True, "removed": False}
 
     async def fleet_at_cached(migration: int) -> bool:
         assert migration == 407
@@ -3885,10 +3887,15 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     async def _turn(source: Any, state: Any, run: Any) -> source_sync.TurnResult:
         source_unread.note("excluded", "https://docs.example.com/a", rule_id="r-1")
         source_unread.note("too_large", "https://docs.example.com/b")
+        if full["removed"]:  # removed during the turn: its state is not written
+            world.sources = []
         return source_sync.TurnResult(documents_seen=3, full=full["on"])
 
     monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
+    monkeypatch.setattr(
+        source_unread, "recorded", lambda summary: counted.append(summary.listing_id)
+    )
     monkeypatch.setattr(source_sync, "_turn_of", lambda source: _turn)
 
     def _run() -> tuple[Any, dict[str, Any]]:
@@ -3899,6 +3906,7 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     turn, detail = _run()
     recorded = detail["unread"]
     assert recorded["listing_id"] == turn.pass_id
+    assert counted == [turn.pass_id]
     assert recorded["shared"]["counts"] == {"excluded": 1, "too_large": 1}
     assert recorded["private"]["counts"] == {}
     assert [(r["reason"], r["rule_id"], r["namespace"]) for r in inserted] == [
@@ -3909,12 +3917,12 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     # A delta turn's notes are partial: the last full listing's record stays.
     full["on"] = False
     _, detail = _run()
-    assert detail["unread"] == recorded and len(inserted) == 2
+    assert detail["unread"] == recorded and len(inserted) == 2 and len(counted) == 1
     # A full listing whose record cannot be written still ends, the last record kept.
     full.update(on=True, insert_fails=True)
     turn, detail = _run()
     assert turn is not None and turn.status == "ok"
-    assert detail["unread"] == recorded
+    assert detail["unread"] == recorded and len(counted) == 1
     # While a live replica runs a build without the table, the summary alone is recorded,
     # its sample left out.
     full.update(insert_fails=False, fleet=False)
@@ -3922,6 +3930,11 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     assert detail["unread"]["listing_id"] == turn.pass_id != recorded["listing_id"]
     assert detail["unread"]["shared"] == {**recorded["shared"], "truncated": True}
     assert not recorded["shared"]["truncated"] and len(inserted) == 2
+    assert counted == [recorded["listing_id"], turn.pass_id]
+    # A source removed during the turn writes no state, so its record counts nothing.
+    full.update(fleet=True, removed=True)
+    _run()
+    assert len(counted) == 2 and len(inserted) == 4
 
 
 @pytest.mark.parametrize(

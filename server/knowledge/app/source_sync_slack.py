@@ -868,7 +868,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     and reads only the channels already read that the listing shows (`still_read`). The
     channels whose copies are kept that a listing read misses are looked up either way
     (`_look_up_missing`), so one gone private or deleted starts its privacy removal on a
-    turn whose resolution fails too."""
+    turn whose resolution fails too. Each listed channel its patterns refuse is noted for
+    the listing's unread record; a listing that failed or was cut leaves some unknown, so
+    it notes `excluded` uncounted."""
     item = follow_item(t.src.items)
     if item is None:
         return None
@@ -880,11 +882,13 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     except slack.VendorError as e:
         log.warning("slack source %s/%s: follow listing failed: %s", *where, type(e).__name__)
         t.result.kind_state["follow_read"] = "failed"
+        source_unread.note_uncounted("excluded")
         return None
     if not complete:
         log.warning(
             "slack source %s/%s: follow listing past %d pages", *where, FOLLOW_CHANNEL_PAGES
         )
+        source_unread.note_uncounted("excluded")
     looked_up = await _look_up_missing(t, listed)
     claimed = await _claimed_by_older(t) if complete else None  # it logs its own failure
     digest = await _notice_sha256(t) if claimed is not None else ""

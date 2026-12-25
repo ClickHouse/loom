@@ -18,6 +18,7 @@ from tests.integration._resources import unique_org
 async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.core.ch import get_client, set_query_tag
+    from server.core.datetimes import as_aware_utc
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.source_unread import Entry
     from server.knowledge.domain.sources import KnowledgeSource, source_id_tag
@@ -32,7 +33,7 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
         org=org, namespace=ns, name="wiki", kind="gdrive", source_id=str(uuid.uuid4())
     )
     now = datetime.now(UTC).replace(microsecond=0)
-    shared = Entry("excluded", "https://docs.example.com/a", rule_id="r-1")
+    shared = Entry("excluded", "https://docs.example.com/a", item_key="channel:C1", rule_id="r-1")
     private = Entry("too_large", "https://docs.example.com/b", item_private=True)
     rows = [
         store.unread_row(src, "pass-1", shared, namespace=ns, at=now),
@@ -47,7 +48,9 @@ async def test_unread_rows_read_back_by_listing_and_leave_with_the_namespace() -
             (ns, "excluded", shared.address, False),
             (mirror, "too_large", private.address, True),
         ]
-        assert [r["rule_id"] for r in both] == ["r-1", ""]
+        assert [(r["rule_id"], r["item_key"]) for r in both] == [("r-1", "channel:C1"), ("", "")]
+        # The instant written, read back as the client reads a DateTime64 (naive UTC).
+        assert [as_aware_utc(r["seen_at"]) for r in both] == [now, now]
         # One namespace, another org or another listing reads only its own rows.
         assert len(await store.read_listing(org, [ns], src.source_id, "pass-1")) == 1
         assert await store.read_listing(other_org, [ns, mirror], src.source_id, "pass-1") == []

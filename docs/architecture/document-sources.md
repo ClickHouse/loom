@@ -216,8 +216,11 @@ state is written (`flush`): a full turn that completed, or a Slack turn that dat
 describes the last complete full listing. A Slack listing spans many turns, each walking
 some channels: the turn that ends it notes every channel's reason, but of the items the
 sync gate or a keep-out entry kept out only those that turn saw, so a Slack record's
-`excluded` count is a lower bound. A worker source's commit that ends a complete full
-listing records the counts it carried, with no address (`counted`).
+`excluded` count is a lower bound. When that turn's channel listing for the follow item
+failed or stopped at its page limit, the channels its patterns refuse are not all known,
+and the record names `excluded` in `uncounted` (`note_uncounted`). A worker source's
+commit that ends a complete full listing records the counts it carried, with no address
+(`counted`).
 
 A record is a summary in the source's sync state and a sample of its addresses in a table.
 The summary lives under `unread`, in the namespace row or, for a source whose sync state

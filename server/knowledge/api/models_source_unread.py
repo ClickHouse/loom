@@ -56,8 +56,9 @@ class KnowledgeSourceUnread(BaseModel):
     at: str = Field(..., description="When the listing was recorded, ISO UTC.")
     counts: dict[str, int] = Field(
         default_factory=dict,
-        description="Items not read, by reason: exact, and only of the reasons counted, so "
-        "their sum is a total.",
+        description="Items not read, by reason, only of the reasons counted: exact, except a "
+        "Slack source's `excluded`, which counts only what the turn that ended its listing "
+        "kept out.",
     )
     uncounted: list[str] = Field(
         default_factory=list, description="The reasons whose count could not be read."

@@ -11197,7 +11197,7 @@ export interface KnowledgeSourceUnread {
   listing_id: string;
   /** When the listing was recorded, ISO UTC. */
   at: string;
-  /** Items not read, by reason: exact, and only of the reasons counted, so their sum is a total. */
+  /** Items not read, by reason, only of the reasons counted: exact, except a Slack source's `excluded`, which counts only what the turn that ended its listing kept o */
   counts?: Record<string, number>;
   /** The reasons whose count could not be read. */
   uncounted?: string[];

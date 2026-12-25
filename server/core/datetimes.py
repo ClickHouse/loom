@@ -163,3 +163,10 @@ def as_aware_utc(value: Any) -> datetime | None:
     if not isinstance(value, datetime):
         return None
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def iso_seconds(value: Any) -> str:
+    """A datetime as ISO 8601 to the second with its offset, a naive one (read back from
+    ClickHouse) as UTC; '' for anything that is not a datetime."""
+    at = as_aware_utc(value)
+    return at.isoformat(timespec="seconds") if at is not None else ""

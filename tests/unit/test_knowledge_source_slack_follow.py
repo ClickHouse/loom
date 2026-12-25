@@ -365,7 +365,27 @@ def test_a_turn_notes_the_channels_it_does_not_read_for_the_listing_s_unread_rec
         )
     )
     assert col.shared.counts["pending_notice"] == 2
-    assert not col.private.counts
+    assert not col.private.counts and not col.uncounted
+
+
+@pytest.mark.parametrize("failure", ["refused", "past_the_pages"])
+def test_a_follow_listing_that_failed_or_was_cut_leaves_excluded_uncounted(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Fails when a turn whose follow listing failed, or stopped at its page limit, lets
+    its listing's record count `excluded` as if it held every channel the patterns
+    refuse."""
+    src = _following(world)
+    if failure == "refused":
+        world.slack.queue("users.conversations", refused("internal_error"))
+    else:
+        _past_the_pages(world)
+    with source_unread.collecting(src) as col:
+        result = _turn(world, src, monkeypatch)
+    assert result.kind_state["follow_read"] == "failed"
+    assert col.uncounted == {"excluded"}
+    if failure == "refused":  # no listing, so no channel its patterns refuse is noted
+        assert "excluded" not in col.shared.counts
 
 
 def test_a_confirmed_channel_is_read_from_its_confirmation(

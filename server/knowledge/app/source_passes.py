@@ -30,7 +30,7 @@ from typing import Any
 from server.auth import machines
 from server.core import request_work
 from server.core.ch import query_tag
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_source_progress import (
     KnowledgeSourcePass,
@@ -86,15 +86,10 @@ def _good(row: Mapping[str, Any], shown: bool) -> KnowledgeSourcePass:
         pass_id=str(row["pass_id"]),
         trigger=str(row["trigger"]),
         full=bool(row["full"]),
-        started_at=_iso(row["started_at"]),
-        ended_at=_iso(row["last_ended_at"]),
+        started_at=iso_seconds(row["started_at"]),
+        ended_at=iso_seconds(row["last_ended_at"]),
         **counts,
     )
-
-
-def _iso(value: Any) -> str:
-    at = as_aware_utc(value)
-    return at.isoformat(timespec="seconds") if at is not None else ""
 
 
 @dataclass(frozen=True, slots=True)
