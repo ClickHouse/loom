@@ -2418,8 +2418,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
 
 `check` prints one line per problem of the gold set (a duplicate reference, a span outside
 its item, a `same_as` pointer that names another set or no gold decision, a row people
-verified with no `by` key) and exits 1 on any; a field it does not know, or a licence other
-than `synthetic` with no `attribution`, stops it at that file and line. `--minimum N` also
+verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
+than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
+carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at that
+file and line. `--minimum N` also
 requires per origin N gold decisions, 30 that name an owner and 30 same-decision item
 pairs. `run` without `--paid` prints the plan (items and gold per origin, how each origin
 is loaded, the budget and the wait) and calls nothing.
@@ -2449,8 +2451,8 @@ the review queue agree; the server serves no mining state of uploads, so once th
 ingested the queue must read the same for `--settle-s` (600), longer than the mining
 worker's period. Past `--timeout-s` (3600), with a source queued past its budget, the
 namespace's spend past the cap, a failed ingest, a request that failed after its retries,
-or a decision served under an origin the run did not load or that none of its quoted items
-has, the run is `broken`, scores nothing and exits 2. It writes `results.json` and
+or a decision served under an origin the run did not load or other than that of the item it
+was mined from, the run is `broken`, scores nothing and exits 2. It writes `results.json` and
 `report.md` to `--out` and erases the namespace unless `--keep`, which registers it so the
 idle cleanup leaves it. `--origins meeting,chat` runs a subset; `--org` defaults to
 `LOOM_ORG`, else `bench`.

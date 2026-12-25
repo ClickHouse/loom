@@ -18,8 +18,8 @@ second mined decision on it is a split, counted wrong for precision.
 
 Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
 neither way: it counts in no recall figure, a mined decision whose quotes state only such
-gold counts in no precision or lineage figure, and one whose quotes also state checked gold
-pairs with that first.
+gold counts in no precision or lineage figure, one whose quotes also state checked gold
+pairs with that first, and an item whose quotes state only such gold joins no lineage pair.
 """
 
 from __future__ import annotations
@@ -455,7 +455,7 @@ def match(
     gold: Sequence[GoldDecision],
     mined: Sequence[MinedDecision],
     *,
-    unchecked: Collection[str] = (),
+    unchecked: Collection[str],
 ) -> Matching:
     """Pairs each mined decision with at most one gold decision, a group within a scope: its
     candidates are the gold decisions whose support a quote overlaps, and its best one holds
@@ -561,16 +561,22 @@ def _lineage(
     items: Mapping[str, Item],
     by_item: Mapping[str, list[GoldDecision]],
     mined: Sequence[MinedDecision],
-    unchecked: Collection[str],
+    unchecked: frozenset[str],
 ) -> None:
-    """Item pairs a mined decision joins against the gold same-decision item pairs."""
+    """Item pairs a mined decision joins against the gold same-decision item pairs, both read
+    from checked gold only: an item whose quotes state only unchecked gold joins no pair."""
     group = _groups(by_item)
     joined: set[tuple[str, str, str]] = set()
     for m in mined:
-        quoted: dict[str, set[str]] = defaultdict(set)  # item -> groups its quotes there state
+        stated: dict[str, set[str]] = defaultdict(set)  # item -> gold refs its quotes there state
         for item_id, span in m.quotes:
             if item_id in items:
-                quoted[item_id] |= {group[g.ref] for g in _stating(by_item, item_id, span)}
+                stated[item_id] |= {g.ref for g in _stating(by_item, item_id, span)}
+        quoted: dict[str, set[str]] = {}  # item -> groups of the checked gold stated there
+        for item_id, refs in stated.items():
+            checked = refs - unchecked
+            if checked or not refs:  # no gold: a wrong join; only unchecked gold: no evidence
+                quoted[item_id] = {group[ref] for ref in checked}
         for a, b in combinations(sorted(quoted), 2):
             same = quoted[a] & quoted[b] if items[a].scope == items[b].scope else set()
             joined |= {(root, a, b) for root in same}
@@ -594,15 +600,15 @@ def figures(
     m: Matching,
     *,
     person: Callable[[str, Span], str],
-    unchecked: Collection[str] = (),
+    unchecked: Collection[str],
 ) -> dict[str, dict[str, Figure]]:
     """Every figure per origin (each of `STRATUM_ORIGINS`): precision figures under a mined
     decision's origin, recall figures under a gold decision's item origin, lineage figures
     under each item's origin. `person(item_id, span)` names the person a gold span names: a
     whole turn's speaker, else the span's text. `unchecked` holds the refs of gold no person
-    checked: they count in no recall figure, attribution reads only checked gold, and a
-    mined decision whose quotes state only unchecked gold counts in no precision or lineage
-    figure."""
+    checked: they count in no recall figure, attribution reads only checked gold, a mined
+    decision whose quotes state only unchecked gold counts in no precision or lineage figure,
+    and an item whose quotes state only unchecked gold joins no lineage pair."""
     t = _Tally()
     skip = frozenset(unchecked)
     by_item = _by_item(items, gold)

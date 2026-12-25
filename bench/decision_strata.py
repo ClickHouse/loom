@@ -16,8 +16,8 @@ places each served quote by its text in the bench's own copy of its item, laid o
 server lays out the text it was sent, never by the served turn id, since a server turn is a
 run of one speaker. A run cut by its timeout, its budget, or a failed ingest or request is
 broken and scores nothing, so a cut never reads as low recall. So is a run whose server
-serves a decision under an origin the run did not load or none of its quoted items has:
-precision counts under the served origin.
+serves a decision under an origin the run did not load or other than the origin of the item
+it was mined from: precision counts under the served origin.
 
 Run as `PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py <command>`.
 """
@@ -115,12 +115,13 @@ class RunRefused(Exception):
 
 class ReleasedLineError(Exception):
     """server/core/decision_origins.py does not hold its RELEASED_DEFAULT_ORIGINS line exactly
-    once, so `gate` and `release-check` can neither read nor rewrite it: exit 2."""
+    once, as a tuple literal of stratum origins, so `gate` and `release-check` can neither
+    read nor rewrite it: exit 2."""
 
 
 class Broken(Exception):
     """A run cut by its timeout, its budget, a failed ingest or a failed request, or one whose
-    server serves a decision under another origin than its items': it scores nothing.
+    server serves a decision under another origin than its item's: it scores nothing.
     `detail` says what failed; it may name the host, so no result holds it."""
 
     def __init__(self, reason: str, detail: str = "") -> None:
@@ -170,7 +171,8 @@ class Dataset:
     def of_origin(self, origin: str) -> list[DatasetItem]:
         """An origin's items in said-time order."""
         return sorted(
-            (it for it in self.items.values() if it.origin == origin), key=lambda it: it.said_at
+            (it for it in self.items.values() if it.origin == origin),
+            key=lambda it: _utc(it.said_at),
         )
 
     def gold_counts(self, origin: str) -> tuple[int, int]:
@@ -219,6 +221,19 @@ def _licence(obj: Mapping[str, Any]) -> tuple[str, str]:
     return licence, attribution
 
 
+def _voiced(turns: Sequence[Turn]) -> None:
+    """Meeting speakers a WebVTT voice tag carries as they are: the server reads `<v Name>` up
+    to its first `>`, at most 80 characters with whitespace collapsed, and unescapes nothing,
+    so a name holds no angle bracket."""
+    for i, turn in enumerate(turns):
+        name = turn.speaker
+        if len(name) > 80 or "<" in name or ">" in name or name != " ".join(name.split()):
+            raise ValueError(
+                f"turns[{i}].speaker: a meeting speaker needs at most 80 characters,"
+                " single spaces and no < or >"
+            )
+
+
 def _in_order(turns: Sequence[Turn]) -> None:
     """Turns said in time order: a meeting's cues are timed from its first turn."""
     for i, (before, turn) in enumerate(pairwise(turns), 1):
@@ -228,7 +243,8 @@ def _in_order(turns: Sequence[Turn]) -> None:
 
 def item_from_json(obj: Mapping[str, Any]) -> DatasetItem:
     """One line of items.jsonl: a document has `text` and no turns, every other origin turns
-    in time order. The id follows a gold ref's pattern, so a served address maps back to it."""
+    in time order, a meeting's speakers as its WebVTT voice tags carry them. The id follows a
+    gold ref's pattern, so a served address maps back to it."""
     ds.no_unknown(obj, _ITEM_KEYS)
     item_id = _text(obj, "id")
     if not ds.REF.fullmatch(item_id):
@@ -244,6 +260,8 @@ def item_from_json(obj: Mapping[str, Any]) -> DatasetItem:
         raise ValueError("turns: a turn item needs turns and no text")
     licence, attribution = _licence(obj)
     turns = tuple(_turn(t, i) for i, t in enumerate(raw_turns))
+    if origin == "meeting":
+        _voiced(turns)
     _in_order(turns)
     return DatasetItem(
         id=item_id,
@@ -507,17 +525,20 @@ def mined_decisions(
 
 
 def check_served_origins(
-    mined: Sequence[ds.MinedDecision], data: Dataset, origins: Sequence[str]
+    rows: Sequence[Mapping[str, Any]], data: Dataset, origins: Sequence[str]
 ) -> None:
-    """Broken("origin") at the first mined decision served under an origin the run did not
-    load, or under one that none of the items its quotes land on has. Precision counts under
-    the served origin, so a server that names origins otherwise would score one origin's
-    decisions under another and leave the first unmeasured."""
-    for m in mined:
-        quoted = {data.items[item_id].origin for item_id, _ in m.quotes}
-        if m.origin not in origins or (quoted and m.origin not in quoted):
-            on = f" with quotes on {', '.join(sorted(quoted))} items" if quoted else ""
-            raise Broken("origin", f"decision {m.id} is served as {m.origin or 'no origin'}{on}")
+    """Broken("origin") at the first served decision whose origin the run did not load, or is
+    not that of the row's own item, the item it was mined from, whether or not its quotes
+    place. Precision counts under the served origin, so a server that names origins
+    otherwise would score one origin's decisions under another and leave the first
+    unmeasured."""
+    for row in rows:
+        said = f"decision {row['memory_id']} is served as {row.get('origin') or 'no origin'}"
+        item = item_for((row.get("item") or {}).get("source_uri", ""), data.items)
+        if row.get("origin") not in origins:
+            raise Broken("origin", f"{said}, which the run did not load")
+        if item is not None and row["origin"] != item.origin:
+            raise Broken("origin", f"{said}, mined from {item.origin} item {item.id}")
 
 
 # --- results --------------------------------------------------------------------------------
@@ -558,14 +579,8 @@ def score(
     items = {i: it for i, it in data.strata_items().items() if it.origin in origins}
     gold = [g for g in data.gold if g.item in items]
     unchecked = [g.ref for g in gold if data.provenance[g.ref] != "person_verified"]
-    figs = ds.figures(
-        items,
-        gold,
-        mined,
-        ds.match(items, gold, mined),
-        person=person_of(data),
-        unchecked=unchecked,
-    )
+    matching = ds.match(items, gold, mined, unchecked=unchecked)
+    figs = ds.figures(items, gold, mined, matching, person=person_of(data), unchecked=unchecked)
     report: dict[str, Any] = {}
     for o in STRATUM_ORIGINS:
         if o not in origins:
@@ -704,13 +719,22 @@ def render_page(result: Mapping[str, Any]) -> str:
 
 
 def released_origins(path: Path) -> tuple[str, ...]:
-    """The released default origins as the module's one assignment line states them."""
+    """The released default origins as the module's one assignment line states them, a
+    tuple literal of stratum origins."""
     found = [m[2] for m in _RELEASED_LINE.finditer(path.read_text(encoding="utf-8"))]
     if len(found) != 1:
         raise ReleasedLineError(
             f"{path.name}: the RELEASED_DEFAULT_ORIGINS line is not there exactly once"
         )
-    return tuple(ast.literal_eval(found[0]))
+    try:
+        origins = ast.literal_eval(found[0])
+    except (SyntaxError, TypeError, ValueError):
+        origins = None
+    if not isinstance(origins, tuple) or not all(o in STRATUM_ORIGINS for o in origins):
+        raise ReleasedLineError(
+            f"{path.name}: RELEASED_DEFAULT_ORIGINS needs a tuple of stratum origins"
+        )
+    return origins
 
 
 def rewrite_released(path: Path, origins: Sequence[str]) -> None:
@@ -1108,7 +1132,7 @@ async def paid_run(
     """Sets mining up in a bench namespace (`_setup`, which refuses a server that does not
     serve what the run sends), loads each origin's items, waits for mining to settle, reads
     the mined decisions and scores them; a failed ingest or request, or a decision served
-    under another origin than its items' (`check_served_origins`), breaks the run. Erases
+    under another origin than its item's (`check_served_origins`), breaks the run. Erases
     the namespace unless `keep`."""
 
     async def post(path: str, body: dict[str, Any]) -> Any:
@@ -1135,8 +1159,8 @@ async def paid_run(
                 await loader.load(client, ctx, data.of_origin(loader.origin))
             rows = await wait_mined(client, ctx, run, timeout_s)
             model = await miner_model(client, ctx)
+            check_served_origins(rows, data, ctx.origins)
             mined, unplaced = mined_decisions(rows, data)
-            check_served_origins(mined, data, ctx.origins)
         except (Broken, httpx.HTTPError) as e:
             cut = e if isinstance(e, Broken) else Broken("error", f"a request failed: {e}")
             if cut.detail:
@@ -1215,8 +1239,15 @@ async def _run_paid(
         return await paid_run(client, data, ctx, timeout_s=args.timeout_s, keep=args.keep)
     push_token = os.environ.get("LOOM_PUSH_TOKEN", "")
     if set(PUSHED) & set(ctx.origins):
-        if not push_token or not _importable("loom.push_session"):
-            raise RunRefused("the chat, email and issue origins push with the SDK's push session")
+        if not push_token:
+            raise RunRefused(
+                "the chat, email and issue origins need LOOM_PUSH_TOKEN, --push-subject's token"
+            )
+        if not _importable("loom.push_session"):
+            raise RunRefused(
+                "the chat, email and issue origins push with the SDK's push session,"
+                " which does not import"
+            )
     async with httpx.AsyncClient() as http:
         http_client = HttpClient(http, args.base_url, os.environ["LOOM_TOKEN"], push_token)
         return await paid_run(http_client, data, ctx, timeout_s=args.timeout_s, keep=args.keep)

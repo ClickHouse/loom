@@ -1367,9 +1367,10 @@ that order, then by mined id, and a mined decision whose best candidate another 
 holds is a split, which pairs with nothing else and counts as wrong.
 
 **Only person-verified gold counts.** Gold that no person verified is evidence neither way:
-it counts in no recall figure, attribution reads only verified gold, and a mined decision
-whose quotes state only unverified gold counts in no precision or lineage figure. It still
-joins its `same_as` group, so a verified decision linked through it keeps its link.
+it counts in no recall figure, attribution reads only verified gold, a mined decision whose
+quotes state only unverified gold counts in no precision or lineage figure, and an item
+whose quotes state only unverified gold joins no item pair. It still joins its `same_as`
+group, so a verified decision linked through it keeps its link.
 
 | Figure                   | Hits over n                                                                           | Origin it counts under |
 | ------------------------ | ------------------------------------------------------------------------------------- | ---------------------- |
@@ -1400,8 +1401,9 @@ passes only with at least 100 `person_verified` gold decisions and every figure 
 not measured; with fewer it reads `unverified`. A run cut by its timeout, its spend cap, a
 failed ingest or a failed request reads `broken` and scores nothing, so a cut never reads as
 low recall. A run whose server serves a decision under an origin it did not load, or under
-one that none of the items the decision quotes has, is `broken` too: precision counts under
-the served origin, so such a run would score one origin's decisions under another.
+another origin than that of the item the decision was mined from, is `broken` too:
+precision counts under the served origin, so such a run would score one origin's decisions
+under another.
 
 **Why no model grades.** Quote positions answer the question exactly, so a judge would add
 cost and its own error without adding information, and would need its own fingerprint and

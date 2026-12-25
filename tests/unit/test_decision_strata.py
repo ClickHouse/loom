@@ -81,7 +81,7 @@ def _person(item: str, span: Span) -> str:
 
 
 def test_match_pairs_one_to_one_and_names_the_split_the_unmatched_and_the_missed() -> None:
-    m = ds.match(ITEMS, GOLD, MINED)
+    m = ds.match(ITEMS, GOLD, MINED, unchecked=())
     assert m.pairs == (("m1", "ga"), ("m4", "gc"))
     assert m.split == ("m2",)  # a second mined decision on ga in its scope
     assert m.unmatched == ("m3",)  # its quote overlaps no support
@@ -92,9 +92,9 @@ def test_match_prefers_the_most_overlapping_quotes_then_the_lowest_ref_then_the_
     gold = [GoldDecision("g2", "c", (Span(0, 0, 10),)), GoldDecision("g1", "c", (Span(0, 50, 60),))]
     one_quote = MinedDecision("a1", "document", (("c", Span(0, 0, 5)),))
     two_quotes = MinedDecision("z9", "document", (("c", Span(0, 1, 2)), ("c", Span(0, 3, 4))))
-    assert ds.match({"c": C}, gold, [one_quote, two_quotes]).pairs == (("z9", "g2"),)
+    assert ds.match({"c": C}, gold, [one_quote, two_quotes], unchecked=()).pairs == (("z9", "g2"),)
     both = MinedDecision("m", "document", (("c", Span(0, 0, 5)), ("c", Span(0, 50, 55))))
-    assert ds.match({"c": C}, gold, [both]).pairs == (("m", "g1"),)
+    assert ds.match({"c": C}, gold, [both], unchecked=()).pairs == (("m", "g1"),)
 
 
 def test_a_mined_decision_whose_best_candidate_is_taken_is_a_split_not_a_lesser_pair() -> None:
@@ -102,9 +102,9 @@ def test_a_mined_decision_whose_best_candidate_is_taken_is_a_split_not_a_lesser_
     first = MinedDecision("m1", "meeting", (("a", Span(1, 2, 10)),))
     # Its quote also reaches gb, but its best candidate is ga, the lower ref of a tie.
     second = MinedDecision("m2", "meeting", (("a", Span(1, 15, 25)),))
-    m = ds.match({"a": A}, gold, [first, second])
+    m = ds.match({"a": A}, gold, [first, second], unchecked=())
     assert (m.pairs, m.split, m.missed) == ((("m1", "ga"),), ("m2",), ("gb",))
-    figs = ds.figures({"a": A}, gold, [first, second], m, person=_person)
+    figs = ds.figures({"a": A}, gold, [first, second], m, person=_person, unchecked=())
     assert _figs(figs, "meeting")["decision_precision"] == (1, 2)
     assert _figs(figs, "meeting")["decision_recall"] == (1, 2)
 
@@ -125,10 +125,12 @@ def test_one_decision_stated_in_two_scopes_takes_a_mined_decision_in_each() -> N
         MinedDecision("m2", "chat", (("y", Span(1, 2, 4)),)),
     ]
     items, gold = _linked("s1", "s2")
-    apart = ds.match(items, gold, mined)
+    apart = ds.match(items, gold, mined, unchecked=())
     assert apart.pairs == (("m1", "gx"), ("m2", "gy")) and apart.split == ()
     items, gold = _linked("s1", "s1")
-    together = ds.match(items, gold, mined)  # one scope: the miner should have joined them
+    together = ds.match(
+        items, gold, mined, unchecked=()
+    )  # one scope: the miner should have joined them
     assert together.pairs == (("m1", "gx"),)
     assert together.split == ("m2",)
     assert together.missed == ("gy",)
@@ -137,12 +139,13 @@ def test_one_decision_stated_in_two_scopes_takes_a_mined_decision_in_each() -> N
 def test_a_mined_decision_joining_a_group_pairs_with_each_gold_decision_it_quotes() -> None:
     items, gold = _linked("s1", "s1")
     joined = MinedDecision("m", "meeting", (("x", Span(1, 2, 4)), ("y", Span(1, 0, 3))))
-    m = ds.match(items, gold, [joined])
+    m = ds.match(items, gold, [joined], unchecked=())
     assert m.pairs == (("m", "gx"), ("m", "gy")) and m.missed == ()
 
 
 def test_figures_count_each_key_per_origin_with_its_wilson_interval() -> None:
-    figs = ds.figures(ITEMS, GOLD, MINED, ds.match(ITEMS, GOLD, MINED), person=_person)
+    m = ds.match(ITEMS, GOLD, MINED, unchecked=())
+    figs = ds.figures(ITEMS, GOLD, MINED, m, person=_person, unchecked=())
     assert set(figs) == set(STRATUM_ORIGINS)
     assert _figs(figs, "meeting") == {
         "decision_precision": (1, 2),
@@ -174,7 +177,7 @@ def test_figures_count_each_key_per_origin_with_its_wilson_interval() -> None:
 def test_unchecked_gold_counts_in_no_recall_and_a_decision_quoting_only_it_in_no_precision() -> (
     None
 ):
-    m = ds.match(ITEMS, GOLD, MINED)
+    m = ds.match(ITEMS, GOLD, MINED, unchecked={"ga"})
     figs = ds.figures(ITEMS, GOLD, MINED, m, person=_person, unchecked={"ga"})
     meeting = _figs(figs, "meeting")
     # m1 and m2 quote only ga, and gb is still missed.
@@ -196,14 +199,15 @@ def test_a_mined_decision_pairs_with_checked_gold_before_unchecked_gold_it_quote
     figs = _figs(ds.figures({"a": A}, gold, [x], m, person=_person, unchecked={"gu"}), "meeting")
     assert figs["decision_precision"] == figs["decision_recall"] == (1, 1)
     # Without checked gold to read, the most overlapping candidate wins as before.
-    assert ds.match({"a": A}, gold, [x]).pairs == (("x", "gu"),)
+    assert ds.match({"a": A}, gold, [x], unchecked=()).pairs == (("x", "gu"),)
 
 
 def test_an_owner_recalled_needs_the_mined_owner_to_be_the_gold_owner() -> None:
     gold = [GoldDecision("g", "a", (Span(1, 0, 20),), owner=Span(1, 25, 30))]
     for owner, hits in (("marco", 1), ("Lena", 0), ("", 0)):
         mined = [MinedDecision("m", "meeting", (("a", Span(1, 0, 5)),), owner=owner)]
-        figs = ds.figures(ITEMS, gold, mined, ds.match(ITEMS, gold, mined), person=_person)
+        m = ds.match(ITEMS, gold, mined, unchecked=())
+        figs = ds.figures(ITEMS, gold, mined, m, person=_person, unchecked=())
         assert _figs(figs, "meeting")["owner_recall"] == (hits, 1)
 
 
@@ -275,10 +279,11 @@ LINKED_GOLD = [
 ]
 
 
-def _lineage(mined: list[MinedDecision]) -> dict[str, tuple[tuple[int, int], tuple[int, int]]]:
-    figs = ds.figures(
-        LINKED, LINKED_GOLD, mined, ds.match(LINKED, LINKED_GOLD, mined), person=_person
-    )
+def _lineage(
+    mined: list[MinedDecision], unchecked: frozenset[str] = frozenset()
+) -> dict[str, tuple[tuple[int, int], tuple[int, int]]]:
+    m = ds.match(LINKED, LINKED_GOLD, mined, unchecked=unchecked)
+    figs = ds.figures(LINKED, LINKED_GOLD, mined, m, person=_person, unchecked=unchecked)
     return {
         o: (_figs(figs, o)["lineage_precision"], _figs(figs, o)["lineage_recall"])
         for o in ("meeting", "chat", "issue")
@@ -304,17 +309,27 @@ def test_a_wrong_join_fails_its_pair_and_recalls_nothing() -> None:
 
 def test_unchecked_gold_still_joins_its_group_and_leaves_lineage_gold_to_checked_items() -> None:
     joined = MinedDecision("d", "chat", (("ch", Span(1, 0, 4)), ("is", Span(1, 0, 4))))
-    m = ds.match(LINKED, LINKED_GOLD, [joined])
-    figs = ds.figures(LINKED, LINKED_GOLD, [joined], m, person=_person, unchecked={"gm"})
-    lineage = {
-        o: (_figs(figs, o)["lineage_precision"], _figs(figs, o)["lineage_recall"])
-        for o in ("meeting", "chat", "issue")
-    }
-    assert lineage == {
+    assert _lineage([joined], frozenset({"gm"})) == {
         "meeting": ((0, 0), (0, 0)),
         "chat": ((1, 1), (1, 1)),
         "issue": ((1, 1), (1, 1)),
     }
+
+
+def test_an_item_whose_quotes_state_only_unchecked_gold_joins_no_lineage_pair() -> None:
+    # d links m to ch's first decision: a hit while ch's gold is checked, and with it
+    # unchecked no evidence, as the pair is no lineage gold either.
+    linked = MinedDecision("d", "meeting", (("m", Span(1, 0, 4)), ("ch", Span(1, 0, 4))))
+    assert _lineage([linked])["chat"] == ((1, 1), (1, 2))
+    assert _lineage([linked], frozenset({"gch"}))["chat"] == ((0, 0), (0, 0))
+    # w joins m to ch's second decision: a miss while that is checked, no evidence when not.
+    wrong = MinedDecision("w", "meeting", (("m", Span(1, 0, 4)), ("ch", Span(2, 0, 4))))
+    assert _lineage([wrong], frozenset({"gch2"}))["meeting"] == ((0, 0), (0, 2))
+    # b also quotes ch's checked second decision: the unchecked first cannot make it a hit.
+    both = MinedDecision(
+        "b", "meeting", (("m", Span(1, 0, 4)), ("ch", Span(1, 0, 4)), ("ch", Span(2, 0, 4)))
+    )
+    assert _lineage([both], frozenset({"gch"}))["chat"] == ((0, 1), (0, 0))
 
 
 def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:

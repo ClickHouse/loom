@@ -4,6 +4,7 @@ quote placement, the gate with its committed files, and the generated page."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.util
 import json
 import shutil
@@ -19,7 +20,7 @@ from bench import _http
 from bench import decision_strata as b
 from server.core.decision_origins import STRATUM_ORIGINS
 from server.knowledge.domain.decision_strata import Span
-from server.knowledge.domain.transcripts import parse_vtt
+from server.knowledge.domain.transcripts import layout_transcript, parse_vtt
 from tests.unit.clock_fake import ManualClock
 
 FIXTURE = b.DATASET
@@ -111,6 +112,15 @@ def test_check_names_the_file_line_and_field_of_a_malformed_row(
     )
 
 
+def _first_speaker(name: str) -> Any:
+    return lambda r: {**r, "turns": [{**r["turns"][0], "speaker": name}, *r["turns"][1:]]}
+
+
+VOICE = (
+    "turns[0].speaker: a meeting speaker needs at most 80 characters, single spaces and no < or >"
+)
+
+
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
@@ -130,6 +140,10 @@ def test_check_names_the_file_line_and_field_of_a_malformed_row(
             lambda r: {**r, "turns": [r["turns"][1], r["turns"][0], *r["turns"][2:]]},
             "turns[1].at: needs a time no earlier than turns[0].at",
         ),
+        # The server reads a WebVTT voice tag up to its first > and collapses its whitespace.
+        (_first_speaker("Priya <priya@acme.example>"), VOICE),
+        (_first_speaker("Priya  Shah"), VOICE),
+        (_first_speaker("P" * 81), VOICE),
     ],
 )
 def test_check_refuses_a_malformed_item(
@@ -157,6 +171,16 @@ def test_the_gold_version_hashes_both_files_whatever_their_key_order(
     assert b.gold_version(dataset) == data.version
     _rewrite_gold(dataset, lambda rows: rows[1:])
     assert b.gold_version(dataset) != data.version
+
+
+def test_an_origins_items_load_in_said_time_order_whatever_the_time_form(
+    data: b.Dataset,
+) -> None:
+    meeting = data.items["meeting-2"]
+    late = dataclasses.replace(meeting, id="late", said_at="2026-03-01T15:00:00.5Z")
+    early = dataclasses.replace(meeting, id="early", said_at="2026-03-01T15:00:00Z")
+    dataset = b.Dataset({"late": late, "early": early}, (), {}, {}, "")
+    assert [it.id for it in dataset.of_origin("meeting")] == ["early", "late"]
 
 
 # --- quote placement --------------------------------------------------------------------------
@@ -522,16 +546,16 @@ def test_a_namespace_spending_past_the_cap_breaks_the_run(
 @pytest.mark.parametrize(
     ("served_as", "origins", "said"),
     [
-        ("document", ALL, "decision mem-rota is served as document with quotes on email items"),
-        ("recorded", ALL, "decision mem-rota is served as recorded with quotes on email items"),
+        ("document", ALL, "decision mem-rota is served as document, mined from email item email-1"),
+        ("recorded", ALL, "decision mem-rota is served as recorded, which the run did not load"),
         (
             "email",
             "meeting,chat",
-            "decision mem-rota is served as email with quotes on email items",
+            "decision mem-rota is served as email, which the run did not load",
         ),
     ],
 )
-def test_a_decision_served_under_another_origin_than_its_items_breaks_the_run(
+def test_a_decision_served_under_another_origin_than_its_item_breaks_the_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -555,6 +579,54 @@ def test_a_decision_served_under_another_origin_than_its_items_breaks_the_run(
     assert all(e["figures"] == {} for e in results["origins"].values())
     assert said in capsys.readouterr().err
     assert server.calls[-1][0] == "erasure.request"
+
+
+def test_a_decision_whose_own_quote_does_not_place_keeps_the_origin_of_its_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    # Only mem-beta's chat and issue quotes place; it was still mined from meeting-1.
+    rows = [
+        {**r, "quote": {**r["quote"], "text": "We ship the beta ... on March 14."}}
+        if r["memory_id"] == "mem-beta"
+        else r
+        for r in SERVED["rows"]
+    ]
+    assert _paid(tmp_path, monkeypatch, FakeServer(rows), "--settle-s", "60") == 0
+    meeting = json.loads((tmp_path / "out" / "results.json").read_text())["origins"]["meeting"]
+    assert meeting["quotes_unplaced"] == 1
+    assert meeting["figures"]["decision_precision"]["hits"] == 2
+
+
+def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_quoted_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    dataset = _copy(tmp_path)
+    _rewrite_gold(
+        dataset,
+        lambda rows: [
+            {**r, "provenance": "unverified"} if r["ref"] == "m1-checklist" else r for r in rows
+        ],
+    )
+    # Two quotes on the unverified checklist decision, one on the verified beta decision.
+    row = {
+        "memory_id": "mem-both",
+        "origin": "meeting",
+        "version": 1,
+        "item": {"title": "Beta planning call", "source_uri": "meeting-1"},
+        "quote": {"text": "Marco will own the release checklist"},
+        "more_quotes": [{"text": "have it ready by March 10."}, {"text": "We ship the beta"}],
+        "decision_maker": "Priya",
+        "decision_maker_basis": "stated",
+    }
+    server = FakeServer([row])
+    assert (
+        _paid(tmp_path, monkeypatch, server, "--origins", "meeting", "--dataset", str(dataset)) == 0
+    )
+    figures = json.loads((tmp_path / "out" / "results.json").read_text())["origins"]["meeting"]
+    counts = {key: (f["hits"], f["n"]) for key, f in figures["figures"].items()}
+    # Paired with the beta decision: recalled, with its maker judged.
+    assert counts["decision_precision"] == counts["decision_recall"] == (1, 1)
+    assert counts["maker_precision"] == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -636,8 +708,19 @@ def test_a_kept_run_registers_a_namespace_the_idle_gc_leaves_and_erases_nothing(
     assert not any(op == "erasure.request" for op, _ in server.calls)
 
 
-def test_a_paid_push_run_refuses_when_the_sdk_does_not_import(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("push_token", "message"),
+    [
+        ("", "the chat, email and issue origins need LOOM_PUSH_TOKEN"),
+        ("push-token", "push with the SDK's push session, which does not import"),
+    ],
+)
+def test_a_paid_push_run_refuses_without_a_push_token_or_an_sdk_that_imports(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    push_token: str,
+    message: str,
 ) -> None:
     find_spec = importlib.util.find_spec
 
@@ -648,10 +731,10 @@ def test_a_paid_push_run_refuses_when_the_sdk_does_not_import(
 
     monkeypatch.setattr(importlib.util, "find_spec", missing_sdk)
     monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    monkeypatch.setenv("LOOM_PUSH_TOKEN", "push-token")
+    monkeypatch.setenv("LOOM_PUSH_TOKEN", push_token)
     args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "5", *SUBJECT, "--origins", "chat")
     assert b.main(args) == 2
-    assert "push with the SDK's push session" in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 def test_the_http_client_retries_a_5xx_and_waits_out_a_rate_limited_upload(
@@ -699,6 +782,24 @@ def test_webvtt_times_each_turn_from_the_first_with_its_speaker(data: b.Dataset)
         "",
     ]
     assert "00:01:20.000 --> 00:01:25.000" in vtt
+
+
+def test_the_bench_layout_of_a_meeting_is_the_server_layout_of_its_uploaded_webvtt(
+    data: b.Dataset,
+) -> None:
+    # Quotes place in the layout of `_cues`: it must be what the server lays out from the
+    # uploaded file, its speakers and cue times, and so its sections, included.
+    said = (
+        b.Turn("Priya", "2026-03-02T15:00:00.250Z", "We ship   on Friday."),
+        b.Turn("Priya", "2026-03-02T15:05:00.250Z", "Marco owns it."),
+        b.Turn("Marco", "2026-03-02T15:05:01.500Z", "Agreed."),
+    )
+    sectioned = b.DatasetItem("m", "meeting", "", "Call", said[0].at, "synthetic", said)
+    for item in (*data.of_origin("meeting"), sectioned):
+        served = layout_transcript(parse_vtt(b.webvtt(item).decode())).text
+        bench = layout_transcript(b._cues(item)).text
+        assert " ".join(served.split()) == " ".join(bench.split()), item.id
+    assert "# 05:00" in served  # the sectioned meeting has its second section
 
 
 def test_webvtt_escapes_its_text_so_the_server_reads_it_back_unchanged() -> None:
@@ -788,6 +889,19 @@ def test_gate_refuses_a_broken_run_and_a_missing_tuple_line(
     assert b.main(["gate", "--results", str(broken), "--write"], paths=paths) == 1
     paths.origins.write_text('STRATUM_ORIGINS = ("meeting",)\n')
     assert b.main(["gate", "--results", str(_results(tmp_path, data))], paths=paths) == 2
+
+
+@pytest.mark.parametrize(
+    "released", ['("meeting"', "STRATUM_ORIGINS[:1]", '"meeting"', '("meeting", "fax")']
+)
+def test_gate_refuses_a_released_line_that_is_not_a_tuple_of_stratum_origins(
+    tmp_path: Path, data: b.Dataset, capsys: pytest.CaptureFixture[str], released: str
+) -> None:
+    paths = _paths(tmp_path, released)
+    assert b.main(["gate", "--results", str(_results(tmp_path, data))], paths=paths) == 2
+    assert capsys.readouterr().err.strip() == (
+        "decision_origins.py: RELEASED_DEFAULT_ORIGINS needs a tuple of stratum origins"
+    )
 
 
 def test_release_check_holds_the_committed_result_to_the_dataset_and_the_tuple(
