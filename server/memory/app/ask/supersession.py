@@ -332,20 +332,22 @@ def split_pool_by_state(hits: list[Any]) -> tuple[list[Any], list[Any]]:
 _END_MARKS = "\u061f\u06d4\u0964\u0965\u1362\u104b\u17d4"
 # A sentence within its line. It ends past the space after its mark; at the mark
 # of Chinese or Japanese, which no space follows, with the marks and the closing
-# brackets and quotes after it; and past the space between two characters of Thai
-# or Lao, which write no mark.
-_SENTENCE_RE = re.compile(
-    rf".*?(?:[.!?{_END_MARKS}]\s"
-    r"|[。！？｡][。！？｡」』｣）】》”’]*"
-    r"|[\u0e00-\u0eff]\s(?=[\u0e00-\u0eff])"
-    r"|$)"
-)
+# brackets and quotes after it.
+_SENTENCE_RE = re.compile(rf".*?(?:[.!?{_END_MARKS}]\s|[。！？｡][。！？｡」』｣）】》”’]*|$)")
+# Thai and Lao write no mark: a space between two of their characters ends a sentence,
+# or only a phrase of one.
+_PHRASE_RE = re.compile(r"(?<=[\u0e00-\u0eff]\s)(?=[\u0e00-\u0eff])")
 # What a chunk writes before each turn: `[user] ` or `[user @ 2026-02-10 08:10] `.
 # Only the time tells a role of any other name from a bracket in what is said.
 _TIMED_TAG = r"\[[^\[\]\n]+ @ \d{4}-\d{2}-\d{2} \d{2}:\d{2}\]"
 _TURN_TAG_RE = re.compile(rf"(?:{SPEAKER_TAG}|{_TIMED_TAG}) ", re.IGNORECASE)
 # The trim of a search excerpt can put turns with a time on one line.
 _BEFORE_TIMED_TURN_RE = re.compile(rf"\s(?={_TIMED_TAG} )")
+
+
+def _most(n: int) -> int:
+    """Four of five, rounded up."""
+    return -(-n * 4 // 5)
 
 
 class StaleMask(NamedTuple):
@@ -365,6 +367,28 @@ class StaleMask(NamedTuple):
             and len(sentence & self.old) >= self.need_old
             and sentence.isdisjoint(self.new)
         )
+
+    def restated_across(self, phrases: list[set[str]]) -> list[int]:
+        """The phrases, by index, that restate the row together: the fewest neighbours
+        that do, each of which says little but what the row says. "He lives with his
+        mother" and "she works in Bangkok" hold the words of "he lives in Bangkok",
+        and both can be true."""
+        found: list[int] = []
+        if len(self.words & set().union(*phrases)) < self.need:
+            return found  # nor do fewer of them
+        start = 0  # the first neighbour a phrase can join
+        for i, phrase in enumerate(phrases):
+            if len(phrase & self.words) < _most(len(phrase)) or not phrase.isdisjoint(self.new):
+                start = i + 1
+                continue
+            said: set[str] = set()
+            for j in range(i, start - 1, -1):
+                said |= phrases[j]
+                if self.hides(said):
+                    found += range(j, i + 1)
+                    start = i + 1
+                    break
+        return found
 
 
 def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[StaleMask]:
@@ -404,7 +428,7 @@ def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[Sta
         # value can start with the old one's first character, so most of the old
         # value must be restated too.
         whole = not succ or any(unspaced(w[0]) for w in words)
-        need = max(3, -(-len(words) * 4 // 5)) if whole else 3
+        need = max(3, _most(len(words))) if whole else 3
         need_old = len(old) // 2 + 1 if whole else 1
         masks.append(StaleMask(words, old, succ - words, need, need_old))
     return masks
@@ -427,8 +451,13 @@ def _without_stale(text: str, masks: list[StaleMask]) -> tuple[str, list[str]]:
             tag, line = m[0], line[m.end() :]
         kept: list[str] = []
         for sentence in _SENTENCE_RE.findall(line):
-            words = _stale_tokens(sentence)
-            (dropped if any(m.hides(words) for m in masks) else kept).append(sentence)
+            phrases = _PHRASE_RE.split(sentence)
+            said = [_stale_tokens(phrase) for phrase in phrases]
+            stale = {i for i, words in enumerate(said) if any(m.hides(words) for m in masks)}
+            if len(said) > 1:
+                stale.update(i for m in masks for i in m.restated_across(said))
+            for i, phrase in enumerate(phrases):
+                (dropped if i in stale else kept).append(phrase)
         rest = "".join(kept)
         # What a cut leaves says something only in letters; an empty line takes no tag.
         if any(c.isalpha() for c in rest) or (rest == line and (line.strip() or not tag)):

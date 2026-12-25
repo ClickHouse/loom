@@ -669,3 +669,43 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
 )
 def test_a_restatement_in_any_script_is_masked_alone(monkeypatch, old, new, text, left) -> None:
     assert _masked_from_store(monkeypatch, [("k", old, "k", new)], new, text) == (left, 1)
+
+
+# The user works at the bank, Bangkok branch; then at its Chiang Mai branch.
+BRANCH = ("ผู้ใช้ทำงานที่ธนาคาร สาขากรุงเทพ", "ผู้ใช้ทำงานที่ธนาคาร สาขาเชียงใหม่")
+HOME = ("ผู้ใช้อาศัยอยู่ที่กรุงเทพ", "ผู้ใช้อาศัยอยู่ที่เชียงใหม่")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "text", "left"),
+    [
+        (*BRANCH, f"ผู้ใช้ชอบกาแฟ {BRANCH[0]} ผู้ใช้มีแมว", "ผู้ใช้ชอบกาแฟ ผู้ใช้มีแมว"),
+        # The new statement keeps the phrase it shares with the old one.
+        (*BRANCH, " ".join(BRANCH), BRANCH[1]),
+        (*HOME, "ผู้ใช้อาศัยอยู่ที่ กรุงเทพ ผู้ใช้ชอบกาแฟ", "ผู้ใช้ชอบกาแฟ"),
+        (
+            "ຜູ້ໃຊ້ເຮັດວຽກຢູ່ທະນາຄານ ສາຂາວຽງຈັນ",
+            "ຜູ້ໃຊ້ເຮັດວຽກຢູ່ທະນາຄານ ສາຂາປາກເຊ",
+            "ຜູ້ໃຊ້ເຮັດວຽກຢູ່ທະນາຄານ ສາຂາວຽງຈັນ ຜູ້ໃຊ້ມັກກາເຟ",
+            "ຜູ້ໃຊ້ມັກກາເຟ",
+        ),
+    ],
+    ids=["thai", "thai-both-values", "thai-space-of-the-text", "lao"],
+)
+def test_a_restatement_that_holds_a_space_is_masked_whole(old, new, text, left) -> None:
+    assert _masked(old, new, text) == (left, 2)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "text"),
+    [
+        # The user lives with his mother. She works in Bangkok.
+        (*HOME, "ผู้ใช้อาศัยอยู่กับแม่ แม่ทำงานที่กรุงเทพ"),
+        # The user works at the bank. It opened a new branch in Bangkok.
+        (*BRANCH, "ผู้ใช้ทำงานที่ธนาคาร ธนาคารเปิดสาขาใหม่ในกรุงเทพ"),
+        # An end mark parts two sentences, whatever they share.
+        (*BRANCH, "ผู้ใช้ทำงานที่ธนาคาร! สาขากรุงเทพ"),
+    ],
+)
+def test_neighbours_that_only_together_hold_the_old_words_stay(old, new, text) -> None:
+    assert _masked(old, new, text) == (text, 0)
