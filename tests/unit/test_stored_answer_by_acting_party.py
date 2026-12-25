@@ -159,8 +159,10 @@ class _Callers:
 def _wired(monkeypatch: pytest.MonkeyPatch, handler: Any) -> _Callers:
     """The probe behind the real router, the real MCP tool call, the real read scope gate
     and the real idempotency decision, over a store stand-in keyed as the decision keys
-    it. Each bearer verifies as its made-up token, `sa:ci` is a trusted caller, no bot has
-    a daily cost bound and a token pinned to an end user may call the probe."""
+    it. The MCP tool call is entered below the endpoint's token screen, which refuses an
+    end user's token. Each bearer verifies as its made-up token, `sa:ci` is a trusted
+    caller, no bot has a daily cost bound and a token pinned to an end user may call the
+    probe."""
     ran: list[str] = []
 
     async def _run(inp: Any) -> _Out:

@@ -694,6 +694,36 @@ def test_a_holder_never_reaches_the_client(
     assert "host-1" not in json.dumps(refused.to_detail()) and "host-1" not in caplog.text
 
 
+def test_the_turn_key_of_a_call_through_a_party_holds_the_party_in_its_client_key_alone(
+    cluster: FakeCluster,
+) -> None:
+    """A turn through a party is claimed under the key whose client key names the party
+    and which holds no party beside it: a lock under that key refuses the claim."""
+    owner = idempotency.scope(
+        json.dumps(["sa:ci", KEY]),
+        org=ORG,
+        subject="alice",
+        operation="assistant.ask",
+        pinned_user="",
+        acting_parties={},
+        filed_under=ORG,
+    )
+    cluster.locks[f"assistant-turn:{owner.key}"] = {
+        "holder": "host-1:42:abcd#not-a-run",
+        "renewed": cluster.now(),
+        "ttl": 60,
+    }
+
+    async def run() -> AnswerAlreadyStartedError:
+        through = _caller(impersonated_by="sa:ci")
+        with cluster.on(cluster.replica("a")):
+            with pytest.raises(AnswerAlreadyStartedError) as refused:
+                await turn_keys.claim(through, ORG, turn_key=KEY, run_id=_RUN)
+        return refused.value
+
+    assert asyncio.run(run()).extra == {"reason": "running", "run_id": ""}
+
+
 def test_a_crashed_holder_frees_the_key_at_its_ttl(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:
