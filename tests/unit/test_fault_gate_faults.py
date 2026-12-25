@@ -1,6 +1,6 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
-counts each fault's refusals and resumption within its own window, and a step that reads
-a replica does it off the loop the workload sends on."""
+counts each fault's refusals and resumption within its own window, and the late-send
+check reads each replica off the loop the workload sends on."""
 
 from __future__ import annotations
 
