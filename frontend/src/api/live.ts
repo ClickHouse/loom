@@ -55,6 +55,11 @@ export interface LiveOperationRow {
   probe_state: "ok" | "failing" | "unknown";
   probed_at: string | null;
   probe_reason: string;
+  /** Whose credential a call is sent with: the operation's own mode, else the source's; a
+   *  server a release behind leaves it and `attested` out. */
+  credential_mode?: CredentialMode;
+  /** A mapped operation sending a POST that the admin attested only reads. */
+  attested?: boolean;
 }
 
 /** One operation approving a spec adds, changes or removes: the keys that differ, with
@@ -176,6 +181,10 @@ export interface LiveSourceRow {
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
   promql?: PromqlOptions | null;
+  worker_id?: string | null;
+  profile_digest?: string | null;
+  account_profile_digest?: string | null;
+  placement_values?: string[] | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;

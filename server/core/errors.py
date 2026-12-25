@@ -262,12 +262,16 @@ class ValidationError(LoomServerError):
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
     `engine_unavailable` for an engine this build does not serve; `live.source.add` with
-    `credential_required` for a call that must send the credential. Nothing was stored, and
-    a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
+    `credential_required` for a call that must send the credential, and with
+    `engine_unavailable` for a mapped source on a deployment without the Postgres storage
+    authority or without a source worker of that worker id. Nothing was stored, and a
+    rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
     `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
-    sentence) for a spec that fails its checks, `card_unknown` with `field` for card text
-    that names a table the source may not read or a column its table lacks, and
-    `description_lint` with `findings` for the source's description, a table's card text,
+    sentence) for a spec that fails its checks, `attestation_missing` and `operation` for
+    a mapped operation sending a POST that `attest_read_posts` does not attest only reads,
+    `card_unknown` with `field` for card text that names a table the source may not read
+    or a column its table lacks, and `description_lint` with `findings` for the source's
+    description, a table's card text,
     an operation's title, description, tags or parameter description that instructs
     agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
     control character; `live.source.approve` with `digest_mismatch` for a digest that is

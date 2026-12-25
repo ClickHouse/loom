@@ -45,7 +45,7 @@ from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
 from server.settings import settings
 from tests.fixtures.live.audience import ALONE, GROUP, real_reach
-from tests.fixtures.live.audit import audit_rows
+from tests.fixtures.live.audit import audit_rows, drained
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
 from tests.unit import clickhouse_local
@@ -205,11 +205,6 @@ def catalogue(monkeypatch: pytest.MonkeyPatch, store: Store) -> Catalogue:
     monkeypatch.setattr(sources, "ready_heads", ready_heads)
     monkeypatch.setattr(spec_store, "active_operations", active_operations)
     return held
-
-
-async def _drain() -> None:
-    while pending := [t for t in broker._TASKS if not t.done()]:
-        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _input(*calls: dict[str, Any], **kw: Any) -> LiveQueryInput:
@@ -1101,7 +1096,7 @@ async def test_raising_router_cancels_legs_and_returns_every_reserved_byte(
         await query.handle_live_query(_input(_call(), _call("team/composite/weekly")))
     assert cancelled == ["c0"]
     assert broker._RESULTS.reserved == 0
-    await _drain()
+    await drained()
     [leg] = [r["subject"] for r in rows if r["event"] == "live.leg"]
     assert (leg["state"], leg["reason"]) == ("cut_off", "deadline")
 

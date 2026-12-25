@@ -21,8 +21,10 @@ transport:
 mount. `add_profile` and `remove_profile` change the worker's profiles and install
 one `WorkerRoutes` over every live profile and each organization's account profile.
 An approved profile's digest covers its organizations, so each organization has its
-own account profile, `account_profile_digest(org)`. `bearers` maps a person to the
-bearer token their account on it holds, for a test that enrolls accounts to fill.
+own account profile, `account_profile_digest(org)`. `account(org, person, bearer)`
+writes the record an enrollment of a person's account on it leaves in the mount, and
+`bearers` maps each person so enrolled to the bearer token their account holds; Loom's
+own account row is the test's to write.
 """
 
 from __future__ import annotations
@@ -165,6 +167,30 @@ class Companion:
             self._accounts[profile.digest] = profile
             self._build()
         return profile.digest
+
+    def account(self, org: str, person: str, bearer: str) -> UUID:
+        """The connection of `person`'s active account on `org`'s account profile, whose
+        record holds `bearer` for `ACCOUNT_AUDIENCE`."""
+        connection = uuid4()
+        binding = {
+            "worker_id": str(self.worker_id),
+            "org": org,
+            "owner": person,
+            "connection_id": str(connection),
+            "generation": 1,
+            "profile_digest": self.account_profile_digest(org),
+        }
+        record = {
+            "auth": "bearer",
+            "audience": ACCOUNT_AUDIENCE,
+            "token": bearer,
+            "expires_at": 2**40,
+        }
+        self.mount.seed(
+            f"{self.worker_id}/{connection}", {"binding": binding, "state": "active", **record}
+        )
+        self.bearers[person] = bearer
+        return connection
 
     def profile_for(self, org: str, live_ops: Sequence[Mapping[str, Any]]) -> LiveProfile:
         """A live profile of `live_ops` for `org`, over the protocol server when they

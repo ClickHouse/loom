@@ -122,6 +122,7 @@ from server.live.domain.model import (
     Runner,
     SourceRow,
     Spec,
+    op_mode,
 )
 from server.live.domain.spec import (
     Bound,
@@ -278,12 +279,13 @@ def parse_address(op: str) -> tuple[str, str, str] | None:
     return namespace, name, operation
 
 
-def _source(reg: Registration) -> LiveCallSource:
+def _source(reg: Registration, op: Operation | None = None) -> LiveCallSource:
+    """The source a call reads, under the mode a call of `op` runs with (`op_mode`)."""
     return LiveCallSource(
         namespace=reg.namespace,
         name=reg.source_name,
         engine=reg.engine,
-        credential_mode=reg.credential_mode,
+        credential_mode=op_mode(op, reg),
     )
 
 
@@ -377,14 +379,14 @@ async def resolve(
     head = await registrations.head(org, namespace, name)
     if head is None:
         return not_found(call_id, call.op)
-    source = _source(head)
     adapter = engines.adapter(head.engine)
     if adapter is None or adapter.runner is None:
-        return _registration_refused(call_id, call.op, source)
+        return _registration_refused(call_id, call.op, _source(head))
     spec = await registrations.active_spec(head)
     op = spec.operations.get(operation) if spec is not None else None
     if op is None or await reach.audience_admits(namespace, op.audience) is not True:
         return not_found(call_id, call.op)
+    source = _source(head, op)
     reduction = None
     if call.reduce is not None:
         if extra := next((f for f in _WHOLE_ONLY if getattr(call, f) not in (None, False)), None):

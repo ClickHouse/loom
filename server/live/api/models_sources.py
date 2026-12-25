@@ -1,6 +1,7 @@
 """A namespace's live sources: another ClickHouse or Postgres database, or a
 Prometheus-compatible query API, an agent reads at request time, each registered by a
-namespace admin with a sealed credential on a vetted host, and the named operations of its
+namespace admin with a sealed credential on a vetted host, or a mapped source whose
+operations the source worker runs from a live profile; and the named operations of its
 spec, which an admin approves by digest."""
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ import json
 import re
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -28,9 +30,11 @@ from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.domain import promql
 from server.live.domain.model import (
     COLUMN_PATTERN,
+    DIGEST_PATTERN,
     NAME_PATTERN,
     OBJECT_PATTERN,
     OBJECTS_MAX,
+    OPERATION_PATTERN,
     VALUE_COLUMN_PATTERN,
     CheckState,
     CredentialMode,
@@ -74,6 +78,7 @@ def _spelled_host(host: str) -> str:
 
 
 _Object = Annotated[str, Field(pattern=OBJECT_PATTERN)]
+_Digest = Annotated[str, Field(pattern=DIGEST_PATTERN)]
 _Host = Annotated[str, Field(min_length=1, max_length=253), AfterValidator(_spelled_host)]
 
 
@@ -211,22 +216,27 @@ class PromqlOptions(ClosedModel):
 
 
 class LiveSourceAddInput(PerItemInput, AudienceInput):
-    """Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for
-    live reads, or re-add one to change it. Loom runs the engine's checklist (the host,
-    TLS, the credential, and the user's or role's read-only checks or PromQL's matchers
-    and caps) before it stores anything, and seals the credential. On a re-add, every
-    field left out keeps its stored value."""
+    """Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a
+    mapped source whose operations the source worker runs, for live reads, or re-add one
+    to change it. Loom runs the engine's checklist (the host, TLS, the credential, and the
+    user's or role's read-only checks or PromQL's matchers and caps; for a mapped source,
+    the source worker and its approved profiles) before it stores anything, and seals a
+    credential. On a re-add, every field left out keeps its stored value."""
 
     org: str
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
-    engine: Literal["clickhouse", "postgres", "promql"] = Field(
+    engine: Literal["clickhouse", "postgres", "promql", "mapped"] = Field(
         default="clickhouse",
-        description="The engine: clickhouse or postgres for a database, or promql for a "
-        "Prometheus-compatible query API; default clickhouse.",
+        description="The engine: clickhouse or postgres for a database, promql for a "
+        "Prometheus-compatible query API, or mapped for operations the source worker runs; "
+        "default clickhouse.",
     )
     credential_mode: CredentialMode = Field(
-        default="service", description="Whose credential the source reads with; default service."
+        default="service",
+        description="Whose credential the source reads with, default service; a mapped "
+        "source's operations each run under the mode they name (service when none), and "
+        "`connected` or `obo` here makes the add check the account profile.",
     )
     host: _Host | None = Field(default=None, description="The database's host name or IP literal.")
     # None after a re-add's merge takes the engine's default port.
@@ -297,6 +307,25 @@ class LiveSourceAddInput(PerItemInput, AudienceInput):
         default=None,
         description="A promql source's options; required on its first add, kept when a "
         "re-add leaves it out.",
+    )
+    worker_id: UUID | None = Field(
+        default=None, description="A mapped source's source worker, by worker id."
+    )
+    profile_digest: _Digest | None = Field(
+        default=None,
+        description="The live profile a mapped source's operations run from, by its digest.",
+    )
+    account_profile_digest: _Digest | None = Field(
+        default=None,
+        description="The approved profile whose person accounts a mapped source's "
+        "`connected` and `obo` operations read with, by its digest.",
+    )
+    placement_values: list[Annotated[str, Field(min_length=1, max_length=256)]] | None = Field(
+        default=None,
+        max_length=256,
+        description="The values of a mapped operation's placement column whose rows the "
+        "source returns; with none declared, an operation with a placement column returns "
+        "no rows.",
     )
     # Not on the wire: the ad hoc switch the add stored (0, 30 or 40), for its audit row.
     _ad_hoc_stored: int | None = PrivateAttr(default=None)
@@ -393,6 +422,10 @@ class LiveOperationCard(BaseModel):
     probed_at: datetime | None = None
     # Why the last probe failed; "" when it passed or none ran.
     probe_reason: str = ""
+    # Whose credential a call is sent with: the operation's own mode, else the source's.
+    credential_mode: CredentialMode = "service"
+    # A POST the admin attested only reads.
+    attested: bool = False
 
 
 class LiveOpChange(BaseModel):
@@ -496,6 +529,15 @@ class LiveSourceRow(ProjectedRow, AudienceEcho):
     hop_grant_issuer: str | None = None
     # A promql source's options as stored.
     promql: PromqlOptions | None = None
+    # The source worker that runs a mapped source's operations, by worker id.
+    worker_id: str | None = None
+    # The live profile a mapped source's operations run from, by its digest.
+    profile_digest: str | None = None
+    # The approved profile whose person accounts a mapped source's `connected` and `obo`
+    # operations read with, by its digest.
+    account_profile_digest: str | None = None
+    # The values of a mapped operation's placement column whose rows the source returns.
+    placement_values: list[str] | None = None
     # Whether the source's own ad hoc SQL switch is on at the role this deployment asks,
     # whatever live_sql_enabled says.
     ad_hoc_sql_stored: bool | None = None
@@ -568,7 +610,14 @@ class LiveSourceSetSpecInput(BaseModel):
     spec: dict[str, Any] = Field(
         description="The spec: `operations`, each with its statement or view, typed "
         "parameters, declared columns and golden parameters, and the card texts "
-        "`description` and `cards`; at most 256 KiB of JSON."
+        "`description` and `cards`; for a mapped source, `live_ops`, the live profile's "
+        "operations; at most 256 KiB of JSON."
+    )
+    attest_read_posts: list[Annotated[str, Field(pattern=OPERATION_PATTERN)]] = Field(
+        default_factory=list,
+        max_length=64,
+        description="A mapped source's operations sending a POST that the admin attests "
+        "only read; an operation sending a POST is refused without it.",
     )
 
     @field_validator("spec")

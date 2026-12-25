@@ -60,6 +60,8 @@ OBJECTS_MAX: Final = 256
 VALUE_COLUMN_PATTERN: Final = (
     r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
 )
+# A SHA-256 digest in lowercase hex, such as a live profile's.
+DIGEST_PATTERN: Final = r"^[0-9a-f]{64}$"
 
 # The actor of what the live plane does outside any caller's token: a leg run for no
 # caller, a re-check's verdict, a notice to a source's owners.
@@ -274,8 +276,9 @@ class Operation:
     tags: tuple[str, ...] = ()
     # What runs, in its engine's terms: one of {"sql": ...}, {"view": "<db>.<view>"} or
     # {"endpoint": ...} for ClickHouse, {"promql": ..., "query": "range" | "instant"} for
-    # PromQL.
-    body: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # PromQL, and for a mapped operation `live_op` (its object as the spec writes it) with
+    # what is read of it once per definition (`mapped.body_of`).
+    body: Mapping[str, Any] = field(default_factory=dict, repr=False)
     params: tuple[Param, ...] = ()
     # The (name, type) of each column it answers, in order, as the target reports them.
     columns: tuple[tuple[str, str], ...] = ()
@@ -286,6 +289,21 @@ class Operation:
     # The most rows its estimate may read; None: the registration's bound.
     estimate_max_rows: int | None = None
     cluster_reads: bool = False
+    # Whose credential a call is sent with; None: the registration's mode.
+    credential_mode: CredentialMode | None = None
+
+
+def op_mode(op: Operation | None, reg: Registration | SourceRow) -> CredentialMode:
+    """The credential mode a call of `op` runs under: the operation's own, else its
+    registration's."""
+    if op is not None and op.credential_mode is not None:
+        return op.credential_mode
+    return cast(CredentialMode, reg.credential_mode)
+
+
+def effective_mode(leg: Leg) -> CredentialMode:
+    """The credential mode a leg runs under (`op_mode`)."""
+    return op_mode(leg.operation, leg.registration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,7 +330,8 @@ class LiveItem:
     kind: str
     # At most 200 characters.
     content: str = field(default="", repr=False)
-    # "<namespace>/<source_name>/<id>"
+    # Set by the engine: "<namespace>/<source_name>/<id>", or a mapped operation's
+    # "live:<namespace>/<source_name>/<operation>/<id>".
     locator: str = ""
 
 
