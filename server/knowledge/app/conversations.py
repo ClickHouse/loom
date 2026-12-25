@@ -1030,21 +1030,20 @@ async def _probe(embedder: Any) -> Exception | None:
     try:
         with uncached():  # a vector cached by an earlier probe would answer for it
             await embedder.embed_many([PROBE_TEXT])
-    except Exception as e:  # noqa: BLE001 — any failed probe holds the walk
+    except Exception as e:  # noqa: BLE001 — a failed probe says nothing of the texts
         return _hold(e)
     return None
 
 
 def _hold(e: Exception) -> Exception:
     """`e` as a failure every turn of a call meets, one of `EMBED_HOLDS`: a refused key
-    (`refused_key`), the provider's refusal of the deployment's model or account
-    (`provider_refusal`), `e` itself when it is one, or, for any other failure (a
-    bearer-mode 401, whose next call reads the token again; an answer with no vector), the
-    embedder unavailable."""
+    (`refused_key`), any other refusal of the deployment's key, model or account
+    (`provider_refusal`), `e` itself when it is one, or, for any other failure (a 401 for
+    the bearer mode's workload token, whose next call reads the token again; an answer with
+    no vector), the embedder unavailable."""
     if refused := refused_key(e):
         return CredentialsRefused(refused)
-    # A 401 past `refused_key` is a bearer-mode one.
-    if isinstance(e, ConfigurationRefused) and e.response.status_code != 401:
+    if isinstance(e, ConfigurationRefused):
         return provider_refusal(e)
     if isinstance(e, EMBED_HOLDS):
         return e

@@ -1099,17 +1099,26 @@ def _refused(status: int) -> Exception:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("status", "held"), [(401, "CredentialsRefused"), (404, "ProviderRefusedError")]
+    ("status", "mode", "held"),
+    [
+        (401, "exchange", "CredentialsRefused"),
+        (401, "bearer", "ProviderRefusedError"),
+        (404, "exchange", "ProviderRefusedError"),
+    ],
+    ids=["key", "bearer-own-key", "model"],
 )
 async def test_a_refused_key_or_model_holds_the_walk_and_is_not_sent_a_turn_at_a_time(
-    store, embedder, monkeypatch, status: int, held: str
+    store, embedder, monkeypatch, status: int, mode: str, held: str
 ) -> None:
     """The provider refusing the deployment's key or model fails every turn alike: the
     walk's embed raises it and stores nothing, and a batch after the answer fails whole,
-    with no call a turn."""
+    with no call a turn. In the bearer mode, a 401 for a key the client sends itself is such
+    a refusal (`configuration_refusal`)."""
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
+    from server.settings import settings
 
+    monkeypatch.setattr(settings, "inference_workload_token_mode", mode)
     _lose_the_vector(monkeypatch)
     await h.handle_conversation_append(_turn("the deploy moved to friday"))
     await after_write.drain(timeout_s=1.0)
@@ -1141,7 +1150,7 @@ def _unexplained() -> list[tuple[Exception, str]]:
     return [
         (EgressRefused("embedder.test is not an allowed host"), "EgressRefused"),
         (GatewayRequiredError("embedder.test is not a gateway host"), "GatewayRequiredError"),
-        (_refused(401), "ProviderUnavailableError"),
+        (_answered(401), "ProviderUnavailableError"),
         (MalformedEmbedding("provider returned an empty embedding"), "ProviderUnavailableError"),
         (RuntimeError("the local model failed to load"), "ProviderUnavailableError"),
     ]
