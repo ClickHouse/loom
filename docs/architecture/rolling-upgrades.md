@@ -19129,17 +19129,16 @@ in ClickHouse as before.
      adds from the request: the clamp of `reply_chars`, the `include_per_item` entry, the
      audience echoed, the request's `degraded` notes, `ignored_args`, the namespace notes
      and the continuation as the listing names it. N-1 counts every null and leaves those
-     additions to the page margin. So over MCP N serves
-     longer pages than N-1, and at the default `mcp_reply_max_chars` it serves a copied
-     meeting of about 435 to 628 participants with no person keys, which N-1 refuses with
-     `reply_budget_too_small`. Each page names the next by the characters served
-     (`reply_offset`) and the digest of the text (`reply_set`), which both builds read
-     alike, so pages that N and N-1 serve in turn join to the same text; a continuation of
-     such a meeting that reaches N-1 is refused there as its first call is, and a retry
-     that reaches N serves it. HTTP (the graph room of a read without text too), each item
-     of a read of several documents and a page of the passages of a past read are measured
-     as dumped on both builds, every null with them, and leave what the reply adds to the
-     margin. Nothing is stored, so a
+     additions to the page margin. So over MCP N serves longer pages than N-1, and at the
+     default `mcp_reply_max_chars` it serves a copied meeting of about 435 to 628
+     participants with no person keys, which N-1 refuses with `reply_budget_too_small`.
+     Each page names the next by the characters served (`reply_offset`) and the digest of
+     the text (`reply_set`), which both builds read alike, so pages that N and N-1 serve in
+     turn join to the same text; a continuation of such a meeting that reaches N-1 is
+     refused there as its first call is, and a retry that reaches N serves it. HTTP (the
+     graph room of a read without text too), each item of a read of several documents and
+     a page of the passages of a past read are measured as dumped on both builds, every
+     null with them, and leave what the reply adds to the margin. Nothing is stored, so a
      rollback needs no step. `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_item_links_walk.py`, `tests/unit/test_knowledge_get_items.py` and
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
@@ -19368,7 +19367,39 @@ in ClickHouse as before.
      documents' wait rows (scope types `speaker_added` and `speaker_added_below`) and
      leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
 
-808. **The version of the head a privacy removal read** (`407_document_removal_version.sql`,
+808. **A `knowledge.get` page leaves its text the least page, and over MCP its graph's
+     continuations and a past read's passages are measured as sent** (no migration; no
+     stored form, wire field or setting differs). Over MCP N measures each continuation
+     in the graph of a read with `links` as the listing names it, which through
+     `loom_op` is 34 characters longer than its dump, so N cuts a graph with many node
+     cuts shorter than N-1, where N-1, measuring it as dumped, can leave the page too
+     little room and refuse it with `reply_budget_too_small`, and in a read of several
+     documents N holds that much more room for the least graph, so its items take less
+     of the budget than N-1's. A graph-alone continuation (`graph.cut.next`) that N-1
+     named under a tight budget can be refused when it reaches N, which measures each
+     continuation in the graph as rendered, while N-1 serves it. A least budget N names
+     measures every continuation at the widest `reply_chars`, so it is larger than N-1's
+     and serves the call sent back with it. Over MCP N measures a page of the passages
+     of a past read beside the rest of the answer as the reply sends it, and each
+     passage of a copied document as dumped and fenced, so an explained call's page of
+     such passages fits, where N-1's page is cut again by the transport and the passages
+     it leaves out are not served by the next page, and a lean call's page holds fewer
+     passages than N-1's. On both transports N refuses a budget that leaves a page less
+     than 256 characters of room, as the reply escapes the text, unless the rest of the
+     span fits, with `reply_budget_too_small` and the least budget that serves such a
+     page; N-1 serves a page of the few characters left, so at the default
+     `mcp_reply_max_chars` N refuses a copied meeting of about 625 to 628 participants
+     with no person keys, which N-1 serves in pages of fewer than 256 characters. Each
+     page names the next by the characters or passages served (`reply_offset`) and their
+     digest (`reply_set`), which both builds read alike, so the pages N and N-1 serve in
+     turn join; a continuation of a chain N-1 started under a budget that leaves a page
+     less than 256 characters is refused when it reaches N, as its first call is there,
+     and a retry that reaches N-1 serves it. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_item_links_walk.py`, `tests/unit/test_fetch_items_links.py`,
+     `tests/unit/test_knowledge_get_paging.py` and `tests/unit/test_untrusted_fence.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+809. **The version of the head a privacy removal read** (`407_document_removal_version.sql`,
      the column `removed_version` of `loom.document_removals` with a default of 0):
      nothing is gated. N writes on a record its privacy removal leaves `removed` the
      version of the head that removal read, 0 on every other record, and carries the
