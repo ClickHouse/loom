@@ -21,6 +21,8 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         declared=inp.namespaces,
         answer_reach=reach.current(),
         live=inp.live,
+        citation_retry=inp.citation_retry,
+        require_quotes=inp.require_quotes,
     )
     read = answer.answer_set
     return AssistantAskOutput(

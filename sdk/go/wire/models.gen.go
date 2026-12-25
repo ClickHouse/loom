@@ -414,13 +414,15 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	Audience   Optional[string]    `json:"audience,omitempty"`
-	Namespaces Optional[[]string]  `json:"namespaces,omitempty"`
-	Live       Optional[bool]      `json:"live,omitempty"`
-	Org        string              `json:"org"`
-	Namespace  string              `json:"namespace"`
-	Question   string              `json:"question"`
-	History    *[]AssistantMessage `json:"history,omitempty"`
+	Audience      Optional[string]    `json:"audience,omitempty"`
+	Namespaces    Optional[[]string]  `json:"namespaces,omitempty"`
+	Live          Optional[bool]      `json:"live,omitempty"`
+	CitationRetry *bool               `json:"citation_retry,omitempty"`
+	RequireQuotes *bool               `json:"require_quotes,omitempty"`
+	Org           string              `json:"org"`
+	Namespace     string              `json:"namespace"`
+	Question      string              `json:"question"`
+	History       *[]AssistantMessage `json:"history,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
@@ -449,6 +451,7 @@ type AssistantCitation struct {
 	Text            string                               `json:"text"`
 	Verified        *bool                                `json:"verified,omitempty"`
 	Reason          *string                              `json:"reason,omitempty"`
+	Quote           *string                              `json:"quote,omitempty"`
 	Ref             *string                              `json:"ref,omitempty"`
 	Anchor          *string                              `json:"anchor,omitempty"`
 	Title           *string                              `json:"title,omitempty"`

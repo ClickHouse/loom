@@ -4,6 +4,7 @@ one call of the answer whose receipt digest it starts."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -145,3 +146,60 @@ def test_a_live_citation_no_one_call_answered_is_not_verified_and_says_why() -> 
     # The full digest tells the two calls apart.
     (full,) = evidence.verify(f"[live:{second}]", [shared])
     assert full.verified
+
+
+QUOTE = "Deploys freeze from Friday noon until Monday morning."
+
+
+def test_a_memory_doc_or_live_citation_may_end_with_a_quote() -> None:
+    memory, doc, live = parse(
+        f'[memory:user/pref/a@b.com@v3 | "{QUOTE}"] '
+        f'[doc:handbook/deploys.md § Deploys > Freeze, revision 4 |"{QUOTE}" ] '
+        f'[live:0123456789ab  |  "{QUOTE}"]'
+    )
+    assert (memory.key, memory.version, memory.quote) == ("user/pref/a@b.com", "3", QUOTE)
+    assert (doc.source_uri, doc.section, doc.revision, doc.quote) == (
+        "handbook/deploys.md",
+        ("Deploys", "Freeze"),
+        "4",
+        QUOTE,
+    )
+    assert (live.digest, live.quote) == ("0123456789ab", QUOTE)
+    (plain,) = parse("[doc:handbook/deploys.md § Deploys]")
+    assert plain.quote == "" and plain.version == ""
+
+
+def test_a_quote_holding_a_bracket_a_double_quote_or_a_newline_or_past_its_bound_is_no_quote() -> (
+    None
+):
+    for text in (
+        '[doc:a.md | "Deploys [freeze] on Fridays at noon"]',
+        '[doc:a.md | "Deploys "freeze" on Fridays at noon"]',
+        '[doc:a.md | "Deploys freeze\non Fridays at noon"]',
+        '[doc:a.md | "' + "a" * 2001 + '"]',
+        '[memory:a@b.org@v1 | "Deploys [freeze] on Fridays at noon"]',
+        '[live:0123456789ab | "' + "a" * 2001 + '"]',
+    ):
+        assert all(c.quote == "" for c in parse(text)), text
+    (longest,) = parse('[doc:a.md | "' + "a" * 2000 + '"]')
+    assert (longest.source_uri, len(longest.quote)) == ("a.md", 2000)
+    (memory,) = parse(f'[memory:a@b.org@v1712345678901234567 | "{QUOTE}"]')
+    assert (memory.key, memory.version, memory.quote) == ("a@b.org", "1712345678901234567", QUOTE)
+
+
+def test_two_quoted_citations_on_one_line_stay_apart() -> None:
+    first, second = parse(f'[doc:a.md | "{QUOTE}"] and [doc:b.md § Notes | "{QUOTE[:30]}"]')
+    assert (first.source_uri, first.quote) == ("a.md", QUOTE)
+    assert (second.source_uri, second.section, second.quote) == ("b.md", ("Notes",), QUOTE[:30])
+    # Two quotes of one source are two citations.
+    assert [c.quote for c in parse(f'[doc:a.md | "{QUOTE}"] [doc:a.md | "{QUOTE[:30]}"]')] == [
+        QUOTE,
+        QUOTE[:30],
+    ]
+
+
+def test_a_long_unterminated_marker_is_rejected_quickly() -> None:
+    for text in ("[doc:" + "a" * 100_000, "[memory:" + "x@" * 50_000, "[live:" + "a" * 100_000):
+        started = time.perf_counter()
+        assert parse(text) == []
+        assert time.perf_counter() - started < 0.5

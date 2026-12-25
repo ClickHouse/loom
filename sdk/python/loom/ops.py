@@ -8235,7 +8235,12 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"live": "live", "namespaces": "namespaces_read", "audience": "audience"},
+    "assistant.ask": {
+        "live": "live",
+        "namespaces": "namespaces_read",
+        "require_quotes": "",
+        "audience": "audience",
+    },
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
     "blacklist.list": {"audience": "audience"},
     "code.agent_use": {"audience": "audience"},
@@ -8843,6 +8848,8 @@ class AssistantAskInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
+    citation_retry: NotRequired[bool]
+    require_quotes: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     question: Required[str]
@@ -8858,6 +8865,8 @@ class AssistantAskBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
+    citation_retry: NotRequired[bool]
+    require_quotes: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     question: Required[str]
@@ -8887,6 +8896,7 @@ class AssistantCitation(TypedDict, total=False):
     text: Required[str]
     verified: NotRequired[bool]
     reason: NotRequired[str]
+    quote: NotRequired[str]
     ref: NotRequired[str]
     anchor: NotRequired[str]
     title: NotRequired[str]

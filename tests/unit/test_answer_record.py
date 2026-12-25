@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.assistant.api.models import AssistantAskInput
-from server.assistant.app import agent, answer_record, ask, routes, runtime
+from server.assistant.app import agent, answer_record, ask, evidence, routes, runtime
 from server.assistant.app.feedback import Labeler
 from server.assistant.app.tools import Receipt
 from server.assistant.domain.answer_set import AnswerSet
@@ -273,9 +273,12 @@ async def test_the_last_event_says_whether_the_run_takes_a_label(
         return []
 
     monkeypatch.setattr(runtime.citation_rows, "fill", filled)
-    monkeypatch.setattr(runtime.citations, "unknown_names", known)
+    monkeypatch.setattr(evidence.names, "unknown_names", known)
     fleet[0] = ready
     answer = _answer()
+    # The final text's checks, as the answer's last model turn took them.
+    assert answer.state is not None
+    answer.state.checked = await evidence.check(TEXT, answer.state.receipts, require_quotes=False)
     event = json.loads((await runtime._checked(_ticket(), answer)).decode().removeprefix("data: "))
     assert (event["object"], event["id"]) == ("loom.citations", answer.run_id)
     assert (event["feedback_recorded"], event["feedback_note_chars"]) == (recorded, note_chars)

@@ -73,11 +73,12 @@ EVERY_FIELD = {
     "fetched_at": None,
     "row_count": None,
 }
-# Every field a verified citation may carry beyond the check itself, as an unread one has it.
+# Every field a verified citation may carry beyond the check itself, as an unread one has
+# it. A quote is the answer's own, verified or not.
 EMPTY = {
     name: field.get_default(call_default_factory=True)
     for name, field in AssistantCitation.model_fields.items()
-    if name not in {"kind", "text", "verified", "reason", "ref", "anchor"}
+    if name not in {"kind", "text", "verified", "reason", "ref", "anchor", "quote"}
 }
 
 

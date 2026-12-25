@@ -6,11 +6,14 @@
  * the answer ends. An answer that began is never resent: asking again is a new answer,
  * with its own spend. `namespaces` names more namespaces for the answer to read beside its
  * own, `audience` the reader it is written for: the answer reads only what that reader
- * may also read, and `live: false` runs no live operation.
+ * may also read, and `live: false` runs no live operation. A citation that fails its check
+ * gets the answer one correction turn unless `citationRetry: false`, and
+ * `requireQuotes: true` refuses an answer whose doc, memory or live citation carries no
+ * verified quote.
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
- *       else console.log(event.answer.citations.filter((c) => c.verified));
+ *       else if (event.type === "answer") console.log(event.answer.citations.filter((c) => c.verified));
  *     }
  *
  * `feedback` labels an answer's run (`answer.runId`) once the answer says it takes one
@@ -41,6 +44,9 @@ const APPLIED: Readonly<Record<string, string>> = {
   audience: "audience",
   live: "live",
 };
+/** The citation kinds that carry a quote: under `requireQuotes`, one of them without a quote
+ *  shows the server did not apply the option. */
+const QUOTED_KINDS: ReadonlySet<string> = new Set(["doc", "memory", "live"]);
 
 /** One citation the answer wrote, whether Loom verified it, and why not. A verified
  *  citation also carries what the item of the read it matched holds; each such field is
@@ -98,6 +104,9 @@ export interface AssistantCitation {
   fetchedAt: string;
   /** For live: how many rows the call answered; null otherwise. */
   rowCount: number | null;
+  /** The quote a doc, memory or live citation ends with, as written; '' for none. A verified
+   *  citation's quote is in the text of the item it matched. */
+  quote: string;
 }
 
 /** How far an answer rests on what Loom holds: `supported`, `unsupported`, `unchecked` or
@@ -158,7 +167,12 @@ export interface AnswerFeedback {
   recorded_at: string;
 }
 
-export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
+/** `textRetry`: the text yielded so far is void, and the answer writes it again; the
+ *  answer's text holds only what follows. */
+export type AssistantEvent =
+  | { type: "text"; text: string }
+  | { type: "textRetry" }
+  | { type: "answer"; answer: AssistantAnswer };
 
 export interface AssistantTurn {
   role: "user" | "assistant";
@@ -182,6 +196,13 @@ export interface AskInput {
   /** `false` runs no live operation. A server that did not apply it throws
    *  `NotAppliedError` once the answer ends. */
   live?: boolean;
+  /** `false` turns off the answer's one correction turn for a citation or name that fails
+   *  its check; on by default. */
+  citationRetry?: boolean;
+  /** `true` refuses an answer whose doc, memory or live citation carries no verified quote.
+   *  A server that did not apply it (such a citation without a quote) throws
+   *  `NotAppliedError` once the answer ends. */
+  requireQuotes?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -205,6 +226,8 @@ export function assistantChat(transport: Transport): AssistantChat {
     if (input.namespaces !== undefined) options.namespaces = [...input.namespaces];
     if (input.audience) options.audience = input.audience;
     if (input.live !== undefined) options.live = input.live;
+    if (input.citationRetry !== undefined) options.citation_retry = input.citationRetry;
+    if (input.requireQuotes) options.require_quotes = true;
     const body: Record<string, unknown> = {
       stream: true,
       messages: [...(input.history ?? []), { role: "user", content: input.question }],
@@ -285,9 +308,10 @@ export function assistantChat(transport: Transport): AssistantChat {
             throw errorFromResponse(ASSISTANT_ROUTE, count(error.status) || 503, { detail: error }, requestId);
           }
           const text = fold(event, answer, echo);
-          if (text) {
+          const retried = event.object === "loom.text_retry";
+          if (text || retried) {
             pause();
-            yield { type: "text", text };
+            yield retried ? { type: "textRetry" } : { type: "text", text };
             touch();
           }
         }
@@ -298,6 +322,8 @@ export function assistantChat(transport: Transport): AssistantChat {
         throw new LoomError(`${ASSISTANT_ROUTE}: the stream ended before the answer began`, { requestId });
       if (!complete) throw new LoomError(`${ASSISTANT_ROUTE}: the stream ended before completion`, { requestId });
       const missing = missingFields(APPLIED, options, echo, false);
+      if (input.requireQuotes && answer.citations.some((c) => QUOTED_KINDS.has(c.kind) && !c.quote))
+        missing.push("require_quotes");
       if (missing.length) throw notAppliedError(ASSISTANT_ROUTE, missing, false, { requestId });
       pause();
       yield { type: "answer", answer };
@@ -449,6 +475,7 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     parameterDigest: text(c.parameter_digest),
     fetchedAt: text(c.fetched_at),
     rowCount: typeof c.row_count === "number" && Number.isInteger(c.row_count) ? c.row_count : null,
+    quote: text(c.quote),
   };
 }
 
@@ -479,6 +506,11 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
   }
   // The steps so far, while the answer streams: the answer carries them once it ends.
   if (event.object === "loom.step") return "";
+  if (event.object === "loom.text_retry") {
+    // The corrected text follows: no earlier piece is part of the answer.
+    answer.text = "";
+    return "";
+  }
   answer.runId ||= String(event.id ?? "");
   answer.model ||= String(event.model ?? "");
   if (isObject(event.usage)) {

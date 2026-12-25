@@ -43,6 +43,9 @@ export interface Citation {
   fetchedAt?: string;
   rowCount?: number | null;
   complete?: boolean;
+  /** The quote a doc, memory or live citation ends with, as written; "" for none. A verified
+   *  citation's quote is in the text of the item it matched. */
+  quote?: string;
 }
 
 /** One tool call the answer made, as its ledger row shows it (server/assistant/domain/steps.py):
@@ -94,6 +97,9 @@ export interface ChatHandlers {
   /** The answer's text is complete and its citations are being checked (`loom.text_done`;
    *  a server that sends none goes straight to `onCitations`). */
   onTextDone?: () => void;
+  /** The text so far is void: a citation or name failed its check and the answer writes
+   *  its text again (`loom.text_retry`); the pieces that follow are the whole answer. */
+  onTextRetry?: () => void;
 }
 
 function citationOf(raw: unknown): Citation | null {
@@ -106,6 +112,7 @@ function citationOf(raw: unknown): Citation | null {
     reason: str(raw.reason),
     ref: str(raw.ref),
     anchor: str(raw.anchor),
+    ...(typeof raw.quote === "string" && raw.quote !== "" && { quote: raw.quote }),
     ...(raw.kind === "live" && {
       operation: str(raw.operation),
       fetchedAt: str(raw.fetched_at),
@@ -156,6 +163,10 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   }
   if (chunk.object === "loom.text_done") {
     on.onTextDone?.();
+    return false;
+  }
+  if (chunk.object === "loom.text_retry") {
+    on.onTextRetry?.();
     return false;
   }
   const choices = Array.isArray(chunk.choices) ? chunk.choices : [];

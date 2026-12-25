@@ -371,14 +371,23 @@ the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token usage, 
 `citations` the server checked, each an `AssistantCitation` with `verified`, `reason` and
 `ref`, and for a verified one the display fields of the item it matched, such as `title`,
 `link`, `date` and `snippet` ([citation fields](../architecture/assistant.md#citation-fields);
-empty from an older server); `.verified` holds the verified ones), and its `support`
+empty from an older server), and the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes)); `.verified` holds the verified ones), and
+its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it read, one `AssistantStep` (`op`, `text`, `ok`) per tool
 call ([steps](../architecture/assistant.md#steps); empty from an older server, and when
 the server could not read the run (a run that made no call has none either)), with
 `steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones.
-The live `loom.step` events and `loom.text_done` are skipped. `namespaces=[...]` names
+The live `loom.step` events and `loom.text_done` are skipped. A citation or name that
+fails its check gets the answer one correction turn, whose `loom.text_retry` event voids
+the text yielded so far: the `AssistantAnswer`'s `text` holds only the corrected one
+([the correction turn](../architecture/assistant.md#the-correction-turn));
+`citation_retry=False` turns it off. `require_quotes=True` refuses an answer whose doc,
+memory or live citation carries no verified quote, and an answer from a server that did
+not apply it, one with such a citation without a quote, raises `NotAppliedError`.
+`namespaces=[...]` names
 more namespaces to read and `audience=` the reader the answer is written for, sent in the
 body's `loom` object ([answer sets](../architecture/answer-sets.md)); the answer's
 `namespaces_read`, `namespaces_unread_count` and `audience` say what it read (empty from

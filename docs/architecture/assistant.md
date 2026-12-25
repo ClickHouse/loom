@@ -82,7 +82,8 @@ a returned source and section; a help citation requires text from `help.get` for
 page or section. An outline from a truncated or continuation read supplies no evidence
 for unread sections.
 A SQL block must match a successful `insights.query` statement. A citation no receipt
-verifies does not withhold the answer: it ends with that citation marked `verified: false`
+verifies gets the answer one [correction turn](#the-correction-turn); one still unverified
+after it does not withhold the answer: it ends with that citation marked `verified: false`
 and the reason, as the whole answer and `assistant.ask` return it and as the stream's last
 event sends it, and the answer's support is `unsupported` unless another citation verified.
 An operation or setting name the build neither serves nor documents is listed in
@@ -130,6 +131,59 @@ that receipt; redacted rows cannot verify it. Current-value questions use curren
 reads. Population questions use `namespace.inventory`, keeping its read scope,
 observed-agent and member distinction, totals, bounded top lists and incomplete
 reasons. A complete count does not make a shorter top list exhaustive.
+
+### Quotes
+
+A doc, memory or live citation may end with a quote, after any revision:
+`[doc:guides/refunds.md § Policy | "Refunds take five business days"]`. The quote is words
+copied from a result the answer read, with no double quote, square bracket or line break,
+so a marker stays on one line. It verifies only when, folded (NFKC-normalized, Markdown and
+HTML markup removed, each run of whitespace one space, casefolded), it is 20 to 600
+characters long and part of the folded text of an item that verifies the citation: the
+text fields and memory value of the hit, row or read that names its source and section,
+or the rows of the one live call it names. The first such item holding the quote gives
+the citation its fields, and a quote held only by a hit of another source or section
+verifies nothing. A quote over 2,000 characters is no quote: its marker is then no
+citation, or one of a source the answer did not read. `quote` on the citation is the quote as written. Each check ends with one reason:
+
+| Reason                                                                | When                                                           |
+| --------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `this answer did not read this source`                                | No receipt names the source.                                   |
+| `the source was read, but no result returned this section`            | A receipt names the document, none of its results the section. |
+| `the quote is not in the text this answer read`                       | No item that verifies the citation holds the quote.            |
+| `a quote must be 20 to 600 characters`                                | The folded quote is shorter or longer.                         |
+| `this answer requires a quote on every doc, memory and live citation` | `require_quotes` is on and the citation carries no quote.      |
+
+`require_quotes` (an `assistant.ask` field and the chat route's `loom.require_quotes`;
+false by default) makes a doc, memory or live citation without a quote fail its check,
+and adds one sentence saying so after the caller context, so the instructions before it
+stay the same for every answer. An answer whose final text, after any correction turn,
+still holds an unverified doc, memory or live citation is then refused: `ASSISTANT_UPSTREAM_FAILED`,
+`unverified_citation`. Help, code and sql citations take no quote and keep their own
+rules under either value. `loom.assistant.quote_checks` counts each check of a quote by
+result, and each citation `require_quotes` failed for carrying none
+([telemetry](../features/observability/telemetry.md)). Quotes leave only in the answer:
+no ledger row, log line or table holds them.
+
+### The correction turn
+
+When the check of an answer's final text finds a citation that failed or a name the
+build neither serves nor documents, the answer gets one correction turn, unless the
+request sets `citation_retry` (an `assistant.ask` field and the chat route's
+`loom.citation_retry`; true by default) to false or no model turn is left under
+`assistant_max_steps`. The stream sends `loom.text_retry`, which voids the text streamed
+so far, and the model gets its text back with one message listing each failed citation,
+cut to 300 characters, and each unknown name with its fixed reason, at most 20 lines. The
+message is host text: it holds nothing a read returned. The model may read again, and
+the turn counts against the step, tool, token and cost budgets as any turn does. Its
+text then streams, and the answer's text (the whole response, `assistant.ask`'s
+`answer`, the SDKs' answers and Ask AI's) holds only the corrected one. There is one
+correction turn at most, and its check is final. Its log line carries the run id, the
+failure names and how many names were unknown, never a citation's text.
+
+A streamed answer with a correction turn sends its text, `loom.text_retry`, the corrected
+text, `loom.text_done`, `loom.citations` and `[DONE]`. A client that posts only after
+`loom.citations` shows one text.
 
 ### Citation fields
 
@@ -271,6 +325,7 @@ text, statement or path reaches a client.
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `unverified_citation` (under `require_quotes`)                                                                                    | `error`         | The answer's sources could not be checked; ask again.                                                  | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed` or any other                                                                                        | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
 | `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 | `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
@@ -973,6 +1028,14 @@ read-only database boundary; a model never receives database credentials.
 
 ## Rolling upgrades
 
+A build a release behind runs no correction turn and never sends `loom.text_retry`. Its
+`assistant.ask` names `citation_retry` and `require_quotes` in `ignored_args`, and its
+chat route ignores both; both SDKs raise `NotAppliedError` when `require_quotes` was sent
+and the answer carries a doc, memory or live citation without a quote. It parses a quoted
+marker as no citation, and its instructions never teach one. An SDK or a dashboard bundle
+a release behind, reading a current server, shows the voided and the corrected text
+joined until it is updated or reloaded.
+
 Migration 408 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
 table until every live replica runs that migration, since an older replica's erasure has
 no step for it: until then an answer streams with no record (`feedback_recorded` false,
@@ -998,7 +1061,9 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 - `server/assistant/app/answer_set.py`: the namespaces an answer reads.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
-- `server/assistant/app/evidence.py`: citation receipts.
+- `server/assistant/app/evidence.py`: citation receipts and quotes.
+- `server/assistant/domain/corrections.py`: citation failure reasons and the correction
+  message.
 - `server/assistant/app/answer_record.py`, `feedback.py`: an answer's record and its
   labels.
 - `server/assistant/app/search_results.py`: document reads as provider search results.

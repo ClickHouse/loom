@@ -9,6 +9,7 @@ from typing import Annotated, Any, Final, Literal
 from pydantic import BaseModel, Field
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.citations import QUOTE_PARSE_CHARS
 from server.assistant.domain.feedback import (
     MAX_NOTE_CHARS,
     RUN_ID_PATTERN,
@@ -38,9 +39,10 @@ class AssistantMessage(BaseModel):
 
 
 class AskOptions(BaseModel):
-    """What an answer reads: `assistant.ask` takes these as fields, the chat route in its
-    `loom` body object. The audience is no option: the op takes it as its `audience` field
-    and the chat route as `loom.audience`, each read once by the request's reach."""
+    """What an answer reads and how its citations are held: `assistant.ask` takes these as
+    fields, the chat route in its `loom` body object. The audience is no option: the op
+    takes it as its `audience` field and the chat route as `loom.audience`, each read once
+    by the request's reach."""
 
     namespaces: list[NamespaceName] | None = Field(
         default=None,
@@ -57,6 +59,20 @@ class AskOptions(BaseModel):
         description=(
             "Live data in this answer: false offers no live operation; null or true offers "
             "the named live operations of the namespaces it reads, when they hold any."
+        ),
+    )
+    citation_retry: bool = Field(
+        default=True,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check; true "
+            "by default."
+        ),
+    )
+    require_quotes: bool = Field(
+        default=False,
+        description=(
+            "Refuse the answer when a doc, memory or live citation carries no verified "
+            "quote; false by default."
         ),
     )
 
@@ -95,6 +111,9 @@ class AssistantCitation(BaseModel):
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
+    # The quote it ends with (`| "<quote>"`), as written; '' for none. A verified
+    # citation's quote is in the text of the item it matched.
+    quote: str = Field(default="", max_length=QUOTE_PARSE_CHARS)
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""

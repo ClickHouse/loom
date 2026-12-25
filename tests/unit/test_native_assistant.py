@@ -1411,7 +1411,7 @@ def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, mon
     async def unknown(text: str) -> list[str]:
         return ["memory.frobnicate"] if "memory.frobnicate" in text else []
 
-    monkeypatch.setattr(runtime.citations, "unknown_names", unknown)
+    monkeypatch.setattr(evidence.names, "unknown_names", unknown)
     # A greeting reads nothing, so only the name makes the answer unsupported.
     answer, received = _whole_answer(monkeypatch, "Call `memory.frobnicate`.", question="hello")
     assert answer.state is not None and answer.state.receipts == []
@@ -1505,9 +1505,10 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
             turn.usage, turn.stop = model.Usage(100, 10), "stop"
-            [earlier] = [
+            # The history's turn: a correction turn's request also holds the voided text.
+            earlier = next(
                 m["content"] for m in messages if m["role"] == "assistant" and m["content"]
-            ]
+            )
             turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
             yield turn.text
 
@@ -2264,8 +2265,9 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     async def scenario():
         return [
             frame
+            # No correction turn: the model replays the worklist read alone.
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", citation_retry=False),
                 [{"role": "user", "content": "What waits for a decision here?"}],
                 answer,
             )

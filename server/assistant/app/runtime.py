@@ -31,7 +31,6 @@ from server.assistant.app import (
     agent,
     answer_record,
     citation_rows,
-    citations,
     evidence,
     outcomes,
     service,
@@ -39,6 +38,7 @@ from server.assistant.app import (
 from server.assistant.app import answer_set as answer_set_app
 from server.assistant.domain.answer_set import AnswerSet, HomeLeftOut, assemble
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.quotes import QUOTED_KINDS
 from server.assistant.domain.steps import steps_of
 from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, reach, sharing
@@ -125,6 +125,10 @@ class Ticket:
     # never under `live: false`, else when its set holds approved live operations.
     live: bool | None = None
     offers_live: bool = False
+    # The request's citation options: one correction turn for a failed check, and whether
+    # every doc, memory and live citation must carry a verified quote.
+    citation_retry: bool = True
+    require_quotes: bool = False
     # Who asked, folded once when the answer opened, for its record; None for a mirrored
     # answer, which is never recorded, and for an asker the directory could not fold.
     asker_labeler: Labeler | None = field(default=None, repr=False)
@@ -524,14 +528,16 @@ async def open_answer(
     declared: Sequence[str] | None = None,
     answer_reach: reach.Reach | None = None,
     live: bool | None = None,
+    citation_retry: bool = True,
+    require_quotes: bool = False,
 ) -> Ticket:
     """After `authorize` and the caller's rate-limit buckets: the audience's fleet gate,
     the answer set over `declared` under the request's bound reach `answer_reach`, the
     org's vector-scan admission, the cost refusals, the answer's slot, its token, its asker
     line and its folded asker, run before anything streams, so a refused request is
     an HTTP error and pays for no line; then whether it offers live operations (`live` not
-    false and `_holds_live_operations`). The stream gives the slot back; so does
-    `Ticket.release` on a refusal after this."""
+    false and `_holds_live_operations`). The ticket keeps the request's citation options.
+    The stream gives the slot back; so does `Ticket.release` on a refusal after this."""
     # Lazy: the feedback handlers import this module.
     from server.assistant.app import feedback
 
@@ -582,6 +588,8 @@ async def open_answer(
         asker_labeler=labeler,
         live=live,
         offers_live=offers_live,
+        citation_retry=citation_retry,
+        require_quotes=require_quotes,
     )
 
 
@@ -696,6 +704,16 @@ async def _stream(
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
     ends_at = asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
+
+    async def check(text: str) -> evidence.Checked:
+        return await evidence.check(
+            text,
+            state.receipts,
+            state.spans,
+            require_quotes=ticket.require_quotes,
+            run_id=state.run_id,
+        )
+
     source = agent.run(
         ticket.org,
         ticket.namespace,
@@ -707,11 +725,19 @@ async def _stream(
         members=ticket.members,
         offers_live=ticket.offers_live,
         ends_at=ends_at,
+        check=check,
+        citation_retry=ticket.citation_retry,
+        require_quotes=ticket.require_quotes,
     )
     try:
         async with asyncio.timeout_at(ends_at):
             async with contextlib.aclosing(source):
                 async for frame in source:
+                    if frame.get("object") == "loom.text_retry":
+                        # The corrected text follows, and the output bound counts it alone.
+                        answer.text.clear()
+                        yield ("data: " + json.dumps(frame) + "\n\n").encode()
+                        continue
                     if progress and frame.get("object") in ("loom.context", "loom.tool"):
                         yield _event("loom.step", state.run_id, steps=_steps(answer))
                     for choice in frame.get("choices", []):
@@ -773,23 +799,35 @@ async def _ended(ticket: Ticket, answer: Answer, *, progress: bool) -> AsyncGene
 
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
-    """Verify request-owned receipts inside the answer's slot, then emit citations,
+    """Take the final text's checks inside the answer's slot, then emit citations,
     support, accumulated tool steps and whether the answer's run takes a label. Release
     the slot after these checks, then write the answer's record (`_record`), so a client
     that labels the run once this event arrives finds it. A verified
     citation carries the display fields of the item it matched, completed from its
     document's live row (`citation_rows.fill`). A citation whose source this answer did
-    not read, or whose provider span quotes text its result does not hold, is marked with
-    the reason, and leaves the answer unsupported unless another citation verified; a name
-    the build neither serves nor documents is listed and makes it unsupported. Neither
-    withholds its text."""
+    not read, whose quote is not in what it read, or whose provider span quotes text its
+    result does not hold, is marked with the reason, and leaves the answer unsupported
+    unless another citation verified; a name the build neither serves nor documents is
+    listed and makes it unsupported. Neither withholds its text, except under
+    `require_quotes`: a doc, memory or live citation still unverified then refuses the
+    answer, as does an answer whose checks never ran."""
     try:
+        checked = answer.state.checked if answer.state else None
+        if checked is None:
+            raise AssistantUpstreamError(
+                "the answer ended without its checks", reason="unverified_citation"
+            )
+        if ticket.require_quotes and any(
+            c.kind in QUOTED_KINDS and not c.verified for c in checked.citations
+        ):
+            raise AssistantUpstreamError(
+                "the answer holds a citation without a verified quote",
+                reason="unverified_citation",
+            )
         text = "".join(answer.text)
         receipts = answer.state.receipts if answer.state else []
-        spans = answer.state.spans if answer.state else []
-        answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
+        answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
         await citation_rows.fill(ticket.org, ticket.members, answer.citations)
-        answer.unknown_names = await citations.unknown_names(text)
         answer.support = evidence.support(
             text, receipts, answer.citations, unknown_names=answer.unknown_names
         )
@@ -856,13 +894,23 @@ async def ask(
     declared: Sequence[str] | None = None,
     answer_reach: reach.Reach | None = None,
     live: bool | None = None,
+    citation_retry: bool = True,
+    require_quotes: bool = False,
 ) -> Answer:
     """One whole answer, for `assistant.ask`, over the `declared` namespaces besides
-    `namespace` under the request's bound reach `answer_reach`, with its `live` option."""
+    `namespace` under the request's bound reach `answer_reach`, with its `live` and
+    citation options."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
     ticket = await open_answer(
-        auth, org, namespace, declared=declared, answer_reach=answer_reach, live=live
+        auth,
+        org,
+        namespace,
+        declared=declared,
+        answer_reach=answer_reach,
+        live=live,
+        citation_retry=citation_retry,
+        require_quotes=require_quotes,
     )
     answer = Answer(mirrored=ticket.mirrored)
     with request_tail.publication_group() as publication:

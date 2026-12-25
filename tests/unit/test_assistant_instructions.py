@@ -18,3 +18,13 @@ def test_the_instruction_says_to_state_each_definition_of_a_disputed_name() -> N
 def test_the_instruction_says_to_cite_live_rows_with_their_marker() -> None:
     text = " ".join(INSTRUCTIONS.split())
     assert "Cite a live operation's rows with the cite marker its result gives, as written." in text
+
+
+def test_the_instruction_says_how_a_citation_carries_a_quote() -> None:
+    text = " ".join(INSTRUCTIONS.split())
+    assert (
+        'A doc, memory or live citation may end with | "<exact words>" before its closing '
+        "bracket, after any revision: words copied from a result you read, 20 to 600 "
+        "characters, without double quotes or square brackets, as in "
+        '[doc:<source_uri> § <section> | "<quote>"].' in text
+    )

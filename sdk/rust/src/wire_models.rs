@@ -2887,6 +2887,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("live", "live"),
             ("namespaces", "namespaces_read"),
+            ("require_quotes", ""),
             ("audience", "audience"),
         ],
     ),
@@ -12529,6 +12530,8 @@ pub struct AssistantCitation {
     pub verified: bool,
     #[serde(default = "default_assistant_citation_reason")]
     pub reason: String,
+    #[serde(default = "default_assistant_citation_quote")]
+    pub quote: String,
     #[serde(rename = "ref", default = "default_assistant_citation_ref")]
     pub r#ref: String,
     #[serde(default = "default_assistant_citation_anchor")]
@@ -12658,6 +12661,18 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub citation_retry: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub require_quotes: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub org: Option<String>,
     #[serde(
         default,
@@ -12679,6 +12694,8 @@ impl AssistantAskInput {
             audience: None,
             namespaces: None,
             live: None,
+            citation_retry: None,
+            require_quotes: None,
             org: None,
             namespace: None,
             question: question.into(),
@@ -12707,6 +12724,14 @@ impl AssistantAskInput {
     }
     pub fn live_null(mut self) -> Self {
         self.live = Some(None);
+        self
+    }
+    pub fn citation_retry(mut self, citation_retry: bool) -> Self {
+        self.citation_retry = Some(citation_retry);
+        self
+    }
+    pub fn require_quotes(mut self, require_quotes: bool) -> Self {
+        self.require_quotes = Some(require_quotes);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -121193,6 +121218,9 @@ fn default_assistant_citation_verified() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_assistant_citation_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_quote() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_citation_ref() -> String {

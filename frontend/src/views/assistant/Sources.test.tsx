@@ -106,6 +106,41 @@ describe("Sources", () => {
   });
 });
 
+describe("Sources of quoted citations", () => {
+  const QUOTE = "Invoices go out on the first weekday of the month.";
+  const quoted = (verified: boolean): Citation => ({
+    kind: "doc",
+    text: `[doc:billing.md § Invoices | "${QUOTE}"]`,
+    verified,
+    reason: verified ? "" : "the quote is not in the text this answer read",
+    ref: "billing.md",
+    quote: QUOTE,
+  });
+
+  it("names a quoted citation by its source alone", () => {
+    expect(sourceName(quoted(true))).toMatchObject({
+      name: "billing.md § Invoices",
+      detail: "Document billing.md § Invoices",
+    });
+    const memory = sourceName({
+      kind: "memory",
+      text: `[memory:billing/day@v2 | "${QUOTE}"]`,
+      verified: true,
+      reason: "",
+      ref: "billing/day",
+    });
+    expect(memory).toMatchObject({ name: "billing/day", versioned: "billing/day, version 2" });
+  });
+
+  it("shows a verified quote under its row, and never an unverified one", () => {
+    render(<Sources citations={[quoted(true)]} support="supported" answer={1} />);
+    expect(screen.getByTestId("assistant-source-quote")).toHaveTextContent(`“${QUOTE}”`);
+    cleanup();
+    render(<Sources citations={[quoted(false)]} support="unsupported" answer={1} />);
+    expect(screen.queryByTestId("assistant-source-quote")).toBeNull();
+  });
+});
+
 describe("Sources of live operations", () => {
   const live = (complete: boolean, rowCount = 3): Citation => ({
     kind: "live",

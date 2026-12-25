@@ -19,6 +19,8 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `namespaces` | `list[str] \| None` | `None` | Namespaces the answer reads besides the home namespace, in order; `@me` is your personal collection. |
 | `live` | `bool \| None` | `None` | Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any. |
+| `citation_retry` | `bool` | `True` | Give the answer one turn to fix a citation or name that fails its check; true by default. |
+| `require_quotes` | `bool` | `False` | Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `question` | `str` | required | The question about this namespace, answered as the caller, at most 20,000 characters. |

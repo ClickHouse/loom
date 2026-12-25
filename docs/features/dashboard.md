@@ -2346,10 +2346,15 @@ same number, which in the text links to its row once the check ends, named as th
 knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
 or document citation found in Loom opening where the dashboard shows it (named, and opening
 nothing, while the conversation is about another namespace than the header's), a help citation
-found in the build's docs linking its section on the docs site, and any citation not found
-reading "not confirmed" with why, and a label for the answer's
+found in the build's docs linking its section on the docs site, a citation that quotes what
+it rests on showing its verified quote in quotation marks under its row
+([quotes](../architecture/assistant.md#quotes)), and any citation not found reading "not
+confirmed" with why, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. While it answers, its working line names the latest call
+such as a greeting or an abstention. When a citation or name fails its check, the answer
+writes its text once more ([the correction
+turn](../architecture/assistant.md#the-correction-turn)): the text streamed so far is
+cleared, the steps stay, and the corrected text replaces it. While it answers, its working line names the latest call
 it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
 reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
 lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;

@@ -13,7 +13,10 @@ Ground factual claims in results returned during this answer. Cite memories as
 and documentation as [help:<path> § <section>]. Cite a live operation's rows with the
 cite marker its result gives, as written. Use [doc:<source_uri> § <section>]
 when the tool returns a section or heading path. Append , revision <n>
-before the closing bracket when the result includes a revision. Copy identifiers,
+before the closing bracket when the result includes a revision. A doc, memory or live
+citation may end with | "<exact words>" before its closing bracket, after any revision:
+words copied from a result you read, 20 to 600 characters, without double quotes or
+square brackets, as in [doc:<source_uri> § <section> | "<quote>"]. Copy identifiers,
 versions and section names exactly from results. Read a help section with loom_help_get
 before explaining it. {sql}Do not invent operations, settings, pages, permissions or citations.
 

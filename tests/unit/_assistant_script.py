@@ -131,6 +131,8 @@ def run_answer(
     live: bool | None = None,
     offers_live: bool = False,
     scripted: list[ScriptedModel] | None = None,
+    citation_retry: bool = True,
+    require_quotes: bool = False,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
@@ -141,7 +143,8 @@ def run_answer(
     clock alone. With `search_results`, the scripted route sends document reads as search
     results, as a route of `SEARCH_RESULT_PROVIDERS` does. With `answer_set`, the answer
     reads that set, its home namespace first; else `acme-handbook` alone. `live` is the
-    request's `live` option, and the answer offers `live.query` when `offers_live`. With
+    request's `live` option, and the answer offers `live.query` when `offers_live`.
+    `citation_retry` and `require_quotes` are the request's citation options. With
     `scripted`, the model is appended to it. Returns the answer and the events a client
     reads, decoded, a failure ending them as the route's error event."""
     for name, value in {
@@ -181,6 +184,8 @@ def run_answer(
             answer_set=answer_set,
             live=live,
             offers_live=offers_live,
+            citation_retry=citation_retry,
+            require_quotes=require_quotes,
         )
         events: list[Any] = []
         loop = asyncio.get_running_loop()

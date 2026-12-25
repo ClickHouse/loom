@@ -838,6 +838,26 @@ describe("AssistantChat", () => {
   });
 });
 
+describe("a correction turn", () => {
+  it("replaces the text streamed so far with the corrected answer", async () => {
+    const s = sse();
+    answers.push(() => s);
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("When?");
+    await act(async () => s.text("Every day [memory:billing/invoices@v1]."));
+    await waitFor(() => expect(lastAnswer()).toHaveTextContent("Every day"));
+    await act(async () => {
+      s.raw(`data: ${JSON.stringify({ object: "loom.text_retry", id: "msg-1", choices: [] })}\n\n`);
+      s.text("On Fridays.");
+      s.raw(citationsEvent([], "none"));
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    expect(useChat.getState().turns.map((t) => t.answer)).toEqual(["On Fridays."]);
+    expect(lastAnswer()).not.toHaveTextContent("Every day");
+  });
+});
+
 describe("asking again", () => {
   /** One answered turn: its question, its answer text and the event before [DONE]. */
   async function answered(question: string, text: string, extra = "") {

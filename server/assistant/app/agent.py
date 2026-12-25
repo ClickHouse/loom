@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.assistant.app import service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
-from server.assistant.domain import context
+from server.assistant.domain import context, corrections
 from server.code.app.history import holds_tracker_records
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
@@ -22,6 +23,14 @@ from server.llm import endpoint_posture
 from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.assistant.app.evidence import Checked
+
+log = logging.getLogger(__name__)
+# The `require_quotes` rule, after the caller context, so the instructions before it stay
+# the same for every answer.
+QUOTES_REQUIRED = "Every doc, memory and live citation in this answer must carry a quote."
 
 
 @dataclass
@@ -35,8 +44,14 @@ class State:
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
     carried: set[tuple[str, str]] = field(default_factory=set)
-    # The provider citation spans of the answer's turns, unchecked until its checks run.
+    # The provider citation spans of the answer's text, unchecked until its checks run.
     spans: list[models.CitationSpan] = field(default_factory=list)
+    # The last check of the answer's text; None until its final text is checked.
+    checked: Checked | None = None
+    # Correction turns run: 0 or 1.
+    corrections: int = 0
+    # Quote checks over every check of the answer, by result.
+    quote_checks: dict[str, int] = field(default_factory=dict)
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -304,6 +319,9 @@ async def run(
     members: tuple[str, ...] = (),
     offers_live: bool = False,
     ends_at: float | None = None,
+    check: Callable[[str], Awaitable[Checked]] | None = None,
+    citation_retry: bool = True,
+    require_quotes: bool = False,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for, over
     `members`, the answer's set with `namespace` first (that namespace alone when empty).
@@ -311,7 +329,13 @@ async def run(
     documents under it, from whichever mirror holds them when they read, so its turns
     carry text no namespace names (`endpoint_posture.UNNAMED`). An answer that
     `offers_live` lists `live.query`, whose requests never wait past `ends_at`, the
-    answer's end in the event loop's time."""
+    answer's end in the event loop's time.
+
+    `check` checks the final text's citations and names (`State.checked`). When one
+    fails, `citation_retry` is on and a model turn is left, the answer gets one
+    correction turn: `loom.text_retry` voids the text so far and the model writes the
+    answer again from a message naming each failure. `require_quotes` tells the model
+    every doc, memory and live citation must carry a quote."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -327,8 +351,9 @@ async def run(
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
+    system = definition.instructions + "\nCaller context: " + asker
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": definition.instructions + "\nCaller context: " + asker},
+        {"role": "system", "content": system + ("\n" + QUOTES_REQUIRED if require_quotes else "")},
         *history,
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
@@ -361,6 +386,35 @@ async def run(
             async for frame in output:
                 yield frame
         if not turn.calls:
+            if check is not None:
+                state.checked = checked = await check(turn.text)
+                for result, n in checked.quote_results.items():
+                    state.quote_checks[result] = state.quote_checks.get(result, 0) + n
+                if (
+                    not checked.ok
+                    and citation_retry
+                    and state.corrections == 0
+                    and state.turns < settings.assistant_max_steps
+                ):
+                    state.corrections = 1
+                    # The spans of the voided text cite nothing the answer keeps.
+                    state.spans.clear()
+                    yield _event("loom.text_retry", state)
+                    messages.append({"role": "assistant", "content": turn.text})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": corrections.message(checked.failures, checked.unknown_names),
+                        }
+                    )
+                    # Failure names and a count: no citation or name text.
+                    log.info(
+                        "assistant correction turn: run=%s failures=%s unknown_names=%d",
+                        state.run_id,
+                        ",".join(sorted({failure for _, failure in checked.failures})),
+                        len(checked.unknown_names),
+                    )
+                    continue
             yield _event(
                 "chat.completion.chunk",
                 state,

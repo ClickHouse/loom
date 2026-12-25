@@ -14938,7 +14938,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}},
+	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"require_quotes", ""}, {"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
 	"blacklist.list":                         {{"audience", "audience"}},
 	"code.agent_use":                         {{"audience", "audience"}},

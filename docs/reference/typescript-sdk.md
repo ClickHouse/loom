@@ -282,7 +282,7 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, namespaces, audience, signal, readTimeoutMs })` asks the
+`loom.assistant.stream({ namespace, question, history, namespaces, audience, citationRetry, requireQuotes, signal, readTimeoutMs })` asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one `{ type: "answer",
 answer }` with its `runId`, usage and the citations the server checked (`{ kind, text,
@@ -290,13 +290,21 @@ verified, reason, ref, anchor }`, and for a verified one the display fields of t
 matched: `title`, `link`, `date`, `dateKind`, `modifiedAt`, `createdAt`, `syncedAt`,
 `status`, `authority`, `complete`, `origin`, `namespace`, `source`, `sourceKind`, `tags`,
 `snippet` and `sqlDigest` ([citation fields](../architecture/assistant.md#citation-fields);
-empty from an older server)), and its `support` (`AssistantSupport`:
+empty from an older server), and the `quote` a doc, memory or live citation ends with
+([quotes](../architecture/assistant.md#quotes))), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it read, one `{ op,
 text, ok }` per tool call ([steps](../architecture/assistant.md#steps); `[]` from an older
 server, and when the server could not read the run (a run that made no call has none
 either)), with `stepsCut` when the run held more than 200 ledger rows, so `steps` lists
-its first ones. The live `loom.step` events and `loom.text_done` are skipped. `namespaces`
+its first ones. The live `loom.step` events and `loom.text_done` are skipped. A
+`{ type: "textRetry" }` event says the text yielded so far is void: a citation or name
+failed its check and the answer writes its text again in its one correction turn, and
+the answer's `text` holds only the corrected one ([the correction
+turn](../architecture/assistant.md#the-correction-turn)); `citationRetry: false` turns
+the turn off. `requireQuotes: true` refuses an answer whose doc, memory or live citation
+carries no verified quote; an answer from a server that did not apply it, one with such
+a citation without a quote, throws `NotAppliedError`. `namespaces`
 names more namespaces to read and `audience` the reader the answer is written for, sent
 in the body's `loom` object ([answer sets](../architecture/answer-sets.md)); the answer's
 `namespacesRead`, `namespacesUnreadCount` and `audience` say what it read (empty from an

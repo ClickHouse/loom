@@ -4,7 +4,10 @@ agent's namespace; the server checks each citation the answer writes against Loo
 the caller, when the answer ends. An answer that began is never resent: asking again
 is a new answer, with its own spend. `namespaces` names more namespaces for the answer to
 read beside its own, `audience` the reader it is written for: the answer reads only
-what that reader may also read, and `live=False` runs no live operation.
+what that reader may also read, and `live=False` runs no live operation. A citation that
+fails its check gets the answer one correction turn unless `citation_retry=False`, and
+`require_quotes=True` refuses an answer whose doc, memory or live citation carries no
+verified quote.
 
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
@@ -39,6 +42,9 @@ DEFAULT_READ_TIMEOUT_S = 300.0
 _APPLIED = {"namespaces": "namespaces_read", "audience": "audience", "live": "live"}
 # What the answer's last event echoes of what it read.
 _ECHO = ("namespaces_read", "namespaces_unread_count", "audience", "live")
+# The citation kinds that carry a quote: under `require_quotes`, one of them without a
+# quote shows the server did not apply the option.
+_QUOTED_KINDS = frozenset({"doc", "memory", "live"})
 FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
 
 
@@ -60,7 +66,8 @@ class AssistantCitation:
     the call it names: its `operation`, the digest of the operation and its bound
     parameters (`parameter_digest`), when the rows were read (`fetched_at`), how many it
     answered (`row_count`), the live `source` it ran on and whether it answered every row
-    (`complete`).
+    (`complete`). A `doc`, `memory` or `live` citation may end with a `quote`, as written;
+    a verified one's quote is in the text of the item it matched.
     Each is empty where the read carried none, and from an older server. A citation stays
     hashable: the hash leaves out `origin`, which holds a dict."""
 
@@ -91,6 +98,7 @@ class AssistantCitation:
     parameter_digest: str = ""
     fetched_at: str = ""
     row_count: int | None = None
+    quote: str = ""
 
 
 @dataclass(frozen=True)
@@ -230,6 +238,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         parameter_digest=text("parameter_digest"),
         fetched_at=str(c.get("fetched_at") or ""),
         row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
+        quote=text("quote"),
     )
 
 
@@ -250,9 +259,14 @@ def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[d
 
 
 def _options(
-    namespaces: Sequence[str] | None, audience: str | None, live: bool | None
+    namespaces: Sequence[str] | None,
+    audience: str | None,
+    live: bool | None,
+    citation_retry: bool | None,
+    require_quotes: bool,
 ) -> dict[str, Any]:
-    """The request's `loom` object: what the answer reads beyond its own namespace."""
+    """The request's `loom` object: what the answer reads beyond its own namespace, and
+    how its citations are held."""
     options: dict[str, Any] = {}
     if namespaces is not None:
         options["namespaces"] = list(namespaces)
@@ -260,6 +274,10 @@ def _options(
         options["audience"] = audience
     if live is not None:
         options["live"] = live
+    if citation_retry is not None:
+        options["citation_retry"] = citation_retry
+    if require_quotes:
+        options["require_quotes"] = True
     return options
 
 
@@ -280,6 +298,8 @@ class AssistantClient:
         namespaces: Sequence[str] | None = None,
         audience: str | None = None,
         live: bool | None = None,
+        citation_retry: bool | None = None,
+        require_quotes: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AsyncIterator[AssistantText | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
@@ -288,13 +308,17 @@ class AssistantClient:
         `namespaces` names more namespaces to read (one the caller cannot read is left
         out and counted); `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
         or `public`) narrows what it reads to what that reader may read too; `live=False`
-        runs no live operation.
+        runs no live operation. A citation or name that fails its check gets the answer
+        one correction turn, which voids the text yielded so far: the answer's text holds
+        only the corrected one. `citation_retry=False` turns it off. `require_quotes=True`
+        refuses an answer whose doc, memory or live citation carries no verified quote.
         A refusal before the answer starts raises its typed error; a failure once it
         has started (The native assistant failing, the answer limit) raises the same way, after
-        the text written so far. A server that did not apply `namespaces`, `audience` or
-        `live` raises `NotAppliedError` once the answer ends, in place of the answer."""
+        the text written so far. A server that did not apply `namespaces`, `audience`,
+        `live` or `require_quotes` (a doc, memory or live citation without a quote) raises
+        `NotAppliedError` once the answer ends, in place of the answer."""
         body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
-        if options := _options(namespaces, audience, live):
+        if options := _options(namespaces, audience, live, citation_retry, require_quotes):
             body["loom"] = options
         reading = _Reading()
         complete = False
@@ -331,7 +355,12 @@ class AssistantClient:
             err = LoomError(f"{ROUTE}: the stream ended before completion")
             err.request_id = request_id
             raise err
-        if missing := missing_fields(_APPLIED, options, reading.echo):
+        missing = missing_fields(_APPLIED, options, reading.echo)
+        if require_quotes and any(
+            c.kind in _QUOTED_KINDS and not c.quote for c in reading.citations
+        ):
+            missing.append("require_quotes")
+        if missing:
             unapplied = not_applied_error(ROUTE, missing, stored=False)
             unapplied.request_id = request_id
             raise unapplied
@@ -346,6 +375,8 @@ class AssistantClient:
         namespaces: Sequence[str] | None = None,
         audience: str | None = None,
         live: bool | None = None,
+        citation_retry: bool | None = None,
+        require_quotes: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
@@ -356,6 +387,8 @@ class AssistantClient:
             namespaces=namespaces,
             audience=audience,
             live=live,
+            citation_retry=citation_retry,
+            require_quotes=require_quotes,
             read_timeout_s=read_timeout_s,
         ):
             if isinstance(event, AssistantAnswer):
@@ -390,6 +423,10 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         return ""
     if event.get("object") == "loom.step":
         return ""  # the steps so far, while the answer streams: the answer carries them
+    if event.get("object") == "loom.text_retry":
+        # The corrected text follows: no earlier piece is part of the answer.
+        reading.text.clear()
+        return ""
     reading.run_id = reading.run_id or str(event.get("id") or "")
     reading.model = reading.model or str(event.get("model") or "")
     usage = event.get("usage")

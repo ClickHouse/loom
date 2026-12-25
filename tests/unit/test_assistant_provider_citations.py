@@ -108,7 +108,8 @@ def test_a_span_that_holds_is_a_verified_document_citation_with_its_passage(
 def test_a_span_whose_text_its_result_does_not_hold_marks_its_citation_unverified(
     monkeypatch: pytest.MonkeyPatch, scenario: str, marked: str
 ) -> None:
-    answer, events = _answer(monkeypatch, STREAMS[scenario])
+    # No correction turn: the span's check is the answer's last.
+    answer, events = _answer(monkeypatch, STREAMS[scenario], citation_retry=False)
     assert _streamed(events).endswith(marked) and events[-1] == "[DONE]"
     (cited,) = _citations(events)["citations"]
     assert (cited["text"], cited["verified"], cited["reason"]) == (marked, False, NOT_QUOTED)
@@ -119,7 +120,7 @@ def test_a_span_whose_text_its_result_does_not_hold_marks_its_citation_unverifie
 def test_a_span_that_names_no_result_of_its_request_adds_an_unverified_citation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    answer, events = _answer(monkeypatch, STREAMS["index_out_of_range"])
+    answer, events = _answer(monkeypatch, STREAMS["index_out_of_range"], citation_retry=False)
     assert "[doc:" not in _streamed(events)
     (cited,) = _citations(events)["citations"]
     assert (cited["text"], cited["verified"], cited["reason"]) == ("[doc:]", False, NOT_QUOTED)

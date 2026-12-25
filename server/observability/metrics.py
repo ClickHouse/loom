@@ -140,6 +140,7 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _answer_record_failures: Any = None
+_quote_checks: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _read_audience: Any = None
@@ -1282,7 +1283,7 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals, _answer_record_failures
+    global _assistant_refusals, _answer_record_failures, _quote_checks
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1299,6 +1300,15 @@ def _init_assistant_instruments(meter: Any) -> None:
     _answer_record_failures = meter.create_counter(
         name="loom.answer.record_failures",
         description="Finished assistant answers whose feedback record was not written",
+        unit="1",
+    )
+    # Each check of a citation's quote, and each citation `require_quotes` refused for
+    # carrying none: a rise of `not_found` says answers quote what they did not read.
+    _quote_checks = meter.create_counter(
+        name="loom.assistant.quote_checks",
+        description=(
+            "Assistant citation quotes checked, by result (found, not_found, length, required)"
+        ),
         unit="1",
     )
 
@@ -1386,6 +1396,18 @@ def record_answer_record_failure() -> None:
         return
     try:
         _answer_record_failures.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_quote_check(result: str) -> None:
+    """One tick of `loom.assistant.quote_checks`; `result` is `found`, `not_found`,
+    `length` or `required`. Never raises."""
+    if _quote_checks is None:
+        return
+    try:
+        _quote_checks.add(1, attributes={"result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

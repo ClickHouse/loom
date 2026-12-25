@@ -416,6 +416,8 @@ async def _opened(
             declared=options.namespaces,
             answer_reach=answer_reach,
             live=options.live,
+            citation_retry=options.citation_retry,
+            require_quotes=options.require_quotes,
         )
 
 

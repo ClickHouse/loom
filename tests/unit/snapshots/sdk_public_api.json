@@ -166,6 +166,8 @@
           "namespaces",
           "audience",
           "live",
+          "citation_retry",
+          "require_quotes",
           "read_timeout_s"
         ],
         "feedback": [
@@ -180,6 +182,8 @@
           "namespaces",
           "audience",
           "live",
+          "citation_retry",
+          "require_quotes",
           "read_timeout_s"
         ]
       }

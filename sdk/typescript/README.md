@@ -284,7 +284,8 @@ The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `loom.assistant.stream` yields the text as it is written, then the answer
 with the citations the server checked against Loom; `loom.assistant.ask`, the op,
-returns one whole:
+returns one whole. A `textRetry` event says the text so far is void: a citation failed
+its check and the answer writes its text again.
 
 ```ts
 for await (const event of loom.assistant.stream({
@@ -292,6 +293,7 @@ for await (const event of loom.assistant.stream({
   question: "When are deploys frozen?",
 })) {
   if (event.type === "text") process.stdout.write(event.text);
+  else if (event.type === "textRetry") process.stdout.write("\n(rewriting)\n");
   else if (!event.answer.citations.some((c) => c.verified)) console.log("\n(no verified citation)");
 }
 ```
