@@ -180,6 +180,13 @@ class NamespaceRegisterInput(BaseModel):
             "their handle); send a login account's stored owner back to update its settings."
         )
     )
+    expected_owner_email: str | None = Field(
+        default=None,
+        description=(
+            "For a settings update, send the owner_email returned by namespace.get. "
+            "If the namespace is missing or its owner changed, the save returns 409."
+        ),
+    )
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
     description: str | None = None  # A fresh row takes ''.

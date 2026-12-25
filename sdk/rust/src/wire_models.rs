@@ -121640,6 +121640,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub expected_owner_email: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub description: Option<Option<String>>,
     #[serde(
         default,
@@ -121972,6 +121978,7 @@ impl NamespaceRegisterInput {
             org: None,
             namespace: None,
             owner_email: owner_email.into(),
+            expected_owner_email: None,
             description: None,
             kind: None,
             tags: None,
@@ -122035,6 +122042,14 @@ impl NamespaceRegisterInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expected_owner_email(mut self, expected_owner_email: impl Into<String>) -> Self {
+        self.expected_owner_email = Some(Some(expected_owner_email.into()));
+        self
+    }
+    pub fn expected_owner_email_null(mut self) -> Self {
+        self.expected_owner_email = Some(None);
         self
     }
     pub fn description(mut self, description: impl Into<String>) -> Self {

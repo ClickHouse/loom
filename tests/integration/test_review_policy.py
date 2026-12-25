@@ -1330,6 +1330,28 @@ def test_writer_proposals_hold_members_and_agents_until_an_admin_accepts(
     space.unserved("facts/fare")
 
 
+def test_writer_proposals_never_restore_a_transferred_owner(space: _Space) -> None:
+    """A proposal setting carries the owner from the dialog's read, even after a transfer."""
+    assert space.register(expected_owner_email=ALICE).status_code == 409
+    assert space.register().status_code == 200
+    loaded = space.call("namespace.get", {}, "alice")
+    assert loaded["owner_email"] == ALICE
+    assert space.register("owner", owner_email="owner", tags=["new"]).status_code == 200
+    refused = space.register(
+        expected_owner_email=loaded["owner_email"], writer_proposals="required"
+    )
+    assert refused.status_code == 409 and "current owner" in refused.text
+    current = space.call("namespace.get", {}, "alice")
+    assert (current["owner_email"], current["writer_proposals"]) == ("owner", "off")
+    updated = space.register(
+        owner_email="owner", expected_owner_email="owner", writer_proposals="required"
+    )
+    assert updated.status_code == 200, updated.text
+    current = space.call("namespace.get", {}, "alice")
+    assert (current["owner_email"], current["tags"]) == ("owner", ["new"])
+    assert current["writer_proposals"] == "required"
+
+
 def test_writer_proposals_cover_an_admins_mcp_client(space: _Space) -> None:
     """An admin can publish in person. A tool working for that admin proposes instead."""
     assert space.register(writer_proposals="required").json()["writer_proposals"] == "required"

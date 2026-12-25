@@ -484,6 +484,7 @@ describe("NamespaceSettingsDialog writer proposals", () => {
         org: "dev",
         namespace: "team",
         owner_email: "owner@example.com",
+        expected_owner_email: "owner@example.com",
         writer_proposals: "required",
       },
     ]);
@@ -493,6 +494,25 @@ describe("NamespaceSettingsDialog writer proposals", () => {
     expect(registered()[1].writer_proposals).toEqual("off");
     expect(screen.getByLabelText(label)).toHaveTextContent("Off");
   });
+  it("keeps the rule unchanged and refreshes the owner after a transfer", async () => {
+    await openAs();
+    await pick(label, "Required");
+    stored = { ...stored, owner_email: "another@example.com" };
+    refusal = "The namespace or its owner changed. Check the current owner before saving.";
+    refusalStatus = 409;
+    await confirm();
+    expect(refusalShown()).toHaveTextContent(refusal);
+    expect(screen.getByLabelText(label)).toHaveTextContent("Off");
+    expect(toast).not.toHaveBeenCalledWith("Settings saved", "ok");
+    refusal = null;
+    await pick(label, "Required");
+    await confirm();
+    expect(registered()[1]).toMatchObject({
+      owner_email: "another@example.com",
+      expected_owner_email: "another@example.com",
+    });
+  });
+
   it("lets an owner complete setup without granting control over writer proposals", async () => {
     await openAs({ owner_email: "me@example.com", completes_registration: true }, PERSON, "writer");
     expect(screen.getByLabelText(label)).toHaveAccessibleDescription(/Only an admin can change/);

@@ -118,6 +118,7 @@ async def test_a_missing_namespace_says_nothing_about_classification(
         # The model's default: the missing answer reads no fleet state.
         "memory_protection_ready": False,
         "writer_proposals_ready": False,
+        "writer_proposals_exempt": False,
     }
 
 

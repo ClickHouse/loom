@@ -21622,6 +21622,7 @@ type NamespaceRegisterInput struct {
 	Org                        string                               `json:"org"`
 	Namespace                  string                               `json:"namespace"`
 	OwnerEmail                 string                               `json:"owner_email"`
+	ExpectedOwnerEmail         Optional[string]                     `json:"expected_owner_email,omitempty"`
 	Description                Optional[string]                     `json:"description,omitempty"`
 	Kind                       Optional[string]                     `json:"kind,omitempty"`
 	Tags                       Optional[[]string]                   `json:"tags,omitempty"`

@@ -706,6 +706,7 @@ export async function setWriterProposals(
     org: id.org,
     namespace: id.namespace,
     owner_email: row.owner_email,
+    expected_owner_email: row.owner_email,
     writer_proposals,
   });
 }

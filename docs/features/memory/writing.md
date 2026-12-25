@@ -193,7 +193,9 @@ off and leaves user and session scopes and skill publishing alone. Turning it of
 pending proposals in the queue.
 
 With this setting on, only an admin signed in directly can edit or restore the guide.
-`namespace.get` reports `writer_proposals_exempt` for that caller.
+`namespace.get` reports `writer_proposals_exempt` for that caller. When updating settings
+with `namespace.register`, send the owner you read as both `owner_email` and
+`expected_owner_email`. If another admin transferred the namespace, the server returns 409. Read the new owner before retrying.
 
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves

@@ -23227,6 +23227,8 @@ export interface NamespaceRegisterInput {
   namespace: string;
   /** Your own subject, "" for none, or a person of the org (a verified email becomes their handle); send a login account's stored owner back to update its settings. */
   owner_email: string;
+  /** For a settings update, send the owner_email returned by namespace.get. If the namespace is missing or its owner changed, the save returns 409. */
+  expected_owner_email?: string | null;
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
   tags?: string[] | null;

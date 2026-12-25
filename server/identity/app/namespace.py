@@ -1102,8 +1102,14 @@ async def _with_owner(
     from server.settings import settings
 
     owner = input.owner_email
-    _refuse_public_owner(owner, existing)
     stored = str((existing or {}).get("owner_email") or "")
+    if input.expected_owner_email is not None and (
+        existing is None or input.expected_owner_email != stored
+    ):
+        raise PreconditionFailedError(
+            "The namespace or its owner changed. Check the current owner before saving."
+        )
+    _refuse_public_owner(owner, existing)
     if owner in ("", caller, stored) or not settings.auth_actually_required():
         return input
     # The account first: an old row owned under its email would list the person twice.
