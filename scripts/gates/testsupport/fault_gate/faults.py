@@ -552,6 +552,18 @@ class Runner:
         for problem in found["problems"]:
             self.violations.append(oracle.Violation(found["invariant"], case, problem))
 
+    async def access_case(self, case: str) -> None:
+        """An access groups case (access_cases.py), run in a child on the run's shards;
+        each problem it finds is a violation of the invariant it judges."""
+        d = self.d
+        assert isinstance(d, ContentDeployment), d.profile
+        found = await self.blocking(
+            lambda: d.child("access", {"case": case, "shards": d.shard_ports})
+        )
+        self.fact(case, found["problems"])
+        for problem in found["problems"]:
+            self.violations.append(oracle.Violation(found["invariant"], case, problem))
+
     # -- F4: concurrent erasure, last -------------------------------------------------------
 
     async def registry_required(self) -> None:

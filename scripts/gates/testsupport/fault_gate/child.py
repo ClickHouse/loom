@@ -12,11 +12,14 @@ snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgre
           `keys` are read by key, and the scan reads only the erasures' scopes
 plant     the self-check's defects planted in the stores
 directory a content directory case on the run's shards (directory_cases.py)
+access    an access groups case on the run's shards (access_cases.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
-authority). Only `plant`, `meetings` and `directory` write. `directory` works on orgs of its
-own, never the gate's (`fg-dir-*`): it registers the run's shards and their warehouses,
-places namespaces, rewinds the content id sequences and inserts `placement` rows. Every
+authority). Only `plant`, `meetings`, `directory` and `access` write. `directory` and
+`access` work on orgs of their own, never the gate's (`fg-dir-*`, `fg-access`): `directory`
+registers the run's shards and their warehouses, places namespaces, rewinds the content id
+sequences and inserts `placement` rows; `access` registers the same shards, places a mirror
+and writes a source with its listing and group memberships, access groups and heads. Every
 other command reads the gate's orgs alone.
 """
 
@@ -950,12 +953,19 @@ async def directory(payload: Mapping[str, Any]) -> dict[str, Any]:
     return await directory_cases.run(payload)
 
 
+async def access(payload: Mapping[str, Any]) -> dict[str, Any]:
+    from scripts.gates.testsupport.fault_gate import access_cases
+
+    return await access_cases.run(payload)
+
+
 COMMANDS = {
     "facts": facts,
     "meetings": meetings,
     "snapshot": snapshot,
     "plant": plant,
     "directory": directory,
+    "access": access,
 }
 
 

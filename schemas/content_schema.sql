@@ -16,7 +16,9 @@ CREATE TABLE access_groups
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `namespace_wide` UInt8 DEFAULT 0,
+    `discover_org_wide` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, access_group, bucket)
@@ -34,7 +36,8 @@ CREATE TABLE access_members
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `fetch_only` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, access_group, principal)
