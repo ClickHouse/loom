@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 # so its lifecycle, usage, lock and expiry start over, and it holds no capture
 # origin (no capture token for that namespace wrote it). It cites no run: no read checks
 # `derived_from_run`, and the destination's snapshot refuses a namespace that holds a row
-# citing one (`labels_not_in_release`); a source labelled otherwise is refused
+# citing one during an upgrade (`labels_not_in_release`); a source labelled otherwise is refused
 # (`refuse_labelled_copy`). Everything else — facets, validity anchors, sensitivity,
 # grounding (a `cited` source's excepted, see `copied_memory_row`), attestation (bound to
 # the content, which is the same) and the other label columns — is carried from the source.

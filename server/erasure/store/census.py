@@ -1265,6 +1265,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
     # holds no memory content); erases no table.
     "namespace_incarnations.bump": (),
+    # Erases a label namespace's reached rows in other namespaces, whose own census rows
+    # count them; the residue census counts the scope only.
+    "label_reached.erase": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
     # Deletes a namespace's vector index state from Postgres, which holds no memory

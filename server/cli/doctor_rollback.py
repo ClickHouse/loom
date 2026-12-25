@@ -10,8 +10,11 @@ within the quiet period, and names every registered writer bot with the commands
 pause and restore it. Below the release that reads them
 (`label_scope.LABEL_READER_MIGRATION`) a build would serve labelled rows to every reader of
 the target, so it also refuses while a shadow row, a row with removal entries or a
-namespace default label exists. Every line reads with the deployment's credentials:
-ClickHouse, and the registered bots and the working-memory blocks from Postgres under the
+namespace default label exists. Below the release whose derived rows carry removals
+(`label_scope.DERIVED_LABEL_MIGRATION`) a build reads those rows with no label condition,
+so the check refuses while a thread title, a link, a facet or a derivation record carries
+removals. Every line reads with the deployment's credentials: ClickHouse, and the
+registered bots, the working-memory blocks and the thread heads from Postgres under the
 Postgres authority, which holds them there. It needs no running server
 (docs/operations/upgrades.md).
 """
@@ -28,6 +31,8 @@ from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_rea
 from server.core import instances, naming, pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
+    CARRYING_DERIVED,
+    DERIVED_LABEL_MIGRATION,
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
@@ -143,6 +148,10 @@ FROM {table}"""
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
 
+# The rows of one derived table whose newest version carries removals: row metadata alone.
+_DERIVED_STATE = """
+SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL"""
+
 # The live working-memory blocks stored in a derived shadow, by identity alone, never their
 # content: each key's newest row under that name, unless a tombstone. `total` counts every
 # one past the limit.
@@ -227,7 +236,8 @@ def _target_line(target_schema: int) -> Line:
         PASS,
         f"rolling back to schema version {target_schema} from {current}; labels are read "
         f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
-        f"and working-memory blocks from {LABELLED_BLOCKS_MIGRATION}",
+        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, and derived rows carry "
+        f"removals from {DERIVED_LABEL_MIGRATION}",
     )
 
 
@@ -378,6 +388,35 @@ def _labelled_blocks_line(query: Query) -> Line:
     )
 
 
+def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
+    rows = held = 0
+    try:
+        for table in sorted(CARRYING_DERIVED):
+            row = query(_DERIVED_STATE.replace("{table}", table), {})[0]
+            rows += int(row["reach_removed_rows"])
+        held = heads() if heads is not None else 0
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_derived_state", FAIL, f"could not read the derived rows: {e}")
+    if rows or held:
+        return (
+            "rollback_derived_state",
+            FAIL,
+            f"{rows} derived row(s) and {held} Postgres thread head(s) carry removals (a "
+            "thread title, a link, a facet or a derivation record); a build below migration "
+            f"{DERIVED_LABEL_MIGRATION} would serve them to every reader of the namespace. "
+            "Title those threads again with conversation.update, which stores a title with "
+            "no removals, declassify or erase the documents the other rows came from, or "
+            "roll forward instead.",
+        )
+    return ("rollback_derived_state", PASS, "no derived row carries removals")
+
+
+def _pg_thread_heads() -> int:
+    from server.knowledge.store import pg_threads
+
+    return _doctor_pg_read(pg_threads.removal_heads)
+
+
 def _reads(timeout_s: float) -> Query:
     """The doctor's ClickHouse read, waited for `timeout_s`."""
     return lambda sql, params: _doctor_ch_query(
@@ -392,17 +431,21 @@ def rollback_checks(
     window_s: int = WINDOW_S,
     query: Query | None = None,
     bots: Bots | None = None,
+    pg_heads: Callable[[], int] | None = None,
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
     statement is a decision read with sequential consistency; a line whose read fails
     FAILs (the registered bots' WARN says it could not read them and lists none), so the
-    check never passes on an unread store. The bot writers' and the labelled state's
-    reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the working-memory
-    blocks' read on ClickHouse. `query` and `bots` stand in for ClickHouse and the bot
-    registry in tests."""
+    check never passes on an unread store. The bot writers', the labelled state's and the
+    derived rows' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
+    working-memory blocks' read on ClickHouse. `query`, `bots` and `pg_heads` (the Postgres
+    thread heads that carry removals) stand in for ClickHouse, the bot registry and
+    Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= LABELLED_BLOCKS_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= DERIVED_LABEL_MIGRATION:
         return lines
+    if pg_heads is None and pg.enabled():
+        pg_heads = _pg_thread_heads
     scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
     with sequential_reads(), decision_reads():
         if target_schema < WRITE_LABELS_MIGRATION:
@@ -411,5 +454,7 @@ def rollback_checks(
             lines.append(_registered_line(registered))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(scan))
-        lines.append(_labelled_blocks_line(scan))
+        if target_schema < LABELLED_BLOCKS_MIGRATION:
+            lines.append(_labelled_blocks_line(scan))
+        lines.append(_derived_state_line(scan, pg_heads))
     return lines

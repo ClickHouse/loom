@@ -471,7 +471,7 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
         async def lock_namespaces(self, *_a: Any) -> None:
             return None
 
-    async def candidates(*_a: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", MEMORY_ID), 1)], True
 
     async def nothing(*_a: Any, **_k: Any) -> Any:

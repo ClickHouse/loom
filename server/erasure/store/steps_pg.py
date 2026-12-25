@@ -122,6 +122,7 @@ from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import personal_name
+from server.core.set_ids import pg_int64
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.domain.scopes import (
@@ -146,7 +147,13 @@ from server.erasure.store.predicates import (
 )
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
-from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
+from server.knowledge.domain.conversations import (
+    HEAD_NEXT_S,
+    STATE_PUBLISH_KIND,
+    THREAD_PUBLISH_KIND,
+    thread_job_key,
+    thread_job_users,
+)
 from server.knowledge.domain.owed_originals import JOB_SHAS, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
@@ -266,23 +273,60 @@ _DELETE_MARKERS = (
 )
 
 
-async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
+class LabelReach(NamedTuple):
+    """The rows of one namespace an erasure of a label namespace reaches
+    (`label_set_id` in `sets`, or a removal entry of `entries`), and the set ids its plan
+    admits (None: every one). Ids unsigned, as ClickHouse holds them."""
+
+    sets: tuple[int, ...]
+    entries: tuple[str, ...]
+    admitted: tuple[int, ...] | None
+
+    def args(self, *, jsonb: bool = False) -> list[Any]:
+        """The three parameters `reach_pred` reads: the ids as the label columns store
+        them, or as the text of the jsonb numbers a memory head's row holds."""
+        cast: Callable[[int], Any] = str if jsonb else pg_int64
+        admitted = None if self.admitted is None else [cast(i) for i in self.admitted]
+        return [[cast(i) for i in self.sets], list(self.entries), admitted]
+
+
+def reach_pred(first: int, *, row: str = "") -> str:
+    """The predicate of a `LabelReach` whose parameters (`args`) start at `first`: on the
+    label columns, or on the label fields of the jsonb `row` a memory head keeps them in."""
+    if row:
+        set_id = f"coalesce({row}->>'label_set_id', '0')"
+        return (
+            f"({set_id} = ANY(${first}::text[]) "
+            f"OR coalesce({row}->'reach_removed', '[]'::jsonb) ?| ${first + 1}::text[]) "
+            f"AND (${first + 2}::text[] IS NULL OR {set_id} = ANY(${first + 2}::text[]))"
+        )
+    return (
+        f"(label_set_id = ANY(${first}::bigint[]) OR reach_removed && ${first + 1}::text[]) "
+        f"AND (${first + 2}::bigint[] IS NULL OR label_set_id = ANY(${first + 2}::bigint[]))"
+    )
+
+
+async def _erase(
+    org: str, namespaces: list[str] | None, user_id: str | None, reach: LabelReach | None = None
+) -> int:
     """The scope's rows out of Postgres, then the wait for their publishers and for the
     content sends in flight, the longer of the two, then, for a namespace, the delete of
-    the namespaces' markers with the saga's mark."""
+    the namespaces' markers with the saga's mark. With `reach`, only the namespace's heads
+    it reaches, with their revisions, and neither the markers, since the rest of the
+    namespace stays, nor the mark (`delete_pg_reached`)."""
     # Read once, before the pages and after the ledger row committed: a content send whose
     # row commits later checks the refusals after that, meets the open ledger row and sends
     # nothing. A user erasure refuses every send of the org (`scopes.may_cover`) and its
     # capture reads rows other identities derived from the user's: it reads the org's rows.
     sends = await content_deliveries.in_scope(org, namespaces if user_id is None else None)
-    removed, leases = await _erase_once(org, namespaces, user_id)
+    removed, leases = await _erase_once(org, namespaces, user_id, reach=reach)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
     await pg.wait_out(leases)
     # The rows' deadlines are absolute: after the leases' wait, this waits only the rest.
     await content_deliveries.wait_gone(org, sends)
-    if namespaces is not None:
+    if reach is None and namespaces is not None:
         # Every row of the namespaces is gone, so every marker goes: a direct write's too,
         # which names no revision. After the wait: a digest send the pages waited out
         # commits its marker once its insert lands, holding no lock a page takes. The mark
@@ -315,7 +359,7 @@ async def _earlier_run(
 
 
 async def _erase_once(
-    org: str, namespaces: list[str] | None, user_id: str | None
+    org: str, namespaces: list[str] | None, user_id: str | None, *, reach: LabelReach | None = None
 ) -> tuple[int, list[float]]:
     """One run of the step without its wait: the rows it removed and the leases of their
     publishers, over every page."""
@@ -331,7 +375,7 @@ async def _erase_once(
         last = False
         while not last:
             started = time.monotonic()
-            n, page_leases, last = await _erase_page(conn, org, names, user_id, limit)
+            n, page_leases, last = await _erase_page(conn, org, names, user_id, limit, reach=reach)
             took_ms.append(int((time.monotonic() - started) * 1000))
             if not n and not last:
                 # Every page but the last removes a row; anything else would spin.
@@ -373,7 +417,13 @@ def _page[T](
 
 
 async def _erase_page(
-    conn: Any, org: str, names: list[str], user_id: str | None, limit: int
+    conn: Any,
+    org: str,
+    names: list[str],
+    user_id: str | None,
+    limit: int,
+    *,
+    reach: LabelReach | None = None,
 ) -> tuple[int, list[float], bool]:
     """One page of the step in its own transaction, committed on return: the rows it
     removed, the leases of their publishers, and whether it was the last page, which
@@ -392,7 +442,7 @@ async def _erase_page(
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
         sends = await _summary_sends(conn, org, names, user_id)
-        candidates, read_all = await _candidates(conn, org, names, user_id, limit)
+        candidates, read_all = await _candidates(conn, org, names, user_id, limit, reach=reach)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
         copies: list[tuple[str, UUID]] = []
@@ -619,7 +669,13 @@ _NAMESPACE_SHARED_HEADS = (
 
 
 async def _candidates(
-    conn: Any, org: str, names: list[str], user_id: str | None, limit: int
+    conn: Any,
+    org: str,
+    names: list[str],
+    user_id: str | None,
+    limit: int,
+    *,
+    reach: LabelReach | None = None,
 ) -> tuple[list[tuple[tuple[str, UUID], int]], bool]:
     """Up to `limit` of the scope's own memories, each a (namespace, memory_id) pair with
     its count of rows beside its head (`_ROWS`): heads, then, if fewer, memories whose head
@@ -636,16 +692,22 @@ async def _candidates(
         scope_args = [user_id]
         scope_c, scope_r = "user_id = $2", "r.user_id = $2"
         no_head = " AND c.user_id = r.user_id"
+    label_args: list[Any] = []
+    if reach is not None:
+        # The reached heads alone: a memory with no head, or a shared head, carries no label.
+        scope_c += f" AND {reach_pred(4, row='row')}"
+        label_args = reach.args(jsonb=True)
     found = await conn.fetch(
         f"SELECT namespace, memory_id FROM loom.memory_current WHERE org = $1 AND {scope_c} "
         "LIMIT $3",
         org,
         *scope_args,
         limit,
+        *label_args,
     )
     pairs = [(f["namespace"], f["memory_id"]) for f in found]
     read_all = len(found) < limit
-    if read_all:
+    if read_all and reach is None:
         # Rows, not distinct pairs, so the read stops at `limit` however the memories'
         # revisions spread.
         found = await conn.fetch(
@@ -660,7 +722,7 @@ async def _candidates(
         read_all = len(found) < limit
         # Each memory once, in the order read.
         pairs += list(dict.fromkeys((f["namespace"], f["memory_id"]) for f in found))
-    if read_all:
+    if read_all and reach is None:
         # Then the shared heads: a namespace's own, or those a source of the user names.
         heads_sql = _NAMESPACE_SHARED_HEADS if user_id is None else _USER_SHARED_HEADS
         found = await conn.fetch(heads_sql, org, *scope_args, limit)
@@ -1633,6 +1695,7 @@ async def _erase_in_pages(
     pred: str,
     values: Sequence[str],
     user_id: str | None,
+    extra: Sequence[Any] = (),
     *,
     marks: bool = True,
 ) -> int:
@@ -1643,7 +1706,8 @@ async def _erase_in_pages(
     namespace's own lock. So a write of the scope answers `RefusalLocked` while a page runs
     and none commits beside it. A page that deleted fewer than it asked for ends its value,
     and only the last value's marks the step; none with `marks` False, for a step that
-    erases another table after this one."""
+    erases another table after this one. `extra`: the parameters from $4 on that `pred`
+    reads."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
@@ -1659,7 +1723,7 @@ async def _erase_in_pages(
                     await refusals.lock_erasure(conn, org, user_id)
                     if user_id is None:
                         await refusals.lock_namespaces(conn, org, [value])
-                    deleted = int(await conn.fetchval(sql, org, value, limit))
+                    deleted = int(await conn.fetchval(sql, org, value, limit, *extra))
                     if marks and deleted < limit and n == len(values) - 1:
                         await _mark_step(conn, org)
                 removed += deleted
@@ -4080,7 +4144,7 @@ _SESSION_RESIDUE = (
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
 _SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
-# A thread head's `updated_at` is its write's second or later (`pg_threads._NEXT_S`), so a
+# A thread head's `updated_at` is its write's second or later (`HEAD_NEXT_S`), so a
 # count of the heads written after a point may take in one from before it but never misses
 # one after it.
 _THREAD_WRITTEN = "updated_at + interval '1 second'"
@@ -5981,3 +6045,81 @@ async def pg_session_written_after(
     if not counted:
         return 0
     return int(await pg.fetchval("SELECT " + " + ".join(counted), *named, after) or 0)
+
+
+async def delete_pg_reached(org: str, namespace: str, reach: LabelReach) -> int:
+    """Under the Postgres memory authority, the rows of `namespace` an erasure of a label
+    namespace reaches and its plan admits (`LabelReach`): its memory heads with every
+    revision and its working-memory blocks, each as the namespace's own step erases them,
+    and the titles of its thread heads (`_untitle_reached`). It marks nothing in the ledger
+    row: the step's ClickHouse deletes run with it, so a restore of either store runs it
+    again whole (`replay.PG_STEPS`). The rows deleted or blanked."""
+    if pg.unstorable(org) or not _storable(namespace):
+        return 0
+    n = await _erase(org, [namespace], None, reach)
+    n += await _erase_in_pages(
+        org,
+        _DELETE_BLOCKS,
+        f"namespace = $2 AND {reach_pred(4)}",
+        [namespace],
+        None,
+        reach.args(),
+        marks=False,
+    )
+    return n + await _untitle_reached(org, namespace, reach)
+
+
+# A page of a namespace's thread heads a label reach reaches ($4 on), each title blanked
+# with the removals it carried, as the titler's blanking writes it (`pg_threads.untitle`).
+# A blanked head passes the reach no more, so the next page reads on.
+_UNTITLE_REACHED_PAGE = """
+WITH picked AS (
+    SELECT thread_id FROM loom.conversation_threads
+    WHERE org = $1 AND namespace = $2 AND {pred} ORDER BY thread_id LIMIT $3 FOR UPDATE
+)
+UPDATE loom.conversation_threads t SET title = '', reach_removed = '{{}}', updated_at = {next_s}
+FROM picked p WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = p.thread_id
+RETURNING t.thread_id, t.user_id, t.projected
+"""
+
+
+async def _untitle_reached(org: str, namespace: str, reach: LabelReach) -> int:
+    """The titles of the namespace's thread heads `reach` reaches, blanked, in pages of at
+    most `pg_erasure_page_rows`, each its own transaction that enqueues each projected
+    head's publication: a title is the one text a head derives from its turns, while its
+    metadata and run are the thread's own, so the head stays, and the titler titles it
+    again if it has a turn in the titler's window and enough turns left. Then the wait for
+    the publications of those heads that may still send a titled version read before the
+    blanking (`jobs.thread_leases`), so the ClickHouse deletes after this find it. Each
+    page refuses while the copy of the thread rows has not ended. The heads blanked."""
+    limit = settings.pg_erasure_page_rows
+    page_sql = _UNTITLE_REACHED_PAGE.format(pred=reach_pred(4), next_s=HEAD_NEXT_S)
+    blanked = 0
+    leases: list[float] = []
+    # A large namespace outlasts a request's statement budget: its own connection, with none.
+    async with pg.dedicated(session_class="long") as conn:
+        picked = limit
+        while picked == limit:
+            async with conn.transaction():
+                await _require_threads_copied(conn)
+                heads = await conn.fetch(page_sql, org, namespace, limit, *reach.args())
+                leases += await jobs.thread_leases(
+                    conn, org, THREAD_PUBLISH_KIND, namespace, [h["thread_id"] for h in heads]
+                )
+                for head in heads:
+                    if head["projected"]:
+                        await jobs.enqueue(
+                            org,
+                            THREAD_PUBLISH_KIND,
+                            {
+                                "thread_id": head["thread_id"],
+                                "users": thread_job_users(head["user_id"]),
+                            },
+                            namespace=namespace,
+                            dedup_key=thread_job_key(namespace, head["thread_id"], head["user_id"]),
+                            conn=conn,
+                        )
+            picked = len(heads)
+            blanked += picked
+    await pg.wait_out(leases)
+    return blanked

@@ -10,7 +10,9 @@ The table names are `server.knowledge.domain.item_links`', which the erasure sha
 A builder takes the owner (`ItemRef`) and the writer's identity (`Writer`) apart, and
 every version from its caller in nanoseconds: no builder reads the clock. The write
 path's reads are keyed by owner and read no FINAL: the newest version of each key, by
-`LIMIT 1 BY`.
+`LIMIT 1 BY`. A link and a derivation record copy the owner head's label set and removals
+(`ItemRef`), so a read through `label_scope.where` hides them with their owner; an alias is
+served only with its owner head and copies neither.
 """
 
 from __future__ import annotations
@@ -91,6 +93,8 @@ LINK_COLUMNS: Final = (
     "actor",
     "source_class",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 ALIAS_COLUMNS: Final = (
     "org",
@@ -136,6 +140,8 @@ DERIVATION_COLUMNS: Final = (
     "session_id",
     "actor",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 
 
@@ -150,6 +156,11 @@ def _identity(writer: Writer) -> dict[str, str]:
 
 def _removal(removed_at: datetime | None) -> dict[str, Any]:
     return {"removed": int(removed_at is not None), "removed_at": removed_at or EPOCH}
+
+
+def _label(item: ItemRef) -> dict[str, Any]:
+    """The owner head's label set and removals, which a row derived from it copies."""
+    return {"label_set_id": item.label_set_id, "reach_removed": list(item.reach_removed)}
 
 
 def link_row(
@@ -193,6 +204,7 @@ def link_row(
         **_identity(writer),
         "source_class": writer.source_class,
         "version": version,
+        **_label(item),
     }
 
 
@@ -268,6 +280,7 @@ def derivation_row(
         "counts": dict(counts.counts),
         **_identity(writer),
         "version": version,
+        **_label(item),
     }
 
 

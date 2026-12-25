@@ -24,7 +24,8 @@ plainly.
 
 Each slice is scaled by `latency_budget_multiplier`, as op budgets are. A read error or a
 slice that runs out answers names as written and notes `identity_unavailable`; it never
-fails the read."""
+fails the read. A namespace whose graph the request reads none of
+(`graph_support.withheld`) answers names as written with no read."""
 
 from __future__ import annotations
 
@@ -41,6 +42,7 @@ from server.core.ch import get_client, plain_reads, sequential_reads, statement_
 from server.core.ch_params import chunks, fitting
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_identity import IdentityDecisionRef, IdentityEntry
+from server.memory.app import graph_support
 from server.memory.domain.entity_identity import (
     PERSON_KINDS,
     READABLE_CAP,
@@ -567,16 +569,31 @@ async def _gathered(
     ch: Any,
 ) -> dict[str, EntityIdentity]:
     """Each namespace's gather from the stored names `start`, under one `slice_s`
-    deadline (`resolve_many`)."""
+    deadline (`resolve_many`). A namespace whose graph the request reads none of
+    (`graph_support.withheld`) gathers nothing: its names answer as written, as a degraded
+    read's do, since the alias map holds the names of rows the request may not read, and a
+    strict read of it raises `IdentityUnavailable`."""
     ch = ch or get_client()
     namespaces = list(dict.fromkeys(namespaces))
     if not start and not strict:
         # Nothing to gather: a far-side read reads the identity key beside its own.
         return {ns: EntityIdentity(org, ns, asked_c, extracted_c) for ns in namespaces}
-    keys = None if strict else _keys_read(org, namespaces, ch)
+    withheld = await graph_support.withheld(org, namespaces)
+    if withheld and strict:
+        raise IdentityUnavailable("the label scope leaves out rows of the namespace")
+    as_written = {
+        ns: EntityIdentity(org, ns, asked_c, extracted_c, degraded=True)
+        for ns in namespaces
+        if ns in withheld
+    }
+    if len(as_written) == len(namespaces):
+        return as_written
+    keys = None if strict else _keys_read(org, [n for n in namespaces if n not in withheld], ch)
     timeout = _deadline(slice_s, keys)
 
     async def one(namespace: str) -> EntityIdentity:
+        if namespace in as_written:
+            return as_written[namespace]
         reads = _Reads(ch, org, namespace, timeout.when, strict=strict)
         gather = _Gather(names=set(start), sequential=strict)
         window = None if keys is None else partial(_in_window, keys, namespace)
