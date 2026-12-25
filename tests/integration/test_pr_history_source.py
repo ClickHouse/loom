@@ -533,8 +533,16 @@ async def test_a_backfill_command_takes_the_same_step(
     assert (await _state(cfg))["pr_history_source"] == "fork/app"
 
 
+def _merge_time(citation: str) -> datetime:
+    """When the PR `citation` names merged; `org/app`'s all merged at one time."""
+    repo, _, number = citation.removeprefix("pr:github.com/").partition("#")
+    own = {p.number: p.merged_at for p in MERGED["fork/app"]} if repo == "fork/app" else {}
+    return own.get(int(number), NOW - timedelta(days=3))
+
+
 async def _mined(cfg: RepoConfig, key: str, citation: str, namespace: str = "") -> None:
-    """A live decision read back from the PR `citation` names, as its lineage edge holds it."""
+    """A live decision read back from the PR `citation` names, as its lineage edge holds it,
+    naming no author."""
     await decision_sources.write_edges(
         [
             LineageEdge(
@@ -547,7 +555,7 @@ async def _mined(cfg: RepoConfig, key: str, citation: str, namespace: str = "") 
                 doc_revision=0,
                 origin="document",
                 item_type="pr_description",
-                item_time=None,
+                item_time=_merge_time(citation),
                 quotes=(),
                 outcome_quote_sha256="",
                 check_flags=(),
@@ -698,32 +706,111 @@ async def test_the_step_keeps_the_author_of_a_cited_pr_and_no_other(
     assert await _decisions(cfg) == {"org4": []}
 
 
-async def test_after_a_rollback_deleting_the_record_takes_the_step_again(
-    entry: Callable[..., RepoConfig], asked: list[tuple[str, str]], fleet: dict[str, int]
-) -> None:
-    """The statement rule 810 gives an operator: an older build read org/app on top of the
-    remote's history. The entry ends with its remote's alone again, no memory or decision
-    goes, and each decision is still found by its own author's erasure."""
-    from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
-    from server.memory.app.handlers import handle_memory_get, handle_memory_set
-
-    cfg = entry()
-    assert (await w.run_pass()).errors == []
+async def _rolled_back(cfg: RepoConfig) -> None:
+    """An older build read org/app on top of the remote's history, and the operator deleted
+    the entry's record (the statement rule 811 gives)."""
     await _older_build_read(cfg)
     assert await _titles(cfg) != FORKS_OWN
-    await _mined(cfg, "fork4", "pr:github.com/fork/app#4")  # this build's, before the rollback
-    await _mined(cfg, "org4", "pr:github.com/org/app#4")  # the older build's
-    who = {"org": cfg.org, "namespace": cfg.namespace, "agent": "a", "memory_key": "why"}
-    await handle_memory_set(MemorySetInput(**who, value="the part size"))
     await get_client().execute(
         "DELETE FROM loom.code_index_state WHERE org = {org:String} AND namespace = {ns:String}"
         " AND state_key = 'pr_history_source' SETTINGS lightweight_deletes_sync = 2",
         params={"org": cfg.org, "ns": cfg.namespace},
     )
+
+
+async def test_after_a_rollback_deleting_the_record_takes_the_step_again(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry ends with its remote's history alone again, no memory or decision goes, and
+    each decision is still found by its own author's erasure: the one of the remote's 3 too,
+    which has left the window by then. A decision of org/app's 3, which no row was ever
+    held of, does not take the author of the remote's 3."""
+    from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
+    from server.memory.app.handlers import handle_memory_get, handle_memory_set
+
+    cfg = entry()
     assert (await w.run_pass()).errors == []
-    assert await _titles(cfg) == FORKS_OWN
+    await _mined(cfg, "fork3", "pr:github.com/fork/app#3")
+    await _mined(cfg, "fork4", "pr:github.com/fork/app#4")
+    await _rolled_back(cfg)
+    await _mined(cfg, "org3", "pr:github.com/org/app#3")
+    await _mined(cfg, "org4", "pr:github.com/org/app#4")
+    who = {"org": cfg.org, "namespace": cfg.namespace, "agent": "a", "memory_key": "why"}
+    await handle_memory_set(MemorySetInput(**who, value="the part size"))
+    monkeypatch.setattr(w, "naive_utc_now", lambda: NOW + timedelta(days=14))
+    assert (await w.run_pass()).errors == []
+    assert await _titles(cfg) == {**FORKS_OWN, "code_pr_history": ["fork/app 4"]}
     assert (await _state(cfg))["pr_history_source"] == "fork/app"
     assert (await handle_memory_get(MemoryGetInput(**who))).value == "the part size"
-    assert await _decisions(cfg) == {"fork4": [], "org4": ["uid:github:org"]}
+    named = await _decisions(cfg)
+    assert sorted(named) == ["fork3", "fork4", "org3", "org4"]
+    assert (named["fork3"], named["org3"]) == (["uid:github:fork"], [])
+    assert named["org4"] == ["uid:github:org"]
     await _erase(cfg, "fork")
-    assert list(await _decisions(cfg)) == ["org4"]
+    assert sorted(await _decisions(cfg)) == ["org3", "org4"]
+
+
+async def test_a_decision_the_worker_mines_names_its_author_from_the_start(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a rollback an older build's 4 replaces the remote's row of 4, and the remote's 4
+    has left the window when the step runs again: the edge alone still names its author."""
+    from server.code.app import pr_decisions_state
+    from server.code.app.index import repo_registry
+    from server.code.domain.pr_decisions import PrDecisionsState
+    from server.code.workers import pr_decisions
+    from server.llm import client as llm_client
+    from server.settings import Settings
+    from tests.integration.test_pr_decision_extract import BODY, _Model
+
+    async def no_refresh(**_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pr_decisions, "refresh_db_repos", no_refresh)
+    monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 10)
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+    model = _Model(llm_client.get_llm_client())
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: model)
+    cfg = entry()
+    assert (await w.run_pass()).errors == []
+    switch = PrDecisionsState(read_back=True, read_back_since=NOW - timedelta(days=30))
+    await pr_decisions_state.write_state(cfg.org, cfg.namespace, switch)
+    [four] = [p for p in MERGED["fork/app"] if p.number == 4]
+    queued = pr_decision_reads.ReadRow(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        pr_number=4,
+        body_sha256="1" * 64,
+        repo_id="abc1234567",
+        title=four.title,
+        body=BODY,
+        block_claims=(),
+        files=(),
+        merged_at=four.merged_at,
+        author_association="MEMBER",
+        forge="github",
+        queued_at=naive_utc_now(),
+    )
+    await pr_decision_reads.enqueue(get_client(), [queued])
+    result = await pr_decisions.run_pass()
+    assert (result.errors, result.decisions_written) == ([], 1)
+    assert list((await _decisions(cfg)).values()) == [["uid:github:fork"]]
+
+    await _rolled_back(cfg)
+    await get_client().execute("OPTIMIZE TABLE loom.code_pr_history FINAL")
+    monkeypatch.setattr(w, "naive_utc_now", lambda: NOW + timedelta(days=40))
+    assert (await w.run_pass()).errors == []
+    assert (await _titles(cfg))["code_pr_history"] == []
+    assert list((await _decisions(cfg)).values()) == [["uid:github:fork"]]
+    await _erase(cfg, "org")
+    assert len(await _decisions(cfg)) == 1
+    await _erase(cfg, "fork")
+    assert await _decisions(cfg) == {}

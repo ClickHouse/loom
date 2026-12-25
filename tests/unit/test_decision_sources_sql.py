@@ -303,6 +303,7 @@ async def test_a_sources_edges_come_in_keyset_pages_of_its_own_namespace(ch: Kep
 
 
 OLD, OWN = "pr:github.com/Org/App#4", "pr:github.com/fork/app#4"
+AT = datetime(2026, 9, 1, 12)  # when org/app's 4 merged
 
 
 async def _keys(ch: Any) -> dict[str, list[str]]:
@@ -336,18 +337,20 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
     monkeypatch.setattr(speaker_decisions, "PR_EDGES_PAGE", 2)
     for e in (
         _edge("own", OWN),
-        _edge("old", OLD),
-        _edge("old_refused", OLD, state="refused"),
-        _edge("other", "pr:github.com/team/lib#4"),
+        _edge("old", OLD, item_time=AT),
+        _edge("old_refused", OLD, state="refused", item_time=AT),
+        _edge("other", "pr:github.com/team/lib#4", item_time=AT),
+        # org/app's 4 as another row of the number would not name it.
+        _edge("old_unread", OLD, item_time=datetime(2026, 9, 2)),
         _edge("own_refused", OWN, state="refused"),
         _edge("page", "doc.md"),
     ):
         await _put(ch, e)
 
-    async def authors(numbers: list[int]) -> dict[int, str]:
-        return {n: "Org" for n in numbers if n == 4}
+    async def authors(numbers: list[int]) -> dict[speaker_decisions.Change, str]:
+        return {(n, AT): "Org" for n in numbers if n == 4}
 
-    assert await speaker_decisions.name_authors("o", "docs", "github.com/org/app", authors)
+    assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
     held = await _keys(ch)
     assert {k for k, v in held.items() if v == ["uid:github:Org"]} == {"old", "old_refused"}
 

@@ -45,6 +45,8 @@ from server.memory.store import decision_sources as store
 _SERVED_EDGES = ("live", "kept")
 _EPOCH = datetime(1970, 1, 1)
 OUTCOME_CHARS = 200  # not a setting: wire contract of a listed outcome
+# A change of a repository: its number and its merge time, naive UTC to the second.
+Change = tuple[int, datetime]
 PR_EDGES_PAGE = 1_000  # not a setting: edges held in memory at once by one read
 
 
@@ -410,30 +412,35 @@ async def read_back(
     return sorted(found)
 
 
+def author_key(login: str) -> str:
+    """The person key an edge holds of its change's author."""
+    return speaker_key("uid", f"{CODE_HOST_KIND}:{login}")
+
+
 async def name_authors(
     org: str,
     doc_namespace: str,
-    repository: str,
-    authors: Callable[[list[int]], Awaitable[dict[int, str]]],
+    repositories: Collection[str],
+    authors: Callable[[list[int]], Awaitable[Mapping[Change, str]]],
 ) -> bool:
-    """Write, on each edge of `doc_namespace` citing a change of `repository`
-    (lower-cased) and naming no author yet, the author `authors` answers for the change's
-    number, as the person key of their code-host login: for a history about to be deleted,
-    whose rows alone tied the decision to its author. The key goes with the edge, which the
-    author's erasure (`read_back`) and the namespace's both delete. A change whose author
-    `authors` does not know is left as it is. False when an edge moved since it was read,
-    and was not written."""
+    """Write, on each edge of `doc_namespace` citing a change of one of
+    `repositories` (lower-cased) and naming no author yet, the author `authors` answers for
+    the change, as the person key of their code-host login: for a history about to be
+    deleted, whose rows alone tied the decision to its author. A change is its number and
+    its merge time, which the edge holds as its item time: the rows of two repositories
+    share numbers, and a row of the other one's names another person. The key goes
+    with the edge, which the author's erasure (`read_back`) and the namespace's both
+    delete. A change whose author `authors` does not know is left as it is. False when an
+    edge moved since it was read, and was not written."""
     whole = True
     async for page in _pr_edges(org, doc_namespace):
-        of: list[tuple[LineageEdge, int]] = []
+        of: list[tuple[LineageEdge, Change]] = []
         for e in page:
             cited = None if e.speaker_keys else parse_pr_citation(e.source_uri)
-            if cited is not None and cited.repo.lower() == repository:
-                of.append((e, cited.number))
-        logins = await authors(sorted({n for _edge, n in of}))
-        pairs = [
-            (e, speaker_key("uid", f"{CODE_HOST_KIND}:{logins[n]}")) for e, n in of if n in logins
-        ]
+            if cited is not None and e.item_time and cited.repo.lower() in repositories:
+                of.append((e, (cited.number, e.item_time.replace(microsecond=0))))
+        logins = await authors(sorted({number for _edge, (number, _at) in of}))
+        pairs = [(e, author_key(login)) for e, change in of if (login := logins.get(change))]
         whole = await store.set_person_key(pairs) == len(pairs) and whole
     return whole
 

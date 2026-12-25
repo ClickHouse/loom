@@ -261,6 +261,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                 author_association=pr.author_association,
                 forge=cfg.pr_source,
                 block_claims=unedited_claims(pr.body),
+                author=pr.author if pr_history_source.may_be_replaced(cfg) else "",
             ),
             dry_run=bool(args.dry_run),
         )

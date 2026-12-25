@@ -10,6 +10,7 @@ import argparse
 import asyncio
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -197,6 +198,22 @@ def test_extract_pr_writes_nothing_before_the_history_is_the_remotes(
     assert cli._cmd_extract_pr(_args("--apply")) == 1
     assert "PR history not read" in capsys.readouterr().err
     assert stub.forge_reads == 0 and stub.extracted == []
+
+
+@pytest.mark.parametrize(("remote", "author"), [("fork/shop", "ana"), ("acme/shop", "")])
+def test_extract_pr_hands_on_the_author_of_an_entry_named_apart(
+    monkeypatch: pytest.MonkeyPatch, remote: str, author: str
+) -> None:
+    """The decision's edge names the PR's author where the stored history may go."""
+    from server.memory.app.decision_extract import ExtractReport
+
+    monkeypatch.setattr(pr_history_source, "settle", AsyncMock(return_value=""))
+    stub = _Cli(monkeypatch, remote=f"https://github.com/{remote}.git")
+    stub.body = "Retry with backoff, since a fixed delay overloaded the store. " * 10
+    stub.report = ExtractReport("pr:github.com/acme/shop#7", False)
+    assert cli._cmd_extract_pr(_args("--apply")) == 0
+    (((_org, _ns, pr), _kw),) = stub.extracted
+    assert pr.author == author
 
 
 def _extract_unconfigured(

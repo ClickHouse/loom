@@ -23,6 +23,7 @@ from server.code.store.index.sql import (
     _head_bound_having,
     _hex,
 )
+from server.core.datetimes import to_naive_utc
 from server.core.repo_base import query_all_sliced
 
 
@@ -108,19 +109,22 @@ class PrHistoryMixin(CodeRepoBase):
                 deleted += n
         return deleted
 
-    async def pr_authors(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
-        """The login that authored each PR, as the ledger's newest row naming one writes it,
-        a tombstoned row included, one statement."""
+    async def pr_authors(
+        self, org: str, ns: str, pr_numbers: list[int]
+    ) -> dict[tuple[int, datetime], str]:
+        """(number, merge time) -> the login that authored the PR, as the ledger's newest row
+        naming one writes it, '' where none does, a tombstoned row included, one statement.
+        The merge time tells two repositories' PRs of one number apart."""
         if not pr_numbers:
             return {}
         rows = await self._ch.query_all(
-            "SELECT pr_number, argMax(author, version) AS login FROM loom.code_pr_history"
+            "SELECT pr_number, merged_at, argMaxIf(author, version, author != '') AS login"
+            " FROM loom.code_pr_history"
             " WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND pr_number IN {prs:Array(UInt32)} AND author != ''"
-            " GROUP BY pr_number",
+            " AND pr_number IN {prs:Array(UInt32)} GROUP BY pr_number, merged_at",
             {"org": org, "ns": ns, "prs": sorted(set(pr_numbers))},
         )
-        return {int(r["pr_number"]): str(r["login"]) for r in rows}
+        return {(int(r["pr_number"]), to_naive_utc(r["merged_at"])): str(r["login"]) for r in rows}
 
     async def merge_commits_of(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
         """The ledger's merge commit for each PR, one statement."""

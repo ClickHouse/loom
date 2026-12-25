@@ -36,10 +36,11 @@ serve "the decisions of a document" and "the edge of a row". The columns of a de
 versions are read and copied by every rewrite and written by no writer yet:
 `said_at`, `speaker`, `record_ids`, `scope` and `stance`
 ([versions and their sources](#versions-and-their-sources)). `speaker_keys` is copied the
-same way, and one case writes it: before a repository entry's pull request history is
-deleted because it was read from another repository, each edge citing one of its pull
-requests gets the author's login as `uid:github:<login>`
-(`speaker_decisions.name_authors`), since the deleted row was what named the author.
+same way, and holds the author of a pull request, as `uid:github:<login>`, where the entry's
+stored history may be deleted, since its row is what else names them. For an entry named
+apart from its GitHub remote the edge is written with it (`PrText.author`), and before a
+history read from another repository is deleted, each edge without one that cites a pull
+request of it gets it (`speaker_decisions.name_authors`).
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |

@@ -32,6 +32,7 @@ from server.memory.app.decision_extract import (
     no_model_error,
     source_windows,
 )
+from server.memory.app.speaker_decisions import author_key
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.decision_schema import PR_SOURCE_TAG
 from server.memory.domain.lineage import pr_citation
@@ -60,6 +61,9 @@ class PrText:
     author_association: str
     forge: str  # github | forgejo
     block_claims: tuple[str, ...]
+    # The author's code-host login, kept on the decision's edge (`author_key`); '' where the
+    # entry's stored history alone names them (`pr_history_source.may_be_replaced`)
+    author: str = ""
 
 
 async def extract_pr(
@@ -106,6 +110,7 @@ async def extract_pr(
         max_candidates=dx.PR_MAX_CANDIDATES,
         # Unlocated: the stripped body is no stored text a quote's range could count in.
         located=Located("", None, "document", merged),
+        speaker_keys=(author_key(pr.author),) if pr.author else (),
     )
     # The rows go to the trunk, which is the repository's own namespace: no row tag.
     t = Target(trunk, trunk, trunk, f"repo:{pr.repo_id}")

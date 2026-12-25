@@ -19464,9 +19464,10 @@ in ClickHouse as before.
 
      Without the row N takes the step again once no older server is live: it deletes the
      rows both builds read and the cursors, and collects the remote's history over the
-     configured window. The code, the memories and the decisions stay. A decision N read
-     back from a pull request merged before that window then has no row that names its
-     author, so that author's erasure does not find it.
+     configured window. The code, the memories and the decisions stay, each decision with
+     its author: N names the author on the edge as it mines one for such an entry, and the
+     step names those of the older build's from the rows, a row matched by the pull
+     request's number and merge time. A decision neither names has no author.
      `tests/unit/test_pr_history_source.py` and
      `tests/integration/test_pr_history_source.py` check N's side; the mixed-version gate
      does not check this rule.

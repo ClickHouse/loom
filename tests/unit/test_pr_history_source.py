@@ -162,8 +162,12 @@ async def test_nothing_is_deleted_while_a_decision_waits_for_its_author(
     ch, cfg = _CH(), _entry()
     assert "not read" in await step.settle(cfg, CodeRepo(ch))
     assert ch.writes == []
-    # The rows are org/app's, so they name no author of a fork/app PR of the same number.
-    assert named.await_args.args[:3] == (cfg.org, cfg.namespace, "github.com/org/app")
+    # The rows are org/app's, and after a rollback fork/app's too.
+    assert named.await_args.args[:3] == (
+        cfg.org,
+        cfg.namespace,
+        {"github.com/org/app", "github.com/fork/app"},
+    )
 
 
 @pytest.mark.asyncio

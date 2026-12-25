@@ -11,6 +11,10 @@ A decision read back from a PR of the other repository stays. The deleted row wa
 it to the PR's author, so the step first writes the author on the decision's lineage edge,
 where a person erasure finds it (`speaker_decisions.read_back`).
 
+A decision this build mines for such an entry names the PR's author on its edge as it is
+written (`may_be_replaced`): the step runs again after a rollback, and collects no PR merged
+before the window.
+
 Until the step has run, this build mines no decision for the entry (`settled`): the rows
 queued are the other repository's PRs, and a PR read from the remote would share its number
 with one of them. So every decision the step finds cites the repository its row was read from.
@@ -88,6 +92,13 @@ async def settled(cfg: Any, repo: Any) -> bool:
     return cfg.pr_source != "github" or await _is_the_remotes(cfg, repo)
 
 
+def may_be_replaced(cfg: Any) -> bool:
+    """Whether the step may delete rows read from the entry's own remote: after a rollback,
+    for an entry named apart from its GitHub remote. A decision mined for one keeps its
+    PR's author on its edge from the start."""
+    return cfg.pr_source == "github" and cfg.repo.lower() != cfg.remote_repo.lower()
+
+
 async def cited_repository(cfg: Any, repo: Any) -> str:
     """The repository a decision read back from the entry's stored history cites
     (`display_repo`), lower-cased: the one the history was read from."""
@@ -99,13 +110,15 @@ async def _authors_kept(cfg: Any, repo: Any) -> bool:
     edge; False when another writer moved an edge meanwhile, so the step is done again."""
     from server.memory.app import speaker_decisions  # memory/app imports code/app
 
-    async def authors(numbers: list[int]) -> dict[int, str]:
-        found: dict[int, str] = await repo.pr_authors(cfg.org, cfg.namespace, numbers)
+    async def authors(numbers: list[int]) -> dict[speaker_decisions.Change, str]:
+        found: dict[speaker_decisions.Change, str] = await repo.pr_authors(
+            cfg.org, cfg.namespace, numbers
+        )
         return found
 
-    return await speaker_decisions.name_authors(
-        cfg.org, cfg.namespace, await cited_repository(cfg, repo), authors
-    )
+    # The remote's too: after a rollback the rows are of both.
+    cited = {await cited_repository(cfg, repo), f"github.com/{cfg.remote_repo}".lower()}
+    return await speaker_decisions.name_authors(cfg.org, cfg.namespace, cited, authors)
 
 
 async def source(cfg: Any, repo: Any) -> str:

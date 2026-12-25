@@ -143,6 +143,8 @@ class World:
         self.flushed = 0
         self.order: list[str] = []
         self.read: list[int] = []
+        self.authors: list[str] = []  # the author each PR read was handed with
+        self.ledger = True  # the change history holds the queued PRs, each by ana
         self.events: list[dict[str, Any]] = []
         self.answer: Callable[[int], ExtractReport] = lambda n: _report("written")
         self.entries = [_entry()]
@@ -170,6 +172,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         assert key == pr_history_source.STATE_KEY
         return w.history_of
 
+    async def pr_authors(_repo: Any, org: str, ns: str, numbers: list[int]) -> dict[Any, str]:
+        at = {r.pr_number: r.merged_at.replace(microsecond=0) for r in q.rows.values()}
+        return {(n, at[n]): "ana" for n in numbers} if w.ledger else {}
+
     async def not_erased(org: str, ns: str) -> bool:
         return False
 
@@ -180,6 +186,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def extract(org: str, trunk: str, pr: Any, **kw: Any) -> ExtractReport:
         w.order.append(f"extract {pr.number}")
         w.read.append(pr.number)
+        w.authors.append(pr.author)
         cost_accumulator.current().cost_usd += 0.002  # type: ignore[union-attr]
         return w.answer(pr.number)
 
@@ -206,6 +213,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(erasing, "being_erased", not_erased)
     monkeypatch.setattr(leases, "cluster_lease", lease)
     monkeypatch.setattr(CodeRepo, "get_state", get_state)
+    monkeypatch.setattr(CodeRepo, "pr_authors", pr_authors)
     monkeypatch.setattr(worker, "extract_pr", extract)
     monkeypatch.setattr(worker, "finish_writes", finish)
     monkeypatch.setattr(worker, "emit_worker_cost_event_for", emit)
@@ -246,7 +254,26 @@ async def test_rows_queued_from_another_repository_are_not_read(world: World) ->
     assert world.read == [] and world.queue.marks == []
     world.history_of = "fork/shop"
     await worker.run_pass()
-    assert world.read == [4]
+    assert world.read == [4] and world.authors == ["ana"]
+
+
+async def test_a_pr_the_ledger_does_not_hold_yet_is_read_again(world: World) -> None:
+    """Fails when a PR of an entry named apart from its remote is mined before the ledger
+    says who wrote it: its edge would name no author."""
+    world.entries = [replace(_entry(), git_remote="https://github.com/fork/shop.git")]
+    world.history_of, world.ledger = "fork/shop", False
+    world.queue.add(4)
+    result = await worker.run_pass()
+    assert world.read == [] and len(result.errors) == 1
+    assert world.queue.marks_of(4) == [{"attempts": 1}]
+    assert world.queue.row(4).state == "queued"
+
+
+async def test_an_entry_named_as_its_remote_asks_for_no_author(world: World) -> None:
+    world.ledger = False
+    world.queue.add(4)
+    await worker.run_pass()
+    assert world.read == [4] and world.authors == [""]
 
 
 async def test_a_step_that_ends_as_the_queue_is_read_lets_no_old_row_through(

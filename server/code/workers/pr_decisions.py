@@ -296,7 +296,7 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
                 report = await extract_pr(
                     cfg.org,
                     cfg.namespace,
-                    _pr_text(cfg, row),
+                    await _pr_text(cfg, row),
                     dry_run=False,
                     may_write=lambda: lease.held and not pass_context.stop_requested(),
                     writes=writes,
@@ -403,7 +403,14 @@ def _standing_refusals(report: ExtractReport) -> list[str]:
     ]
 
 
-def _pr_text(cfg: Any, row: ReadRow) -> PrText:
+async def _pr_text(cfg: Any, row: ReadRow) -> PrText:
+    """The queued PR as the extractor reads it, with its author where the edge must keep one.
+    The queue holds no author: the ledger's row of the PR does, and is written just after
+    the queue's, so a PR without one yet raises and is read again."""
+    author = ""
+    if pr_history_source.may_be_replaced(cfg):
+        found = await CodeRepo().pr_authors(cfg.org, cfg.namespace, [row.pr_number])
+        author = found[(row.pr_number, row.merged_at.replace(microsecond=0))]
     return PrText(
         repo=display_repo(cfg),
         repo_id=row.repo_id,
@@ -415,6 +422,7 @@ def _pr_text(cfg: Any, row: ReadRow) -> PrText:
         author_association=row.author_association,
         forge=row.forge,
         block_claims=row.block_claims,
+        author=author,
     )
 
 
