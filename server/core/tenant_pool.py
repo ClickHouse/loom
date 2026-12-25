@@ -11,11 +11,13 @@ answers at once. Keys holding more than f units therefore hold at most S - R tog
 key holding nothing is refused only when other light keys fill the reserve, however many
 heavy keys there are (docs/architecture/failure-and-recovery.md#tenant-reserve).
 
-The key is the running request's org (`current_key`), "-" outside a request. A unit taken
-before its request's key is known counts in the pool's total alone until the request claims
-it (`claim`), which the rule may refuse. Only a process that serves requests keeps the
-reserve: at 0, the default, and in the workers child or a command, a pool admits as a plain
-counter or semaphore does, room only and first come first served.
+The key is the running request's org (`current_key`), "-" outside a request, where a task
+that works for one org may take that org's key (`set_key`), as the read of an org's
+namespace classification does. A unit taken before its request's key is known counts in the
+pool's total alone until the request claims it (`claim`), which the rule may refuse. Only a
+process that serves requests keeps the reserve: at 0, the default, and in the workers child
+or a command, a pool admits as a plain counter or semaphore does, room only and first come
+first served.
 """
 
 from __future__ import annotations
@@ -41,12 +43,14 @@ _KEY: contextvars.ContextVar[str] = contextvars.ContextVar("loom_tenant_key", de
 
 
 def current_key() -> str:
-    """The running request's tenant key, "-" outside a request."""
+    """The running request's tenant key; outside a request "-", or the org a task that
+    works for one org took (`set_key`)."""
     return _KEY.get()
 
 
 def set_key(key: str) -> str:
-    """Make `key` the running request's tenant key; the key before is returned."""
+    """Make `key` the tenant key of the running request, or of a task outside one that
+    works for one org; the key before is returned."""
     before = _KEY.get()
     _KEY.set(key)
     return before

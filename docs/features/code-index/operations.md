@@ -451,8 +451,10 @@ the 256 names a response lists.
   another `diff` of those files' hunks, which takes up to the bound of files and reads
   each definition once.
 - Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
-  definitions and candidates answered, in the diff's order, a definition two reads return
-  counted once. The first read is answered whatever its size, so a name sent back always
+  definitions and candidates answered, in the diff's order. A definition shared by two
+  reads counts once. Its cost includes the merged caller and callee details and the
+  first available test link result. A read that exceeds the budget adds no evidence
+  to earlier definitions. The first read is answered whatever its size, so a name sent back always
   gets an answer. The answer ends at the first read after it that does not fit, and the
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
