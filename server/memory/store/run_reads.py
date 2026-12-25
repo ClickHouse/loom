@@ -85,8 +85,8 @@ LIMIT 1
 _IN_WINDOW: Final = (
     f"(NOT startsWith(run_key, '{WRITER_KEY_PREFIX}') OR first_read_at >= {{since:DateTime64(3)}})"
 )
-# The item entries and the other rows are bounded apart, so item reads never crowd out the
-# namespaces a write's label is computed from.
+# The item entries, with their markers, and the other rows are bounded apart, so item reads
+# never crowd out the namespaces a write's label is computed from.
 _LEVEL_SQL: Final = f"""
 SELECT run_key, kind, namespace, incarnation, audience, item, reader_person, delegator,
        min(first_read_at) AS first_at, max(first_read_at) AS last_at
@@ -95,7 +95,7 @@ WHERE org = {{org:String}} AND run_key IN {{keys:Array(String)}} AND kind != '{B
   AND expires_at > now() AND {_IN_WINDOW}
 GROUP BY run_key, kind, namespace, incarnation, audience, item, reader_person, delegator
 ORDER BY first_at
-LIMIT {{limit:UInt32}} BY kind = '{ITEM}'
+LIMIT {{limit:UInt32}} BY kind IN ('{ITEM}', '{ITEM_INCOMPLETE}')
 """
 _INCOMPLETE_SQL: Final = f"""
 SELECT DISTINCT run_key, kind

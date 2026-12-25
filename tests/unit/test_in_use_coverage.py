@@ -36,8 +36,8 @@ _STORED_ANSWER = (
     "was stored for, so a later owner of the name is served no answer but one of its own "
     "call; row_namespace names the namespace that held the row its call addressed, "
     "handler_checks names the namespaces the call's handler checked, served_namespaces "
-    "the ones it noted it served from, and the namespace erasure deletes the org's stored "
-    "answers"
+    "the ones it noted it served from, served_items the mirrored documents it served, and "
+    "the namespace erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
     "a source's retention controls, changes or kept items: settings, ids, counts and who "

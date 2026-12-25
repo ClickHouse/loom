@@ -4561,14 +4561,14 @@ def erased_message_terms(erased: ErasedMessages) -> list[tuple[str, str, dict[st
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no column
     names the end user; `row_namespace` names only the namespace that held the row of a call
-    addressed by a row's id, `handler_checks` the namespaces the call's handler checked, and
-    `served_namespaces` the ones it noted it served from). A claim a request in flight
-    holds is fenced instead, its token advanced and its lease ended: that request's commit
-    no longer matches it and is refused (`pg_memory.IdempotencyFenced`), so no answer it
-    built from erased rows is stored, and a retry takes the claim over above it. The org's
-    answer keys go with the fence, counted, so the `key_tables_rewrite` worker rewrites
-    their table and no copy of an answer this step deletes can be opened after it
-    (`erasure.status`'s `keys_retired`)."""
+    addressed by a row's id, `handler_checks` the namespaces the call's handler checked,
+    `served_namespaces` the ones it noted it served from, and `served_items` the mirrors of
+    the documents it served). A claim a request in flight holds is fenced instead, its token
+    advanced and its lease ended: that request's commit no longer matches it and is refused
+    (`pg_memory.IdempotencyFenced`), so no answer it built from erased rows is stored, and
+    a retry takes the claim over above it. The org's answer keys go with the fence,
+    counted, so the `key_tables_rewrite` worker rewrites their table and no copy of an
+    answer this step deletes can be opened after it (`erasure.status`'s `keys_retired`)."""
     if not pg.enabled() or pg.unstorable(org):
         return 0
     # Alone under the org's claim lock for the fence only: every claim is fenced here or

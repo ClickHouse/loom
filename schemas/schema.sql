@@ -3734,7 +3734,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `expires_at` DateTime,
     `row_namespace` String DEFAULT '',
     `handler_checks` Map(String, LowCardinality(String)),
-    `served_namespaces` Array(String)
+    `served_namespaces` Array(String),
+    `served_items` Array(Tuple(String, String))
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key

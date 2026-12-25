@@ -494,15 +494,18 @@ async def record_replay(
     answer: Any,
     checked: Iterable[str],
     served: Iterable[str],
+    items: Iterable[ItemRef],
 ) -> None:
     """Record what a stored answer serves before it is replayed, as `record_reply` records
     a handler's: the resend's run and token need not be the first call's. No handler runs,
-    so the record takes what the first call's handler noted it served from, which its
-    stored answer keeps (`served`), as `served_names` takes a handler's notes, beside
-    each namespace the first call's handler was admitted on (`checked`): a superset of
-    what the first call recorded. The stored answer keeps no label columns of its rows,
-    so each of those namespaces records what any row of it could carry (`_replayed`)."""
-    await _record_served(rec, op, namespace, Served(set(served)), answer, checked, replay=True)
+    so the record takes what the first call's handler noted it served from and each
+    mirrored document it served, which its stored answer keeps (`served`, `items`), as
+    `served_names` and `items_of` take a handler's notes, beside each namespace the first
+    call's handler was admitted on (`checked`): a superset of what the first call
+    recorded. The stored answer keeps no label columns of its rows, so each of those
+    namespaces records what any row of it could carry (`_replayed`)."""
+    noted = Served(set(served), items=set(items))
+    await _record_served(rec, op, namespace, noted, answer, checked, replay=True)
 
 
 async def _record_served(
@@ -570,8 +573,9 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
 async def _record(rec: Recording, op: Operation, names: set[str], served: Served) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
     (`label_entries`), as the reads of `rec`'s run keys, and each item served
-    (`items_of`) under the keys its reads go under (`_item_keys`), in one write; a record
-    not stored goes to `_failed`. A call recorded under no run key stores its items alone."""
+    (`items_of`) under the keys its reads go under (`_item_keys`), or a marker of its lost
+    read where Postgres cannot index it (`_indexable`), in one write; a record not stored
+    goes to `_failed`. A call recorded under no run key stores its items alone."""
     p, ident = rec.principal, rec.ident
     names = {naming.target_of(n) for n in (*names, *served.fallback_shadows) if n and n != "-"}
     serves_items = bool(rec.writer) and _may_hold_items(served)
@@ -613,13 +617,14 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
         _row(rec.org, key, READ, entry.namespace, entry.incarnation, rec.audience, p, ident)
         for key, entry in fresh
     ]
-    item_rows = _item_rows(rec, item_keys, sorted(items), reader, erased)
-    if not rows and not item_rows:
+    item_rows, lost = _indexable(rec, _item_rows(rec, item_keys, sorted(items), reader, erased))
+    if not rows and not item_rows and not lost:
         return
     try:
-        await _store(rows, [row for _, row in item_rows])
+        await _store(rows, [*(row for _, row in item_rows), *lost])
     except RunReadsUnavailable as e:
-        await _failed(rec, op, "store_unavailable", e, item_keys=item_keys if item_rows else ())
+        marked = item_keys if item_rows or lost else ()
+        await _failed(rec, op, "store_unavailable", e, item_keys=marked)
         return
     for pair in fresh:
         _seen.put(seen[pair], True)
@@ -629,6 +634,28 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
     for key in begun:
         _families.pop((rec.org, key))
     metrics.count_run_reads_recorded(len(rows) + len(item_rows))
+
+
+def _indexable(
+    rec: Recording, item_rows: list[tuple[_ItemSeen, dict[str, Any]]]
+) -> tuple[list[tuple[_ItemSeen, dict[str, Any]]], list[dict[str, Any]]]:
+    """`item_rows` less those the Postgres authority cannot index
+    (`run_reads_pg.unindexable_item`), and an `item_incomplete` marker for each key one
+    of them was under: that read is marked lost, and the reply's other rows still land.
+    ClickHouse indexes every row."""
+    if not pg.enabled():
+        return item_rows, []
+    kept: list[tuple[_ItemSeen, dict[str, Any]]] = []
+    lost: dict[str, None] = {}
+    for pair in item_rows:
+        if run_reads_pg.unindexable_item(pair[1]):
+            lost[pair[1]["run_key"]] = None
+        else:
+            kept.append(pair)
+    if lost:
+        _log_once("unindexable_item", "item reads Postgres cannot index marked lost")
+    p, ident = rec.principal, rec.ident
+    return kept, [_row(rec.org, key, ITEM_INCOMPLETE, "", 0, "", p, ident) for key in lost]
 
 
 def _may_hold_items(served: Served) -> bool:
@@ -1251,6 +1278,10 @@ async def marked_reads(
     )
 
 
+# The kinds one level bounds apart from the other rows (`read_level`).
+_ITEM_KINDS: Final = frozenset({ITEM, ITEM_INCOMPLETE})
+
+
 async def label_reads(
     org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
 ) -> RunReads:
@@ -1280,13 +1311,17 @@ async def label_reads(
     marked_runs: set[str] = set()
     items_incomplete = truncated = items_truncated = False
     while True:
-        rows = [r for r in level if r["kind"] != ITEM]
-        item_rows = [r for r in level if r["kind"] == ITEM]
+        rows = [r for r in level if r["kind"] not in _ITEM_KINDS]
+        item_rows = [r for r in level if r["kind"] in _ITEM_KINDS]
         if len(rows) > READS_MAX:
             truncated, rows = True, rows[:READS_MAX]
         if len(item_rows) > READS_MAX:
             items_truncated, item_rows = True, item_rows[:READS_MAX]
-        items.extend(_item_entry(r) for r in item_rows)
+        for r in item_rows:
+            if r["kind"] == ITEM:
+                items.append(_item_entry(r))
+            else:
+                items_incomplete = True
         parents: list[str] = []
         for r in rows:
             kind = str(r["kind"])
@@ -1299,8 +1334,6 @@ async def label_reads(
                     mirror_reads.add((run_key, namespace))
             elif kind == INCOMPLETE:
                 marked_runs.add(str(r["run_key"]))
-            elif kind == ITEM_INCOMPLETE:
-                items_incomplete = True
             elif kind == PARENT and (parent := str(r["namespace"])) not in followed:
                 followed.add(parent)
                 parents.append(parent)

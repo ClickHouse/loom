@@ -367,7 +367,7 @@ def test_under_postgres_any_label_set_that_carries_items_fails(
 @pytest.mark.parametrize("held", [True, False])
 def test_under_postgres_any_item_read_warns(monkeypatch: pytest.MonkeyPatch, held: bool) -> None:
     """An older build neither erases nor expires a row of the Postgres table that holds
-    the item reads, so one row of it warns with the statement that removes them;
+    the item reads, so one row of it warns and says how to remove them;
     ClickHouse holds none under that authority and is not read."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
@@ -380,7 +380,7 @@ def test_under_postgres_any_item_read_warns(monkeypatch: pytest.MonkeyPatch, hel
     if held:
         assert grade == WARN and detail.startswith("per-item reads are held in")
         assert f"below migration {PER_ITEM_MIGRATION} never erases or expires" in detail
-        assert "DELETE FROM loom.run_read_items" in detail
+        assert "deleting every row of loom.run_read_items" in detail
         assert "run_reads_retention_days" not in detail
     else:
         assert grade == PASS

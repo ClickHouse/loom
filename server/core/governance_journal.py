@@ -999,15 +999,17 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.jobs",
                 "pg:loom.tasks",
                 "pg:loom.run_reads",
+                "pg:loom.run_read_items",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
             "deliveries, published texts past the restore horizon, finished jobs, expired "
-            "replay keys, uploads and offload heads, run-read records past their expiry, "
-            "which a reply writing their run key drops too, and conversation heads and "
-            "ended tasks past their retention, which a restore brings back past it again"
+            "replay keys, uploads and offload heads, run-read records and their item entries "
+            "past their expiry (a reply writing a record's run key drops its expired records "
+            "too), and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "entity.suggestion_expiry": PathRule(

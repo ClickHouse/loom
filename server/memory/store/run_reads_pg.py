@@ -97,6 +97,9 @@ _ITEM_TEXT: Final = frozenset(ITEM_COLUMNS) - {
     "first_read_at",
     "expires_at",
 }
+# The text columns of an item entry's primary key beside `subjects`: the widest index of the
+# table, so a key within `pg.KEY_MAX_BYTES` fits each.
+_ITEM_KEY_TEXT: Final = tuple(c for c in ITEM_KEY if c not in ("incarnation", "subjects"))
 
 # unnest flattens a two-dimensional array, so each row's subjects travel as one JSON array.
 _INSERT: Final = f"""
@@ -195,8 +198,20 @@ def refuse_unstorable(row: Mapping[str, Any], *, room: int = 0) -> None:
         )
 
 
+def unindexable_item(row: Mapping[str, Any]) -> bool:
+    """Whether Postgres cannot store or index an item entry: text it cannot store, or a key
+    over `pg.KEY_MAX_BYTES`, as a long source URI makes one. The recorder marks such a read
+    lost under its key instead (`record` refuses the row)."""
+    texts = [*(str(row[c]) for c in _ITEM_TEXT), *row["subjects"]]
+    if pg.unstorable(texts):
+        return True
+    keyed = [*(str(row[c]) for c in _ITEM_KEY_TEXT), *row["subjects"]]
+    return sum(len(t.encode()) for t in keyed) > pg.KEY_MAX_BYTES
+
+
 async def insert(rows: Sequence[dict[str, Any]]) -> None:
-    """Write a reply's rows in one transaction (`record` without item rows)."""
+    """Write rows that carry no item in one transaction (`record` without item rows): the
+    begin and parent rows a run's start writes, as `store.insert` does in ClickHouse."""
     await record(rows, ())
 
 
@@ -207,7 +222,8 @@ async def record(rows: Sequence[dict[str, Any]], items: Sequence[dict[str, Any]]
     times and expiries, and item rows that repeat a key go as one, with the latest times,
     since one statement may not update a row twice. A row holding text Postgres cannot
     store, or a key it cannot index, is refused (422) before any statement
-    (`refuse_unstorable`); a failed statement raises `RunReadsUnavailable`."""
+    (`refuse_unstorable`, `unindexable_item`); a failed statement raises
+    `RunReadsUnavailable`."""
     if not rows and not items:
         return
     columns = _columns(rows) if rows else None
@@ -238,8 +254,11 @@ def _columns(rows: Sequence[dict[str, Any]]) -> list[list[Any]]:
 
 
 def _item_columns(rows: Sequence[dict[str, Any]]) -> list[list[Any]]:
-    for row in rows:
-        pg.refuse_unstorable({c: row[c] for c in _ITEM_TEXT} | {"subjects": row["subjects"]})
+    if any(unindexable_item(row) for row in rows):
+        raise ValidationError(
+            "an item read holds text Postgres cannot store, or a key over the "
+            f"{pg.KEY_MAX_BYTES} bytes it can index"
+        )
     latest: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in rows:
         key = tuple(tuple(row[c]) if c == "subjects" else row[c] for c in ITEM_KEY)
@@ -312,7 +331,7 @@ async def _statement(run: Any, sql: str, *args: Any) -> Any:
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` rows past their expiry, oldest first from `after` (the retention
     worker's cursor). Returns how many, and the latest expiry deleted."""
-    return await _sweep("loom.run_reads", limit, after)
+    return await _sweep_expired_rows("loom.run_reads", limit, after)
 
 
 async def expired_age(after: datetime | None = None) -> float:
@@ -325,7 +344,7 @@ async def sweep_expired_items(
     limit: int, after: datetime | None = None
 ) -> tuple[int, datetime | None]:
     """`sweep_expired` over the item entries."""
-    return await _sweep("loom.run_read_items", limit, after)
+    return await _sweep_expired_rows("loom.run_read_items", limit, after)
 
 
 async def expired_items_age(after: datetime | None = None) -> float:
@@ -333,7 +352,11 @@ async def expired_items_age(after: datetime | None = None) -> float:
     return await _expired_age("loom.run_read_items", after)
 
 
-async def _sweep(table: str, limit: int, after: datetime | None) -> tuple[int, datetime | None]:
+# Named apart from every other module's `_sweep`: the removal paths scan resolves a delete
+# helper's calls by name alone.
+async def _sweep_expired_rows(
+    table: str, limit: int, after: datetime | None
+) -> tuple[int, datetime | None]:
     row = await pg.fetchrow(
         f"WITH gone AS (DELETE FROM {table} WHERE ctid IN ("
         f"  SELECT ctid FROM {table} WHERE expires_at < now() "

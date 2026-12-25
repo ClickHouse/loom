@@ -799,12 +799,12 @@ async def test_a_replay_records_what_its_first_call_noted_without_reading_its_an
     rec = await run_reads.recording(export, _bot(), ORG, SimpleNamespace(org=ORG), None)
     assert rec is not None
     await run_reads.record_replay(
-        rec, export, None, {"memory": {"rows": rows}}, [], ["a", "b", "c"]
+        rec, export, None, {"memory": {"rows": rows}}, [], ["a", "b", "c"], []
     )
     synthesize = OPERATIONS_BY_NAME["knowledge.synthesize"]
     rec = await run_reads.recording(synthesize, _bot(), ORG, SimpleNamespace(org=ORG), "team")
     assert rec is not None
-    await run_reads.record_replay(rec, synthesize, "team", {"answer": "x"}, [], [mirror])
+    await run_reads.record_replay(rec, synthesize, "team", {"answer": "x"}, [], [mirror], [])
     assert sorted(r["namespace"] for r in store.rows()) == sorted(["a", "b", "c", mirror, "team"])
 
 
@@ -1807,3 +1807,16 @@ async def test_item_entries_and_namespace_rows_are_bounded_apart(store: _CH) -> 
     store.levels["run:r1"] = _level_rows("read", READS_MAX + 1) + _level_rows("item", 1)
     got = await run_reads.reads_of(ORG, "run:r1")
     assert got.truncated and not got.items_truncated and len(got.items) == 1
+
+
+async def test_item_markers_are_bounded_with_the_item_entries(store: _CH) -> None:
+    """A level bounds its item markers with its item entries, as both stores' statements
+    do: a write's label read (no marker read of its own) finds the marker, and the
+    namespace rows beside it stay whole."""
+    marker = _level_rows("item_incomplete", 1)
+    store.levels["run:r1"] = (
+        marker + _level_rows("item", READS_MAX) + _level_rows("read", READS_MAX)
+    )
+    got = await run_reads.label_reads(ORG, "run:r1")
+    assert got.items_incomplete and got.items_truncated and not got.truncated
+    assert len(got.items) == READS_MAX - 1 and len(got.entries) == READS_MAX

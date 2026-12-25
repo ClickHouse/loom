@@ -581,6 +581,13 @@ def served_namespaces() -> list[str]:
     return sorted(bag.served.namespaces) if bag is not None and bag.served is not None else []
 
 
+def served_items() -> list[ItemRef]:
+    """The mirrored documents this request's handler noted it served (`note_served_item`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.items) if bag is not None and bag.served is not None else []
+
+
 def drop_row_namespace() -> None:
     """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
     id answers that the row is not there after a check noted the namespace that holds

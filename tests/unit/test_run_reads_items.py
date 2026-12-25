@@ -18,13 +18,14 @@ from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, ttl_cache
 from server.core.datetimes import as_aware_utc
-from server.core.errors import OverloadedError, RunLabelUnavailableError
+from server.core.errors import OverloadedError, RunLabelUnavailableError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.app import run_reads
 from server.memory.store import run_reads_pg
 from server.observability import run_context
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.test_run_reads_record import (
     _CH,
@@ -338,6 +339,54 @@ async def test_under_postgres_the_items_go_with_the_namespace_rows(
     await _record(_bot(), _served(DOC))
     assert recorded == [(["read"], ["wid:bot:sa:helper"])]
     assert store.inserts == []
+
+
+async def test_under_postgres_an_item_it_cannot_index_is_marked_lost_under_its_key(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source URI too long for a key Postgres indexes leaves a marker under the key in
+    its place, in the write of the reply's other rows, and again at each later read."""
+    recorded: list[tuple[list[str], list[tuple[str, str, str]]]] = []
+
+    async def record(rows: Any, items: Any) -> None:
+        kept = [(r["run_key"], r["kind"], r["item"]) for r in items]
+        recorded.append(([r["kind"] for r in rows], kept))
+
+    monkeypatch.setattr(run_reads.pg, "enabled", lambda: True)
+    monkeypatch.setattr(run_reads.run_reads_pg, "record", record)
+    long = ItemRef(MIRROR, "https://docs.example.com/" + "x" * run_reads_pg.pg.KEY_MAX_BYTES)
+    await _record(_bot(), _served(DOC, long))
+    await _record(_bot(), _served(DOC, long))
+    key = "wid:bot:sa:helper"
+    assert recorded == [
+        (["read"], [(key, "item", DOC.source_uri), (key, "item_incomplete", "")]),
+        ([], [(key, "item_incomplete", "")]),
+    ]
+
+
+def test_postgres_refuses_an_item_row_it_cannot_store_or_index() -> None:
+    p = run_reads.principal(_person())
+    assert p is not None
+    row = run_reads._row(ORG, "run:r1", "item", MIRROR, 0, "", p, run_reads.Ident())
+    assert not run_reads_pg.unindexable_item({**row, "item": DOC.source_uri})
+    assert run_reads_pg.unindexable_item({**row, "item": "https://docs.example.com/\x00"})
+    row["item"] = "https://docs.example.com/" + "x" * run_reads_pg.pg.KEY_MAX_BYTES
+    assert run_reads_pg.unindexable_item(row)
+    with pytest.raises(ValidationError, match="bytes it can index"):
+        run_reads_pg._item_columns([row])
+
+
+async def test_a_replay_records_the_documents_its_stored_answer_kept(store: _CH) -> None:
+    """A replay runs no handler: each document its first call served, which the stored
+    answer keeps, is recorded under the resend's keys as that call recorded it."""
+    op = OPERATIONS_BY_NAME["knowledge.synthesize"]
+    rec = await run_reads.recording(op, _bot(), ORG, SimpleNamespace(org=ORG), "team")
+    assert rec is not None
+    await run_reads.record_replay(rec, op, "team", {"answer": "x"}, [], [MIRROR], [DOC])
+    rows = _item_rows(store)
+    assert [(r["run_key"], r["namespace"], r["item"]) for r in rows] == [
+        ("wid:bot:sa:helper", MIRROR, DOC.source_uri)
+    ]
 
 
 async def test_a_run_of_another_family_holds_no_item(

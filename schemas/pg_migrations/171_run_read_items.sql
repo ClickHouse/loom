@@ -45,3 +45,9 @@ CREATE INDEX IF NOT EXISTS run_read_items_by_subject ON loom.run_read_items USIN
 -- migration adds it.
 ALTER TABLE loom.machine_identities
     ADD COLUMN IF NOT EXISTS isolates_contexts boolean NOT NULL DEFAULT false;
+
+-- Each mirrored document a call whose answer is stored served, as [mirror, source URI]
+-- pairs, as the ClickHouse column of the same name holds them. Null records none: a call
+-- that served none, a claim that has no answer yet, and a row a build that does not know
+-- the column stored. No default: adding it rewrites no row.
+ALTER TABLE loom.idempotency ADD COLUMN IF NOT EXISTS served_items jsonb;

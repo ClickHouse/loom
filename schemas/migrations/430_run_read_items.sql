@@ -24,3 +24,9 @@ ALTER TABLE loom.run_reads
 
 ALTER TABLE loom.machine_identities
     ADD COLUMN IF NOT EXISTS `isolates_contexts` UInt8 DEFAULT 0;
+
+-- Each mirrored document a call whose answer is stored served, by its mirror and source URI,
+-- so a replay of the answer records it as the first call did (run_reads.record_replay).
+-- Empty: a call that served none, and a row a build that does not know the column wrote.
+ALTER TABLE loom.idempotency
+    ADD COLUMN IF NOT EXISTS `served_items` Array(Tuple(String, String));

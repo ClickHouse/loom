@@ -560,7 +560,7 @@ def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
             "deletion, document purge or retention sweep reads that table. They keep the "
             "people and document addresses they name until the deployment rolls forward to "
             f"migration {PER_ITEM_MIGRATION} or later; once no process of this build serves, "
-            "DELETE FROM loom.run_read_items removes them."
+            "deleting every row of loom.run_read_items removes them."
         )
     return ("rollback_per_item_reads", WARN, detail)
 
