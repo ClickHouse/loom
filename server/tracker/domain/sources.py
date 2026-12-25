@@ -175,6 +175,11 @@ def registry_key(org: str, name: str) -> str:
     return f"{org}/{name}"
 
 
+def is_registry_key(key: str) -> bool:
+    """Whether `key` is a registry row's (`registry_key`), not an operator source's name."""
+    return "/" in key
+
+
 def key_name(key: str) -> str:
     """The name an org knows a source by, from its key: an operator source's key is its
     name, and a registry key ends in it (`registry_key`)."""
@@ -699,6 +704,7 @@ __all__ = [
     "endpoints",
     "endpoints_for",
     "host_of",
+    "is_registry_key",
     "key_for",
     "key_name",
     "mapping_for",

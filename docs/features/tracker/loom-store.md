@@ -265,10 +265,12 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   database's spelling beside them for the switch back. An audience set meanwhile is kept in
   both spellings: a container the namespace already names, as a container or a repository,
   keeps the database's spelling even when sent as the listing spells it, and a new one is
-  kept as sent. `tracker.source.list` shows a binding on Loom's store with the `host` and
-  `database` it keeps, empty when it keeps none, and an external binding with the
-  `store_spec` it keeps to an admin of every one of its namespaces. The dashboard's Store…
-  starts from that spec and sends each field the admin leaves as it is.
+  kept as sent. An older release's write of the row drops the database's spelling, and
+  every switch of that binding then refuses 422 `DATABASE_SPELLING_LOST`: remove it with
+  `tracker.source.remove` and add it again. `tracker.source.list` shows a binding on Loom's
+  store with the `host` and `database` it keeps, empty when it keeps none, and an external
+  binding with the `store_spec` it keeps to an admin of every one of its namespaces. The
+  dashboard's Store… starts from that spec and sends each field the admin leaves as it is.
 - **When a switch is served.** Each request reads the store its binding names by the
   binding's key, at most a second old, so every replica serves a switch from its next
   request, with no restart. A replica whose registry snapshot still names the other store

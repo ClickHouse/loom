@@ -1371,6 +1371,22 @@ def _on_database(src: DbSource) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _require_database_spelling(src: DbSource) -> None:
+    """Refuse (`DATABASE_SPELLING_LOST`) a switch of `src` when it reads Loom's store, keeps
+    an external database, and a namespace entry no longer holds that database's spelling:
+    a registry write by a release that does not keep `DATABASE_SPELLING` dropped it. Either
+    switch would store Loom's spelling as the database's, which matches no row there."""
+    if src.store != "loom" or not src.host:
+        return
+    if any(DATABASE_SPELLING not in entry for entry in src.namespaces.values()):
+        raise ValidationError(
+            f"{src.name!r} no longer keeps its external database's spelling of its "
+            "repositories, which a registry write by an earlier release removed; remove it "
+            "with tracker.source.remove and add it again",
+            code="DATABASE_SPELLING_LOST",
+        )
+
+
 async def _add_on_loom(
     input: TrackerSourceAddInput,
     name: str,
@@ -1669,7 +1685,8 @@ async def _switch_store(
     reads such rows; the external database after the probe of its stored connection, with
     the mapping sent (an omitted one keeps the stored mapping, `null` returns to views).
     The namespaces' repositories and audience containers are stored as the target store
-    spells them, which is what every build reads (`_on_loom`, `_on_database`).
+    spells them, which is what every build reads (`_on_loom`, `_on_database`), and a
+    binding that lost the database's spelling is refused (`_require_database_spelling`).
     One `tracker.source.store_switch` audit row per namespace is written before the row,
     so no switch lands unrecorded, and this process serves the switch from its next
     request; every other one from the next request it reads the row on."""
@@ -1681,6 +1698,7 @@ async def _switch_store(
     dry_run = bool(input.dry_run)
     follow: int | None = None
     spec: store_loom.StoreSpec | None = None
+    _require_database_spelling(src)
     if target == "loom":
         if input.mapping is not None:
             raise ValidationError("store loom takes no mapping", code="BAD_INPUT")
@@ -1742,6 +1760,7 @@ async def _switch_store(
     async with source_change(input.org, name):
         stored = await _stored(src)
         _require_as_checked(stored, src, probed=True)
+        _require_database_spelling(stored)
         subject_of = {
             "name": name,
             "from": stored.store,

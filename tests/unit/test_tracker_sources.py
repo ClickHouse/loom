@@ -506,6 +506,12 @@ async def test_frames_leg_says_not_provided_when_the_source_has_no_incidents(mon
     assert status["frames"] == "empty"
 
 
+def test_a_registry_key_is_told_from_an_operator_source_s_name() -> None:
+    key = qs.registry_key("acme", "code")
+    assert qs.is_registry_key(key) and qs.key_name(key) == "code"
+    assert not qs.is_registry_key("qa") and qs.key_name("qa") == "qa"
+
+
 # ---------------------------------------------------------------- a binding on Loom's store
 
 

@@ -831,6 +831,10 @@ HTTP 422, raised as `server.core.errors.CursorOrderChangedError`. 422 — the `c
 
 HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`, `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`, `entity.history`) was issued in a form… Category `input`, retryable: no.
 
+#### `DATABASE_SPELLING_LOST`
+
+Raised in `server/tracker/app/sources.py`.
+
 #### `DATE_RANGE_EMPTY`
 
 HTTP 422, raised as `server.core.errors.DateRangeEmptyError`. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds. Category `input`, retryable: no.

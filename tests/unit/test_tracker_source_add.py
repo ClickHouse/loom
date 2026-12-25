@@ -3475,6 +3475,47 @@ async def test_a_switched_row_holds_loom_s_spelling_which_an_older_build_reads_a
 
 
 @pytest.mark.asyncio
+async def test_a_switched_row_an_older_build_rewrote_refuses_every_switch(
+    _cfg, monkeypatch
+) -> None:
+    """A registry write by a build that drops `DATABASE_SPELLING` (its `set_audience`)
+    leaves Loom's spelling alone: a switch back would store it as the database's, and a spec
+    change would keep it for the way back. Both refuse and write nothing, a write that lands
+    while a switch probes the database included."""
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    switched = ch.inserted["loom.qa_sources"][-1]
+    older = {
+        ns: {k: v for k, v in e.items() if k != qs.DATABASE_SPELLING}
+        for ns, e in json.loads(switched["namespaces_json"]).items()
+    }
+    probe = sources_app._probe_or_refuse
+
+    async def older_build_writes(**kw: Any) -> Any:
+        row = {**switched, "version": switched["version"] + 1, "namespaces_json": json.dumps(older)}
+        ch.inserted["loom.qa_sources"].append(row)
+        return await probe(**kw)
+
+    monkeypatch.setattr(sources_app, "_probe_or_refuse", older_build_writes)
+    written, audits = len(ch.inserted["loom.qa_sources"]), len(_switches(ch))
+    for call in (
+        _switch(store="external"),  # refused under the claim, on the row as stored
+        _switch(store="external", dry_run=True),
+        _switch(store_spec={"read_namespaces": ["acme-wiki"]}),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            await handle_tracker_source_set_mapping(call)
+        assert refused.value.to_detail()["code"] == "DATABASE_SPELLING_LOST"
+    # the older build's row alone, written once during the first probe, and no audit row
+    assert (len(ch.inserted["loom.qa_sources"]), len(_switches(ch))) == (written + 1, audits)
+    entry = _snapshot_entry("tracker-clickstack")
+    assert entry["repos"] == ["clickhouse/clickstack"] and qs.DATABASE_SPELLING not in entry
+
+
+@pytest.mark.asyncio
 async def test_an_audience_set_while_switched_is_kept_as_sent_for_the_way_back(
     _cfg, monkeypatch
 ) -> None:
