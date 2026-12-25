@@ -444,7 +444,7 @@ def require_people_gold(
 
 
 def _is_fingerprint(value: object) -> bool:
-    from server.observability.judge_trust import FINGERPRINT_RE
+    from server.core.judge_fingerprint import FINGERPRINT_RE
 
     return isinstance(value, str) and FINGERPRINT_RE.fullmatch(value) is not None
 

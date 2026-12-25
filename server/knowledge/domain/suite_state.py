@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
+from server.core.judge_fingerprint import FINGERPRINT_RE
 
 SetState = Literal["satisfied", "failed", "missing"]
 State = Literal["satisfied", "failed", "missing", "outdated"]
@@ -27,10 +28,6 @@ _CONFIG_KEY = re.compile(r"[a-z0-9_]{1,32}")
 _CONFIG_VALUE_MAX = 128  # not a setting: the wire model documents it
 # A set's `tier`: `ci` runs on every change, `release` is the judged run before a release.
 TIERS: Final = frozenset({"ci", "release"})
-# The judge fingerprint a release-tier set names in `judge`. It is judge_trust's
-# FINGERPRINT_RE, which a domain module cannot import; tests/unit/test_suite_state.py ties
-# the two.
-JUDGE_FINGERPRINT: Final = re.compile(r"jf1:[0-9a-f]{32}")
 # Case ids a refusal names, so its message stays short.
 _NAMED = 5
 
@@ -125,7 +122,7 @@ def check_config(config: Mapping[str, str]) -> None:
     tier = config.get("tier")
     if tier is not None and tier not in TIERS:
         raise ValidationError(f"`config` key `tier` is {tier[:32]!r}: a tier is `ci` or `release`")
-    if tier == "release" and not JUDGE_FINGERPRINT.fullmatch(config.get("judge", "")):
+    if tier == "release" and not FINGERPRINT_RE.fullmatch(config.get("judge", "")):
         raise ValidationError(
             "`config` of a release-tier result needs `judge`, the judge fingerprint (`jf1:` "
             "and 32 lower-case hex characters): a release-tier result names the judge that "

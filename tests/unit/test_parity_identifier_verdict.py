@@ -34,10 +34,11 @@ def test_a_lost_expected_hit_fails_and_names_its_rank() -> None:
     assert identifier_verdict({"identifier": [case]}, gate_decoys=True).verdict == "fail"
 
 
-def test_a_baseline_hit_no_longer_upstream_is_not_expected() -> None:
-    baseline, upstream = ["h1", "h3"], {"h1"}
-    expected = [uri for uri in baseline if uri in upstream]
-    case = identifier_case("q1", IDS, expected, [("h1", CLEAN)])
+def test_a_hit_outside_the_expected_set_is_no_miss() -> None:
+    """A hit that holds the identifier whole and is not expected, such as a baseline hit no
+    longer upstream, costs no recall and is no decoy."""
+    case = identifier_case("q1", IDS, ["h1"], [("h3", CLEAN), ("h1", CLEAN)])
+    assert (case.recall, case.misses, case.decoys) == (1.0, (), ())
     assert identifier_verdict({"identifier": [case]}, gate_decoys=True).verdict == "pass"
 
 

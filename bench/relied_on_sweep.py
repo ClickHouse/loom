@@ -4,7 +4,7 @@
 This runs every arm — a JSON dict of `memory.search` field overrides, the
 same shape `retrieval_recall.py --param` takes —
 over the same questions, scores each question per arm (reciprocal rank and
-hit@k of the first gold key, `retrieval_recall.score_one`), and reports the
+hit@k of the best-ranked gold key, `retrieval_recall.score_one`), and reports the
 PAIRED bootstrap delta of every arm against the first one (`bench/bootstrap`):
 the 2.5th percentile of the mean delta is the number a
 default moves on, not the point estimate.
@@ -38,9 +38,11 @@ one kind can hurt another. A kind below the minimum is reported and not
 gated; kinds are never merged to reach it.
 
 `--compare-runs BASE.json TREAT.json` gates two saved `--out` reports of one
-dataset without a server: the baseline arm of each, paired by question. A
-server setting changes between runs, not within one, so a setting's default
-moves on this: one sweep before the change, one after.
+dataset without a server: the baseline arm of each, paired by question. Two
+reports pair when their `questions_sha256`, the digest of each question's query,
+gold keys and kind, match. A server setting changes between runs, not within
+one, so a setting's default moves on this: one sweep before the change, one
+after.
 """
 
 from __future__ import annotations
@@ -64,7 +66,8 @@ from bench._gate import (
     printed_lines,
 )
 from bench.bootstrap import BootResult, paired_bootstrap
-from bench.retrieval_recall import OPS, QUERY_KINDS, UNLABELLED, Row, question_kind, score_one
+from bench.retrieval_recall import OPS, QUERY_KINDS, Row, question_kind, score_one
+from server.core.hashing import sha256_value
 
 PROPENSITY_FLOOR = 0.05  # clip so one rarely-examined rank cannot dominate a question
 # The questions a kind needs for its own comparison to be gated.
@@ -91,13 +94,13 @@ class ArmScores:
         rows = self.answered
         if not rows:
             return 0.0
-        return sum(1 for r in rows if r.hit_rank is not None and r.hit_rank <= k) / len(rows)
+        return sum(r.found_by(k) for r in rows) / len(rows)
 
 
 def per_question(rows: list[Row], *, k: int) -> tuple[list[float], list[float]]:
     """(reciprocal ranks, hit@k as 0/1) in question order."""
     rr = [r.rr for r in rows]
-    hit = [1.0 if (r.hit_rank is not None and r.hit_rank <= k) else 0.0 for r in rows]
+    hit = [1.0 if r.found_by(k) else 0.0 for r in rows]
     return rr, hit
 
 
@@ -111,10 +114,10 @@ def ips_recall(
     ranking resembling the labeller would have
     surfaced anyway. Gold keys without a shown rank weigh as rank 1. A gold
     key counts as retrieved when the arm returns it (substring match, as
-    `score_one`) within the first k results."""
+    `score_one`) ranked within the first k."""
     if not row.gold_keys:
         return 0.0
-    top = [str(x) for x in row.returned[:k]]
+    top = row.keys_within(k)
     p1 = float(propensity.get("1", 1.0) or 1.0)
     weights: list[float] = []
     hits: list[float] = []
@@ -238,10 +241,7 @@ def cluster_keys(questions: list[dict[str, Any]]) -> list[str] | None:
 
 def hit_labels(scores: ArmScores, k: int) -> dict[str, list[str]]:
     """hit@k per question as a CORRECT/WRONG label for the accuracy gate."""
-    return {
-        str(i): ["CORRECT" if (r.hit_rank is not None and r.hit_rank <= k) else "WRONG"]
-        for i, r in enumerate(scores.rows)
-    }
+    return {str(i): ["CORRECT" if r.found_by(k) else "WRONG"] for i, r in enumerate(scores.rows)}
 
 
 def _search(
@@ -283,8 +283,9 @@ def run_arm(
             "query": q["query"],
             "top_k": top_k,
             "namespace_scope": namespace_scope,
-            # An evaluation read credits no recall unless --credit; search.query has no
-            # such field.
+            # An evaluation read credits no recall unless --credit. search.query has no
+            # such field; a read of it that names no consumer credits nothing
+            # (server/memory/app/recall_credit.py).
             **measurement_fields(op, credit=credit),
             **arm,
         }
@@ -314,6 +315,12 @@ def _boot_record(res: Mapping[str, BootResult]) -> dict[str, dict[str, float | i
     }
 
 
+def questions_digest(questions: Sequence[Mapping[str, Any]]) -> str:
+    """The SHA-256 of each question's query, gold keys and kind, in dataset order: what
+    pairs two saved reports, whatever path each read the dataset from."""
+    return sha256_value([[q["query"], list(q["gold_keys"]), q.get("kind")] for q in questions])
+
+
 def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
     """An arm's rows as a report saved them: what `compare` reads, and the kind."""
     return [
@@ -323,7 +330,7 @@ def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
             hit_rank=r["hit_rank"],
             returned=list(r["returned"]),
             error=str(r["error"]),
-            kind=str(r.get("kind") or UNLABELLED),
+            kind=str(r["kind"]),
         )
         for r in arm["rows"]
     ]
@@ -331,20 +338,19 @@ def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
 
 def load_runs(base_path: str, treat_path: str) -> tuple[dict[str, Any], list[ArmScores]]:
     """Two saved `--out` reports as a pair of arms: the baseline arm of each, named by its
-    file. Returns the first report. ValueError when the runs answered other questions,
-    of other datasets, in another order or at another `--top-k`: rows pair by position,
-    so a reordered dataset must not pair."""
+    file. Returns the first report. ValueError when the runs answered other questions (a
+    query, gold key set or kind, or their order, by `questions_sha256`) or read another
+    `--top-k`: rows pair by position, and a saved row keeps no gold key."""
     reports = [json.loads(Path(path).read_text()) for path in (base_path, treat_path)]
-    arms = [_saved_rows(r["arms"][0]) for r in reports]
     base, treat = reports
-    if base["dataset"] != treat["dataset"] or [r.query for r in arms[0]] != [
-        r.query for r in arms[1]
-    ]:
+    if base["questions_sha256"] != treat["questions_sha256"]:
         raise ValueError("runs answered different questions; compare runs of one dataset")
     if base["top_k"] != treat["top_k"]:
         raise ValueError(f"runs read --top-k {base['top_k']} and {treat['top_k']}; use one")
-    named = [{"run": path} for path in (base_path, treat_path)]
-    return base, [ArmScores(arm, rows) for arm, rows in zip(named, arms, strict=True)]
+    return base, [
+        ArmScores({"run": path}, _saved_rows(r["arms"][0]))
+        for path, r in zip((base_path, treat_path), reports, strict=True)
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,7 +374,8 @@ def main(argv: list[str] | None = None) -> int:
         "--op",
         default="memory.search",
         choices=OPS,
-        help="the op each arm calls; search.query keys its hits by memory_key or source_uri",
+        help="the op each arm calls; search.query keys its hits by memory_key or source_uri "
+        "and ranks them within their section",
     )
     p.add_argument(
         "--arms",
@@ -405,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
             args,
             pair,
             dataset=saved["dataset"],
+            questions_sha256=saved["questions_sha256"],
             k=int(saved["top_k"]),
             clusters=saved.get("clusters"),
         )
@@ -483,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         args,
         scored,
         dataset=args.dataset,
+        questions_sha256=questions_digest(qs),
         k=args.top_k,
         clusters=clusters,
         questions=qs,
@@ -509,6 +518,7 @@ def gate_report(
     scored: list[ArmScores],
     *,
     dataset: str,
+    questions_sha256: str,
     k: int,
     clusters: list[str] | None,
     questions: list[dict[str, Any]] | None = None,
@@ -521,6 +531,7 @@ def gate_report(
     n = len(scored[0].rows)
     report: dict[str, Any] = {
         "dataset": dataset,
+        "questions_sha256": questions_sha256,
         "top_k": k,
         "n": n,
         "clusters": clusters,

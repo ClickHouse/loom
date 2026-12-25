@@ -9,7 +9,6 @@ import pytest
 from server.core.errors import ValidationError
 from server.knowledge.domain import suite_state
 from server.knowledge.domain.suite_state import Counts
-from server.observability import judge_trust
 
 
 def test_a_set_with_every_case_passed_is_satisfied() -> None:
@@ -143,19 +142,6 @@ def test_a_tier_is_ci_or_release_and_a_release_names_its_judge() -> None:
             suite_state.check_config(config)
     with pytest.raises(ValidationError, match="`tier`"):
         suite_state.check_config({"model": "m", "tier": "nightly"})
-
-
-def test_the_judge_fingerprint_is_the_one_judge_trust_writes() -> None:
-    """The domain module cannot import judge_trust, so this ties the two copies."""
-    assert suite_state.JUDGE_FINGERPRINT.pattern == judge_trust.FINGERPRINT_RE.pattern
-    config = judge_trust.JudgeConfig(
-        models=("judge-model",),
-        prompt_sha256="0" * 64,
-        rubric_sha256="1" * 64,
-        budgets=(("max_tokens", 512),),
-        scoring_sha256="2" * 64,
-    )
-    assert suite_state.JUDGE_FINGERPRINT.fullmatch(judge_trust.fingerprint(config))
 
 
 def test_outcomes_name_each_case_once() -> None:

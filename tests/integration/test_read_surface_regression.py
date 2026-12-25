@@ -159,7 +159,10 @@ async def test_the_read_surface_keeps_identifier_hits_and_drops_decoys(
     orgs = {"main": unique_org("rsreg"), "other": unique_org("rsreg-other")}
     uri_of = {d["id"]: d["source_uri"] for d in documents}
     text_of = {d["source_uri"]: d["content"] for d in documents if d["org"] == "main"}
-    viewer = mint_test_token(org=orgs["main"], namespaces=[NS], roles=["viewer"], subject="reader")
+    viewers = {
+        name: mint_test_token(org=org, namespaces=[NS], roles=["viewer"], subject="reader")
+        for name, org in orgs.items()
+    }
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
 
@@ -178,30 +181,39 @@ async def test_the_read_surface_keeps_identifier_hits_and_drops_decoys(
             r = await call("knowledge.bulk_add", org, writer, {"entries": entries, "replace": True})
             assert r.status_code == 200, r.text[:300]
 
-        async def search(case: Mapping[str, Any]) -> list[Hit] | str:
-            """The case's hits, or what the server answered instead."""
-            body = {"top_k": TOP_K, "namespace_scope": "this", **case["args"]}
-            r = await call(case["op"], orgs["main"], viewer, body)
+        async def search(op: str, org: str, args: Mapping[str, Any]) -> list[Hit] | str:
+            """The hits of `org`'s viewer, or what the server answered instead."""
+            body = {"top_k": TOP_K, "namespace_scope": "this", **args}
+            r = await call(op, orgs[org], viewers[org], body)
             if r.status_code != 200:
                 return f"answered {r.status_code}: {r.text[:200]}"
-            return _hits(case["op"], r.json())
+            return _hits(op, r.json())
 
-        # Visibility only: a regression is the cases' to name below, not a timeout's.
-        (first,) = [case for case in cases if case["id"] == "identifier-knowledge"]
-        wanted = {uri_of[doc] for doc in first["expect_all"]}
+        # Visibility only, never the cases' expectations: each organization's own viewer
+        # finds every one of its documents at its address, so no check below runs while a
+        # document is still on its way to the index, and none passes for want of the other
+        # organization's document.
+        unseen = {d["source_uri"]: d for d in documents}
 
         async def visible() -> bool:
-            got = await search(first)
-            return not isinstance(got, str) and wanted <= {h.source_uri for h in got}
+            for uri, doc in list(unseen.items()):
+                args = {"query": doc["title"], "uri_prefix": [uri]}
+                got = await search("knowledge.search", doc["org"], args)
+                if not isinstance(got, str) and any(h.source_uri == uri for h in got):
+                    del unseen[uri]
+            return not unseen
 
         with contextlib.suppress(AssertionError):
             await eventually(visible, max_wait=60, description="the corpus to be searchable")
 
-        failures: list[str] = []
+        failures = [
+            f"{doc['id']}: {uri} is not searchable by its own organization's viewer"
+            for uri, doc in unseen.items()
+        ]
         cells: dict[str, list[IdentifierCase]] = {}
         identifier_lines: list[str] = []
         for case in cases:
-            got = await search(case)
+            got = await search(case["op"], "main", case["args"])
             if isinstance(got, str):
                 failures.append(_line(case, got))
                 continue

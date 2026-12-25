@@ -1,5 +1,5 @@
 """bench/retrieval_recall.py by query kind: the per-kind ratios, the kind a question may
-name, the CSV's `kind` column, the per-kind recall floor and the hit keys of both ops,
+name, the CSV's `kind` column, the per-kind recall floor and the hit ranks of both ops,
 against a scripted server."""
 
 from __future__ import annotations
@@ -42,17 +42,30 @@ def test_kind_metrics_are_per_kind_ratios_over_the_scored_rows() -> None:
     assert by_kind["paraphrase"]["mrr"] == pytest.approx(1 / 12)
 
 
-def test_hit_keys_read_both_ops() -> None:
-    memory = {"results": [{"memory_key": "a"}, {"memory_key": "b"}]}
-    assert rr.hit_keys("memory.search", memory) == ["a", "b"]
+def test_memory_search_ranks_its_hits_in_order() -> None:
+    memory = {"results": [{"memory_key": "a"}, {"memory_key": "g"}, {"memory_key": "g2"}]}
+    row = rr.score_one(memory, ["g"])
+    assert (row.returned, row.ranks, row.hit_rank) == (["a", "g", "g2"], [1, 2, 3], 2)
+    assert row.keys_within(2) == ["a", "g"]
+
+
+def test_search_query_ranks_each_section_apart() -> None:
+    """A document first in the knowledge section ranks first, whatever the memory section
+    served before it; a hit with neither a memory key nor an address is left out."""
     sections = {
-        "memory": {"results": [{"memory_key": "m1"}]},
+        "memory": {"results": [{"memory_key": f"m{i}"} for i in range(1, 11)]},
         "knowledge": {"results": [{"source_uri": "doc://k1"}, {"source_uri": "doc://k2"}]},
         "coverage": {"complete": True},
         "applied": [],
         "live": {"results": [{"id": "x", "url": "https://example.com/x"}]},
     }
-    assert rr.hit_keys("search.query", sections) == ["m1", "doc://k1", "doc://k2"]
+    row = rr.score_one(sections, ["doc://k1"], "search.query")
+    assert row.returned == [*(f"m{i}" for i in range(1, 11)), "doc://k1", "doc://k2"]
+    assert row.ranks == [*range(1, 11), 1, 2]
+    assert (row.hit_rank, row.rr, row.found_by(1)) == (1, 1.0, True)
+    assert row.keys_within(1) == ["m1", "doc://k1"]
+    # gold keys in two sections rank at the better of their ranks
+    assert rr.score_one(sections, ["m5", "doc://k2"], "search.query").hit_rank == 2
 
 
 def _dataset(tmp_path: Path, questions: list[dict[str, Any]]) -> Path:

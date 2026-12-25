@@ -26,9 +26,12 @@ kind, and `--min-recall-kind identifier=1.0` gates one kind's recall: an
 overall number hides a kind that regressed under one that improved.
 
 `--op search.query` scores `search.query` instead: its hits are every section's,
-in the answer's order, keyed by `memory_key` or a document's `source_uri`. It
-has no evaluation-read field, so its memory section credits recall to the rows
-it serves, as an agent's search does.
+keyed by `memory_key` or a document's `source_uri` and ranked within their own
+section, and a gold key's rank is its best in any section. The op has no
+evaluation-read field: a read that names a consumer, by its token's `consumer`
+claim or a `consumer` field sent with `--param`, may credit recall to the memory
+rows it serves (`server/memory/app/recall_credit.py`), and a read that names none
+credits none.
 
 Defaults to `namespace_scope="this"`, and pins it even though the server default
 is also "this": "all_mine" spans every namespace the token
@@ -72,13 +75,17 @@ OPS: Final = ("memory.search", "search.query")
 class Row:
     query: str
     gold_keys: list[str]
-    hit_rank: int | None = None  # 1-based rank of first gold hit; None = miss
+    # 1-based rank of the best-ranked gold hit, within its section for search.query;
+    # None = miss.
+    hit_rank: int | None = None
     n_results: int = 0
     best_cos: float | None = None
     best_cos_rank: int | None = None
     abstain: bool = False
     abstain_code: str = ""
+    # The key of each hit in answer order, and its rank, as `hit_rank` counts it.
     returned: list[str] = field(default_factory=list)
+    ranks: list[int] = field(default_factory=list)
     # Set when the request itself failed. An error is NOT a retrieval miss:
     # counting it as one silently biases recall downward and makes a flaky
     # network look like a quality regression, which is the opposite of what a
@@ -94,9 +101,12 @@ class Row:
         return self.hit_rank is not None
 
     def found_by(self, k: int) -> bool:
-        """A gold key ranked within the first `k` hits. A `search.query` answer lists up to
-        k hits per section, so a gold key can rank past k."""
+        """A gold key ranked within the first `k`."""
         return self.hit_rank is not None and self.hit_rank <= k
+
+    def keys_within(self, k: int) -> list[str]:
+        """The keys of the hits ranked within the first `k`, in answer order."""
+        return [key for key, rank in zip(self.returned, self.ranks, strict=True) if rank <= k]
 
     @property
     def rr(self) -> float:
@@ -126,25 +136,20 @@ def _key(hit: Mapping[str, Any]) -> str:
     return str(hit.get("memory_key") or hit.get("source_uri") or "")
 
 
-def _hits(op: str, resp: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """An answer's hits in rank order: `memory.search`'s results, or every section's
-    results of a `search.query` answer that carry a memory key or a document address, in
-    the answer's section order."""
+def _ranked_hits(op: str, resp: Mapping[str, Any]) -> list[tuple[int, Mapping[str, Any]]]:
+    """An answer's hits in answer order, each with its 1-based rank: `memory.search`'s
+    results, or the results of each `search.query` section that carry a memory key or a
+    document address, ranked within their section. Each section serves its own top k, so
+    a section served first never pushes the next one's hits down."""
     if op == "memory.search":
-        return list(resp.get("results") or [])
+        return list(enumerate(resp.get("results") or [], start=1))
     return [
-        hit
+        (rank, hit)
         for section in resp.values()
         if isinstance(section, Mapping)
-        for hit in section.get("results") or ()
+        for rank, hit in enumerate(section.get("results") or (), start=1)
         if isinstance(hit, Mapping) and _key(hit)
     ]
-
-
-def hit_keys(op: str, resp: Mapping[str, Any]) -> list[str]:
-    """The key of each hit in rank order: a memory row's `memory_key`, a document's
-    `source_uri`."""
-    return [_key(h) for h in _hits(op, resp)]
 
 
 def question_kind(index: int, question: Mapping[str, Any]) -> str:
@@ -159,14 +164,15 @@ def question_kind(index: int, question: Mapping[str, Any]) -> str:
 
 
 def score_one(resp: dict, gold_keys: list[str], op: str = "memory.search") -> Row:
-    hits = _hits(op, resp)
+    hits = _ranked_hits(op, resp)
     row = Row(query="", gold_keys=gold_keys, n_results=len(hits))
     row.abstain = bool(resp.get("abstain"))
     row.abstain_code = str(resp.get("abstain_code") or "")
-    row.returned = [_key(h) for h in hits]
+    row.returned = [_key(h) for _, h in hits]
+    row.ranks = [rank for rank, _ in hits]
 
-    sims: list[float] = []
-    for i, h in enumerate(hits, start=1):
+    sims: list[tuple[int, float]] = []
+    for (rank, h), key in zip(hits, row.returned, strict=True):
         d = h.get("distance")
         # Only planes whose `distance` is a real cosine. Record-plane rows store
         # 1 - lexical_rank_score and computed/derived evidence rows hardcode 0.0,
@@ -174,19 +180,14 @@ def score_one(resp: dict, gold_keys: list[str], op: str = "memory.search") -> Ro
         # hiding the very rank-0 gap this diagnostic exists to expose. Mirrors
         # _COSINE_PLANES in server/observability/metrics.py.
         if isinstance(d, (int, float)) and str(h.get("source") or "") in COSINE_PLANES:
-            sims.append(1.0 - float(d))
-        else:
-            sims.append(float("nan"))
+            sims.append((rank, 1.0 - float(d)))
         # Substring match, matching quality.py's convention: gold keys are
         # recorded loosely enough to survive key-naming changes.
-        key = row.returned[i - 1]
-        if row.hit_rank is None and any(g in key for g in gold_keys):
-            row.hit_rank = i
+        if any(g in key for g in gold_keys) and (row.hit_rank is None or rank < row.hit_rank):
+            row.hit_rank = rank
 
-    clean = [(i, s) for i, s in enumerate(sims, start=1) if s == s]
-    if clean:
-        best_rank, best = max(clean, key=lambda p: p[1])
-        row.best_cos, row.best_cos_rank = best, best_rank
+    if sims:
+        row.best_cos_rank, row.best_cos = max(sims, key=lambda p: p[1])
     return row
 
 
@@ -268,7 +269,8 @@ def main(argv: Sequence[str] | None = None, transport: httpx.BaseTransport | Non
         "--op",
         default="memory.search",
         choices=OPS,
-        help="the op scored; search.query keys its hits by memory_key or source_uri",
+        help="the op scored; search.query keys its hits by memory_key or source_uri and "
+        "ranks them within their section",
     )
     p.add_argument(
         "--param",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from bench.relied_on_sweep import (
     kinds_of,
     main,
     per_question,
+    questions_digest,
     run_arm,
 )
 from bench.retrieval_recall import Row, score_one
@@ -132,13 +134,25 @@ def test_a_kind_below_the_minimum_is_reported_not_compared() -> None:
     assert not isinstance(ident, int) and ident["mrr"].n == 30 and ident["mrr"].lb > 0
 
 
-def _saved(path: Path, ranks: list[tuple[str, str, int | None]], **report: Any) -> str:
-    """A saved `--out` report whose baseline arm answered (query, kind, gold rank)."""
+def _saved(
+    path: Path, ranks: list[tuple[str, str, int | None]], gold: str = "g", **report: Any
+) -> str:
+    """A saved `--out` report whose baseline arm answered (query, kind, gold rank), each
+    question with the one gold key `gold`."""
     rows = [
         {"query": q, "kind": kind, "hit_rank": rank, "rr": 0.0, "returned": [], "error": ""}
         for q, kind, rank in ranks
     ]
-    body = {"dataset": "ds.json", "top_k": 10, "n": len(rows), "arms": [{"arm": {}, "rows": rows}]}
+    digest = questions_digest(
+        [{"query": q, "gold_keys": [gold], "kind": kind} for q, kind, _ in ranks]
+    )
+    body = {
+        "dataset": "ds.json",
+        "questions_sha256": digest,
+        "top_k": 10,
+        "n": len(rows),
+        "arms": [{"arm": {}, "rows": rows}],
+    }
     path.write_text(json.dumps(body | report))
     return str(path)
 
@@ -186,14 +200,15 @@ def test_compare_runs_gates_each_kind_beside_the_overall_bound(
     assert "GATE: freshness MRR lower bound -0.500 <= 0.0" in capsys.readouterr().out
 
 
-def test_compare_runs_refuses_runs_of_other_questions(
+def test_compare_runs_pairs_runs_by_their_questions_not_the_dataset_path(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ranks = _questions("identifier", 3, 1)
     base = _saved(tmp_path / "base.json", ranks)
     for name, other in {
         "reordered": _saved(tmp_path / "r.json", ranks[::-1]),
-        "another dataset": _saved(tmp_path / "d.json", ranks, dataset="other.json"),
+        "other gold keys": _saved(tmp_path / "g.json", ranks, gold="h"),
+        "other kinds": _saved(tmp_path / "f.json", [(q, "paraphrase", r) for q, _, r in ranks]),
     }.items():
         assert main(["--compare-runs", base, other]) == 2, name
         assert "runs answered different questions; compare runs of one dataset" in (
@@ -201,6 +216,26 @@ def test_compare_runs_refuses_runs_of_other_questions(
         )
     assert main(["--compare-runs", base, _saved(tmp_path / "k.json", ranks, top_k=5)]) == 2
     assert "runs read --top-k 10 and 5; use one" in capsys.readouterr().err
+    # the same questions read from another path pair
+    moved = _saved(tmp_path / "m.json", ranks, dataset=str(tmp_path / "ds.json"))
+    assert main(["--compare-runs", base, moved]) == 0
+
+
+def test_a_live_sweep_saves_the_digest_of_its_questions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    questions = [{"query": "a", "gold_keys": ["a"], "kind": "identifier"}]
+    dataset = tmp_path / "ds.json"
+    dataset.write_text(json.dumps({"org": "acme", "namespace": "ns", "questions": questions}))
+    out = tmp_path / "out.json"
+    answer = httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"results": [{"memory_key": "a"}]})
+    )
+    monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=answer))
+    assert main(["--dataset", str(dataset), "--token", "t", "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["questions_sha256"] == questions_digest(questions)
 
 
 def test_a_live_arm_scores_each_question_with_its_kind() -> None:

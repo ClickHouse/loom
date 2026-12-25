@@ -525,7 +525,7 @@ within the 128-character bound.
 [claim verifier](../benchmarks/running.md#claim-verifier) run, with one outcome per
 item, the item's id as `case_id`: `pass` when more than half of the item's judged
 answers are correct, `fail` when they are not, and `unavailable` when every judgment of
-the item failed. Its `config` names the model, `grader: claim_verifier`, the trial rule,
+the item errored. Its `config` names the model, `grader: claim_verifier`, the trial rule,
 `tier: release` and the fingerprint the judgments name:
 
 ```console

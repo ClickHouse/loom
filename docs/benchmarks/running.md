@@ -763,10 +763,13 @@ different pseudonym in each export. Without `--since` the export reads the list'
 
 `relied_on_sweep.py` compares and gates each [query kind](./methodology.md#per-query-kind)
 with enough questions beside the overall bound, and `--op search.query` sweeps
-`search.query` in place of `memory.search`; that op has no evaluation-read field, so its
-memory section credits recall to the rows it serves. A server setting, such as a fusion
-weight, changes between runs rather than within one: sweep once before the change and
-once after, then gate the two saved reports, paired by question, with no server:
+`search.query` in place of `memory.search`, ranking each section's hits within the
+section; a gold key's rank is its best in any section. That op has no evaluation-read
+field: a read that names a consumer, by its token's `consumer` claim or a `consumer`
+field in an arm, may credit recall to the memory rows it serves, and a read that names
+none credits none. A server setting, such as a fusion weight, changes between runs
+rather than within one: sweep once before the change and once after, then gate the two
+saved reports, paired by question, with no server:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
@@ -778,8 +781,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
   --compare-runs /tmp/sweep_before.json /tmp/sweep_after.json --min-lb 0
 ```
 
-`--compare-runs` exits 2 when the two reports answered other questions, of another
-dataset or in another order, or read another `--top-k`.
+Each report records `questions_sha256`, the digest of every question's query, gold keys
+and kind in dataset order. `--compare-runs` exits 2 when the two digests differ, or when
+the reports read another `--top-k`; the path the dataset was read from is not compared.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
