@@ -41,11 +41,31 @@ branch's rows, and a write that applies everywhere with the rows that apply ever
 so an override for one session is never merged into, a duplicate of or retired behind
 the standing rule it sets aside, nor the other way round. Each write is judged:
 
-- A canonical-form match is a **merge**: nothing is written.
+- A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
+  "C#" match) is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words (most
   regular plurals and tenses count as the word), no differing values and the same
   negations on both sides ("doesn't", "does not" and "never" count as the same
   negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
+  So does a text that replaces one span of the other, however short, and keeps the rest:
+  "dark_mode is enabled" / "dark_mode is disabled", "Option A is approved" / "Option B is
+  approved", "theme: dark" / "theme: solarized light", `skill:repo-edits` /
+  `skill:repo-sync`. The rest is at least two words and half of the shorter text, rounded
+  down, or one word when that text has two and the other at most three. A synonym in that
+  span ("likes tea" / "enjoys tea") reads as a new value too. A text that only adds words, a
+  contraction of "be" or "have" ("she's" / "she is") and a swap of function words alone
+  ("a bug" / "the bug") stay a duplicate. The test reads words, not meaning, so a changed
+  value can still be a duplicate in:
+    - the same words in another order ("tea over coffee" / "coffee over tea");
+    - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
+      Berlin", "is on call" / "was on call");
+    - texts that differ in more than one place, when they are short or the changed value has
+      one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
+      the login bug", "The API has no UI" / "The API does not have a CLI");
+    - texts in a script written without spaces, when one has a space or a mark the other
+      lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
+    - two texts of one word each that share few letters ("dark" / "light") or where one only
+      adds letters ("active" / "inactive").
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.

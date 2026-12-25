@@ -288,15 +288,17 @@ in ClickHouse as before.
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
-    land between an N replica's check and insert. Its answer names the field in
-    `ignored_args` and carries no `written`, which is how a caller tells: N answers
-    `written` as `true` or `false` on every path, and each client decodes a missing
-    `written` as no value, never as `true`. N's conflict
-    resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
-    replica, or before the upgrade: it carries neither the restored hash nor the restore
-    version. The restored row then reads as a statement made at the Undo, newer than the
-    memory it was retired behind, so a confident update verdict can retire that memory
-    although the person kept both. Pinning it prevents that.
+    land between an N replica's check and insert; `namespace.remove_category`'s checks do
+    not hold against it either, since N-1's register can land between an N replica's
+    check and its row, which then removes the category N-1 just wrote or is outranked by
+    it. N-1's answer to the register names the field in `ignored_args` and carries no
+    `written`, which is how a caller tells: N answers `written` as `true` or `false` on
+    every path, and each client decodes a missing `written` as no value, never as `true`.
+    N's conflict resolver does not read the `memory.unsupersede` record of an Undo made
+    on an N-1 replica, or before the upgrade: it carries neither the restored hash nor
+    the restore version. The restored row then reads as a statement made at the Undo,
+    newer than the memory it was retired behind, so a confident update verdict can retire
+    that memory although the person kept both. Pinning it prevents that.
     N-1's `knowledge.list` rows carry no `namespace`, on any list; one naming `namespaces`
     lists `namespace` alone there, and each build refuses the cursor the other wrote for
     such a list, so a client paging it starts again.
@@ -19692,9 +19694,9 @@ in ClickHouse as before.
      canonical; N-1 names its stored class and no attestation. Under shared scope N does
      not read the promoted row a set chunk becomes the hit of, so it names `imported` and
      no attestation on that hit. N names on a governed definition its source's copied
-     class, `imported` when its source was not read and `""` for Loom's own text, and
-     whether an attestation binds its source's text, and `imported` on a shared copy a
-     search at another time serves, whose history keeps no class; N-1 names `""` on both.
+     class and `""` for Loom's own text, and whether an attestation binds its source's
+     text, and `imported` on a shared copy a search at another time serves, whose
+     history keeps no class; N-1 names `""` on both.
      `memory.ask` holds an unattested `external` row out of the hits of the question's own
      search (`memory_ask_exclude_unverified_external`, on by default): on N that covers
      such a row only that search's legs, the tiers, a set chunk or a governed definition
@@ -19905,7 +19907,45 @@ in ClickHouse as before.
      `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
      side; the mixed-version gate does not check this rule.
 
-824. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+824. **A lesson on a symbol names `imported` for a memory that names no class** (no
+     migration; no wire field added or removed). On the lessons of a definition
+     (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
+     N names `imported` for a memory that stores no class or a class N does not know
+     (`provenance.fenced_class`), as both builds do on the lessons of a file
+     (`lessons[]`); N-1 names no class on such a lesson. So over MCP N fences its
+     `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
+     another form, so a rollback needs no step.
+     `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+825. **An audit row names a labelled row only to its readers** (no migration; a stored
+     form: the audit subject key `row_labels`). N's audit row of a write, removal or read
+     of a row stored in a derived shadow, or carrying a removal, holds the row's
+     namespace and label columns under `row_labels`, and N's `audit.list`, namespace
+     snapshot audit tail and `erasure.export` serve such a row only to a caller whose
+     label scope admits each entry, without the key
+     ([labels](labels.md#audit-rows-of-labelled-rows)). A row without the key is served
+     as stored, to every reader of its namespace. No release before N stores a labelled
+     write: 1.4 ends at migration 119 and computes no label, and N is the first release
+     after 1.4, whose upgrade is a full stop, so no 1.4 process reads or writes an audit
+     row while N serves and none lists N's rows with the key. A rollback is the full
+     stop's restore. `tests/unit/test_audit_label.py` and
+     `tests/integration/test_labelled_audit_rows.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+826. **A `memory.get` poll names the row's class** (no migration; no wire field added or
+     removed). When the `if_version` of a `memory.get` request holds the live version, N
+     answers `unchanged: true` with the class the whole answer names, read with the row
+     the poll reads: the class the row stores, and `imported` for one that stores none or
+     a class N does not know (`provenance.fenced_class`). N-1 answers that poll with
+     `source_class: ""`. So over MCP N fences a copied row's `memory_type` on that answer,
+     and N-1 serves it unfenced. A client that reads the class off a poll reads `""` from
+     N-1 and the row's class from N; the whole answer names the row's class on both
+     builds. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+827. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

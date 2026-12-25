@@ -1000,17 +1000,18 @@ class _MemorySearchHit(
     # imported | external, and `imported` for a row that stores no class or one this
     # build does not know (`provenance.fenced_class`), so the prompt fence reads its text
     # as copied. A governed definition names its source's class when that was copied
-    # (`imported` or `external`, `imported` when unread) and '' for Loom's own text; a
-    # shared copy a search at another time serves names `imported`, since the history of
-    # shared copies keeps no class. The hit that carries the derived aggregate names the
-    # copied class of the memories whose facts it counts (`imported` when unread), else
-    # `derived`. A chunk hit, the neighbour served beside it, a session digest hit, an
-    # entity summary hit and a current-state observation hit name only the copied class of
-    # the text they repeat (imported | external), '' meaning Loom's own text. Under shared
-    # scope a set chunk made its row's hit names the chunk's class read as a row's
-    # (`provenance.fenced_class`), `imported` for Loom's own text, and a fact hit that
-    # shows a copied set chunk's passage names the stricter of its own class and the
-    # chunk's. '' on another hit of no memory row (a record, the computed date interval).
+    # (`imported` or `external`, `imported` as a fail-closed default) and '' for Loom's
+    # own text; a shared copy a search at another time serves names `imported`, since the
+    # history of shared copies keeps no class. The hit that carries the derived aggregate
+    # names the copied class of the memories whose facts it counts (`imported` when
+    # unread), else `derived`. A chunk hit, the neighbour served beside it, a session
+    # digest hit, an entity summary hit and a current-state observation hit name only the
+    # copied class of the text they repeat (imported | external), '' meaning Loom's own
+    # text. Under shared scope a set chunk made its row's hit names the chunk's class
+    # read as a row's (`provenance.fenced_class`), `imported` for Loom's own text, and a
+    # fact hit that shows a copied set chunk's passage names the stricter of its own
+    # class and the chunk's. '' on another hit of no memory row (a record, the computed
+    # date interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row

@@ -1672,6 +1672,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace"],
     ),
     (
+        "namespace.remove_category",
+        true,
+        false,
+        &["org"],
+        &["namespace"],
+    ),
+    (
         "namespace.list_categories",
         true,
         true,
@@ -3146,6 +3153,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
             ("memory_protection", "memory_protection"),
+            ("writer_proposals", "writer_proposals"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
             ("working_for", ""),
@@ -118382,6 +118390,12 @@ pub struct NamespaceGetOutput {
     pub curator_mode: Option<String>,
     #[serde(default = "default_namespace_get_output_review_policy")]
     pub review_policy: Option<String>,
+    #[serde(default = "default_namespace_get_output_writer_proposals")]
+    pub writer_proposals: Option<String>,
+    #[serde(default = "default_namespace_get_output_writer_proposals_exempt")]
+    pub writer_proposals_exempt: bool,
+    #[serde(default = "default_namespace_get_output_writer_proposals_ready")]
+    pub writer_proposals_ready: bool,
     #[serde(default = "default_namespace_get_output_memory_protection")]
     pub memory_protection: Option<String>,
     #[serde(default = "default_namespace_get_output_clean_up_auto")]
@@ -119787,6 +119801,8 @@ pub struct NamespaceEntry {
     pub curator_mode: String,
     #[serde(default = "default_namespace_entry_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_entry_writer_proposals")]
+    pub writer_proposals: String,
     #[serde(default = "default_namespace_entry_memory_protection")]
     pub memory_protection: String,
     #[serde(default = "default_namespace_entry_clean_up_auto")]
@@ -121171,6 +121187,8 @@ pub struct NamespaceRegisterOutput {
     pub retention_applies_by: Option<String>,
     #[serde(default = "default_namespace_register_output_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_register_output_writer_proposals")]
+    pub writer_proposals: String,
     #[serde(default = "default_namespace_register_output_memory_protection")]
     pub memory_protection: String,
     #[serde(default = "default_namespace_register_output_clean_up_auto")]
@@ -121662,6 +121680,15 @@ pub enum NamespaceRegisterInputReviewPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum NamespaceRegisterInputWriterProposals {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "required")]
+    Required,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceRegisterInputMemoryProtection {
     #[serde(rename = "off")]
     Off,
@@ -121705,6 +121732,12 @@ pub struct NamespaceRegisterInput {
     )]
     pub namespace: Option<String>,
     pub owner_email: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_owner_email: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -121944,6 +121977,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub writer_proposals: Option<Option<NamespaceRegisterInputWriterProposals>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub memory_protection: Option<Option<NamespaceRegisterInputMemoryProtection>>,
     #[serde(
         default,
@@ -122036,6 +122075,7 @@ impl NamespaceRegisterInput {
             org: None,
             namespace: None,
             owner_email: owner_email.into(),
+            expected_owner_email: None,
             description: None,
             kind: None,
             tags: None,
@@ -122075,6 +122115,7 @@ impl NamespaceRegisterInput {
             code_change_policy: None,
             curator_mode: None,
             review_policy: None,
+            writer_proposals: None,
             memory_protection: None,
             clean_up_auto: None,
             archived_on: None,
@@ -122098,6 +122139,14 @@ impl NamespaceRegisterInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expected_owner_email(mut self, expected_owner_email: impl Into<String>) -> Self {
+        self.expected_owner_email = Some(Some(expected_owner_email.into()));
+        self
+    }
+    pub fn expected_owner_email_null(mut self) -> Self {
+        self.expected_owner_email = Some(None);
         self
     }
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -122418,6 +122467,17 @@ impl NamespaceRegisterInput {
     }
     pub fn review_policy_null(mut self) -> Self {
         self.review_policy = Some(None);
+        self
+    }
+    pub fn writer_proposals(
+        mut self,
+        writer_proposals: NamespaceRegisterInputWriterProposals,
+    ) -> Self {
+        self.writer_proposals = Some(Some(writer_proposals));
+        self
+    }
+    pub fn writer_proposals_null(mut self) -> Self {
+        self.writer_proposals = Some(None);
         self
     }
     pub fn memory_protection(
@@ -123341,6 +123401,60 @@ impl NamespaceRegisterOntologyInput {
     ) -> Result<crate::CallResult<NamespaceRegisterOntologyOutput>, crate::CallFailure> {
         client
             .call("namespace.register_ontology", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRemoveCategoryOutput {
+    pub removed: bool,
+    #[serde(default = "default_namespace_remove_category_output_category_id")]
+    pub category_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRemoveCategoryInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub if_match_sha256: String,
+}
+impl NamespaceRemoveCategoryInput {
+    pub fn new(name: impl Into<String>, if_match_sha256: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            if_match_sha256: if_match_sha256.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceRemoveCategoryOutput>, crate::CallFailure> {
+        client
+            .call("namespace.remove_category", &self, options)
             .await
     }
 }
@@ -126408,6 +126522,13 @@ pub struct TuneUndo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TuneCategoryUndo {
+    pub op: String,
+    pub if_match_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TuneApplyResult {
     pub id: String,
     pub target: TuneApplyResultTarget,
@@ -126420,6 +126541,8 @@ pub struct TuneApplyResult {
     pub revision: Option<Integer>,
     #[serde(default = "default_tune_apply_result_undo")]
     pub undo: Option<TuneUndo>,
+    #[serde(default = "default_tune_apply_result_undo_category")]
+    pub undo_category: Option<TuneCategoryUndo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172737,6 +172860,15 @@ fn default_namespace_get_output_curator_mode() -> Option<String> {
 fn default_namespace_get_output_review_policy() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_writer_proposals() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_writer_proposals_exempt() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_get_output_writer_proposals_ready() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_namespace_get_output_memory_protection() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -172935,6 +173067,9 @@ fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_entry_writer_proposals() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_memory_protection() -> String {
@@ -173207,6 +173342,9 @@ fn default_namespace_register_output_retention_applies_by() -> Option<String> {
 fn default_namespace_register_output_review_policy() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
+fn default_namespace_register_output_writer_proposals() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_namespace_register_output_memory_protection() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
@@ -173249,6 +173387,9 @@ fn default_namespace_register_ontology_output_written() -> bool {
 fn default_namespace_register_ontology_output_layer_effect(
 ) -> Option<NamespaceRegisterOntologyOutputLayerEffect> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_remove_category_output_category_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_restore_output_publication_pending() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -173637,6 +173778,9 @@ fn default_tune_apply_result_revision() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_tune_apply_result_undo() -> Option<TuneUndo> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tune_apply_result_undo_category() -> Option<TuneCategoryUndo> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_tune_apply_output_applied() -> Integer {

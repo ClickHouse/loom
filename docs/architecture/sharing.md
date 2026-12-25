@@ -265,9 +265,9 @@ Under any other audience a read also leaves out:
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
   live sources' search operations of the namespaces read were searched;
-- the legal hold fields of documents and sources, and the holds a source's revocation
-  purge names, which a namespace's administrators read
-  ([who sees a hold](legal-holds.md#who-sees-a-hold)).
+- the legal hold fields of documents and sources, the holds a source's revocation purge
+  names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
+  namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 The gate decides the audience after the caller, in every form it takes
 (`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
@@ -439,6 +439,8 @@ A person audience reads as that person, every class when the person is an admin 
 namespace by grants. A group, everyone or the public reads the classes the grants of its
 principals list and never every class, as the gate reads such an audience as a viewer at
 most. A bot reads the classes its own grants list, an agent of a bot no more than its bot.
+An admin of the namespace is a party like any other, so an admin's read run through a bot
+or narrowed to an audience shows only the classes that bot or audience reads too.
 
 A grant lists its classes in `grants.create`'s `field_classes`; a write that leaves the
 field out keeps the classes of the subject's live grant, `[]` clears them, and a

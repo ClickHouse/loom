@@ -1292,6 +1292,10 @@ class PreconditionFailedError(LoomServerError):
     no longer stored);
     `current_sha256` holds the digest now: show what changed, then send it to save over the
     change.
+    `namespace.remove_category` answers it, with nothing written, to an `if_match_sha256`
+    that is not the digest of the category's description now (`reason: "category_moved"`:
+    read the categories again), and for a category a live memory link points at (`reason:
+    "category_in_use"`, with `item_count`: rescind each link, then remove it).
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
     approval that may not have been recorded: nothing was recorded now; ask the bot for a
@@ -1932,10 +1936,11 @@ class LegalHoldError(LoomServerError):
     document the call moved stays moved (`moved` names them). It names every held
     document of the call (`held`, `held_count`) and their namespace (`namespace`, a
     move's destination for a deleted document there); a namespace admin's answer also
-    names the holds (`hold_ids`), anyone else's none. Leave the documents out and call
-    again; a namespace admin releases a hold when its matter closes. namespace.delete,
-    collection.delete and code.repo.remove refuse the same way while a legal hold is active
-    on the namespace (`hold_ids` names the holds); nothing is removed."""
+    names the holds (`hold_ids`), anyone else's, and that of a request narrowed to an
+    audience, none. Leave the documents out and call again; a namespace admin releases a
+    hold when its matter closes. namespace.delete, collection.delete and code.repo.remove
+    refuse the same way while a legal hold is active on the namespace (`hold_ids` names
+    the holds); nothing is removed."""
 
     code = "LEGAL_HOLD"
     status_code = 423

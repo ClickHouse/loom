@@ -662,3 +662,51 @@ async def test_over_mcp_a_refusal_counts_the_note_a_row_its_least_reaches_needs(
     [c] = out.calls
     assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
+
+
+async def test_over_mcp_a_refusal_counts_no_note_when_no_row_its_least_reaches_needs_one(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A call whose first row passes the budget is refused with the least budget that
+    serves it. When no row a reply of that least can hold is copied or holds a marker,
+    MCP writes no line on the markers, so the least does not count it: it is
+    `NOTE_LINE_CHARS` short of the least of the same call whose second row is copied.
+    Fails when the least counts that line for rows that need none. At its least the call
+    serves its first row, and the text MCP writes fits beside the room a page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+    # The same rows under names of one length, but for the class of the second, which
+    # only "copied" fences.
+    for name, second in (("copied", "external"), ("stated", "derived")):
+        engine.results[name] = [
+            [1000, "x" * 4000, "asserted"],
+            [1001, "Words a source wrote", second],
+            *([1002 + i, "y", "asserted"] for i in range(50)),
+        ]
+    serve(
+        monkeypatch, engine, [ch_operation(n, columns=columns, params=()) for n in engine.results]
+    )
+
+    async def ask(name: str, chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        calls = [_call(name, format="table")]
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    leasts = {}
+    for name in ("copied", "stated"):
+        out, _ = await ask(name, 2000)
+        [c] = out.calls
+        assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+        assert c.rewrite is not None
+        leasts[name] = c.rewrite["min_reply_chars"]
+    assert leasts["copied"] - leasts["stated"] == units.NOTE_LINE_CHARS
+    out, budget = await ask("stated", leasts["stated"])
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "nothing it serves is fenced"
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= leasts["stated"]

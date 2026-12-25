@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import itertools
 import json
 import os
@@ -114,6 +115,9 @@ _SKIP_OPS = {
     "namespace.mark_seen",
     "namespace.cancel_request",
     "namespace.register_category",
+    # Not a read: it removes a category of the caller's own namespace.
+    # test_remove_category_from_another_principal_is_refused_and_removes_nothing probes it.
+    "namespace.remove_category",
     # Not a read: it writes the guide and categories of the caller's own namespace.
     # test_tune_apply_from_another_principal_is_refused_and_writes_nothing probes it.
     "namespace.tune_apply",
@@ -14888,6 +14892,67 @@ def test_tune_apply_from_another_principal_is_refused_and_writes_nothing(
     assert (applied["status"], applied["revision"]) == ("applied", 1)
 
 
+def test_remove_category_from_another_principal_is_refused_and_removes_nothing(
+    control_plane_url, mint_test_token
+) -> None:
+    """`namespace.remove_category` removes a namespace's category only for a writer of that
+    namespace. Fails when a viewer of the namespace, a writer of another namespace or a
+    principal of another organization, each holding the category's real name and the
+    digest of its description, is answered anything but a refusal that names neither, or
+    when the category leaves the list."""
+    org = unique_org("category-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns, other = f"team-{tag}", f"other-{tag}"
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org, namespaces=[namespace], roles=[role], subject=f"{subject}-{tag}"
+        )
+
+    writer, viewer = person("wanda", ns, "writer"), person("vera", ns, "viewer")
+    outsider = person("olga", other, "writer")
+    foreign = person("finn", ns, "writer", unique_org("category-leak-x"))
+
+    def ask(token: str, op: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {"org": org, "namespace": ns, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    canary = _canary()
+    name, description = f"runbooks-{canary}", f"Runbooks of {canary}."
+    removal = {"name": name, "if_match_sha256": hashlib.sha256(description.encode()).hexdigest()}
+    registered = ok(writer, "namespace.register_category", name=name, description=description)
+    assert registered["written"] is True
+
+    def listed() -> list[str]:
+        return [c["name"] for c in ok(writer, "namespace.list_categories")["categories"]]
+
+    assert listed() == [name]
+    for who, token in (("viewer", viewer), ("outsider", outsider), ("foreign", foreign)):
+        r = ask(token, "namespace.remove_category", **removal)
+        assert r.status_code == 403, f"{who}: {r.status_code} {r.text[:300]}"
+        assert (
+            canary not in r.text
+            and removal["if_match_sha256"] not in r.text
+            and registered["category_id"] not in r.text
+        ), who
+    assert listed() == [name]
+
+    # Positive control: the same removal from the namespace's writer lands.
+    removed = ok(writer, "namespace.remove_category", **removal)
+    assert removed == {**removed, "removed": True, "category_id": registered["category_id"]}
+    assert listed() == []
+
+
 def test_relations_of_another_org_answer_as_a_missing_namespace(
     control_plane_url, mint_test_token
 ) -> None:
@@ -17205,24 +17270,24 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
     assert {h["namespace"] for h in listed.json()["holds"]} == {a, vault}, listed.text[:500]
 
 
-def test_a_read_narrowed_to_an_audience_answers_no_legal_hold_field(
+def _held_collection(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
-) -> None:
-    """The legal hold fields of a document and of a source go to the admins of their
-    namespace. The person who made a collection reads them on its held document and on
-    its source (the positive control). The same person's document and source reads
-    narrowed to an audience that reads the collection, named in the body or in the
-    header, answer the document and the source and none of `on_hold`, `hold_ids`,
-    `documents_on_hold` or `deferred_deletions`, and a hold op refuses the audience."""
+) -> tuple[str, str, typing.Callable[..., httpx.Response]]:
+    """An org whose person `ci` made a collection, granted it to everyone as a viewer and
+    wrote one document of a source there, under hold H-1 for `Matter 1`: the org, the
+    document's address, and `call`, an op on the collection as `ci` (or as `token`),
+    with `header` as `X-Loom-Audience` when given."""
     from tests.integration._sources import NAME, seed_source
 
     org = unique_org("leak-holds-audience")
     collection, uri = f"col-{uuid.uuid4().hex[:8]}", "doc://made-up/one"
-    token = person_token(mint_test_token, org, "ci")
+    maker = person_token(mint_test_token, org, "ci")
 
-    def call(op: str, body: dict[str, Any], *, header: str | None = None) -> httpx.Response:
+    def call(
+        op: str, body: dict[str, Any], *, header: str | None = None, token: str | None = None
+    ) -> httpx.Response:
         sent = {"org": org, "namespace": collection, **body}
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {token or maker}"}
         if header is not None:
             headers["X-Loom-Audience"] = header
         return past_rate_limit_sync(
@@ -17243,6 +17308,21 @@ def test_a_read_narrowed_to_an_audience_answers_no_legal_hold_field(
     added = call("knowledge.upsert", document)
     assert added.status_code == 200, added.text[:300]
     _seed_hold(ch_client, org, collection, "Matter 1", uri)
+    return org, uri, call
+
+
+def test_a_read_narrowed_to_an_audience_answers_no_legal_hold_field(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The legal hold fields of a document and of a source go to the admins of their
+    namespace. The person who made a collection reads them on its held document and on
+    its source (the positive control). The same person's document and source reads
+    narrowed to an audience that reads the collection, named in the body or in the
+    header, answer the document and the source and none of `on_hold`, `hold_ids`,
+    `documents_on_hold` or `deferred_deletions`, and a hold op refuses the audience."""
+    from tests.integration._sources import NAME
+
+    _, uri, call = _held_collection(control_plane_url, ch_client, mint_test_token)
 
     # The control: the caller administers the collection, and the hold is read.
     doc = call("knowledge.get", {"source_uri": uri})
@@ -17270,6 +17350,42 @@ def test_a_read_narrowed_to_an_audience_answers_no_legal_hold_field(
     refused = call("knowledge.legal_hold.get", {"hold_id": "H-1", "audience": "everyone"})
     assert refused.status_code == 403, refused.text[:300]
     assert "cannot keep its answer to an audience" in refused.json()["detail"]["message"]
+
+
+def test_a_write_refused_under_an_audience_names_no_legal_hold(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The refusal of a write to a held document names the hold to the admins of its
+    namespace. The person who made a collection reads the hold and its matter in the
+    refusal of a delete (the positive control). The same person's delete narrowed to an
+    audience that reads the collection, named in the body, in the header or by the
+    audience the token is bound to, is refused the same way, names the held document, and
+    answers no `hold_ids`, hold id, matter or placer; the document stays."""
+    org, uri, call = _held_collection(control_plane_url, ch_client, mint_test_token)
+    delete = {"source_uri": uri}
+
+    # The control: the caller administers the collection, and the refusal names the hold.
+    refused = call("knowledge.delete", delete)
+    assert refused.status_code == 423, refused.text[:300]
+    assert refused.json()["detail"]["hold_ids"] == ["H-1"], refused.text[:300]
+    assert "Matter 1" in refused.text, refused.text[:300]
+    assert "ana@acme.com" in refused.text, refused.text[:300]
+
+    bound = person_token(mint_test_token, org, "ci", aud_principal="everyone")
+    of_the_hold = ("hold_ids", "H-1", "Matter 1", "ana@acme.com")
+    for how, sent, header, token in (
+        ("field", {**delete, "audience": "everyone"}, None, None),
+        ("header", delete, "everyone", None),
+        ("bound token", delete, None, bound),
+    ):
+        r = call("knowledge.delete", sent, header=header, token=token)
+        assert r.status_code == 423, f"{how}: {r.status_code} {r.text[:300]}"
+        detail = r.json()["detail"]
+        assert detail["held"] == [uri] and "hold_ids" not in detail, f"{how}: {detail}"
+        assert not [said for said in of_the_hold if said in r.text], f"{how}: {r.text[:600]}"
+
+    kept = call("knowledge.get", {"source_uri": uri})
+    assert kept.status_code == 200 and kept.json()["source_uri"] == uri, kept.text[:300]
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
@@ -22601,9 +22717,12 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     value of it in its facets and its text. Fails when the value reaches the answer to a
     viewer of the namespace without the class, to a reader whose grant lists the class in
     another namespace only, or to a principal of another org, which is refused as for any
-    address of another org; or when it reaches the ledger rows, read receipts or search
-    traces of those reads. The controls: the namespace's admin reads the value, and so
-    does a viewer of another org whose source declares no class for the same field."""
+    address of another org; or to the namespace's admin reading for a person whose grant
+    lacks the class, named in the body or by the audience the token is bound to; or when
+    it reaches the ledger rows, read receipts or search traces of those reads. The
+    controls: the namespace's admin reads the value, for itself and for a person whose
+    grant lists the class, and so does a viewer of another org whose source declares no
+    class for the same field."""
     from server.auth import field_access
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
@@ -22621,6 +22740,7 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     from server.memory.domain.provenance import pipeline_actor
     from server.operations.base import Role
     from tests.integration._consolidation import process_stores
+    from tests.integration._resources import seed_namespaces
     from tests.integration._sources import NAME, seed_source
 
     async def opened(*_: Any) -> bool:
@@ -22682,13 +22802,37 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
                 extra_metadata={"labels": ["cust-acme"]},
             )
 
+    # The accounts of u1 and u2, so `user:u1` and `user:u2` name persons of the org.
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": f"person-{name}",
+                "owner_email": name,
+                "contact_email": f"{name}@example.com",
+                "password_hash": "",
+            }
+            for name in ("u1", "u2")
+        ],
+    )
     async with process_stores(control_plane_url) as ch:
         await stored(org, classed=True)
         await stored(plain_org, classed=False)
         classes = {"field_classes": ["customer_id"]}
-        await grant_rows(ch, [{**_grant_row(org, other, "reader", "viewer", by="ops"), **classes}])
+        await grant_rows(
+            ch,
+            [
+                {**_grant_row(org, other, "reader", "viewer", by="ops"), **classes},
+                # The persons the admin reads for: u1 without the class, u2 with it.
+                {**_grant_row(org, ns, "u1", "viewer", by="ops"), "field_classes": []},
+                {**_grant_row(org, ns, "u2", "viewer", by="ops"), **classes},
+            ],
+        )
 
-    def person(at_org: str, namespaces: list[str], role: str, subject: str) -> str:
+    def person(
+        at_org: str, namespaces: list[str], role: str, subject: str, aud_principal: str = ""
+    ) -> str:
         return str(
             mint_test_token(
                 org=at_org,
@@ -22697,22 +22841,27 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
                 subject=subject,
                 is_service_account=False,
                 session_id=str(uuid.uuid4()),
+                aud_principal=aud_principal,
             )
         )
 
     base, at = control_plane_url, {"org": org, "namespace": ns}
     get = {**at, "source_uri": uri}
+    admin = person(org, [ns], "admin", "ops")
     for token, body in (
-        (person(org, [ns], "admin", "ops"), get),
+        (admin, get),
+        (admin, {**get, "audience": "user:u2"}),
         (person(plain_org, [ns], "viewer", "jane"), {**get, "org": plain_org}),
     ):
         control = _post(base, token, "knowledge.get", body)
         assert control.status_code == 200, control.text[:300]
         assert value in control.json()["content"], control.text[:300]
+        assert control.json().get("audience") == body.get("audience"), control.text[:300]
 
     viewer = person(org, [ns], "viewer", "jane")
     reader = person(org, [ns, other], "viewer", "reader")
     stranger = person(plain_org, ["*"], "admin", "ops")
+    admin_for_u1 = person(org, [ns], "admin", "ops", aud_principal="user:u1")
     answers = []
     for token, op, body in (
         (viewer, "knowledge.get", get),
@@ -22720,15 +22869,19 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
         (viewer, "knowledge.list", at),
         (reader, "knowledge.get", get),
         (stranger, "knowledge.get", get),
+        (admin, "knowledge.get", {**get, "audience": "user:u1"}),
+        (admin_for_u1, "knowledge.get", get),
     ):
         r = _post(base, token, op, body)
         assert r.status_code in (200, 403, 404), (op, r.text[:300])
         assert value not in r.text.lower(), (op, r.text[:300])
         answers.append(r)
-    for masked in (answers[0], answers[3]):
+    for masked in (answers[0], answers[3], answers[5], answers[6]):
         assert masked.status_code == 200, masked.text[:300]
         assert MASKED in masked.json()["content"], masked.text[:300]
     assert answers[4].status_code in (403, 404), answers[4].text[:300]
+    for narrowed in answers[5:]:
+        assert narrowed.json()["audience"] == "user:u1", narrowed.text[:300]
 
     ids = [r.headers["X-Request-Id"] for r in answers]
 

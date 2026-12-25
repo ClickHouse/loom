@@ -2058,6 +2058,15 @@ settings:
   # OPTIMIZE ... FINAL'd. [restart]
   # code_compact_min_ratio: 1.5
 
+  # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+  # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
+  # [restart]
+  # code_twin_purge_interval_seconds: 21600
+
+  # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+  # [restart]
+  # code_twin_purge_min_ratio: 1.5
+
   # --- an index another Loom instance ships ---
 
   # Take the index another Loom instance ships for an entry whose `indexer` is
@@ -3894,7 +3903,7 @@ settings:
   # on a table without a codec). No search reads it. [live]
   # vector_method_default_tracker: "codes_first"
 
-  # The default vector search method of categories, query nodes and events: `exact` or
+  # The default vector search method of categories and query nodes: `exact` or
   # `codes_first` (exact on a table without a codec). No search reads it. [live]
   # vector_method_default_other: "codes_first"
 
@@ -3936,8 +3945,8 @@ settings:
   # it yet. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
+  # nothing reads it yet. [live]
   # vector_method_threshold_other: 1070000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before

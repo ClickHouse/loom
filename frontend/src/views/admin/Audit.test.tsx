@@ -628,6 +628,24 @@ describe("Audit: older events", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
+  // A page can hold no row the caller is listed (a row its label scope does not admit) while
+  // older pages remain: the list says none is loaded yet, never that there are none.
+  it("says no event is loaded yet over an empty page that has more, and loads it", async () => {
+    vi.mocked(api.listAuditLog)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "c1" })
+      .mockResolvedValueOnce({
+        rows: [row("bob", '{"namespace":"ops","visibility":"org"}')],
+        next_cursor: null,
+      });
+    render(<Audit />);
+    expect(await screen.findByText(/^No audit events loaded yet from the last .+\. Load more/)).toBeTruthy();
+    expect(screen.queryByText(/once activity begins/)).toBeNull();
+    expect(screen.queryByText(/^No audit events in the last/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Created namespace ops (org)")).toBeTruthy();
+    expect(screen.queryByText(/No audit events loaded yet/)).toBeNull();
+  });
+
   // A namespace switch while an older page is in flight: the answer belongs to the old
   // namespace, so it is dropped, its request aborted, and the new list's button is idle.
   it("drops an older page that lands after the namespace changed", async () => {

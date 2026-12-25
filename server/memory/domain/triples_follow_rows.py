@@ -157,6 +157,37 @@ def _named(words: Sequence[str], entity: str) -> bool:
     )
 
 
+def _shared_ends(a: Sequence[str], b: Sequence[str]) -> tuple[int, int]:
+    """How many items `a` and `b` share at their start, and at their end after it."""
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    j = 0
+    while j < min(len(a), len(b)) - i and a[-1 - j] == b[-1 - j]:
+        j += 1
+    return i, j
+
+
+def replaced_span(old: str, new: str) -> tuple[str, str] | None:
+    """The span of `old` that `new` replaces and what replaces it ("theme: dark" /
+    "theme: light" → ("dark", "light")), where the start and the end they share are at least
+    two words and half of the shorter text, rounded down, or one word when that text has two
+    and the other at most three. None when one text only adds to the other. Two texts of one
+    word each are compared by character, which reads a script written without spaces. Such a
+    span can start inside a name, so the triple plane, which writes a span as an object,
+    takes `substituted_spans`."""
+    a, b = _tokens(old), _tokens(new)
+    sep = " "
+    if len(a) == len(b) == 1:
+        a, b, sep = list(a[0]), list(b[0]), ""
+    i, j = _shared_ends(a, b)
+    shorter, longer = sorted((len(a), len(b)))
+    needed = 1 if shorter <= 2 and longer <= 3 else max(2, shorter // 2)
+    if i + j == shorter or i + j < needed:
+        return None
+    return sep.join(a[i : len(a) - j]), sep.join(b[i : len(b) - j])
+
+
 def substituted_spans(old: str, new: str) -> tuple[str, str] | None:
     """The one span that differs between two statements of the same shape:
     ("the chairperson of fatah is mahmoud abbas", "… is moshe kahlon") →
@@ -166,12 +197,7 @@ def substituted_spans(old: str, new: str) -> tuple[str, str] | None:
     a, b = _tokens(old), _tokens(new)
     if not a or not b or a == b:
         return None
-    i = 0
-    while i < min(len(a), len(b)) and a[i] == b[i]:
-        i += 1
-    j = 0
-    while j < min(len(a), len(b)) - i and a[-1 - j] == b[-1 - j]:
-        j += 1
+    i, j = _shared_ends(a, b)
     # The shape is shared when the common frame is at least half the shorter
     # text and the fills are short spans — an entity name, a value — not a
     # rewritten clause ("was born in the city of London" / "born and raised
@@ -222,9 +248,7 @@ def object_substitution(old: str, new: str) -> tuple[str, str] | None:
     a, b = _tokens(old), _tokens(new)
     if len(a) < 4 or len(b) < 4 or a == b:
         return None
-    i = 0
-    while i < min(len(a), len(b)) and a[i] == b[i]:
-        i += 1
+    i, end = _shared_ends(a, b)
     if i < 3 or i >= len(a) or i >= len(b):
         return None
     old_mid, new_mid = a[i:], b[i:]
@@ -236,9 +260,6 @@ def object_substitution(old: str, new: str) -> tuple[str, str] | None:
     # is another fact's object, not an update (a missed update is safer than a wrong
     # supersession); one word, or more after an article, is the object's head; from a
     # preposition on it is a detail both keep. The cases: tests/unit/test_triples_follow_rows.py.
-    end = 0
-    while end < min(len(old_mid), len(new_mid)) and old_mid[-1 - end] == new_mid[-1 - end]:
-        end += 1
     if end > 1 and a[i - 1] not in _BEFORE_AN_OBJECT | _ARTICLES:
         return None
     detail = [n for n in range(len(old_mid) - end, len(old_mid)) if old_mid[n] in _PREPOSITIONS]

@@ -965,6 +965,7 @@ async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         held=held,
         first=first,
         ch=ch,
+        served=True,
     )
     await reads.kind_heads_for_write(ORG, NS, ["k1"], first=first, ch=ch)
 

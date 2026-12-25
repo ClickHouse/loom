@@ -19,7 +19,7 @@ from fastapi import HTTPException
 
 from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
-from server.core import idempotency, label_scope, pg, pg_lease, request_work
+from server.core import audit_label, idempotency, label_scope, pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import fits_datetime_column, naive_utc_now, to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -1156,6 +1156,7 @@ async def _record_revision(
             "memory_key": memory_row["memory_key"],
             "memory_id": str(memory_row["memory_id"]),
             **receipt_hash(memory_row),
+            **audit_label.subject_field(memory_row),
             "source_class": memory_row["source_class"],
             "version": memory_row["version"],
             "verdict": verdict,

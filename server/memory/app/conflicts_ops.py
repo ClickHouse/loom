@@ -665,7 +665,7 @@ async def handle_conflicts_bulk_accept(
 
             if review_policy.refused(e):
                 # The rule's answer for this item, in its words: no failure of the call.
-                results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
+                results.append(_bulk_accept_result(item, "failed", e.message))
                 continue
             if isinstance(e, protection.MemoryProtectedError):
                 results.append(_bulk_accept_result(item, "failed", protection.REASON))
