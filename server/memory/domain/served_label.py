@@ -349,10 +349,10 @@ def scope_label(
 ) -> str:
     """The parenthetical of a scoped row, "" for one that applies everywhere. `here`: the
     request's line is the row's (`fact_scope.in_line`); `branch` the row's branch, "" when
-    its tag names none (`fact_scope.wire_of`); `owner_is_caller`: a person row is the
-    caller's own, else `owner` names its writer; `ended`: the row's session idled or its
-    branch merged (`scope_ended`); `written` the day a session row of another session was
-    written (`12 Dec`), `goal` that session's."""
+    no `branch:` tag is a branch name in a line's form (`fact_scope.wire_of`);
+    `owner_is_caller`: a person row is the caller's own, else `owner` names its writer;
+    `ended`: the row's session idled or its branch merged (`scope_ended`); `written` the
+    day a session row of another session was written (`12 Dec`), `goal` that session's."""
     if scope == "session":
         if here:
             return "(this session only)"

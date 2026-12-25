@@ -49,6 +49,7 @@ import {
   Unavailable,
   fieldError,
 } from "../../components/ui";
+import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { saveJson } from "../../lib/download";
 import { isRecord } from "../../lib/guards";
 import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
@@ -755,6 +756,7 @@ function ErasureDetails({
           <WrittenLeft status={status} />
         </MetaList>
       )}
+      {status?.found && <DegradedNotes notes={status.degraded ?? []} className="mt-4" />}
       {status?.found && <UnreadSources status={status} />}
       <ModalFooter>
         {status?.found && status.scope_type === "user_id" && status.status === "completed" && onSpeaker && (
@@ -854,6 +856,9 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
+  // The copies it recorded for a later preview: null from a receipt that records none, and
+  // fewer than it counted outside when it found a decision there by its key alone.
+  const recorded = status.outside_left;
   return (
     <>
       <MetaRow label="Erased">{counts}</MetaRow>
@@ -883,12 +888,27 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
       {outside > 0 && (
         <MetaRow label="Out of reach">
           {outside.toLocaleString()} {outside === 1 ? "decision that quotes" : "decisions that quote"} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach; an org admin's erasure deletes{" "}
-          {outside === 1 ? "it" : "them"}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach
+          {recorded == null && `; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}`}
         </MetaRow>
       )}
       <SpeakerReceipt status={status} />
       <DerivedCounts status={status} />
+      <AddedCounts
+        status={status}
+        onAgain={
+          onSpeaker && !elsewhere && status.status === "completed"
+            ? () => onSpeaker({ namespaces, fromErasure: status.erasure_id })
+            : undefined
+        }
+      />
+      {(status.reached_namespaces ?? []).length > 0 && (
+        <MetaRow label="Namespaces reached">{(status.reached_namespaces ?? []).join(", ")}</MetaRow>
+      )}
+      {recorded != null && (recorded > 0 || outside > 0 || n(status.derived_outside_scope) > 0) && (
+        <MetaRow label="Recorded for a later preview">{recorded.toLocaleString()}</MetaRow>
+      )}
+      {n(recorded) > 0 && status.outside_line && <MetaRow label="Left outside">{status.outside_line}</MetaRow>}
     </>
   );
 }
@@ -994,6 +1014,65 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
       )}
       {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}
       {status.derived_line && <MetaRow label="Derived records">{status.derived_line}</MetaRow>}
+    </>
+  );
+}
+
+/** Beside the count of added rows a receipt does not list: the CLI's words. */
+export const ADDED_UNLISTED = "not listed: a receipt lists 500 at most, only rows you read";
+
+/** A speaker erasure's rows added from the identifier search: how many it kept, those
+ *  erased by kind, each one you read with its outcome's words (the server's, as the CLI
+ *  prints them), the source that holds a synced one upstream and a repository document's
+ *  follow-up, how many it does not list, and the namespaces reached only for them.
+ *  `onAgain` previews the erasure's namespaces again, carrying its added rows and their
+ *  leave-outs. Nothing from a server a release behind, or an erasure with none. */
+function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () => void }) {
+  const total = status.added_rows_total ?? 0;
+  if (total === 0) return null;
+  const rows = status.added_rows ?? [];
+  const unlisted = total - rows.length;
+  const namespaces = status.added_namespaces ?? [];
+  return (
+    <>
+      <MetaRow label="Added from search">
+        {total.toLocaleString()} {total === 1 ? "row" : "rows"} · erased {derivedText(status.added_erased) || "none"}
+        {onAgain && (
+          <>
+            {" · "}
+            <Link component="button" type="button" size="sm" onClick={onAgain}>
+              Preview again
+            </Link>
+          </>
+        )}
+      </MetaRow>
+      {(rows.length > 0 || unlisted > 0) && (
+        <MetaRow label="Added rows">
+          <ul className="space-y-1">
+            {rows.map((r) => (
+              <li key={`${r.namespace}/${r.key}`}>
+                <span className="font-mono text-xs">
+                  {r.namespace}/{r.key}
+                </span>{" "}
+                · {r.words}
+                {r.source && ` · held upstream by ${r.source}`}
+                {r.follow_up && <p className="text-xs text-text-muted">{r.follow_up}</p>}
+              </li>
+            ))}
+          </ul>
+          {unlisted > 0 && (
+            <p className="text-xs text-text-muted">
+              {unlisted.toLocaleString()} more {ADDED_UNLISTED}
+            </p>
+          )}
+        </MetaRow>
+      )}
+      {namespaces.length > 0 && (
+        <MetaRow label="Reached for added rows">
+          {namespaces.join(", ")}
+          {status.added_namespaces_label && <p className="text-xs text-text-muted">{status.added_namespaces_label}</p>}
+        </MetaRow>
+      )}
     </>
   );
 }

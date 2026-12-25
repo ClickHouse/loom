@@ -122,8 +122,10 @@ read reaches a mirror.
    else's names none.
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
-   namespace it tombstones in and refuses a held address with the same 423. Under the
-   Postgres memory authority this runs before the head commits.
+   namespace it tombstones in and refuses a held address with the same 423. A derived
+   shadow has no holds of its own: a tombstone stored there is checked under its
+   target's holds, and the refusal names the target. Under the Postgres memory authority
+   this runs before the head commits.
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
    a removed source's retirement, a repository's document retirement and the undo of an
    interrupted restore catch the refusal, log it and leave the document as it is. The
@@ -382,8 +384,14 @@ A source's own retention is not a table TTL, and is the setting to use beside ho
 Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 `knowledge.list`, `knowledge.source.list` and `knowledge.source.inspect` add `on_hold`,
 `hold_ids` and, for a source, `documents_on_hold` to a namespace admin's answer, and leave
-them out of anyone else's. A writer whose delete is refused learns that a namespace admin
-preserves the document, and nothing about the matter.
+them out of anyone else's. A read
+[narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
+source's `deferred_deletions` or the holds its revocation purge names, whoever the caller
+and the audience are, as the hold ops answer no such request. In any other answer to an
+admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
+`fields` the call names; a `knowledge.get` that names `fields` answers them only when it
+names them. A writer whose delete is refused learns that a namespace admin preserves the
+document, and nothing about the matter.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself, reads the
@@ -712,6 +720,8 @@ reads and the artifact it stored.
 The bytes and the catalog row go with the
 record only where a user's erasure with no hold deletes them: where no other writer's
 live document, unexpired upload or open job names them.
+An open ingestion job of another writer names what the user's own does: the file it was
+uploaded with, the transcript it reads and the artifact it stored.
 The release leg
 reads the held heads of the namespace not yet published before the stored versions: an
 original one of them names stays, and a released document with such a head at its
@@ -890,8 +900,9 @@ active hold names, one a held head not yet published names or a version stored o
 settled at such a head's address names, and one a stored version of another document the
 user wrote names, and one a write of the user's in the namespace names that is not a
 stored version yet (an unexpired upload, an open ingestion job, under the Postgres
-authority a delivery not yet settled). For such a job of the user's these are the file
-it was uploaded with, the transcript it reads and the artifact it stored.
+authority a delivery not yet settled). An open ingestion job, the user's or another
+writer's, names the file it was uploaded with, the transcript it reads and the artifact
+it stored.
 Under the filter it deletes the user's upload records of those
 originals, and their bytes and catalog rows where no other writer's live document,
 unexpired upload or open job names them.

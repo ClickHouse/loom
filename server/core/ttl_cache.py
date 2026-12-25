@@ -92,6 +92,7 @@ CACHE_NAMES = frozenset(
         "auth.org_values",
         "auth.person_addresses",
         "auth.personal_namespace",
+        "auth.read_ahead",
         "auth.sa_creators",
         "auth.suspended_refresh",
         "auth.tenancy_absent",

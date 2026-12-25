@@ -169,7 +169,7 @@ def test_a_pinned_tokens_call_is_published_as_its_user_whatever_the_call_names(
 
     async def handler(input: Any) -> Any:
         seen.append(_seen_by(input))
-        return base.output_model.model_construct()
+        return base.output_model(found=False, source_uri=input.source_uri)
 
     probe = serve_probe(monkeypatch)
     op = dataclasses.replace(base, handler=handler)

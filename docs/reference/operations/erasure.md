@@ -122,6 +122,11 @@ Preview one person's words and items across the sources of one or more namespace
 | `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. |
 | `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. |
 | `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. |
+| `preview_id` | `str \| None` | `None` | An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the same identifiers. |
+| `added_rows` | `list[AddedRowsPage]` | *(computed)* | Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered missing. |
+| `added_cursor` | `str \| None` | `None` | added_next's cursor: the next page of the added rows listed. |
+| `from_erasure` | `str \| None` | `None` | A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows and their leave-outs, as many pages as added_rows leaves of 20 a call… |
+| `carried_cursor` | `str \| None` | `None` | carried_next's cursor: carry the next added rows of the completed erasure from_erasure named into preview_id's record. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -129,13 +134,26 @@ Preview one person's words and items across the sources of one or more namespace
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespaces` | `list[SpeakerPreviewNamespace]` |  |
 | `preview_id` | `str` | The preview record's id: the erasure request names it, with only the edits of the selection; a request for a record more than 89 days old answers preview_stale. |
-| `preview_sha256` | `str` |  |
+| `preview_sha256` | `str` | The hash the erasure request sends: '' on a call that only lists a later page of the added rows from added_cursor, whose earlier call answered it. |
 | `leads_with_unchecked` | `bool` | Nothing matched and something could not be checked: an unchecked line, a namespace left unsearched, or a mirror line whose count the caller may not see. |
 | `as_of` | `datetime` |  |
 | `truncated` | `bool` | more matches than listed, or namespaces left unchecked |
 | `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more than 100 accounts whose identity names the person's email… |
 | `search_forms` | `list[str]` | Every form a text may name the person by, each once: what an identifier search reads. |
 | `derived_line` | `str` | How the erasure judges derived rows, the same words on every preview and receipt. |
+| `decisions_reach` | `Literal['org', 'scope']` | What your confirmation of this preview reaches of the decisions and derived rows counted outside your reach: `org` (an org-wide admin's), every one wherever it is, those in namespaces you cannot read included; `scope`, only those in the… |
+| `outside_rows` | `list[SpeakerOutsideRow]` | The rows earlier erasures of this person left outside their reach, in the namespaces you administer (a row stored in a derived shadow only where you read every namespace of its label), at most 500; a confirmation of this preview erases… |
+| `outside_rows_more` | `int` | Those rows not listed: past the 500, a shadow row whose label you cannot read, and, for an org-wide admin, those in namespaces it does not administer. |
+| `outside_line` | `str` | Who erases a copy an erasure leaves outside its reach: the same words on every preview and receipt. |
+| `continued` | `bool` | True on a call with preview_id: the answer carries the added rows and, unless it only lists a later page, the hash; the namespaces of the earlier answer stand. |
+| `added_rows` | `list[SpeakerAddedRow]` | The rows the requester added from the identifier search, a page from added_cursor (at most 500), each read from its current text now; added_next reads the next page. |
+| `added_rows_total` | `int` | Every row the preview record holds as added. |
+| `added_next` | `NextCall \| None` |  |
+| `added_unrecorded` | `list[SpeakerAddedUnrecorded]` | The keys of this call's pages it did not add, each with why. |
+| `added_left_out` | `list[str]` | The added rows an erasure built from this answer leaves, as NS/KEY: those a completed erasure left, carried by from_erasure, of every row carried so far. |
+| `carried_next` | `NextCall \| None` | The call that carries the next added rows of the erasure from_erasure named into this record, 20 pages a call; null once every one is carried. |
+| `not_searched_line` | `str` | Beside an added row in a namespace this preview did not search. |
+| `follow_up_line` | `str` | Beside a repository's document whose current text keeps the person's forms. |
 
 ## `erasure.status`
 
@@ -203,8 +221,16 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
 | `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
+| `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
+| `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
+| `added_erased` | `dict[str, int] \| None` | The added rows erased by kind (`document`, `memory`; a held document once its hold is released). |
+| `added_namespaces` | `list[str] \| None` | The namespaces its preview did not search where it erased an added row, under added_namespaces_label. |
+| `added_namespaces_label` | `str \| None` |  |
 | `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |
 | `derived_line` | `str \| None` | How the erasure judges derived rows: the same words on every person preview and receipt. |
+| `reached_namespaces` | `list[str] \| None` | A `speaker` erasure's namespaces reached (None for other scopes): those its scope names, and each other one in your view where it erased or scrubbed a decision or derived row. |
+| `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
+| `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 
 ## `erasure.suppressions_list`
 

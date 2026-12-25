@@ -7,7 +7,8 @@ documents, people or the vendor's own hosts. A rate limit raises `RateLimited`, 
 refused credential `CredentialRefused`, an id the credential cannot see `NotFound`,
 a body over the caller's size bound or an export over the vendor's own `TooLarge`, a
 request that got no answer `Unreachable`, a redirect `Redirected`, and any other
-failure `VendorError`. An answer that is no success is never read as data. Nothing
+failure `VendorError`. A streamed download (`stream_capped`) follows its redirects itself,
+each on the caller's own hosts. An answer that is no success is never read as data. Nothing
 here retries: the sync worker's next pass is the retry.
 
 A 403 that says the upstream's admin turned its API off raises `CredentialRefused` as any
@@ -29,9 +30,11 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -402,3 +405,105 @@ async def get_capped(
     if body is None:
         raise TooLarge(f"{what}: over {max_bytes} bytes")
     return body
+
+
+# Redirects a streamed download follows, at most.
+STREAM_MAX_HOPS = 5  # not a setting: a store's download takes one or two
+
+
+@dataclass(frozen=True, slots=True)
+class CappedStream:
+    """A streamed GET's answer: `size`, the Content-Length when the store sent one, its
+    media type, and its body as chunks (`chunks`), cut at the caller's bound."""
+
+    size: int | None
+    media_type: str
+    _resp: httpx.Response
+    _max_bytes: int
+    _what: str
+    _checked: CheckedAccess | None
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        """The body, chunk by chunk: TooLarge on the chunk that passes the bound, with no
+        more read, Unreachable when the connection fails. A CheckedAccess token is checked
+        again once the body ends."""
+        read = 0
+        try:
+            async for chunk in self._resp.aiter_bytes():
+                read += len(chunk)
+                if read > self._max_bytes:
+                    raise TooLarge(f"{self._what}: over {self._max_bytes} bytes")
+                yield chunk
+        except httpx.RequestError as e:
+            raise Unreachable(f"{self._what}: {type(e).__name__}") from e
+        if self._checked is not None:
+            await self._checked.check()
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, (parts.hostname or "").lower(), parts.port
+
+
+@asynccontextmanager
+async def stream_capped(
+    client: httpx.AsyncClient,
+    url: str,
+    token: Credential,
+    what: str,
+    *,
+    max_bytes: int,
+    allowed: Callable[[str], bool],
+    params: dict[str, Any] | None = None,
+) -> AsyncIterator[CappedStream]:
+    """A GET's body as chunks, with `token` as the bearer credential, cut at `max_bytes`:
+    TooLarge before any chunk when the Content-Length passes it, else on the chunk that
+    does. Redirects are followed here, at most STREAM_MAX_HOPS: each hop's URL must pass
+    `allowed` (the store's own hosts) or no request goes to it, and the bearer goes only
+    to the first request's origin. A CheckedAccess token authorizes those requests and is
+    checked again once the body ends; the caller's deadline bounds the body, not the
+    token's. The first request draws from the scope's budget and reports its answer once,
+    as `get_capped` does; a redirect hop draws nothing. RateLimited, CredentialRefused,
+    NotFound and Unreachable as `get_capped` raises them."""
+    checked = token if isinstance(token, CheckedAccess) else None
+    origin = _url_origin(url)
+    await draw(what)
+    target, sent = url, params
+    for hop in range(STREAM_MAX_HOPS + 1):
+        if not allowed(target):
+            raise VendorError(f"{what}: a redirect off the store's hosts")
+        headers = {"Accept-Encoding": "identity"}
+        if _url_origin(target) == origin:
+            headers["Authorization"] = (
+                await checked.authorization(target.partition("?")[0])
+                if checked is not None
+                else f"Bearer {token}"
+            )
+        request = client.build_request("GET", target, params=sent, headers=headers)
+        try:
+            if checked is not None:
+                async with asyncio.timeout_at(checked.deadline):
+                    resp = await client.send(request, stream=True, follow_redirects=False)
+            else:
+                resp = await client.send(request, stream=True, follow_redirects=False)
+        except httpx.RequestError as e:
+            raise Unreachable(f"{what}: {type(e).__name__}") from e
+        try:
+            if resp.status_code >= 400:
+                await resp.aread()  # the error body tells a rate limit from a refusal
+            if hop == 0:
+                await observe(resp, resp.headers)
+            if resp.has_redirect_location:
+                target, sent = str(resp.url.join(resp.headers["Location"])), None
+                continue
+            raise_unless_success(resp, what)
+            length = resp.headers.get("content-length", "")
+            size = int(length) if length.isdigit() else None
+            if size is not None and size > max_bytes:
+                raise TooLarge(f"{what}: over {max_bytes} bytes")
+            media_type = resp.headers.get("content-type", "")
+            yield CappedStream(size, media_type, resp, max_bytes, what, checked)
+            return
+        finally:
+            await resp.aclose()
+    raise VendorError(f"{what}: more than {STREAM_MAX_HOPS} redirects")

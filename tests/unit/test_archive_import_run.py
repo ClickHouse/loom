@@ -17,6 +17,7 @@ import pytest
 
 from server.knowledge.app import archive_import, archive_leg, screening
 from server.knowledge.domain.archive_jobs import (
+    LEG_FAILURES_MAX,
     JobRow,
     effective_state,
     holds_parts,
@@ -300,6 +301,27 @@ async def test_an_import_takes_the_source_s_room_as_it_writes(w: World) -> None:
     assert RANDOM_DAY2 not in {uri for uri, _ in w.turn.writes}
 
 
+async def test_an_import_takes_the_org_s_room_as_it_writes(w: World) -> None:
+    job = await _confirmed(w)
+    w.turn.room_left, w.turn.org_room_left = 5, 3
+    await _leg(w)
+
+    counts, _ = _run_counts(w, job)
+    assert counts.documents == 3 and w.turn.org_room_left == 0
+    assert counts.skipped == {"org_full": 1}
+    assert RANDOM_DAY2 not in {uri for uri, _ in w.turn.writes}
+
+
+async def test_a_write_past_the_org_s_limit_is_counted_org_full(w: World) -> None:
+    job = await _confirmed(w)
+    w.turn.refuse = {DESIGN_DAY3: "org_full"}
+    await _leg(w)
+
+    counts, _ = _run_counts(w, job)
+    assert counts.skipped == {"org_full": 1}
+    assert DESIGN_DAY3 not in {uri for uri, _ in w.turn.writes}
+
+
 async def test_a_channel_whose_answer_moved_since_the_preview_is_named(w: World) -> None:
     job = await _confirmed(w)
     w.turn.skips[RANDOM] = "archived"
@@ -382,7 +404,7 @@ async def test_a_failing_import_ends_failed_audited_and_measured(
 ) -> None:
     job = await _confirmed(w)
     w.turn.fail_after = 0
-    for _ in range(archive_leg.LEG_FAILURES_MAX):
+    for _ in range(LEG_FAILURES_MAX):
         await _leg(w)
 
     row = w.row(job)

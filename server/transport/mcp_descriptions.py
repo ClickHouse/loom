@@ -338,8 +338,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "loom_search. On `found: false`, fall through to loom_search; "
         "the key might have a slightly different name.\n"
         "ARGS: memory_key. "
-        "`fields: [value, tags, status, …]` returns only those output "
-        "fields (plus `found`) when the whole row is not needed. "
+        "`fields: [value, tags, status, …]` returns those fields and the "
+        "always-kept ones when the whole row is not needed. "
         "`follow: true` serves the live canonical of a duplicate row "
         "(`resolved_from` = the key asked for, `canonical_key` = the key served)."
     ),
@@ -425,8 +425,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`memory_type` to constrain to one type; `sort_by` recency (default) | "
         "score, with `quotas` {memory_type: max rows} under score. `tags` "
         "keeps only rows carrying any of them (one call for a tagged subset, "
-        "no per-key gets); `fields: [memory_key, value, tags, …]` trims each "
-        "entry to those fields."
+        "no per-key gets); `fields: [value, tags, …]` trims each entry to "
+        "those fields and the always-kept ones."
     ),
     "memory.delete": (
         "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
@@ -856,9 +856,31 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
     ),
+    "stewardship.assign": (
+        "Assign a review owner to a shared memory or document and schedule "
+        "checks as namespace admin (pass the memory writer's agent and key). "
+        "Use for a policy or runbook that can go stale. "
+        "Set review_every_days from 30 to 730 "
+        "to add an item. The first review is due immediately. "
+        "For a document send its source_uri as target_key. Preview with "
+        "dry_run=true. A namespace backup owner covers existing items only."
+    ),
+    "stewardship.get": (
+        "See who should check if a memory or document is accurate and who reviewed "
+        "the last version (pass the memory writer's agent and key). "
+        "See the next review date and the 20 most recent reviews. Read the content with "
+        "memory.get using that agent and key, or knowledge.get using the source_uri."
+    ),
+    "stewardship.list": (
+        "Show shared memories and documents scheduled for review, their owners and "
+        "which items are due. Use mine=true for the caller's assignments. Only "
+        "items added for review appear here. For a group assignment, mine=true "
+        "matches the backup owner only. Find group assignments in the full list."
+    ),
     "stewardship.review": (
-        "Record the signed-in person's review of a memory or a document under "
-        "stewardship: `confirmed`, `correction_requested` or `needs_evidence`. Call it "
+        "Record the signed-in person's review of a memory or document "
+        "(pass the memory writer's agent and key). "
+        "Set result to `confirmed`, `correction_requested` or `needs_evidence`. Call it "
         "only when the user read the content in this conversation and said so — "
         "never on your own judgement. For a memory under stewardship use it "
         "instead of memory.verify: a confirm also verifies the memory and sets "
@@ -979,7 +1001,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.bulk_get": (
         "Read many memories by memory_key in one call. Use after "
         "memory.list to fetch the values for a known set of keys. "
-        "`fields: [value, tags, …]` trims every entry to those fields."
+        "`fields: [value, tags, …]` trims every entry to those fields and the "
+        "always-kept ones."
     ),
     "memory.history": (
         "WHAT: Every recorded version of one memory_key, newest first, "
@@ -1606,7 +1629,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
         "(`namespaces`) as one list, each row naming its namespace, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. Use for inventory '
-        "questions; for semantic recall use loom_search. "
+        "questions. Use `uri_contains` for a partial filename in any case. "
+        "For semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order; "
         "copies a source admits per reader are not in a folder. " + STALE_LIST
@@ -2679,8 +2703,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
     "namespace.worklist": (
-        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, disputed definitions, facts whose cited document changed or is "
+        "Show what needs a decision in this namespace's review queue, who can act "
+        "and what to do next. This read lists conflicts, disputed definitions, "
+        "facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, meeting and chat decisions, proposals, "
@@ -3367,7 +3392,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate the namespace's documents (source_uri and title), or several "
         "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search. "
+        "them with knowledge.search. Use `uri_contains` for a partial filename in any case. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order. "
         + STALE_LIST

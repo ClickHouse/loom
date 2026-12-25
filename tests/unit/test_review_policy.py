@@ -831,7 +831,7 @@ async def test_a_covered_writers_own_proposal_reads_no_rule(
     monkeypatch.setattr(review_gate, "read", _rule)
     sent = MemorySetInput(org="o", namespace="ns", agent="a", memory_key="k", value="v")
     w: Any = SimpleNamespace(
-        input=sent.model_copy(update={"proposed": True}), existing=None, restated=False
+        input=sent.model_copy(update={"proposed": True}), existing=None, restated=False, label=None
     )
     with rp.known():
         assert await write._review_outcome(w, None) is False

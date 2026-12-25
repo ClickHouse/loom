@@ -88,11 +88,13 @@ DELEGATED_RESTRICTED_CAP = Role.WRITER
 def restricted_own_role(auth: AuthorizationClaims, role: Role | None) -> Role | None:
     """`role`, the token's own role on a restricted namespace, as the restricted gate
     counts it: at most `writer` on a delegated token (one with a `creator`: a consent's or
-    a group consent's, a service account's, a personal token, a session's child), whatever
-    its claim or its bot's roles say, so no such token administers a restricted
-    namespace. A strict trusted caller carries the person as its creator and is capped; a
-    primary token (a sign-in, `loom mint-token`, a trusted caller that is not strict)
-    counts its own."""
+    a group consent's, a service account a person creates
+    (`/v1/me/service_accounts.create` or `/v1/admin/token.mint`), a personal token, a
+    session's child), whatever its claim or its bot's roles say, so no such token
+    administers a restricted namespace. A strict trusted caller carries the person as its
+    creator and is capped; a token with no creator (a sign-in, a token `loom mint-token`
+    mints, `--service-account` included) counts its own, and so does a trusted caller that
+    is not strict on such a token, since it gets no creator from the header."""
     if role is None or not auth.creator:
         return role
     return min(role, DELEGATED_RESTRICTED_CAP)
@@ -1960,7 +1962,9 @@ def _is_code_namespace(org: str, namespace: str) -> bool:
 def _closed_repository(org: str, namespace: str) -> bool:
     """A configured repository whose directory row may say `closed`: the org's
     classification snapshot, which the gate reads before refusing (`may_be_restricted`),
-    lists it, or holds nothing for the org (`may_be_closed`). No I/O."""
+    lists it, holds nothing for the org, or its read began past the staleness limit, or
+    under Postgres a notice named the repository since or the head holds no snapshot of
+    the org (`may_be_closed`). No I/O."""
     return _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace)
 
 

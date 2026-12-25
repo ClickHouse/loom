@@ -789,6 +789,7 @@ class _LinkedTurnsCH:
             return [
                 {
                     "memory_key": "m1",
+                    "own_key": 1,
                     "support_type": "extracted_from",
                     "char_start": 0,
                     "char_end": 10,
@@ -807,9 +808,8 @@ async def test_the_deep_evidence_pass_opens_no_turn_that_reads_as_a_credential()
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["m1"],
+        search_input=SimpleNamespace(org="o", namespace="n"),
+        hits=[SimpleNamespace(memory_key="m1", _row_identity=("a", "u", "-"))],
         max_chars_per_memory=1000,
         max_chars_total=5000,
         ch=_LinkedTurnsCH([f"deploy key {OPENAI_KEY}", _PLAIN]),

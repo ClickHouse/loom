@@ -24,7 +24,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from types import MappingProxyType
 from typing import Any, get_args
 
@@ -34,11 +34,12 @@ from server.core import request_work
 from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
+from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
-from server.memory.api.models_loom_search import DecisionQuoteHit
+from server.memory.api.models_loom_search import TRACKER_ITEM_LISTS, DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
@@ -137,6 +138,17 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
 
+def _has_memory_address(row: dict[str, Any]) -> bool:
+    """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
+    if row.get("unchanged"):
+        return False
+    return bool(
+        row.get("memory_key")
+        or (row.get("target_kind") == "memory" and row.get("target_key"))
+        or (row.get("found") and ("unchanged" in row or row.get("memory_id")))
+    )
+
+
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
@@ -155,6 +167,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
                 or (k in KEEP_WHEN_SET and v is not True)
                 or (drop_stage and k in _STAGE_KEYS)
             ):
+                continue
+            if k == "agent" and v == "" and _has_memory_address(payload):
+                out[k] = v
                 continue
             lv = lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
@@ -222,6 +237,25 @@ def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:
     if not isinstance(payload, dict) or _explained(arguments):
         return payload
     return lean(payload, top=True)
+
+
+def sent_form(output_model: Any, arguments: dict[str, Any] | None) -> Callable[[Any], Any] | None:
+    """How an MCP reply to a call with `arguments` writes the JSON-mode dump of an answer
+    of `output_model` before it sends it, for a handler that measures its own answer
+    (`ReplyBudget.as_sent`): `answer_as_sent`; None for a call that keeps the full output,
+    whose answer is sent as dumped."""
+    return None if _explained(arguments) else partial(answer_as_sent, output_model)
+
+
+def answer_as_sent(output_model: Any, answer: Any) -> Any:
+    """`answer`, the JSON-mode dump of an answer of `output_model`, as the reply writes it
+    before an op's own trims (`mcp_op_result`): its empty values dropped (`lean`) and its
+    coverage block whole (`keep_coverage`). An answer that nests arrays and objects past
+    `MAX_NESTING` holds a value no write bounded, which the transport may serve cut for
+    its depth with every null kept (`arg_check.served`): it is returned as it is."""
+    if not isinstance(answer, dict) or nests_past(answer, MAX_NESTING):
+        return answer
+    return keep_coverage(output_model, answer, lean(answer, top=True))
 
 
 def _explained(arguments: dict[str, Any] | None) -> bool:
@@ -397,15 +431,17 @@ def mcp_op_result(
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
     false keeps its default `next`) with a label every hit carries stated once
-    (`factor_label`) unless the answer serves live items, which carry none, a
+    (`factor_label`) unless the answer serves live items, whose label it would read as, a
     knowledge.get answer without its default evidence values (`drop_evidence_defaults`)
     and it and each of its items without its label's defaults (`lean_label`), a
-    context.pack cut to its bundle, a memory.for_file without the rows its `rendered`
-    already prints, and the mentor hint as a key — unless the payload already carries it
-    (a pack renders the same line in its `<mentor>` section). An explained document hit
-    or fetched document keeps every field but its `_meta` (`without_item_meta`). `trim`
-    false keeps the empty values `lean` drops: an answer cut for its depth holds a null
-    where each array or object was."""
+    memory.search answer whose hits leave out the default label and whose label shared by
+    every hit is stated once on the answer (`lean_labels`), a context.pack cut to its
+    bundle, a memory.for_file without the rows its `rendered` already prints, and the
+    mentor hint as a key — unless the payload already carries it (a pack renders the same
+    line in its `<mentor>` section). An explained document hit or fetched document keeps
+    every field but its `_meta` (`without_item_meta`). `trim` false keeps the empty values
+    `lean` drops: an answer cut for its depth holds a null where each array or object
+    was."""
     out = lean_result(result, arguments) if trim else result
     if op_name in ("knowledge.search", "knowledge.get") and trim and _explained(arguments):
         out = without_item_meta(op_name, out)
@@ -420,6 +456,8 @@ def mcp_op_result(
         for item in [out, *(out.get("items") or [])]:  # the lean copy's
             if isinstance(item, dict):
                 lean_label(item)
+    elif op_name == "memory.search" and trim and not _explained(arguments):
+        lean_labels(out)
     if op_name == "knowledge.get" and trim and isinstance(out, dict):
         drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
@@ -564,8 +602,8 @@ def lean_dupcheck(payload: Any) -> Any:
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
 # What a memory hit of a search at another time keeps beside the rest: the version
-# served, when it was recorded, what happened to the key since, which leg matched it
-# and why a hit has no text. An absent value is kept: it is part of the answer.
+# served, when it was recorded, what happened to the key since, how its similarity was
+# measured and why a hit has no text. An absent value is kept: it is part of the answer.
 PAST_TIME_HIT_KEEP: tuple[str, ...] = (
     "version",
     "recorded_at",
@@ -736,7 +774,7 @@ def lean_document_hit(hit: dict[str, Any], *, reads_by_address: bool = True) -> 
 
 
 def lean_label(item: dict[str, Any]) -> None:
-    """Trim a document hit's or fetch's information-flow label in place: its `_meta`,
+    """Trim a hit's or fetch's information-flow label in place: a document's `_meta`,
     which the tool result's `_meta` carries (`result_labels`), and its defaults, the
     audience label `members` and a false `machine_authored`. Only the item's own: a
     continuation's `machine_authored` argument is a read option, kept whatever it says."""
@@ -774,19 +812,58 @@ def _serves_live(section: Any) -> bool:
     return isinstance(section, dict) and bool(section.get("results") or section.get("op_results"))
 
 
+# The lists of a section, or of an answer, whose items are hits that each carry an
+# audience label: every section's `results`, a duplicate check's `closest` and `nearest`
+# beside them (`TRACKER_ITEM_LISTS`), and a memory answer's rows taken up from other
+# namespaces and the caller's own private notes.
+LABELLED_HIT_LISTS: tuple[str, ...] = (*TRACKER_ITEM_LISTS, "taken_up_results", "private_results")
+
+# The `loom_search` sections whose hits carry an audience label, besides `knowledge`,
+# whose hits `lean_knowledge_hits` trims with their evidence.
+LABELLED_SECTIONS: tuple[str, ...] = (
+    "memory",
+    "conversations",
+    "profile",
+    "tracker",
+    "catalog",
+    "live",
+)
+
+
+def labelled_hits(section: Any) -> list[dict[str, Any]]:
+    """The hits of `section` that carry an audience label, list by list
+    (`LABELLED_HIT_LISTS`); [] for anything but a section."""
+    if not isinstance(section, dict):
+        return []
+    lists = (section.get(key) for key in LABELLED_HIT_LISTS)
+    return [h for hits in lists if isinstance(hits, list) for h in hits if isinstance(h, dict)]
+
+
 def factor_label(section: dict[str, Any]) -> None:
     """State the audience label every hit of `section` carries once, as the section's
     `audience_label`, and leave it off the hits; with mixed labels each hit keeps its
     own. A hit that names none then reads the section's label, or `members` when the
     section names none: one with `members` among others names none (`lean_label`), so
-    the section can state no other."""
-    hits = [h for h in section.get("results") or [] if isinstance(h, dict)]
+    the section can state no other. Every list of hits counts (`LABELLED_HIT_LISTS`), so
+    a section's label holds for each of its hits; a section that also serves rows of live
+    sources' operations, which carry none, states no label, which would read as theirs."""
+    hits = labelled_hits(section)
     labels = {h.get("audience_label") for h in hits}
-    if len(hits) < 2 or len(labels) != 1 or None in labels:
+    if len(hits) < 2 or len(labels) != 1 or None in labels or section.get("op_results"):
         return
     section["audience_label"] = labels.pop()
     for h in hits:
         del h["audience_label"]
+
+
+def lean_labels(section: Any) -> None:
+    """Trim the labels of a section's hits in place: each hit's default label
+    (`lean_label`), then a label every hit carries stated once (`factor_label`)."""
+    if not isinstance(section, dict):
+        return
+    for h in labelled_hits(section):
+        lean_label(h)
+    factor_label(section)
 
 
 def lean_knowledge_hits(
@@ -897,8 +974,9 @@ def lean_search_result(
     coverage block stays whole, and an answer for another time (a block with `clock`)
     keeps `PAST_TIME_HIT_KEEP` on each memory hit. A knowledge hit is trimmed by
     `lean_knowledge_hits`, for a reader told to read a hit by its address with
-    `reads_by_address`. The full answer the assistant toolset reads keeps every field
-    but each document hit's `_meta` (`without_item_meta`)."""
+    `reads_by_address`, and every other section's labels by `lean_labels`, unless
+    `explain=true`. The full answer the assistant toolset reads keeps every field but
+    each document hit's `_meta` (`without_item_meta`)."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -923,6 +1001,9 @@ def lean_search_result(
     )
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
     lean_catalog_hits(out.get("catalog"), home_ns, reads_by_address=reads_by_address)
+    if not explain:
+        for name in LABELLED_SECTIONS:
+            lean_labels(out.get(name))
     # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:

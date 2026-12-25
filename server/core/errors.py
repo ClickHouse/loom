@@ -359,7 +359,10 @@ class ValidationError(LoomServerError):
     `@me` from a writer with no personal collection, `declares_derivation_required` for
     `derived_from_complete` from a writer not registered with `--declares-derivation`, and
     `person_entry_user` for a write whose label holds a person's entry while the request
-    names another `user_id`. Nothing was written."""
+    names another `user_id`. Nothing was written. `memory.promote` answers it with
+    `reason` `labelled_row` for a row that carries a label or a removal: the shared layer
+    carries neither, so the copy would reach readers the label leaves out; nothing was
+    written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1183,7 +1186,10 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    the group again and send that version, or 0 to create it. `memory.record.write`
+    answers it with `current_version` when `if_record_version` is not the version of the
+    key's active record the caller is served, '' where it is served none: query the
+    record again and send that version, or `absent`. `org.sso.set`, `org.sso.get`
     and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second
@@ -1519,6 +1525,19 @@ class DefinitionPromotionRefusedError(LoomServerError):
     a `definition/` key."""
 
     code = "DEFINITION_PROMOTION_REFUSED"
+    status_code = 422
+
+
+class LabelledCopyRefusedError(LoomServerError):
+    """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
+    `memory.cross_promote`, a copy rule's run, `memory.move_to_team`): one written from
+    reads of other namespaces, served only to a reader of all of them, or one that carries
+    a removal. The copy would be stored in the destination itself, where no read checks a
+    label, and be served to every reader there; a removal of the destination itself would
+    stop the destination's snapshot and export. A copy into the row's own namespace keeps
+    its removals."""
+
+    code = "LABELLED_COPY_REFUSED"
     status_code = 422
 
 
@@ -2313,6 +2332,10 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
+    a grant that decides whether the caller may read or erase a row added from the
+    identifier search that the erasure changes could not be read: nothing was stored;
+    resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

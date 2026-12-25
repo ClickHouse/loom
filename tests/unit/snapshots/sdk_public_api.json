@@ -3893,7 +3893,12 @@
           "left_out_slack_user_ids",
           "selection",
           "earlier",
-          "earlier_revisions"
+          "earlier_revisions",
+          "preview_id",
+          "added_rows",
+          "added_cursor",
+          "from_erasure",
+          "carried_cursor"
         ],
         "status": [
           "erasure_id"
@@ -4129,6 +4134,7 @@
           "cursor",
           "namespaces",
           "uri_prefix",
+          "uri_contains",
           "fields",
           "since",
           "until",
@@ -4831,7 +4837,8 @@
               "agent_id",
               "valid_at",
               "valid_to",
-              "namespace"
+              "namespace",
+              "if_record_version"
             ]
           }
         },
@@ -5650,6 +5657,7 @@
     "OpsClient",
     "PartResult",
     "PastTimeNotAnswered",
+    "Postable",
     "PreconditionFailed",
     "PrivateNotKept",
     "Publication",
@@ -5677,7 +5685,9 @@
     "decode_token_claims",
     "login",
     "logout",
+    "postable",
     "tool_definitions",
-    "whoami"
+    "whoami",
+    "within"
   ]
 }

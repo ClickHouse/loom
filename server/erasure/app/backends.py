@@ -28,6 +28,9 @@ log = logging.getLogger(__name__)
 
 # Truncate upstream error bodies before logging.
 LOG_ERROR_TEXT_LIMIT = 200
+# not a setting: a major version is a release count or a year, and four digits hold
+# either; a longer run is no version
+_MAJOR_DIGITS = 4
 
 
 def _describe(e: BaseException) -> str:
@@ -188,10 +191,11 @@ class LangfuseBackend:
             if isinstance(body, dict):
                 version = str(body.get("version") or "")
         major = version.split(".", 1)[0]
-        if not major.isdigit():
+        # `str.isdigit` passes digits `int` refuses and sets no length.
+        if not (major.isascii() and major.isdigit() and len(major) <= _MAJOR_DIGITS):
             raise ErasureBackendError(
                 f"langfuse health → HTTP {r.status_code} with no server version "
-                f"({version!r}); cannot tell which trace lookup to use"
+                f"({version[:LOG_ERROR_TEXT_LIMIT]!r}); cannot tell which trace lookup to use"
             )
         self._major = int(major)
         return self._major
@@ -290,7 +294,7 @@ class LangfuseBackend:
         `first` are found when it is set.
 
         A whole-set read (`first` 0, which erasure always asks for) fails closed
-        on both partial outcomes. Erasure must collect every row, and its
+        on each partial outcome. Erasure must collect every row, and its
         callers turn a returned count into a `completed` saga step that the
         recovery worker will never retry — so under-collecting here is silent,
         permanent non-erasure:
@@ -301,6 +305,9 @@ class LangfuseBackend:
         * **A missing `totalPages`.** `int(meta.get("totalPages", page))` defaults
           to the current page, so a response that omits the field ends pagination
           after page 1 — 100 traces deleted out of any number, reported as done.
+        * **A `totalPages` that counts no pages.** Only a whole number that reaches
+          the page just read does: `true` or `1.5` read as 1, or a count below a page
+          that held rows, would end pagination early the same way.
         """
         # httpx encodes a list value as repeated params, which the trace list ANDs.
         params: dict[str, str | list[str]] = {"tags": tags}
@@ -337,7 +344,14 @@ class LangfuseBackend:
                     f"langfuse trace lookup {params} matched more than "
                     f"{self._MAX_TRACES} traces; refusing to return a truncated set"
                 )
-            if page >= int(total_pages):
+            whole = isinstance(total_pages, int) and not isinstance(total_pages, bool)
+            if not whole or total_pages < page:
+                raise ErasureBackendError(
+                    f"langfuse trace lookup {params} returned a meta.totalPages that is no "
+                    f"whole number or is below page {page}, which held rows; cannot tell "
+                    "whether more exist; refusing to return a truncated set"
+                )
+            if page >= total_pages:
                 break
             page += 1
         return ids

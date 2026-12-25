@@ -27,6 +27,7 @@ from server.cli.knowledge_source import (
     _governance_lines,
     _held_lines,
     _one_line,
+    _projection_lines,
     _suite_held_lines,
 )
 from server.core.hashing import sha256_text
@@ -119,6 +120,8 @@ INSPECT_SECTIONS = (
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
     ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
     ("missing_scopes", "", ("feature", "scope")),
+    # A chat source's archive import jobs, newest first, answered to a namespace admin.
+    ("archive_imports", "", ("job_id", "state", "error", "paused_reason", "created_at")),
 )
 CHECK_SECTIONS = (
     ("sample", "", ()),
@@ -139,8 +142,15 @@ INSPECT_UNPRINTED = (
     "profile_version",
     *NOTE_KEYS,
 )
-# And for `check`, `users_estimated`, which its summary words as "about".
-CHECK_UNPRINTED = ("mirrored", "users_estimated", *NOTE_KEYS)
+# And for `check`, `users_estimated`, which its summary words as "about", and the
+# transcription projection, which prints as sentences after the text.
+CHECK_UNPRINTED = (
+    "mirrored",
+    "users_estimated",
+    "transcription",
+    "transcription_unread",
+    *NOTE_KEYS,
+)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
@@ -170,7 +180,8 @@ _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
     "times, its mined decisions, its link profile and, to an admin of its namespace, "
-    "its recent retirements, its declared upstream rate and its budget "
+    "its recent retirements, its archive import jobs, its declared upstream rate and its "
+    "budget "
     "(knowledge.source.inspect). "
     "A value that is empty or "
     "0 prints no line. A list prints "
@@ -572,6 +583,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         answered.update(out)
         for line in _text(out, (), CHECK_SECTIONS, CHECK_UNPRINTED):
+            print(line)
+        for line in _projection_lines(out):
             print(line)
 
     def keep(out: dict[str, Any]) -> list[str]:

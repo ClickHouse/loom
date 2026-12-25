@@ -96,6 +96,37 @@ async def test_nothing_missing_means_no_call_and_garbage_is_fail_open(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_reply_the_json_reader_refuses_adds_no_relation() -> None:
+    """Fails when the backfill lets out an error of `json.loads` that is no JSON error
+    (nesting past the interpreter's limit): the extract would fail, where a reply that is
+    unreadable leaves the facts as they were."""
+    missing = [ExtractedFact("k", "A leads B.", entities=["a", "b"])]
+    nested = '{"relations": ' + "[" * 100_000 + "]" * 100_000 + "}"
+    out, result, gained = await _backfill_relations(missing, client=_Client([nested]))
+    assert out == missing and gained == 0 and result is not None
+
+
+@pytest.mark.asyncio
+async def test_a_triple_whose_fact_number_is_too_large_to_convert_is_skipped() -> None:
+    """Fails when a fact number that overflows `int` (a reply's `1e999`) raises
+    `OverflowError` out of the backfill, which is fail-open: the triple is skipped, as one
+    whose number is no number is, and the others are kept."""
+    missing = [
+        ExtractedFact(
+            "apple_ceo",
+            "The chief executive officer of Apple Inc. is Tim Cook.",
+            entities=["apple inc", "tim cook"],
+        )
+    ]
+    reply = (
+        '{"relations": [{"i": 1e999, "s": "apple inc", "v": "ceo_of", "o": "tim cook"}, '
+        '{"i": 0, "s": "apple inc", "v": "ceo_of", "o": "tim cook"}]}'
+    )
+    out, _result, gained = await _backfill_relations(missing, client=_Client([reply]))
+    assert gained == 1 and out[0].relations == [("apple inc", "ceo_of", "tim cook")]
+
+
+@pytest.mark.asyncio
 async def test_extract_from_messages_runs_the_backfill_after_the_first_pass(monkeypatch) -> None:
 
     first = json.dumps(

@@ -51,7 +51,7 @@ from collections.abc import (
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
-from server.auth import authz, machines
+from server.auth import authz, machines, reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
@@ -134,6 +134,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceTranscription,
     KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
@@ -233,7 +234,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
-from server.knowledge.domain.source_rules import Rule, parse_rule
+from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
@@ -594,10 +595,13 @@ async def _probe_new(
     backfill_days: int,
     *,
     private: bool = False,
-) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """A new source's probe, its items and config as stored, and the sync state it
-    starts with: a slack source's channels stamped and its workspace in its config. A
-    slack source of private channels (`private`) is probed as one."""
+) -> tuple[
+    KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any], source_probes.Probe
+]:
+    """A new source's probe, its items and config as stored, the sync state it starts
+    with (a slack source's channels stamped and its workspace in its config), and what
+    the probe found as it found it. A slack source of private channels (`private`) is
+    probed as one."""
     if kind != "slack":
         # A recording probe reads the config as sent, so a user it refuses is named by the
         # index the request gave it; every add of the kind sends one.
@@ -605,8 +609,8 @@ async def _probe_new(
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
         probed = _probe_options(kind, probed, attested)
-        probe, items = await _probe_items(kind, items, probed, input.credential)
-        return probe, items, config, {}
+        found, checked, items = await _probed(kind, items, probed, input.credential)
+        return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
 
     probe, config, found = await slack_sources.probe_for_add(
@@ -616,7 +620,7 @@ async def _probe_new(
     state = slack_sources.initial_state(
         items, found, config, mining=slack_sources.add_mining(input)
     )
-    return probe, items, config, state
+    return probe, items, config, state, found
 
 
 async def _probe_items(
@@ -626,11 +630,23 @@ async def _probe_items(
     credential: Credential,
     suffix: str = "",
 ) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]]]:
-    """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
-    the store names them, each once (a recursive folder the probe found is a shared
-    drive's root becomes that drive). A refusal about one item ends with `suffix`. A page
-    store source's excluded data sources are checked within the probe's bound, and are
-    none of the items it samples."""
+    """`_probed`, the probe as an op answers it."""
+    found, checked, items = await _probed(kind, items, config, credential, suffix)
+    return _sample_answer(found, checked, kind, items), items
+
+
+async def _probed(
+    kind: str,
+    items: list[dict[str, Any]],
+    config: dict[str, Any],
+    credential: Credential,
+    suffix: str = "",
+) -> tuple[source_probes.Probe, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Probe the sample of `items` (`source_probes.sample`); what it found, the items it
+    checked, and `items` as the store names them, each once (a recursive folder the probe
+    found is a shared drive's root becomes that drive). A refusal about one item ends with
+    `suffix`. A page store source's excluded data sources are checked within the probe's
+    bound, and are none of the items it samples."""
     checked = source_probes.sample(items, kind)
     excluded = domain.item_ids(items, "exclude_data_source")
     with _store_refusals(suffix):
@@ -648,7 +664,7 @@ async def _probe_items(
         raise BadConfigError(message + suffix)
     if found.items:
         items = domain.unique_items(items[: len(items) - len(checked)] + found.items)
-    return _sample_answer(found, checked, kind, items), items
+    return found, checked, items
 
 
 def _sample_answer(
@@ -1409,10 +1425,11 @@ async def _fill_revocations(
     """Set `revocation` on the sync block of each source a revocation purge was queued
     for, in one read, to whom the rest of its sync block is shown (an assigned source's
     to every reader of the namespace, any other's to a caller shown its `details`) and to
-    a namespace admin, whose audit log holds the purge's receipt: the counts and the
-    deferring holds to the admin, and the counts to anyone else only for a source whose
-    copies are not in a mirror, which only each copy's readers may count. Left null,
-    noted in `degraded`, when the queue cannot be read."""
+    a namespace admin, whose audit log holds the purge's receipt: the counts to the
+    admin, the deferring holds as `_revocation_shown` names them, and the counts to
+    anyone else only for a source whose copies are not in a mirror, which only each
+    copy's readers may count. Left null, noted in `degraded`, when the queue cannot be
+    read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
@@ -1458,7 +1475,7 @@ def _revocation_shown(
     item: revocation_queue.Revocation, *, admin: bool, counted: bool
 ) -> KnowledgeSourceRevocation:
     """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin`."""
+    deferring holds to a namespace `admin` whose request is not narrowed to an audience."""
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
@@ -1467,7 +1484,7 @@ def _revocation_shown(
         removed=item.removed if counted else 0,
         purged=item.purged if counted else 0,
         deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin and not reach.narrowed() else None,
     )
 
 
@@ -2507,9 +2524,9 @@ async def _fill_rate(
 async def _archive_imports(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceArchiveImport]:
-    """A chat source's newest archive import jobs, for its namespace's admins alone; []
-    for anyone else and for another kind. A failed read raises, as inspect's other reads
-    of the source do."""
+    """A chat source's archive import jobs, its open one, a preview waiting for its confirm
+    and those that moved last, for its namespace's admins alone; [] for anyone else and for
+    another kind. A failed read raises, as inspect's other reads of the source do."""
     if src.kind not in ARCHIVE_KINDS or not await viewer.admin(src):
         return []
     from server.knowledge.app import archive_import  # it imports this module
@@ -2820,7 +2837,7 @@ async def _add_shared(
         else None
     )
     private = domain.private_access(kind, options)
-    probe, items, config, initial = await _probe_new(
+    probe, items, config, initial, found = await _probe_new(
         input, kind, items, config, backfill, private=bool(private)
     )
     if attendees:
@@ -2874,6 +2891,13 @@ async def _add_shared(
         **shown,
     )
     if input.dry_run:
+        governance = (
+            controls[0] if controls else controls_domain.defaults(kind, source_id),
+            RuleSet(tuple(rules), kind=kind),
+        )
+        out.transcription, out.transcription_unread = await _transcription(
+            src, input.credential, found, governance
+        )
         return out
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
@@ -3179,12 +3203,8 @@ async def sources_lease(
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
-    end = time.monotonic() + wait_s
-    async with sources_queue.queued(org, namespace, wait_s) as admitted:
-        if not admitted:
-            raise _busy(namespace)
-        async with _held_sources_lease(org, namespace, end, ch):
-            yield
+    async with sources_leases(org, namespace, wait_s=wait_s, ch=ch):
+        yield
 
 
 # The sources lease's TTL: it outlives the few reads and inserts of one write with room to
@@ -3193,23 +3213,38 @@ SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
 
 
 @contextlib.asynccontextmanager
-async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> AsyncIterator[None]:
-    async with leases.holding(
-        _sources_lease_name(org, namespace),
-        ttl_s=SOURCES_LEASE_TTL_S,
-        wait_s=max(0.0, end - time.monotonic()),
-        ch=ch,
-        settle_writes=True,
-    ) as held:
-        if not held:
-            raise _busy(namespace)
+async def sources_leases(
+    org: str,
+    *namespaces: str,
+    wait_s: float = SOURCES_LEASE_WAIT_S,
+    ch: Any = None,
+) -> AsyncIterator[None]:
+    """`sources_lease` of each of `namespaces`, taken in name order so two writes that
+    cross never each hold one and wait for the other. Under Postgres their source locks
+    share one lock session: a write holds one short session however many namespaces it
+    locks. Their queue, lease and lock waits share the one `wait_s`."""
+    end = time.monotonic() + wait_s
+    names = sorted(set(namespaces))
+    async with contextlib.AsyncExitStack() as held:
+        for namespace in names:
+            queue = sources_queue.queued(org, namespace, max(0.0, end - time.monotonic()))
+            if not await held.enter_async_context(queue):
+                raise _busy(namespace)
+            lease = leases.holding(
+                _sources_lease_name(org, namespace),
+                ttl_s=SOURCES_LEASE_TTL_S,
+                wait_s=max(0.0, end - time.monotonic()),
+                ch=ch,
+                settle_writes=True,
+            )
+            if not await held.enter_async_context(lease):
+                raise _busy(namespace)
         if not pg.enabled():
             yield
             return
         # Live source frames hold this lock shared while they hand off a source's bytes.
-        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
         remaining = max(0.0, end - time.monotonic())
-        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
+        async with pg_source_lock.exclusive(org, *names, wait_s=remaining) as lock:
             try:
                 yield
             finally:
@@ -3403,6 +3438,7 @@ async def _check_by_mode(
             checked_at=checked_at,
         )
     await release_disabled(src, checked_at)
+    transcription, unread = await _transcription(src, credential, found)
     plus = "+" if found.more else ""
     answer = _sample_answer(found, checked, src.kind, src.items)
     if src.kind == "slack":
@@ -3439,7 +3475,28 @@ async def _check_by_mode(
         users_estimated=answer.users_estimated,
         repositories=answer.repositories,
         checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
+        transcription=transcription,
+        transcription_unread=unread,
     )
+
+
+async def _transcription(
+    src: KnowledgeSource,
+    credential: str,
+    found: source_probes.Probe,
+    governance: tuple[controls_domain.Controls, RuleSet] | None = None,
+) -> tuple[KnowledgeSourceTranscription | None, bool]:
+    """What transcribing the shared source's media would take, projected within what is
+    left of the bound of the probe that `found` it (`media_projection.project`, under the
+    `governance` an add sets, else the stored source's), and whether a source that
+    transcribes could not be projected (a failed read); (None, False) for a source that
+    transcribes nothing."""
+    from server.knowledge.app import media_projection, media_sources  # they reach this module
+
+    if not media_sources.transcribes(src):
+        return None, False
+    projected = await media_projection.project(src, credential, found, governance)
+    return projected, projected is None
 
 
 async def release_disabled(src: KnowledgeSource, checked_at: str) -> None:
@@ -4647,14 +4704,17 @@ async def _set_paused(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
 ) -> KnowledgeSourceUpdateOutput:
     """Pause or resume a source. A native source: `_set_native_paused`. A worker source:
-    the one change `update` makes to one beside the declared rate of a source assigned to
-    a worker subject (`_set_assigned_rate_budget`, which calls this first). A source
-    worker's registration: by its owner or a namespace administrator, as its removal; one
-    new version of the row holds the flag, written under the sources lease, and a value it
-    already holds writes nothing. No account fence is taken: the write changes no
-    authority, generation or selection. A source assigned to a worker subject: by the
-    subject that assigned it (`assigned_sources.set_paused`). The answer's `copies` says
-    what the call does to the stored copies."""
+    beside this, `update` changes only its card (`catalog_admin.update_card`) and its
+    secret policy and allow patterns (`_set_screening`), and of one assigned to a worker
+    subject also its declared rate (`_set_assigned_rate_budget`, which calls this first
+    for a `paused` sent beside it), `discover_org_wide` (`_set_discovery`),
+    `group_evidence` (`_set_group_evidence`) and, where it is mirrored, `reads_as`
+    (`_set_reads_as`). A source worker's registration: by its owner or a namespace
+    administrator, as its removal; one new version of the row holds the flag, written
+    under the sources lease, and a value it already holds writes nothing. No account fence
+    is taken: the write changes no authority, generation or selection. A source assigned
+    to a worker subject: by the subject that assigned it (`assigned_sources.set_paused`).
+    The answer's `copies` says what the call does to the stored copies."""
     if not domain.is_worker_source(src):
         return await _set_native_paused(src, input, paused)
     other = (input.crawl_options, input.mine_decisions, input.repo, input.recording_links)

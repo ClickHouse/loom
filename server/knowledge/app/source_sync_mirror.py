@@ -122,11 +122,22 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.mirror = mirror
     src = dataclasses.replace(src, mirror=mirror)
     await sync.rolling_turn(src, detail, result)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
         async with sync.purging(src, result):
             await _in_mirror(src, opened, detail, started, run, result)
     return result
+
+
+@contextlib.asynccontextmanager
+async def charged_to_mirror(
+    org: str, mirror: str, worker: str, *, source_id: str
+) -> AsyncIterator[None]:
+    """`worker`'s work for a source in its mirror: its spend booked to the mirror's private
+    ledger under the source (`private_sync.mirror_costs`), and the worker's identity the
+    mirror's before anything is written."""
+    async with private_sync.mirror_costs(org, mirror, worker, source_id=source_id):
+        set_worker_identity(worker, org=org, namespace=mirror)
+        yield
 
 
 @contextlib.asynccontextmanager
@@ -145,8 +156,7 @@ async def in_mirror(
     own = await sync.mirror_state(src, mirror)
     detail = _with_request(json_object(own.get("detail", "")), json_object(state.get("detail", "")))
     src = dataclasses.replace(src, mirror=mirror)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
         yield src, detail, own.get("state_value", "")
 
 
@@ -258,11 +268,7 @@ async def write_listing(
     if held_back:
         if cycle is not None:
             cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
-        why = _HELD_BACK[held_back]
-        if result.error:  # the state shows the error alone: the note goes with it
-            result.error = f"{why}; {result.error}"
-        else:
-            note(result, why, first=True)
+        lead(result, _HELD_BACK[held_back])
         return
     if vouched is None:
         return  # the cycle goes on from its cursor in the next turn
@@ -347,6 +353,15 @@ def note(result: sync.TurnResult, text: str, *, first: bool = False) -> None:
         result.note = "; ".join(filter(None, notes))
 
 
+def lead(result: sync.TurnResult, text: str) -> None:
+    """Put `text` first in what the turn's state shows, once: ahead of its error, which
+    the state shows alone, else ahead of its notes."""
+    if not result.error:
+        note(result, text, first=True)
+    elif text not in result.error:
+        result.error = f"{text}; {result.error}"
+
+
 async def _refresh_lists(
     src: KnowledgeSource,
     token: Credential,
@@ -409,19 +424,27 @@ async def _refresh_lists(
 async def _source_access(
     src: KnowledgeSource, token: Credential, f: dict[str, Any], result: sync.TurnResult
 ) -> access_list.AccessList:
-    access = await _file_access(token, f, result)
+    await _read_permissions(token, f, result)
+    return drive_access(src, f.get("permissions"))
+
+
+def drive_access(
+    src: KnowledgeSource, permissions: list[dict[str, Any]] | None
+) -> access_list.AccessList:
+    """Who reads the source's copy of a file whose permission list is `permissions`
+    (`unread` when the store gave none): the list, which a connected source reads through
+    its owner's own account, so the owner too (`access_list.owned_by`)."""
+    access = access_list.from_drive_permissions(permissions)
     if src.credential_mode != "connected":
         return access
     return access_list.owned_by(access, src.owner_subject)
 
 
-async def _file_access(
-    token: Credential, f: dict[str, Any], result: sync.TurnResult
-) -> access_list.AccessList:
-    """The file's permission list. The listing leaves it out for a shared drive's files
-    and for one the account may not share, so it is read then and kept on `f`. A file
-    the store will not say for, or whose read failed, reads `unread`. _Refused when the
-    store refused the account."""
+async def _read_permissions(token: Credential, f: dict[str, Any], result: sync.TurnResult) -> None:
+    """The file's permission list, kept on `f`. The listing leaves it out for a shared
+    drive's files and for one the account may not share, so it is read then. A file the
+    store will not say for, or whose read failed, keeps None. _Refused when the store
+    refused the account."""
     if "permissions" not in f:
         pass_context.check_stop()
         try:
@@ -436,7 +459,6 @@ async def _file_access(
             if f["permissions"] is None:  # a 403 (a Viewer account) or a file gone since
                 note(result, "permissions: the store gave no list for a file")
         await asyncio.sleep(PERMISSIONS_PACE_S)
-    return access_list.from_drive_permissions(f.get("permissions"))
 
 
 async def refresh_lists(
@@ -542,7 +564,10 @@ __all__ = [
     "PERMISSIONS_PACE_S",
     "REWRITE_BATCH",
     "ListsCycle",
+    "charged_to_mirror",
+    "drive_access",
     "in_mirror",
+    "lead",
     "note",
     "own_state",
     "refresh_lists",

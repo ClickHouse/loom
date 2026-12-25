@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import alias_rows
-from server.core import ch_params
+from server.core import ch_params, request_work
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import committed_insert_settings
 from server.knowledge.app import identity_stream
@@ -445,7 +445,8 @@ async def test_the_dry_run_lists_its_cut_and_counts_every_match(
         access=MIRRORED_ACCESS,
     )
     evidence = GroupEvidence("org", True)
-    shown = await app.evidence_preview(src, evidence, limit=100)
+    with request_work.bind(request_work.RequestWork()):
+        shown = await app.evidence_preview(src, evidence, limit=100)
     assert found.await_args.kwargs == {"by_email": True, "limit": 100}
     assert counted.await_args.args[3] == [(e, gid) for e, gid, _how, _items in matches]
     assert shown.matched == 250

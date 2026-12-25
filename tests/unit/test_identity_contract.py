@@ -113,12 +113,19 @@ def _defined(tree: ast.Module) -> set[str]:
 
 
 def test_only_the_identity_store_names_the_map_in_a_statement() -> None:
-    naming = {
-        path
-        for path, tree in _modules().items()
-        if any("entity_canonical_map" in s for s in _strings(tree))
+    # These inventories name the table once. A second mention or a query still fails.
+    mentions = {}
+    for path, tree in _modules().items():
+        if path in MAP_STATEMENTS:
+            continue
+        names = [s for s in _strings(tree) if "entity_canonical_map" in s]
+        if names:
+            mentions[path] = names
+    assert mentions == {
+        "server/core/governance_journal.py": ["loom.entity_canonical_map"],
+        "server/core/label_scope.py": ["loom.entity_canonical_map"],
+        "server/memory/store/decision_purge.py": ["loom.entity_canonical_map"],
     }
-    assert naming - MAP_STATEMENTS == set()
 
 
 def test_every_name_matching_read_resolves_through_the_helper() -> None:

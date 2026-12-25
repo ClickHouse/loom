@@ -136,6 +136,28 @@ def test_no_text_says_a_delete_can_be_undone() -> None:
     assert "withdraw_version" not in restore
 
 
+@pytest.mark.parametrize(
+    ("question", "op"),
+    (
+        ("assign a review owner to a document", "stewardship.assign"),
+        ("schedule a memory review", "stewardship.assign"),
+        ("who should check whether this memory is still accurate", "stewardship.get"),
+        ("who reviewed the last version", "stewardship.get"),
+        ("show memories and documents due for review", "stewardship.list"),
+        ("what do I need to review", "namespace.worklist"),
+    ),
+)
+def test_find_a_review_owner_without_knowing_the_term_stewardship(question: str, op: str) -> None:
+    first = mcp_op.catalog(question, toolset="coding")["ops"][0]
+    assert first["op"] == op
+
+
+@pytest.mark.parametrize("op", ("stewardship.assign", "stewardship.get", "stewardship.review"))
+def test_review_help_identifies_the_memory_writer_even_when_agent_is_defaulted(op: str) -> None:
+    help_row = next(row for row in mcp_op.catalog(op, toolset="coding")["ops"] if row["op"] == op)
+    assert "pass the memory writer's agent and key" in help_row["purpose"]
+
+
 def test_the_compact_listing_keeps_the_refusal_and_the_restore_precondition() -> None:
     # Fails when the compact profile cuts what an agent needs before the call: that a
     # clear's values stay refused, that a restore undoes no delete, and `if_superseded_by`.
