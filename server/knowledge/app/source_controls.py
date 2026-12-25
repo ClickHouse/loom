@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple, TypeVar
 
-from server.auth import authz, machines
+from server.auth import authz, machines, reach
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -734,8 +734,9 @@ def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
 
 
 async def is_admin(org: str, namespace: str) -> bool:
-    """One admin check per response; None counts as not admin."""
-    return await authz.row_reach(org, namespace, Role.ADMIN) is True
+    """One admin check per response; None counts as not admin, and a request narrowed to
+    an audience is none."""
+    return not reach.narrowed() and await authz.row_reach(org, namespace, Role.ADMIN) is True
 
 
 # ======================================================================================

@@ -634,9 +634,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 415 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 419 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `416_erasure_receipts.sql`
+holds erasures from the last time any build before migration `420_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1181,12 +1181,14 @@ namespace erasure, which the recovery pass retries. The caches' `gone_by` is
 any server process, which is a refresh token's life. A process-wide memo of names or text
 from rows or requests (a speaker's or an entity's name, a file's text, a column type a
 live query answers with) answers from no entry older than that either, and the type
-parser keeps no column type it parsed for a live query. A cache or memo that never
-expires holds no content, only ids, counts, flags, times, locks, settings, names from the
-code, configuration an admin stored (a binding's stored spec, a registered pattern or
-rule), single characters of a text, or the dashboard's own files, with one exception the
-record does not bound: an indexing process keeps the text of up to 2,048 Python modules
-it read for re-exports, the least recently read leaving first, until it restarts.
+parser keeps no column type the live plane parsed, for a live query or for a
+registration's value columns, whose Enum labels are a table's data. A cache or memo that
+never expires holds no content, only ids, counts, flags, times, locks, settings, names
+from the code, configuration an admin stored (a binding's stored spec, a registered
+pattern or rule), single characters of a text, or the dashboard's own files, with one
+exception the record does not bound: an indexing process keeps the text of up to 2,048
+Python modules it read for re-exports, the least recently read leaving first, until it
+restarts.
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
@@ -1196,7 +1198,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`416_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`420_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 

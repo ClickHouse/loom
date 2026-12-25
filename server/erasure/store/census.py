@@ -1310,7 +1310,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
     "agent_runs.delete": ("loom.agent_run_claims",),
     # What a grant, an invitation, a group and the collection tree say about a user
-    # as a principal: identifiers, no memory content; rewritten, not counted.
+    # as a principal: identifiers, and a grant's reason (free text its granter wrote,
+    # blanked in the rows rewritten); no memory content; rewritten, not counted.
     "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
     # A person's extra email addresses, with their state and who entered them: identifiers,
     # no memory content. The user's rows are deleted, and the user's name comes off the rows
@@ -1464,7 +1465,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "documents, the version of the head a privacy removal read, with how each "
+        "removal was decided: mechanisms, listing sizes and "
         "digests, profile digests, and the author entries that emptied a chat copy, each "
         "member or bot id as its digest; no title or text. The record a removal or "
         "retirement leaves so the purge and knowledge.restore know why the document went."
@@ -2043,12 +2045,50 @@ def _principal_keys(scope_type: str) -> list[str]:
     return list(PRINCIPAL_RESIDUE) if scope_type == "user_id" else []
 
 
+def _mapped_code_vector_tables() -> list[str]:
+    """Extra chunk tables configured in LOOM_CODE_VECTOR_TABLES outside the static
+    schema registry: counted in namespace scope and owned by code_index.purge."""
+    from server.core import ch_names
+    from server.core.vectors.code_tables import mapping
+
+    known = {ch_names.split_table(t) for t in classified_tables()}
+    extra_by_key: dict[tuple[str, str], str] = {}
+    for t, _dim in sorted(mapping().values()):
+        key = ch_names.split_table(t)
+        if key not in known and key not in extra_by_key:
+            extra_by_key[key] = t
+    return sorted(extra_by_key.values())
+
+
+def _substrates(scope_type: str) -> tuple[Substrate, ...]:
+    if scope_type != "namespace":
+        return _CENSUS
+    extra = _mapped_code_vector_tables()
+    if not extra:
+        return _CENSUS
+    return (*_CENSUS, *(Substrate(t, None, "code_index.purge", None) for t in extra))
+
+
+async def _live_substrates(scope_type: str, ch: _CHClient) -> tuple[Substrate, ...]:
+    if scope_type != "namespace":
+        return _CENSUS
+    extra = _mapped_code_vector_tables()
+    if not extra:
+        return _CENSUS
+    from server.core.vectors.code_tables import eligible_mapped_tables
+
+    eligible, _ = await eligible_mapped_tables(ch, extra)
+    if not eligible:
+        return _CENSUS
+    return (*_CENSUS, *(Substrate(t, None, "code_index.purge", None) for t in eligible))
+
+
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
     ClickHouse tables, a user's principal keys (`PRINCIPAL_RESIDUE`), then the Postgres
     authority's (`pg:`)."""
     return [
-        *(s.table for s in _CENSUS if s.counted_in(scope_type)),
+        *(s.table for s in _substrates(scope_type) if s.counted_in(scope_type)),
         *_principal_keys(scope_type),
         *_pg_census(scope_type),
     ]
@@ -2102,7 +2142,7 @@ def step_owners(scope_type: str, *, clickhouse: bool = False) -> dict[str, tuple
     """Saga step → the census tables it owns in `scope_type` (namespace|user_id|session);
     with `clickhouse`, the ClickHouse authority's alone, under either authority."""
     out: dict[str, list[str]] = {}
-    for s in _CENSUS:
+    for s in _substrates(scope_type):
         if not s.counted_in(scope_type) or (clickhouse and s.pg_only):
             continue
         step = s.owner(scope_type)
@@ -2410,7 +2450,7 @@ async def table_residue(
         params, org, scope_type, scope_value, uploads=True, ch=ch
     )
     out: dict[str, int] = {}
-    for sub in _CENSUS:
+    for sub in await _live_substrates(scope_type, ch):
         preds = sub.counted(scope_type)
         if not preds:
             continue

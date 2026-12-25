@@ -911,6 +911,10 @@ def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
 
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
+    if input.flow_to:
+        from server.code.app.symbol.flow import edit_flow
+
+        return await edit_flow(input)
     if input.diff:
         return await _edit_context_for_diff(input)
     if input.names:

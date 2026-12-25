@@ -116,11 +116,6 @@ _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
 )
-_SAMPLED = (
-    "draws the addresses of a source's copies for a profile preview and serves no row: "
-    "`source_profile._readable` keeps an item only where the visibility check of a links "
-    "read (`item_links_read.visible`) admits it"
-)
 _PAIR = (
     "pair read for supersession: a row outside the request's scope is never served, "
     "compared or counted"
@@ -711,6 +706,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:live_addresses",
             "server.memory.app.activity_trivia_cleanup:find",
             "server.memory.app.activity_trivia_cleanup:find_junk",
+            "server.memory.app.reextract:_fact_classes",
             "server.memory.app.sensitivity_sweep:high_with_embedding_count",
             "server.memory.store.embeddings:divergent_namespaces",
             "server.memory.store.integrity:dim0_with_vector_rows",
@@ -767,7 +763,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "read and the confirmation read none of a namespace whose rows the request's label "
         "scope may leave out (`LabelScope.leaves_out`)"
     ),
-    "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         (
             "server.memory.store.graph_support:support_sql",
@@ -927,6 +922,11 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.domain.search_sql:label_of": (
         "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
         "the same; a search query whose scope was never loaded is refused otherwise"
+    ),
+    "server.knowledge.app.link_audits:_draw_starts": (
+        "the addresses a source's audit draws start from, the same for every caller so the "
+        "draws of one extractor version walk one ring; it serves no row, and a draw checks "
+        "each owner it reads as a links read does (`item_links_read.visible`)"
     ),
     "server.knowledge.store.session_lexical:_label": (
         "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "

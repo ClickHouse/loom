@@ -549,10 +549,11 @@ class SymbolsMixin(CodeRepoBase):
         per_statement: int = 20,
         with_revision: bool = False,
         source_only: bool = False,
+        collapse: bool = True,
     ) -> list[dict[str, Any]]:
-        """Live function/method symbols defined in the given paths, both tiers (scip
-        preferred), or the parser tier's rows alone, uncollapsed (`source_only`, named as a
-        parse of the file names them). Powers code.ask mechanism expansion: match question
+        """Live functions in the given paths. Prefer the compiler unless `collapse=False`.
+        With `source_only`, return only the parser rows, as the file names them.
+        Powers code.ask mechanism expansion: match question
         terms against the symbol table of the retrieved files to find the implementing
         function whose chunk retrieval ranked below the context cutoff. `per_statement`
         paths share one statement, which reads their keys first (`keyed_by_index`); the risk
@@ -597,7 +598,7 @@ class SymbolsMixin(CodeRepoBase):
                     },
                 )
             )
-        return rows if source_only else _prefer_scip(rows)
+        return rows if source_only or not collapse else _prefer_scip(rows)
 
     async def outline_for_path(
         self,
@@ -1262,9 +1263,10 @@ class SymbolsMixin(CodeRepoBase):
         return out
 
     async def symbols_by_ids(
-        self, org: str, ns: str, symbol_ids: list[str]
+        self, org: str, ns: str, symbol_ids: list[str], *, collapse: bool = True
     ) -> list[dict[str, Any]]:
-        """Rows by symbol id, both tiers. The id is the last component of the
+        """Rows by symbol id, both tiers. Use `collapse=False` to check each tier's
+        freshness before choosing one definition. The id is the last component of the
         sort key, so a direct read scans the namespace (498k rows / 207 MB
         per call). Key discovery goes through the id-keyed side table
         `code_symbol_ids` (the same pattern as `symbols_by_name`, fed by a
@@ -1300,7 +1302,7 @@ class SymbolsMixin(CodeRepoBase):
                 ],
             },
         )
-        return _prefer_scip(rows)
+        return _prefer_scip(rows) if collapse else rows
 
     async def symbol_spans_by_ids(
         self,

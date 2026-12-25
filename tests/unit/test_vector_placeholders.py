@@ -111,3 +111,29 @@ def test_every_vector_table_has_a_placeholder_rule(monkeypatch: pytest.MonkeyPat
     # the last two plain columns follow the rule too
     assert vp.PLACEHOLDER_COLUMNS["loom.code_answers"] == ("question_embedding",)
     assert vp.PLACEHOLDER_COLUMNS["loom.categories"] == ("embedding",)
+
+
+def test_pad_rows_matches_mapped_width_across_renamed_database_spellings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a renamed CH database, a mapped table's configured width applies whether a
+    caller addresses it through the schema alias or the physical database name."""
+    import json
+
+    from server.core.vectors import code_tables as vector_code_tables
+
+    monkeypatch.setattr(settings, "ch_database", "warehouse")
+    monkeypatch.setattr(settings, "embedding_dim", 3072)
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps({"alt": {"table": "warehouse.alt_chunks", "dim": 256}}),
+    )
+    vector_code_tables.reset()
+    try:
+        for spelling in ("loom.alt_chunks", "warehouse.alt_chunks"):
+            rows = [{"embedding": []}]
+            assert len(vp.pad_rows(spelling, rows)) == 1
+            assert len(rows[0]["embedding"]) == 256
+    finally:
+        vector_code_tables.reset()

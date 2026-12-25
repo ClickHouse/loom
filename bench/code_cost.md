@@ -18,6 +18,10 @@ Server model charges stay separate. Indexing and hosting are outside the bill.
 
 ## Capture a comparison
 
+The [paired launcher](code_launch.md) runs the native clients, grades their
+patches and joins receipts to invoices. The commands below accept saved
+receipts without starting a client.
+
 Freeze the graded tasks, long and multi-file flags, checkout and index revision,
 model, client, cache policy, instructions outside the treatment and test oracle.
 Use the same fresh session and grading procedure in each arm. Randomize order

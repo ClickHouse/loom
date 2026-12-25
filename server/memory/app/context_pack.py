@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -29,7 +29,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
 from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
-from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
 from server.core.read_envelope import (
@@ -145,6 +145,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo, current_request_repos
@@ -525,11 +526,12 @@ class _PackState:
         names, in line order, who said each line cited from a meeting or chat.
         `extra_chars` is what the section holds past its budget: the section is cut to its
         budget with them, and the pack to its own (`_added_budget`). `copied` says the
-        section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
-        body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
-        `copied` in its meta, so the rendered pack fences it (`_render_pack`). Answers how
-        many leading characters of `body`, escaped where the section escapes it, the
-        section keeps after its cut (`trim_kept`)."""
+        section prints copied text: a line of a class copied from outside Loom or read live
+        (`UNTRUSTED_CLASSES`), or a decision's check line, which keeps no class
+        (`_prints_copied`). Its body is escaped, cut to leave its fence the room it takes
+        (`fence_room`), and marked `copied` in its meta, so the rendered pack fences it
+        (`_render_pack`). Answers how many leading characters of `body`, escaped where the
+        section escapes it, the section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -876,7 +878,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
         citations.append(cite)
         use_guidance = getattr(entry, "use_guidance", None)
-        guidance.append(use_guidance)
+        entry_copied = _copied(entry)
+        guidance.append(_served_guidance(use_guidance, entry_copied))
         disputes.append(
             (
                 entry.memory_key if home_memory else "",
@@ -885,8 +888,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             )
         )
         kinds.append(getattr(entry, "kind_state", None))
-        # A stack entry names its row's or document's class in its guidance.
-        copied = copied or _copied(use_guidance)
+        copied = copied or entry_copied
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
@@ -1193,7 +1195,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
-            copied=_copied(r),
+            copied=_row_copied(r),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
@@ -1235,7 +1237,7 @@ async def _pack_startup_recall(st: _PackState) -> None:
             None if item.follows else (input.namespace, row_of[item.citation][0])
             for item in packed.kept
         ],
-        guidance=[item.use_guidance for item in packed.kept],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept) or claims_copied,
@@ -1401,7 +1403,7 @@ def _listed_evidence(namespace: str, rows: list[Any], listed: RecallGuidance) ->
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
-            copied=_copied(r),
+            copied=_row_copied(r),
         )
         for r, use_guidance, flag, changed, t in zip(
             rows, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
@@ -1451,7 +1453,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         input, "other_namespaces", st.default_section_tokens["other_namespaces"]
     ) - (
         fence_room("other_namespaces")
-        if any(_copied(pin) for other in served for pin in other.pins)
+        if any(_row_copied(pin) for other in served for pin in other.pins)
         else 0
     )
     more = _more_namespaces(rest)
@@ -1495,7 +1497,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
             parts.append(packed.rendered)
             copied = copied or _any_copied(packed.kept)
             citations.extend(packed.citations)
-            guidance.extend(item.use_guidance for item in packed.kept)
+            guidance.extend(_served_guidances(packed.kept))
             kinds.extend(item.kind_state for item in packed.kept)
             # Of two rows under one key the newer is printed (`pack_evidence`).
             row_of: dict[str, Any] = {}
@@ -1642,7 +1644,7 @@ def _put_private_notes(
         citations=packed.citations,
         rows=rows,
         receipts=receipts,
-        guidance=[item.use_guidance for item in packed.kept],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
@@ -1878,6 +1880,7 @@ async def _pack_decisions_from_hits(
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
     names_leads = [replaced_names.lead(h) for h in decision_hits]
+    copied = False  # a line prints copied text (`_prints_copied`)
     for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
@@ -1929,6 +1932,7 @@ async def _pack_decisions_from_hits(
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
+        copied = copied or _prints_copied(h, checks)
         lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
@@ -1937,6 +1941,7 @@ async def _pack_decisions_from_hits(
         served_label.legend(labels, writer_shown=True),
     ]
     lines[:0] = [sentence for sentence in opening if sentence]
+    hits_copied = [_copied(h) for h in decision_hits]
     st.put(
         "decisions",
         "\n".join(lines),
@@ -1946,10 +1951,13 @@ async def _pack_decisions_from_hits(
         # text still prints them, so each has its receipt.
         rows=None if search.abstain else [hit_row(h, input.namespace) for h in decision_hits],
         receipts=[hit_item(h, input.namespace) for h in decision_hits],
-        guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
+        guidance=[
+            _served_guidance(getattr(h, "use_guidance", None), is_copied)
+            for h, is_copied in zip(decision_hits, hits_copied, strict=True)
+        ],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
-        copied=any(map(_copied, decision_hits)),
+        copied=copied,
         extra_chars=names_room(names_leads),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
@@ -2030,21 +2038,62 @@ def _record_tail(rec: dict[str, Any]) -> str:
     return tail
 
 
-def _copied(row: Any) -> bool:
-    """Whether a row, a search hit, a passage or a use guidance names a class of text copied
-    from outside Loom or read live (`UNTRUSTED_CLASSES`)."""
-    return getattr(row, "source_class", None) in UNTRUSTED_CLASSES
+def _copied(item: Any) -> bool:
+    """Whether a search hit, a stack entry or a passage names a class of text copied from
+    outside Loom or read live (`UNTRUSTED_CLASSES`)."""
+    return getattr(item, "source_class", None) in UNTRUSTED_CLASSES
+
+
+def _row_copied(row: Any) -> bool:
+    """Whether a stored memory row is read as text copied from outside Loom or read live:
+    it stores a class of `UNTRUSTED_CLASSES`, none, or one Loom does not know, as every
+    read of such a row names it (`provenance.copied_of`)."""
+    return bool(copied_of(str(getattr(row, "source_class", "") or "")))
+
+
+def _guidance_copied(guidance: UseGuidance | None) -> bool:
+    """Whether a use guidance says its row's text is read as copied: it names a class of
+    `UNTRUSTED_CLASSES`, or `unknown`, which it names for a row that stores no class or
+    one Loom does not know (`provenance.copied_of`). False with no guidance."""
+    return guidance is not None and bool(copied_of(guidance.source_class))
+
+
+def _served_guidance(guidance: UseGuidance | None, copied: bool) -> UseGuidance | None:
+    """`guidance` as the pack lists it (`use_guidance[]`), in a record of its own, under
+    no record that names its line's class. The fence reads a guidance of class `unknown`
+    by the record that holds it, and nothing holds this one, so on a line the pack reads
+    as `copied` it names `imported`, the class that line's row is read by: the scope of a
+    definition's dispute it carries is then fenced as the line's text is. On any other
+    line it is listed as it is."""
+    if guidance is None or not copied or guidance.source_class != UNKNOWN:
+        return guidance
+    return guidance.model_copy(update={"source_class": "imported"})
+
+
+def _served_guidances(items: list[EvidenceItem]) -> list[UseGuidance | None]:
+    """The use guidance of each evidence line, as the pack lists it (`_served_guidance`)."""
+    return [_served_guidance(item.use_guidance, item.copied) for item in items]
+
+
+def _prints_copied(row: Any, checks: Sequence[str]) -> bool:
+    """Whether the line of `row` with its check lines `checks` prints copied text, so the
+    pack fences its section: the row names a copied class (`_copied`), or a check line
+    prints (`check_flags.check_lines`), whatever the row's class. A check line quotes a
+    meeting's words and may suggest a glossary term that was copied, and the flag keeps no
+    class for either; the pack fences whole sections, and escapes any marker a line holds."""
+    return _copied(row) or bool(checks)
 
 
 def _any_copied(items: list[EvidenceItem]) -> bool:
-    """Whether a line of `items` prints text copied from outside Loom or read live."""
+    """Whether a line of `items` prints copied text: its own of a copied class, or a check
+    line (`EvidenceItem.copied`)."""
     return any(item.copied for item in items)
 
 
 def _fence_reserve(name: str, items: list[EvidenceItem]) -> int:
     """The room a list of section `name` keeps for the section's fence
-    (`context_layout.fence_room`), when one of `items` it may print was copied from
-    outside Loom or read live; 0 otherwise."""
+    (`context_layout.fence_room`), when one of `items` it may print prints copied text
+    (`_any_copied`), a check line the cut leaves out too; 0 otherwise."""
     return fence_room(name) if _any_copied(items) else 0
 
 
@@ -2082,6 +2131,7 @@ def _hit_evidence(
         scope=printed_scope_label(h),
         unconfirmed=served_label.unconfirmed_of(h),
     )
+    checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
@@ -2107,9 +2157,9 @@ def _hit_evidence(
         rest_call=rest_call(h),
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
         # A meeting decision's words to check, which the item drops with rather than lose.
-        after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        after=checks,
         skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
-        copied=_copied(h),
+        copied=_prints_copied(h, checks),
     )
 
 
@@ -2183,7 +2233,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         citations=packed.citations,
         rows=[hit_row(h, input.namespace) for h in printed],
         receipts=[hit_item(h, input.namespace) for h in printed],
-        guidance=[item.use_guidance for item in packed.kept],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
@@ -2444,7 +2494,7 @@ def _put_memories(
         # Two rows of one key share a citation and one is printed: the receipt names
         # that one, at its own version.
         receipts=[section.receipt_of[id(item)] for item in packed.kept],
-        guidance=[item.use_guidance for item in packed.kept],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
@@ -2582,15 +2632,20 @@ async def _pack_procedures(st: _PackState) -> None:
             prone = list(getattr(m, "fail_prone_steps", []) or [])
             avoid = f" | pitfalls: {'; '.join(prone[:3])}" if prone else ""
             lines.append(_procedure_line(m, label, steps, avoid))
+        # A match names no class of its own: its guidance names its row's.
+        guides = [getattr(m, "use_guidance", None) for m in matches]
+        guides_copied = [_guidance_copied(g) for g in guides]
         st.put(
             "procedures",
             "\n".join(lines),
             citations=citations,
             rows=[(str(m.namespace or input.namespace), str(m.memory_key)) for m in matches],
-            guidance=[getattr(m, "use_guidance", None) for m in matches],
+            guidance=[
+                _served_guidance(g, is_copied)
+                for g, is_copied in zip(guides, guides_copied, strict=True)
+            ],
             source_count=len(matches),
-            # A procedure names its row's class in its guidance.
-            copied=any(_copied(getattr(m, "use_guidance", None)) for m in matches),
+            copied=any(guides_copied),
             extra_meta=explore_meta or None,
         )
 
@@ -2672,7 +2727,7 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
             packed.rendered,
             citations=packed.citations,
             receipts=[document_item(hit_behind[id(item)], input.namespace) for item in packed.kept],
-            guidance=[item.use_guidance for item in packed.kept],
+            guidance=_served_guidances(packed.kept),
             discussion=[hit_behind[id(item)].discussion for item in packed.kept],
             source_count=packed.source_count,
             copied=_any_copied(packed.kept),

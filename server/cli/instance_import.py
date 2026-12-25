@@ -77,12 +77,14 @@ from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
+from server.identity.domain.grants import kept_expiry, kept_reason
 from server.identity.domain.instance_map import MapFile
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
 from server.memory.domain.trust import fold_principal, subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
+from server.operations.base import grant_rank
 
 if TYPE_CHECKING:
     from server.storage import retention_state
@@ -267,6 +269,7 @@ def build_plan(
         by_ns.setdefault(kind, set()).add(str(subject))
 
     for g in bundle.records("grants"):
+        _bundle_grant(g)  # one neither store keeps stops the plan, not an apply part way
         add(g, "grant", g["subject"])
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
@@ -1030,47 +1033,65 @@ async def _held_grants(run: _Run) -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg.fetch_rows(
             "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
-            f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+            f"expires_at, revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
             "FROM loom.namespace_grants WHERE org = ANY($1::text[])",
             target_orgs,
         )
     held: list[dict[str, Any]] = await run.ch.query_all(
         "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
-        f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+        f"expires_at, revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
         "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
         params={"orgs": target_orgs},
     )
     return held
 
 
+_GrantKey = tuple[str, str, str]
+
+
+class _TargetGrants(NamedTuple):
+    """The target's grant rows as the import compares a bundle grant with them."""
+
+    have: dict[_GrantKey, str]  # by person: "" when revoked, else the highest live role
+    asked: dict[_GrantKey, tuple[str, Any]]  # a live row's request, by its own subject
+    read: dict[_GrantKey, int]  # each row's last version, by its own subject
+    ends: dict[_GrantKey, datetime]  # by person: the latest live expiry, max for none
+
+
+async def _target_grants(run: _Run) -> _TargetGrants:
+    t = _TargetGrants({}, {}, {}, {})
+    for r in await _held_grants(run):
+        row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
+        t.read[row_key] = int(r["version"])
+        if r["live"] and r["pending_role"]:
+            t.asked[row_key] = (str(r["pending_role"]), r["pending_since"])
+        k = (str(r["org"]), str(r["namespace"]), gate_fold(str(r["subject"])))
+        if r["live"]:
+            ends = _end(to_naive_utc(r["expires_at"]))
+            t.ends[k] = max(t.ends.get(k, datetime.min), ends)
+        if r["revoked"] or t.have.get(k) == "":
+            t.have[k] = ""
+        elif r["live"] and (k not in t.have or grant_rank(str(r["role"])) > grant_rank(t.have[k])):
+            t.have[k] = str(r["role"])
+    return t
+
+
 async def _grants(run: _Run) -> None:
     """Each live source grant under its mapped subject, by the import, on a created
     namespace and on a merged one that carries its grants, as "Grants" in
     docs/operations/consolidation.md says: written as `grants.create` writes one, with
-    the person matched as the gate matches them (`gate_fold`). Its version is above the
-    row's as read and as this run last wrote it, so a change made since the run began
-    does not outrank it, while a writer's change made after the read does. A user
-    erasure's rewrite of a grant under the Postgres authority takes one version above
-    its row, so one made after the read does not: where it blanked the granter, this
-    run's row, which names the import as granter, replaces it."""
+    the person matched as the gate matches them (`gate_fold`), keeping its expiry and
+    reason. One whose expiry has passed is left out, and so is one that would replace a
+    live grant there that ends later, so an import never shortens access the target gave.
+    Its version is above the row's as read and as this run last wrote it, so a change made
+    since the run began does not outrank it, while a writer's change made after the read
+    does. A user erasure's rewrite of a grant under the Postgres authority takes one
+    version above its row, so one made after the read does not: where it blanked the
+    granter, this run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.principals import is_public
-    from server.operations.base import grant_rank
 
-    held = await _held_grants(run)
-    have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
-    asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
-    read: dict[tuple[str, str, str], int] = {}  # each row's last version, by its own subject
-    for r in held:
-        row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
-        read[row_key] = int(r["version"])
-        if r["live"] and r["pending_role"]:
-            asked[row_key] = (str(r["pending_role"]), r["pending_since"])
-        k = (str(r["org"]), str(r["namespace"]), gate_fold(str(r["subject"])))
-        if r["revoked"] or have.get(k) == "":
-            have[k] = ""
-        elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):
-            have[k] = str(r["role"])
+    have, asked, read, ends = await _target_grants(run)
     spelled: dict[tuple[str, str], tuple[str, set[str], set[str]]] = {}
     rows = []
     async for g in run.bundle.arecords("grants"):
@@ -1080,6 +1101,10 @@ async def _grants(run: _Run) -> None:
             continue
         if revoked_subject(run.revoked, g["org"], g["subject"]):
             run.count(d, "grants_of_revoked")
+            continue
+        expires_at, reason = _bundle_grant(g)
+        if expires_at is not None and expires_at <= run.now:
+            run.count(d, "grants_expired")
             continue
         if (d.target_org, subject) not in spelled:
             stored = await canonical_subject(d.target_org, subject)
@@ -1102,7 +1127,16 @@ async def _grants(run: _Run) -> None:
         held_roles = [have.get((d.target_org, d.target, n)) for n in admits]
         if any(r and grant_rank(r) >= grant_rank(g["role"]) for r in held_roles):
             continue
+        lasts = max(
+            (ends.get((d.target_org, d.target, n), datetime.min) for n in admits),
+            default=datetime.min,
+        )
+        if lasts > _end(expires_at):
+            # It would replace a lower grant that ends later, or never.
+            run.count(d, "grants_outlasted_on_target")
+            continue
         have[(d.target_org, d.target, gate_fold(stored))] = str(g["role"])
+        ends[(d.target_org, d.target, gate_fold(stored))] = _end(expires_at)
         row = (d.target_org, d.target, stored)
         pending, since = asked.get(row, (None, None))
         if pending is not None and grant_rank(g["role"]) >= grant_rank(pending):
@@ -1123,6 +1157,9 @@ async def _grants(run: _Run) -> None:
                 "pending_role": pending,
                 "pending_since": since,
                 **_exported_classes(g),
+                # The bundle's own: a grant ends when it did on the source.
+                "expires_at": expires_at,
+                "reason": reason,
             }
         )
         run.count(d, "grants")
@@ -1133,6 +1170,27 @@ def _exported_classes(g: dict[str, Any]) -> dict[str, list[str]]:
     """The grant's field classes as exported. An export from an older build names none,
     and the target row's classes are then kept."""
     return {"field_classes": list(g["field_classes"] or [])} if "field_classes" in g else {}
+
+
+def _bundle_grant(g: Mapping[str, Any]) -> tuple[datetime | None, str]:
+    """A bundle grant's expiry, as a row stores it (naive UTC in whole seconds; an ISO time
+    with no offset is UTC, as an export from ClickHouse writes it), and its reason. One
+    neither store keeps refuses the import (`kept_expiry`, `kept_reason`), in both modes."""
+    value = g.get("expires_at")
+    try:
+        expires_at = kept_expiry(datetime.fromisoformat(str(value)) if value else None)
+        reason = kept_reason(str(g.get("reason") or ""))
+        return (None if expires_at is None else to_naive_utc_second(expires_at)), reason
+    except ValueError as e:
+        raise TransferRefused(
+            f"{g['org']}/{g['namespace']}: the grant to {g['subject']!r}: {e}: change it on "
+            "the source and export again"
+        ) from None
+
+
+def _end(expires_at: datetime | None) -> datetime:
+    """When a grant ends, as the import compares grants: never (`datetime.max`) for none."""
+    return datetime.max if expires_at is None else expires_at
 
 
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:

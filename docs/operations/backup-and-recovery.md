@@ -988,12 +988,17 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
-   After the count the command lists the heads it matched by commit
-   time alone, the first twenty and a count of the rest, in the dry run too: have the
-   source of a document written at such an address after the removal write it again once
-   the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
-   head out as well. With both stores restored, reconcile Postgres first, then
-   ClickHouse.
+   A record holds the version of the head its removal read: a document written at the
+   address above that version is not the purged document's, so its head is kept, its
+   delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the
+   [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
+   says.
+   After the count the command lists the heads it matched by commit time alone, each at
+   the address of a record that holds no such version, the first twenty and a count of
+   the rest, in the dry run too: have the source of a document written at such an
+   address after the removal write it again once the reconcile ended; the holds of the
+   reconcile of a ClickHouse restore leave such a head out as well. With both stores
+   restored, reconcile Postgres first, then ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -1293,24 +1298,33 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   live or deleted, of each document whose privacy removal record in ClickHouse reads
   `purged`, with the deliveries and published copies of its address and its source's
   content key, keeps the document's id as deletion evidence and takes a live head from
-  the org's document count. A head is such a document's when it carries the document id
-  the record names, or when it was committed before the record entered `purged` and
-  ClickHouse holds no row of the address at or above its version, as the head of a text
-  written before the one the record names is. A document written at the address between
-  the removal and the purge, whose row ClickHouse holds, or since the purge, is kept;
-  under a head committed before the purge that is kept, the deliveries and published
-  copies of older versions are deleted. One written between the removal and the purge whose
-  delivery ClickHouse has not taken carries another id, was committed before the record
-  entered `purged` and has no row in ClickHouse, so its head, that delivery and its key are
-  deleted.
+  the org's document count. A record holds the version of the head its removal read
+  (`removed_version`, 0 on a record that holds none). A head is such a document's when
+  it carries the document id the record names; when it was committed before the record
+  entered `purged` at a version at or below the one the record holds, as the head of a
+  text written before the one the record names is, whatever ClickHouse holds; or, for a
+  record that holds no version, when it was committed before the record entered `purged`
+  and ClickHouse holds no row of the address at or above its version. A document written
+  at the address above the version the record holds, or since the purge, is kept, and
+  the reconcile of a ClickHouse restore holds it, and publishes it unless its delivery
+  is one a publication does not send (below), or, where its text is past the
+  [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
+  says; under a head committed before the purge that is kept, the deliveries and
+  published copies of older versions are deleted. At the address of a record that holds
+  no version, a document written between the removal and the purge whose row ClickHouse
+  holds is kept, and one whose delivery ClickHouse has not taken carries another id, was
+  committed before the record entered `purged` and has no row in ClickHouse, so its
+  head, that delivery and its key are deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
-  restore's reconcile) sends no delivery at such an address whose row carries the
-  document id the record names, or a version older than the moment the record entered
-  `purged`: it parks the delivery with the `last_error`
+  restore's reconcile) judges a delivery as this step judges a head: it sends no
+  delivery at such an address whose row carries the document id the record names, or a
+  version older than the moment the record entered `purged` that is at or below the
+  version the record holds, or any such version for a record that holds none. It parks
+  the delivery with the `last_error`
   `not published: a purged privacy removal at its address`,
   and this step deletes it where it deletes its head; under a head that stays,
-  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. A
-  delivery ClickHouse has not taken of a
+  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. At the
+  address of a record that holds no version, a delivery ClickHouse has not taken of a
   document written between the removal and the purge is parked the same way.
   The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
   that text.
@@ -1319,9 +1333,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   `content_key_retire` worker runs
   ([content keys](../architecture/storage-authority.md#content-keys)).
   The dry run prints the count. After the count, either run prints one line for each
-  head it matched by commit time alone, with its org, namespace and source address: the
-  first twenty, then how many more there are. If the step fails, nothing else runs, and
-  the reconcile exits 1;
+  head it matched by commit time alone, at the address of a record that holds no
+  version, with its org, namespace and source address: the first twenty, then how many
+  more there are. If the step fails, nothing else runs, and the reconcile exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where
@@ -1657,7 +1671,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `416_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `420_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1675,7 +1689,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 416 wrote it best effort after), or by its ledger row in the day before
+  before migration 420 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1815,13 +1829,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 415 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 419 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 415 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 419 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 415 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `416_erasure_receipts.sql` was
+  process of any build to 419 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `420_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
@@ -2832,8 +2846,21 @@ removed since. The restore ends both before any client reaches it:
    record the token revocations, the signing keys and the bots too:
    `loom revoke-token --list --json` prints every unexpired revocation,
    `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
-   active or disabled; none needs the root secret. The `loom` command comes with Lite,
-   and uvx runs it as `uvx --python 3.13 --from clickhouse-loom-lite loom`:
+   active or disabled. Run those three with the sealing root Lite is given too,
+   `LOOM_SEALING_SECRET` or a key manager's `LOOM_SEALING_KMS_KEY` with its
+   `LOOM_SEALING_KMS_COMMAND`, in that file or Lite's environment. Each first opens the
+   model settings saved in the dashboard, and stops when they do not open. None needs the
+   signing root. The `loom` command comes with Lite, and uvx runs it as
+   `uvx --python 3.13 --from clickhouse-loom-lite loom`. A root Lite's environment gives
+   takes precedence over the file's, so export it in this shell as that environment sets
+   it. For a `LOOM_SEALING_SECRET`, run this line alone first and type the value;
+   `read -s` keeps it off the screen and out of the shell's history:
+
+   ```bash
+   read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET
+   ```
+
+   Then:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
@@ -2915,13 +2942,14 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. It needs the roots: when the settings set no `LOOM_JWT_SECRET`, pass
-   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, and the same value as
-   `LOOM_SEALING_SECRET` when they set no sealing root. A retire that would leave the
-   copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
-   the new key signs (after `--activate-in`, five minutes by default). A key rotated in
-   after the backup is not in the copy: the tokens it signed stop verifying, and their
-   holders get new ones.
+   verifies again. Besides step 1's settings it needs the signing root. Lite's environment
+   takes precedence over the settings file: pass the `LOOM_JWT_SECRET` it gives. When it
+   gives none, the file's applies, and when neither sets one, pass
+   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the copy
+   no key to sign with is refused: `loom signing-key rotate` first, and retire once the
+   new key signs (after `--activate-in`, five minutes by default). A key rotated in after
+   the backup is not in the copy: the tokens it signed stop verifying, and their holders
+   get new ones.
 
 4. With Lite still stopped, issue again on the directory the removals step 1 recorded, a
    dry run first, under the same settings. `--point` is the UTC time in the backup's name

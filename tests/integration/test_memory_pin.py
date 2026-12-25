@@ -110,6 +110,7 @@ async def test_memory_pin_writes_pinned_true() -> None:
         "memory_key": "pin_probe",
         "memory_type": "semantic",
         "value": "explicit",
+        "labels": [],
     }
     out = _post(base, "/v1/memory.pin", tok, body)
     assert out.get("pinned") is True, out
@@ -194,6 +195,31 @@ async def _get_until(base_url: str, token: str, body: dict, *, pinned: bool, sha
             return got
         await asyncio.sleep(0.2)
     return got
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_pin_change_on_update_writes_no_version(mint_test_token, pinned: bool) -> None:
+    base = os.environ.get("LOOM_BASE_URL")
+    if not base:
+        pytest.skip("LOOM_BASE_URL not set")
+    org, ns = unique_org("memory-pin"), "pins"
+    tok = mint_test_token(org=org, namespaces=[ns])
+    key = {"org": org, "namespace": ns, "agent": "test-agent", "memory_key": "freeze"}
+    op = "memory.pin" if pinned else "memory.set"
+    _post(base, f"/v1/{op}", tok, {**key, "value": "Deploys freeze on Friday.", "labels": []})
+    before = await _get_until(base, tok, key, pinned=pinned)
+    assert before["found"]
+    for name, address in (
+        ("memory.update", key),
+        ("memory.update_by_id", {"org": org, "memory_id": before["memory_id"]}),
+    ):
+        r = _send(base, f"/v1/{name}", tok, {**address, "pinned": not pinned, "value": "New rule"})
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["ignored_args"] == ["pinned"]
+        after = _post(base, "/v1/memory.get", tok, key)
+        assert after["pinned"] is pinned
+        assert after["version"] == before["version"] and after["value"] == before["value"]
 
 
 @pytest.mark.asyncio
@@ -307,7 +333,9 @@ async def test_another_agents_write_to_a_pinned_key_is_refused(mint_test_token) 
     org, ns = unique_org("memory-pin"), "pins"
     tok = mint_test_token(org=org, namespaces=[ns])
     key = {"org": org, "namespace": ns, "memory_key": "release-cut"}
-    pin = _post(base, "/v1/memory.pin", tok, {**key, "agent": "first", "value": _PINNED})
+    pin = _post(
+        base, "/v1/memory.pin", tok, {**key, "agent": "first", "value": _PINNED, "labels": []}
+    )
 
     for writer in ({"agent": "second"}, {"agent": "first", "session_id": "s-2"}):
         write = {**key, **writer, "value": _OTHER}
@@ -367,13 +395,15 @@ async def test_update_copy_and_restore_beside_a_pin_are_refused(mint_test_token)
         {
             "org": org,
             "namespace": ns,
-            "owner_email": "ops@loom.test",
+            "owner_email": "",
             "default_conflict_policy": "newest_wins",
         },
     )
 
     _post(base, "/v1/memory.set", tok, {**second, "value": _OTHER})
-    pin = _post(base, "/v1/memory.pin", tok, {**key, "agent": "first", "value": _PINNED})
+    pin = _post(
+        base, "/v1/memory.pin", tok, {**key, "agent": "first", "value": _PINNED, "labels": []}
+    )
     blocker = (key["memory_key"], pin["memory_id"])
     # The pin retired the older row of its key; an undo would serve that text beside the pin.
     _refused(_send(base, "/v1/memory.restore", tok, second), *blocker)
@@ -385,7 +415,10 @@ async def test_update_copy_and_restore_beside_a_pin_are_refused(mint_test_token)
     _refused(_send(base, "/v1/memory.update", tok, {**second, "value": _OTHER}), *blocker)
 
     source = {**key, "namespace": source_ns, "agent": "second"}
-    src = _post(base, "/v1/memory.set", tok, {**source, "value": _OTHER})
+    # The source is an independent fixture. A write derived from the pin reads
+    # above would be refused before the copy reaches the destination pin.
+    writer = mint_test_token(org=org, namespaces=[source_ns], subject="source-writer")
+    src = _post(base, "/v1/memory.set", writer, {**source, "value": _OTHER, "labels": []})
     copy = {"from_org": org, "from_namespace": source_ns, "to_namespace": ns}
     by_key = {**copy, "memory_key": key["memory_key"]}
     by_id = {**copy, "from_memory_id": src["memory_id"]}
@@ -405,7 +438,12 @@ async def test_another_users_pin_is_neither_a_block_nor_named(mint_test_token) -
     org, ns = unique_org("memory-pin"), "pins"
     tok = mint_test_token(org=org, namespaces=[ns])
     key = {"org": org, "namespace": ns, "agent": "first", "memory_key": "editor"}
-    pin = _post(base, "/v1/memory.pin", tok, {**key, "user_id": "alice", "value": "alice uses vim"})
+    pin = _post(
+        base,
+        "/v1/memory.pin",
+        tok,
+        {**key, "user_id": "alice", "value": "alice uses vim", "labels": []},
+    )
 
     for user in ("bob", "-"):
         write = {**key, "user_id": user, "value": "bob prefers emacs with evil mode"}

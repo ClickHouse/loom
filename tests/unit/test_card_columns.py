@@ -33,6 +33,8 @@ STORED: dict[str, Any] = {
     "lag_bounds": '{"content":600}',
     "terms_override": '{"bounded_days":30,"note":"","storage":"bounded"}',
     "deletion_lag_action": "withhold",
+    "owner_webhook": "a1b2c3d4e5f60718",
+    "derived": True,
 }
 
 

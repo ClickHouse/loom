@@ -2110,14 +2110,16 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Name, path:symbol, path:line or clue file. */
+  /** Name, path:symbol or path:line. */
   name?: string;
+  /** Trace calls from name. */
+  flow_to?: string;
   clues?: string[];
   names?: string[];
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
-  /** Tokens for one reply or batch definitions, 0 uncapped. */
+  /** Reply or batch token cap. */
   token_budget?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -2217,6 +2219,7 @@ export interface CodeSymbolOutput {
   neighbour_tokens?: number;
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
+  flow?: Record<string, unknown>;
   edit_budget?: Record<string, unknown>;
   edit_targets?: CodeEditContextTarget[];
   at_commit?: Record<string, unknown>;
@@ -2381,6 +2384,8 @@ export interface CodeGrepInput {
   /** Include linked lessons (default true) or set false when you already have the relevant notes. */
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  /** Prefer up to 20 active paths in close matches, empty by default. */
+  focus_paths?: string[];
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3446,6 +3451,8 @@ export interface SourceCardSummary {
   tags_pending?: boolean | null;
   examples?: CardExample[];
   lifecycle?: CardLifecycle | null;
+  owner_webhook?: string | null;
+  derived?: boolean;
 }
 
 export interface CardLintFinding {
@@ -3847,6 +3854,8 @@ export interface CodeSearchInput {
   reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  /** Prefer up to 20 active paths in close matches, empty by default. */
+  focus_paths?: string[];
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3878,6 +3887,7 @@ export interface CodeSearchInput {
   path_globs?: string[];
   exclude_globs?: string[];
   langs?: string[];
+  connectivity?: "off" | "support" | "pagerank" | "weighted";
   legs?: "hybrid" | "lexical" | "vector" | null;
   track_path?: string;
   vector_model?: string;
@@ -8095,6 +8105,8 @@ export interface GrantsCreateInput {
   granted_by?: string;
   replace?: boolean;
   field_classes?: string[] | null;
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsCreateOutput {
@@ -8104,6 +8116,7 @@ export interface GrantsCreateOutput {
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
   field_classes?: string[];
+  expires_at?: string | null;
 }
 
 export interface GrantsInviteInput {
@@ -8111,6 +8124,8 @@ export interface GrantsInviteInput {
   namespace: string;
   to: string;
   role: "viewer" | "writer" | "admin";
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsInviteOutput {
@@ -8144,6 +8159,8 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string; // date-time
   granted_by: string;
+  expires_at?: string | null;
+  reason?: string;
   also?: string[];
   field_classes?: string[];
 }
@@ -13772,6 +13789,8 @@ export interface KnowledgeSourceSync {
   removed?: number;
   unconverted?: number;
   unconverted_reasons?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: why the last sync pass's `failed` documents failed, documents by reason, each one of checks_required, denied, fo */
+  failed_reasons?: Record<string, number>;
   /** How many of the source's files are given up for their size: past LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes 10 MiB, or a */
   too_large?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote with only their first 500 comments, the section's last line saying more are */
@@ -15311,6 +15330,10 @@ export interface KnowledgeSourceWorkerClaimInput {
   features?: string[];
   /** The turn kinds this worker runs: `documents`, and `identities` when one of its readers reads a source's users and groups. An identity turn is offered only to a  */
   kinds?: Array<"documents" | "identities">;
+  /** The one source to offer, by its name; '' for every source assigned to the caller. Sent with `namespace`. */
+  name?: string;
+  /** The namespace of the source `name` names; required with `name`. */
+  namespace?: string;
 }
 
 export interface KnowledgeSourceWorkerTurn {
@@ -15328,9 +15351,13 @@ export interface KnowledgeSourceWorkerTurn {
   checkpoint?: string;
   remaining_documents?: number;
   excluded?: string[];
+  page_size_floor?: number;
+  page_retries?: number;
   access?: "namespace" | "mirrored";
   permission_lag_bound_s?: number;
   qualify?: KnowledgeSourceWorkerQualify | null;
+  proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
+  cursor_hold_left?: number;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -15537,6 +15564,10 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
+  /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
+  held?: boolean;
+  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
+  failed_reasons?: Record<string, number>;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15909,6 +15940,10 @@ export interface KnowledgeSourceWorkerAssignInput {
   identity_stream?: boolean | null;
   /** The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. */
   identity_kind?: string | null;
+  /** Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the sou */
+  owner_webhook?: string | null;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
+  derived?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -15971,6 +16006,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   identity_stream?: boolean | null;
   /** The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. */
   identity_kind?: string | null;
+  /** Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the sou */
+  owner_webhook?: string | null;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
+  derived?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -23644,6 +23683,8 @@ export interface SnapshotGrantRow {
   role: string;
   granted_by: string;
   field_classes?: string[];
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface SnapshotAuditRow {
@@ -28866,7 +28907,7 @@ export interface WebhookInfo {
   webhook_id: string;
   url: string;
   secret_ref: string;
-  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased">;
+  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
   created_at: string; // date-time
   secret_present?: boolean;
 }
@@ -28880,7 +28921,7 @@ export interface WebhookRegisterInput {
   namespace: string;
   url: string;
   secret_ref: string;
-  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased">;
+  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
 }
 
 export interface WebhookRegisterOutput {

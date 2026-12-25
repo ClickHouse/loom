@@ -166,6 +166,7 @@ from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    catalog,
     discussion_turns,
     document_facets,
     document_removals,
@@ -2267,7 +2268,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
     # unpublished, and which claimed deliveries a publication sends.
-    "purged removal records": lambda c: document_removals.purged_at(
+    "purged removal records": lambda c: document_removals.purges(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
     ),
@@ -2937,6 +2938,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "rollback check": _rollback_check,
+    # A source's card says whether an entry that declares nothing is refused or labelled.
+    "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
 }
 # The decisions of a session saga that read rows another replica may have written.
 _ACROSS_REPLICAS = ("erasure recovery carried head", "open session sagas", "session resume start")

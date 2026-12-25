@@ -21,9 +21,9 @@ import json
 import time
 from collections.abc import Callable, Generator
 from contextlib import AbstractAsyncContextManager
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
@@ -58,6 +58,9 @@ class ScipSymbol(BaseModel):
     decl_paths: list[str] = Field(default_factory=list)
 
 
+_ByteOffset = Annotated[int, Field(strict=True, ge=0, le=0xFFFFFFFF)]
+
+
 class ScipEdge(BaseModel):
     edge_kind: Literal["calls", "includes", "inherits", "overrides", "uses_type"] = "calls"
     from_qualified_name: str
@@ -70,6 +73,18 @@ class ScipEdge(BaseModel):
     # the type is exact, the overload is not, so the converter emits one edge per
     # overload at 0.8. Absent from the wire when 1.0.
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    site_ranges: list[tuple[_ByteOffset, _ByteOffset]] = Field(default_factory=list, fail_fast=True)
+
+    @model_validator(mode="after")
+    def _ordered_calls(self) -> Self:
+        if self.site_ranges and (self.edge_kind != "calls" or self.line < 1):
+            raise ValueError("an invocation needs a call edge and a source line")
+        previous = None
+        for span in self.site_ranges:
+            if span[0] >= span[1] or (previous is not None and span <= previous):
+                raise ValueError("expected distinct ordered nonempty invocation ranges")
+            previous = span
+        return self
 
 
 class ScipFile(BaseModel):
@@ -629,7 +644,8 @@ async def _diff_edges(
         ): r
         for r in existing_edges
     }
-    new_edge_keys: set[tuple[str, str, str, str, int]] = set()
+    grouped: dict[tuple[str, str, str, str, int], ScipEdge] = {}
+    extra: dict[tuple[str, str, str, str, int], set[tuple[int, int]]] = {}
     edge_rows = []
     is_declaration_line = None
     if not f.deleted and f.edges:
@@ -653,10 +669,18 @@ async def _diff_edges(
             fid = symbol_id(e.from_qualified_name, e.from_signature)
             tid = symbol_id(e.to_qualified_name, e.to_signature)
             ekey = (str(e.edge_kind), fid, tid, f.path, e.line)
-            if ekey in new_edge_keys:
+            if ekey in grouped:
+                if e.site_ranges:
+                    extra.setdefault(ekey, set()).update(e.site_ranges)
                 continue
-            new_edge_keys.add(ekey)
-            if ekey in existing_edge_keys:
+            grouped[ekey] = e
+        for ekey, e in grouped.items():
+            _, fid, tid, _, _ = ekey
+            ranges = e.site_ranges
+            if ekey in extra:
+                ranges = sorted(extra[ekey].union(ranges))
+            live = existing_edge_keys.get(ekey)
+            if live is not None and live.get("site_ranges", []) == ranges:
                 continue
             edge_rows.append(
                 build_row(
@@ -672,13 +696,14 @@ async def _diff_edges(
                     from_qualified_name=e.from_qualified_name,
                     to_qualified_name=e.to_qualified_name,
                     confidence=float(e.confidence),
+                    site_ranges=ranges,
                     indexed_commit=commit,
                 )
             )
     edge_tombstones = [
         CodeRepo.tombstone_of("code_edges", row)
         for ekey, row in existing_edge_keys.items()
-        if ekey not in new_edge_keys
+        if ekey not in grouped
     ]
     stats.edges_new += len(edge_rows)
     stats.edges_tombstoned += len(edge_tombstones)

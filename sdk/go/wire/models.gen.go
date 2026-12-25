@@ -3017,6 +3017,7 @@ type CodeEditContextInput struct {
 	UserID               *string          `json:"user_id,omitempty"`
 	Consumer             *string          `json:"consumer,omitempty"`
 	Name                 *string          `json:"name,omitempty"`
+	FlowTo               *string          `json:"flow_to,omitempty"`
 	Clues                *[]string        `json:"clues,omitempty"`
 	Names                *[]string        `json:"names,omitempty"`
 	IncludeRelatedSource *bool            `json:"include_related_source,omitempty"`
@@ -3231,6 +3232,7 @@ type CodeGrepInput struct {
 	ReplySet              Optional[string] `json:"reply_set,omitempty"`
 	IncludeLessons        *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces      *[]string        `json:"lesson_namespaces,omitempty"`
+	FocusPaths            *[]string        `json:"focus_paths,omitempty"`
 	Org                   *string          `json:"org,omitempty"`
 	Namespace             *string          `json:"namespace,omitempty"`
 	Agent                 *string          `json:"agent,omitempty"`
@@ -4658,6 +4660,7 @@ type CodeSearchInput struct {
 	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
+	FocusPaths       *[]string        `json:"focus_paths,omitempty"`
 	Org              *string          `json:"org,omitempty"`
 	Namespace        *string          `json:"namespace,omitempty"`
 	Agent            *string          `json:"agent,omitempty"`
@@ -4686,6 +4689,7 @@ type CodeSearchInput struct {
 	PathGlobs        *[]string        `json:"path_globs,omitempty"`
 	ExcludeGlobs     *[]string        `json:"exclude_globs,omitempty"`
 	Langs            *[]string        `json:"langs,omitempty"`
+	Connectivity     *string          `json:"connectivity,omitempty"`
 	Legs             Optional[string] `json:"legs,omitempty"`
 	TrackPath        *string          `json:"track_path,omitempty"`
 	VectorModel      *string          `json:"vector_model,omitempty"`
@@ -4932,6 +4936,7 @@ type CodeSymbolOutput struct {
 	NeighbourTokens     *int64                                   `json:"neighbour_tokens,omitempty"`
 	Presence            *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary             *map[string][]string                     `json:"summary,omitempty"`
+	Flow                *map[string]json.RawMessage              `json:"flow,omitempty"`
 	EditBudget          *map[string]json.RawMessage              `json:"edit_budget,omitempty"`
 	EditTargets         *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit            *map[string]json.RawMessage              `json:"at_commit,omitempty"`
@@ -10111,6 +10116,8 @@ type GrantEntry struct {
 	PendingSince Optional[string] `json:"pending_since,omitempty"`
 	GrantedAt    *string          `json:"granted_at,omitempty"`
 	GrantedBy    *string          `json:"granted_by,omitempty"`
+	ExpiresAt    Optional[string] `json:"expires_at,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
 	Also         *[]string        `json:"also,omitempty"`
 	FieldClasses *[]string        `json:"field_classes,omitempty"`
 }
@@ -10180,6 +10187,8 @@ type GrantsCreateInput struct {
 	GrantedBy    *string            `json:"granted_by,omitempty"`
 	Replace      *bool              `json:"replace,omitempty"`
 	FieldClasses Optional[[]string] `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string]   `json:"expires_at,omitempty"`
+	Reason       *string            `json:"reason,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
@@ -10194,14 +10203,17 @@ type GrantsCreateOutput struct {
 	Role         string             `json:"role"`
 	GrantedAt    string             `json:"granted_at"`
 	FieldClasses *[]string          `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string]   `json:"expires_at,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
 type GrantsInviteInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	To        string `json:"to"`
-	Role      string `json:"role"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	To        string           `json:"to"`
+	Role      string           `json:"role"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
 }
 
 // GrantsInviteOutput is the response from grants.invite.
@@ -14455,6 +14467,7 @@ type KnowledgeSourceSync struct {
 	Removed                       *int64                              `json:"removed,omitempty"`
 	Unconverted                   *int64                              `json:"unconverted,omitempty"`
 	UnconvertedReasons            *map[string]int64                   `json:"unconverted_reasons,omitempty"`
+	FailedReasons                 *map[string]int64                   `json:"failed_reasons,omitempty"`
 	TooLarge                      *int64                              `json:"too_large,omitempty"`
 	CommentsCut                   *int64                              `json:"comments_cut,omitempty"`
 	CommentsUnread                *int64                              `json:"comments_unread,omitempty"`
@@ -14746,6 +14759,8 @@ type KnowledgeSourceWorkerAssignInput struct {
 	DiscoverOrgWide     Optional[bool]                   `json:"discover_org_wide,omitempty"`
 	IdentityStream      Optional[bool]                   `json:"identity_stream,omitempty"`
 	IdentityKind        Optional[string]                 `json:"identity_kind,omitempty"`
+	OwnerWebhook        Optional[string]                 `json:"owner_webhook,omitempty"`
+	Derived             Optional[bool]                   `json:"derived,omitempty"`
 	PreviewSHA256       *string                          `json:"preview_sha256,omitempty"`
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
@@ -14789,6 +14804,8 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	DiscoverOrgWide     Optional[bool]                   `json:"discover_org_wide,omitempty"`
 	IdentityStream      Optional[bool]                   `json:"identity_stream,omitempty"`
 	IdentityKind        Optional[string]                 `json:"identity_kind,omitempty"`
+	OwnerWebhook        Optional[string]                 `json:"owner_webhook,omitempty"`
+	Derived             Optional[bool]                   `json:"derived,omitempty"`
 	PreviewSHA256       *string                          `json:"preview_sha256,omitempty"`
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
@@ -14892,6 +14909,8 @@ type KnowledgeSourceWorkerClaimInput struct {
 	BudgetWantRps  Optional[float64] `json:"budget_want_rps,omitempty"`
 	Features       *[]string         `json:"features,omitempty"`
 	Kinds          *[]string         `json:"kinds,omitempty"`
+	Name           *string           `json:"name,omitempty"`
+	Namespace      *string           `json:"namespace,omitempty"`
 }
 
 // KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
@@ -14937,6 +14956,8 @@ type KnowledgeSourceWorkerCommitInput struct {
 	LinkPattern      Optional[string]                                `json:"link_pattern,omitempty"`
 	LinkPatternCheck Optional[KnowledgeSourceWorkerLinkPatternCheck] `json:"link_pattern_check,omitempty"`
 	RevisionContract Optional[DeclaredContract]                      `json:"revision_contract,omitempty"`
+	Held             *bool                                           `json:"held,omitempty"`
+	FailedReasons    *map[string]int64                               `json:"failed_reasons,omitempty"`
 	BudgetWantRps    Optional[float64]                               `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer         `json:"rate_limit_answers,omitempty"`
 }
@@ -15240,9 +15261,13 @@ type KnowledgeSourceWorkerTurn struct {
 	Checkpoint          *string                                `json:"checkpoint,omitempty"`
 	RemainingDocuments  *int64                                 `json:"remaining_documents,omitempty"`
 	Excluded            *[]string                              `json:"excluded,omitempty"`
+	PageSizeFloor       *int64                                 `json:"page_size_floor,omitempty"`
+	PageRetries         *int64                                 `json:"page_retries,omitempty"`
 	Access              *string                                `json:"access,omitempty"`
 	PermissionLagBoundS *int64                                 `json:"permission_lag_bound_s,omitempty"`
 	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`
+	Proven              *[]string                              `json:"proven,omitempty"`
+	CursorHoldLeft      *int64                                 `json:"cursor_hold_left,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -27921,10 +27946,12 @@ type SnapshotAuditRow struct {
 
 // SnapshotGrantRow is a model used by Loom operations.
 type SnapshotGrantRow struct {
-	Subject      string    `json:"subject"`
-	Role         string    `json:"role"`
-	GrantedBy    string    `json:"granted_by"`
-	FieldClasses *[]string `json:"field_classes,omitempty"`
+	Subject      string           `json:"subject"`
+	Role         string           `json:"role"`
+	GrantedBy    string           `json:"granted_by"`
+	FieldClasses *[]string        `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string] `json:"expires_at,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
 }
 
 // SnapshotMemoryRow is a model used by Loom operations.
@@ -28014,6 +28041,8 @@ type SourceCardSummary struct {
 	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 	Examples         *[]CardExample                `json:"examples,omitempty"`
 	Lifecycle        Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
+	OwnerWebhook     Optional[string]              `json:"owner_webhook,omitempty"`
+	Derived          *bool                         `json:"derived,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

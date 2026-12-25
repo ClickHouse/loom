@@ -28,6 +28,7 @@ import loom_source_worker
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.loom_client import ToolCallerLoom
+from loom_source_worker.page_step import PageStep
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import (
@@ -42,6 +43,8 @@ from loom_source_worker.sync_types import (
 from turn_fakes import closed
 
 _OPS = "knowledge.source.worker."
+# The passes in a row a server lets a turn keep its cursor.
+HOLD_PASSES = 3
 _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
 # What starts the tags a copy carries as its source's: the server refuses a put with one.
 _RESERVED = ("source:", "source-id:", "source-kind:")
@@ -166,6 +169,14 @@ class _Server:
         # Asked for each batch entry before the put it stands for: a result to answer in
         # its place, or None. It is given the entry and the batch.
         self.entry_result: Callable[[dict[str, Any], list[dict[str, Any]]], Any] | None = None
+        # The claim's page step fields; empty leaves them out, as a build before them does.
+        self.page_step: dict[str, Any] = {}
+        # The turn's `proven` words and `cursor_hold_left`: None leaves each out, as a
+        # build before them does. The last commit of a turn that says `held` on the
+        # checkpoint it started from spends one pass, and a commit that moves the
+        # checkpoint gives all of them back.
+        self.proven: list[str] | None = None
+        self.hold_left: int | None = None
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -291,6 +302,11 @@ class _Server:
             source["access"] = self.access
         if self.lag_bound_s is not None:
             source["permission_lag_bound_s"] = self.lag_bound_s
+        source.update(self.page_step)
+        if self.proven is not None:
+            source["proven"] = list(self.proven)
+        if self.hold_left is not None:
+            source["cursor_hold_left"] = self.hold_left
         answer = {
             "status": "claimed",
             "claim": self.claim,
@@ -410,6 +426,11 @@ class _Server:
             self.held = arguments["counts"]["absent"]
             seen = [one for one in seen if one["kind"] != "absent"]
         retired = sum(self.copies.pop(one["document_id"], None) is not None for one in seen)
+        if self.hold_left is not None:
+            if arguments["checkpoint"] != self.checkpoint:
+                self.hold_left = HOLD_PASSES
+            if arguments["done"] and arguments.get("held"):
+                self.hold_left = max(0, self.hold_left - 1)
         self.checkpoint = arguments["checkpoint"]
         self.commits.append(arguments)
         if arguments["done"]:
@@ -640,6 +661,28 @@ async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) 
             items=("space",),
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "step"),
+    [
+        ({"page_size_floor": 5, "page_retries": 3}, PageStep(5, 3)),
+        ({"page_size_floor": 100, "page_retries": 0}, PageStep(100, 0)),
+        ({}, PageStep()),
+        ({"page_size_floor": 5}, PageStep()),
+    ],
+)
+async def test_the_reader_is_bound_to_the_page_step_the_claim_names(
+    fields: dict[str, Any], step: PageStep
+) -> None:
+    """Fails when the claim's page step does not reach the binding the reader is bound
+    to, or a claim without it fails the turn instead of asking no failing page again."""
+    server = _Server()
+    server.page_step = fields
+    backend = _Backend(_four())
+    report = await _turn(server, backend)
+    assert report.outcome == "done"
+    assert [binding.page_step for binding in backend.bindings] == [step]
 
 
 async def test_a_listing_without_revisions_fetches_and_uploads_only_what_changed() -> None:
@@ -1476,6 +1519,9 @@ _ENDS_THE_TURN = (
 
 @pytest.mark.parametrize("code", [*_ENDS_THE_TURN, "protocol", "too_large", "denied"])
 async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str) -> None:
+    """Fails when a fetch's code that concerns one document, or one the next pass may
+    not meet, ends the turn or is counted without its reason, or when any other code
+    does not end it."""
     upstream, server = _four(), _Server()
     upstream.fails = {"b": code}
 
@@ -1483,7 +1529,7 @@ async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str)
 
     last = server.commits[-1]
     assert report.outcome == "done" and last["done"]
-    if code in _ENDS_THE_TURN:
+    if code in _ENDS_THE_TURN and code not in sync.TRANSIENT:
         assert upstream.fetched == ["a", "b"]
         assert (report.error, report.listing) == (code, "partial")
         assert (last["error"], last["listing"], last["checkpoint"]) == (code, "partial", "")
@@ -1493,11 +1539,14 @@ async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str)
         assert (report.error, report.listing) == ("", "complete")
         counted = "too_large" if code == "too_large" else "failed"
         assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 3, counted: 1}
+        reasons = {} if code == "too_large" else {code: 1}
+        assert report.failed_reasons == reasons == last.get("failed_reasons", {})
 
 
 @pytest.mark.parametrize(
     ("raised", "committed"),
-    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")] + [("denied", "protocol")],
+    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")]
+    + [("denied", "protocol"), ("too_large", "protocol")],
 )
 async def test_a_refused_binding_or_a_failed_listing_is_the_turns_error(
     raised: str, committed: str
@@ -2147,9 +2196,10 @@ async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial_after_a_com
     """Fails when a fetch the turn's deadline cut after a commit of the turn landed
     fails the turn, so the source would wait out a back-off instead of going on from
     its cursor, or when the page it was on is committed past. Fails too when a turn
-    whose first request hangs until the deadline, with nothing committed, or a fetch
-    that timed out with time left, ends without `timeout`: a request that never answers
-    would be cut on every turn, due again at once with no back-off and no progress."""
+    whose first request hangs until the deadline, with nothing committed, ends without
+    `timeout`: a request that never answers would be cut on every turn, due again at
+    once with no back-off and no progress. A fetch that timed out with time left costs
+    its document alone, counted under `timeout`."""
     upstream, server, clock = _Upstream({key: "text " + key for key in "abcd"}), _Server(), _Clock()
     server.turn_ends_in_s = 100  # reading stops 30 s before that
     upstream.clock, upstream.fetch_s = clock, 20.0
@@ -2169,7 +2219,8 @@ async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial_after_a_com
 
     upstream.fetch_s = 0.0
     failed = await _turn(server, upstream, clock=clock)
-    assert (failed.listing, failed.error) == ("partial", "timeout")
+    assert (failed.listing, failed.error, failed.counts["failed"]) == ("complete", "", 1)
+    assert failed.failed_reasons == {"timeout": 1} and server.checkpoint == "4"
 
 
 async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:

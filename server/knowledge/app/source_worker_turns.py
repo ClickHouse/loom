@@ -170,6 +170,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_push_turns,
     source_retirements,
     suppression,
     writes,
@@ -186,6 +187,7 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
+    PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -198,7 +200,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.source_contract import WordResult, check_link_pattern
+from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -315,6 +317,12 @@ def _claim_parts(claim: str) -> tuple[TurnKind, int] | None:
 def _turn_id(version: int, holder: str) -> str:
     """A turn as the sync state names it: the row version it runs on and its holder."""
     return f"{version}.{holder}"
+
+
+def _same_registration(state: schedule.TurnState, version: int) -> bool:
+    """Whether the stored cursor is the registration's at row version `version`: a turn
+    of that version committed it. Another row version starts the listing over."""
+    return state.turn.startswith(f"{version}.")
 
 
 def _lost() -> ClaimLostError:
@@ -491,8 +499,10 @@ async def _claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no namespace bucket for it: the
-    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The claim op skips the transport's namespace authorization (`skip_namespace_authz`),
+    # so the transport draws no namespace bucket for it: the poll's is drawn here, on the
+    # caller's home or its own slot, before the first read, and `_row_of` checks the
+    # caller's write role on each source it offers from elsewhere.
     # The org's bucket, and with it the share of the agent's trust domain, only when
     # the transport's early charge did not draw them.
     admit_route(
@@ -511,6 +521,11 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
+    if input.name:
+        # A claim that names a source weighs it alone, by the name `sync_now` reads, so an
+        # owner's service claims the source it pushes and no other.
+        named = (input.namespace, domain.normalize_name(input.name))
+        offers = [offer for offer in offers if (offer.namespace, offer.name) == named]
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
@@ -665,7 +680,8 @@ def _unqualified(
 ) -> Iterator[KnowledgeSourceWorkerAttention]:
     """The mirrored sources among `offers` whose `document_permissions` a person must
     see to: unproven while the calling worker puts no access probe, or failed by the
-    leak probe. Their turns go on; each copy is read through its own access list."""
+    leak probe. Their turns go on; each copy is read through its own access list. A push
+    source is never among them: its owner sends each list, and no probe reads one."""
     waits = {"probe_failed"}
     if conformance.QUALIFY_CANARY not in features:
         waits.add("unproven")  # no turn of this worker puts a probe that proves it
@@ -675,6 +691,7 @@ def _unqualified(
         )
         for offer in offers
         if offer.access == MIRRORED_ACCESS
+        and offer.config.reader != PUSH_READER
         and not schedule.needs_person(offer.state, offer.version)
         and conformance.permissions_state(offer.detail, offer.config.profile_digest) in waits
     )
@@ -1017,8 +1034,8 @@ def _claimed(
             budget=started.budget,
             turn_kind=IDENTITIES,
         )
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
+    same = _same_registration(state, src.version)
+    caps, _ = conformance.qualified(src, found.detail, digest=started.digest)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -1039,13 +1056,20 @@ def _claimed(
                 version=src.version,
                 full_interval=source_ops.assigned_full_interval(src),
                 now=now,
+                periodic=source_push_turns.periodic(config),
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
+            page_size_floor=settings.knowledge_page_size_floor,
+            page_retries=settings.knowledge_page_retries,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=started.qualify,
+            proven=[word for word in WORDS if caps.proven(word)],
+            cursor_hold_left=schedule.cursor_hold_left(found.detail)
+            if same
+            else schedule.CURSOR_HOLD_PASSES,
         ),
         budget=started.budget,
     )
@@ -1260,9 +1284,9 @@ async def handle_knowledge_source_worker_commit(
 
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
-    """Refuse a commit whose error code, checkpoint or count of observations is out of
-    bounds, or whose report names a reason only the server's leak probe gives, before any
-    read."""
+    """Refuse a commit whose error code, failure reason, checkpoint or count of
+    observations is out of bounds, or whose report names a reason only the server's leak
+    probe gives, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     report = input.qualification
@@ -1273,6 +1297,8 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
         raise ValidationError(
             f"qualification: a reason starting '{conformance.PROBE_REASON}' is the server's"
         )
+    if not input.failed_reasons.keys() <= set(schedule.FAILED_REASONS):
+        raise ValidationError(f"failed_reasons: each one of {', '.join(schedule.FAILED_REASONS)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -1317,7 +1343,11 @@ async def _commit(
             return turn, answer
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
-            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            state,
+            version=src.version,
+            full_interval=full_interval,
+            claimed_at=turn.claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         same_turn = state.turn == turn_id
         _refuse_absence_cut(
@@ -1342,7 +1372,12 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
+        # Only a turn's last commit says it kept its cursor, so a turn counts once.
+        after = schedule.cursor_noted(
+            _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
+            kept=_same_registration(state, src.version) and input.checkpoint == state.checkpoint,
+            held=input.done and input.held,
+        )
         if input.done:
             after = schedule.ended(
                 after,
@@ -1359,6 +1394,8 @@ async def _commit(
                 absent_held=absent.held > 0,
                 disabled_action=observations.clean_text(input.disabled_action)
                 or domain.DISABLED_ACTION,
+                periodic=source_push_turns.periodic(turn.config),
+                held=input.held,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -1370,6 +1407,7 @@ async def _commit(
             turn_seq=input.seq,
             turn_done=input.done,
             counts=input.counts.model_dump(),
+            failed_reasons=input.failed_reasons,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check did not run to its end clears no held count,
@@ -2192,7 +2230,11 @@ def refuse_revision_put(turn: Turn, document_id: str) -> None:
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     refuse_revision_put(turn, input.document_id)
     now = utc_now()
-    declared = write_labels.source_entry_declaration(turn.src, input)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not write_labels.declares(input) and await source_push_turns.source_derived(
+        turn.src, turn.config
+    )
+    declared = write_labels.source_entry_declaration(input, derived=derived)
     try:
         turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:
@@ -2631,6 +2673,7 @@ async def _record(
             version=src.version,
             full_interval=source_ops.assigned_full_interval(src),
             claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         return change(detail, full)
 

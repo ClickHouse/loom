@@ -1247,7 +1247,9 @@ def assigned_interval(config: AssignedSourceConfig, *, access: str) -> int:
 
 def assigned_full_interval(src: KnowledgeSource) -> int:
     """Seconds between the full listings of a source assigned to a worker subject: 0 for
-    a mirrored one, whose every turn lists everything, so every list is read again."""
+    a mirrored one, whose every turn lists everything, so every list is read again. A
+    push source's turns do not read it: they list everything only on a full request
+    (`source_push_turns.periodic`)."""
     if src.access == domain.MIRRORED_ACCESS:
         return 0
     return int(settings.knowledge_source_sync_full_interval_seconds)
@@ -1262,6 +1264,7 @@ _MIRRORED_COUNTS = (
     "removed",
     "unconverted",
     "unconverted_reasons",
+    "failed_reasons",
     "absent_held",
     "copies",
     "reader_stats",
@@ -1477,7 +1480,7 @@ def _revocation_shown(
     item: revocation_queue.Revocation, *, admin: bool, counted: bool
 ) -> KnowledgeSourceRevocation:
     """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin` whose request is not narrowed to an audience."""
+    deferring holds to a namespace `admin`."""
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
@@ -1486,7 +1489,7 @@ def _revocation_shown(
         removed=item.removed if counted else 0,
         purged=item.purged if counted else 0,
         deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin and not reach.narrowed() else None,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
     )
 
 
@@ -1605,9 +1608,10 @@ class _Caller:
 
 
 class _WorkerViewer:
-    """Who the caller is to a namespace's sources: a namespace administrator, or a worker
-    registration's canonical owner who still writes there. Each grant and the caller's
-    subject are read at most once per request, and only once a source needs them."""
+    """Who the caller is to a namespace's sources: a namespace administrator, which no
+    request narrowed to an audience is, or a worker registration's canonical owner who
+    still writes there. Each grant and the caller's subject are read at most once per
+    request, and only once a source needs them."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
@@ -1630,7 +1634,7 @@ class _WorkerViewer:
         return await self.admin_in(src.org, src.namespace)
 
     async def admin_in(self, org: str, namespace: str) -> bool:
-        return await self._role(org, namespace, Role.ADMIN)
+        return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -2600,11 +2604,12 @@ async def _fill_retirements(
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
     check); for a mirrored source, whose counts would tell of copies the caller may not
-    read, for a platform admin alone. Anyone else, and a failed read, leaves None."""
+    read, for a platform admin alone. Anyone else, a read narrowed to an audience and a
+    failed read leave None."""
     from server.knowledge.app import mirrors  # it imports this module
 
     if src.access == domain.MIRRORED_ACCESS:
-        if not authz.is_platform_admin(current_auth()):
+        if reach.narrowed() or not authz.is_platform_admin(current_auth()):
             return
     elif not await viewer.admin(src):
         return
@@ -5787,7 +5792,10 @@ async def _request_assigned_sync(
     operator alone, the request is a full one that accepts the retirement a turn held.
     It is always written, with a stamp of its own in place of a request that waits: a
     turn already running started before that stamp, so only a turn claimed after the
-    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
+    acceptance retires under it, and it ends with that turn (`schedule.ended`).
+    A full request over a plain one that waits asks for more, as an update's does
+    (`request_full_turn`): it replaces that request, or waits beside it while a turn that
+    started with it runs, so a plain request never answers a full one."""
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
@@ -5800,6 +5808,7 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
+        waiting = domain.json_object(state.get("detail", ""))
         # A turn compares the stamp with when its lease was taken.
         stamp = _request_stamp()
         if input.accept_absent:
@@ -5808,8 +5817,10 @@ async def _request_assigned_sync(
             # (`full_again`) is answered by this one.
             asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
             await _update_state(fresh, state, {**asked, "full_again": False})
-        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+        elif not waiting.get("requested_at"):
             await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
+        elif input.full and waiting.get("full") is not True:
+            await request_full_turn(fresh, state=state)
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -5976,9 +5987,10 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     return True
 
 
-async def request_full_turn(src: KnowledgeSource) -> None:
+async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds. An assigned source's is a new request, stamped now: a turn already running
+    holds, on its sync state `state` when the caller read it under that lease.
+    An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
     which that turn's commits know the request, and with it whether the turn is full,
@@ -5986,7 +5998,8 @@ async def request_full_turn(src: KnowledgeSource) -> None:
     `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
     Any other source keeps a plain full request that already waits; a retry request
     waiting is replaced, since it resets only its classes (`request_over`)."""
-    state = await _read_state(src)
+    if state is None:
+        state = await _read_state(src)
     if not domain.is_assigned(src):
         change = request_over(domain.json_object(state.get("detail", "")), full=True)
         if change is not None:

@@ -224,13 +224,15 @@ BEYOND_KEPT = "slack_beyond_kept"
 # The threads the turn left out under the source's bot thread rule (`_bot_only`), which
 # `knowledge.source.list` and `inspect` serve.
 BOT_THREADS_LEFT_OUT = "bot_threads_left_out"
-# The threads the turn's memory of them (`BOT_THREADS_SEEN`) dropped past its bound, which
-# the next listing of each reads again; served beside `BOT_THREADS_LEFT_OUT`.
+# The left-out threads the turn dropped from `BOT_THREADS_SEEN` past its bound; the next
+# listing of each reads it again. Served beside `BOT_THREADS_LEFT_OUT`.
 BOT_THREADS_FORGOTTEN = "bot_threads_forgotten"
 # The threads the rule left out with no copy stored: item id -> the revision it was read
-# at, a map keyed by document (`sources.DOCUMENT_MAPS`). A later listing of one at that
-# revision, by leg 1 or the walk, leaves it out again unread, as a stored copy at its
-# revision is skipped; a listing at another revision drops the entry and reads the thread.
+# at, or `{"revision": ..., "uncut": true}` for one judged with the messages a legal hold
+# kept from the retention cut (`_LeftOut`), a map keyed by document
+# (`sources.DOCUMENT_MAPS`). A later listing of one at that revision, by leg 1 or the walk,
+# leaves it out again unread, as a stored copy at its revision is skipped; a listing at
+# another revision drops the entry and reads the thread.
 # An entry is kept while its thread starts at or above its channel's walk floor
 # (`_walk_floor`; a channel the turn did not resolve keeps its entries as they were), under
 # the lists that decided it (`BOT_THREADS_LISTS`, `_lists_key`), at most
@@ -374,6 +376,32 @@ class _Permissions(TypedDict, total=False):
     permissions: access_list.AccessList
 
 
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """A thread the bot thread rule left out with no copy (`BOT_THREADS_SEEN`): the revision
+    it was read at, and whether the rule judged it `uncut`, with the messages before the
+    retention cut-off that a legal hold kept in its render. Such an entry holds while a
+    hold covers the thread, and after the hold ends too: the cut then keeps only some of
+    the same bots' messages, which the rule leaves out as well."""
+
+    revision: str
+    uncut: bool = False
+
+    @classmethod
+    def of(cls, stored: Any) -> _LeftOut | None:
+        """An entry as stored (`stored_form`); None for a form this build does not write."""
+        if isinstance(stored, str):
+            return cls(stored)
+        if isinstance(stored, dict) and isinstance(revision := stored.get("revision"), str):
+            return cls(revision, uncut=stored.get("uncut") is True)
+        return None
+
+    def stored_form(self) -> str | dict[str, Any]:
+        """The revision alone, or an object that also says `uncut`: a build that reads only
+        revisions skips such an entry, and so reads that thread again."""
+        return {"revision": self.revision, "uncut": True} if self.uncut else self.revision
+
+
 @dataclass(slots=True)
 class _Turn:
     src: KnowledgeSource
@@ -392,7 +420,7 @@ class _Turn:
     # The threads no person wrote in that the turn leaves out (`_bot_threads`), and those
     # it or an earlier turn left out with no copy, at their revisions (`BOT_THREADS_SEEN`).
     bot_threads: BotThreads
-    bot_left_out: dict[str, str]
+    bot_left_out: dict[str, _LeftOut]
     config: dict[str, Any]
     budget: PassBudget
     entries: dict[str, dict[str, Any]]
@@ -712,16 +740,18 @@ def _lists_key(rule: BotThreads, exclude_authors: Sequence[str], retention_days:
     return sha256_text("\n".join(",".join(ids) for ids in lists))
 
 
-def _left_out_before(detail: Mapping[str, Any], rule: BotThreads, lists: str) -> dict[str, str]:
+def _left_out_before(
+    detail: Mapping[str, Any], rule: BotThreads, lists: str
+) -> dict[str, _LeftOut]:
     """The threads earlier turns left out with no copy (`BOT_THREADS_SEEN`): none while
     the rule is off, or when other lists decided them (`BOT_THREADS_LISTS`)."""
     stored = detail.get(BOT_THREADS_SEEN)
     if not rule.exclude or not isinstance(stored, dict) or detail.get(BOT_THREADS_LISTS) != lists:
         return {}
-    return {str(k): v for k, v in stored.items() if isinstance(v, str)}
+    return {str(k): e for k, v in stored.items() if (e := _LeftOut.of(v)) is not None}
 
 
-def _left_out_state(t: _Turn) -> dict[str, str]:
+def _left_out_state(t: _Turn) -> dict[str, str | dict[str, Any]]:
     """`BOT_THREADS_SEEN` as the turn leaves it: the threads of the channels the turn
     resolved (its items) that start at or above the channel's walk floor, which a listing
     still reaches, and those of the source's other channels as they were, since a turn
@@ -731,18 +761,19 @@ def _left_out_state(t: _Turn) -> dict[str, str]:
     if not t.bot_threads.exclude:
         return {}
     floors = {cid: _walk_floor(t, cid) for cid in t.items}
-    kept: list[tuple[tuple[int, int], str, str]] = []
-    for item, revision in t.bot_left_out.items():
+    # Item ids are unique, so the bound never orders two entries by their `_LeftOut`.
+    kept: list[tuple[tuple[int, int], str, _LeftOut]] = []
+    for item, entry in t.bot_left_out.items():
         cid, _, ts = item.partition("/")
         at = slack_domain.parse_ts(ts)
         if at is None or cid not in t.entries or (cid in floors and at < floors[cid]):
             continue
-        kept.append((slack_domain.ts_key(ts), item, revision))
+        kept.append((slack_domain.ts_key(ts), item, entry))
     bound = int(settings.knowledge_source_max_documents)
     if len(kept) > bound:
         t.result.kind_state[BOT_THREADS_FORGOTTEN] = len(kept) - bound
         kept = heapq.nlargest(bound, kept)
-    return {item: revision for _, item, revision in kept}
+    return {item: entry.stored_form() for _, item, entry in kept}
 
 
 def _turn_of(
@@ -2600,7 +2631,7 @@ async def _write_thread(
             t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "unchanged"
     if _bot_only(t, cid, messages, rendered):
-        _leave_out_bot_thread(t, f, uri, stored=prior is not None)
+        _leave_out_bot_thread(t, f, uri, stored=prior is not None, cutoff=cutoff)
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
@@ -2626,12 +2657,19 @@ def _bot_only(
     return not t.bot_threads.keeps(cid, messages) and slack_domain.bot_written(rendered)
 
 
-def _leave_out_bot_thread(t: _Turn, f: Mapping[str, Any], uri: str, *, stored: bool) -> None:
+def _leave_out_bot_thread(
+    t: _Turn, f: Mapping[str, Any], uri: str, *, stored: bool, cutoff: datetime | None
+) -> None:
     """Leave the thread `f` out under the bot thread rule: counted (`_count_bot_thread`),
-    kept at its revision (`BOT_THREADS_SEEN`), and a `stored` copy removed as one the
-    excluded authors emptied (`excluded_author`, with `slack_domain.BOT_THREAD_MARK`)."""
+    kept at its revision (`BOT_THREADS_SEEN`), `uncut` when it started before the retention
+    cut-off and its render cut nothing (`cutoff` None: a legal hold keeps it as it is), and
+    a `stored` copy removed as one the excluded authors emptied (`excluded_author`, with
+    `slack_domain.BOT_THREAD_MARK`)."""
     _count_bot_thread(t)
-    t.bot_left_out[str(f["id"])] = str(f["modifiedTime"])
+    item = str(f["id"])
+    at = slack_domain.parse_ts(item.partition("/")[2])
+    uncut = cutoff is None and at is not None and _before_cut(t, at)
+    t.bot_left_out[item] = _LeftOut(str(f["modifiedTime"]), uncut=uncut)
     if stored:
         t.remove(uri, cause="excluded_author", rule_id=slack_domain.BOT_THREAD_MARK)
 
@@ -2642,18 +2680,29 @@ def _left_out_unchanged(
     """Whether the listed thread `f`, started at `at`, with no copy stored, was left out at
     this revision before (`BOT_THREADS_SEEN`), so no person wrote in it since. A thread
     started before the retention cut-off that a legal hold covers is read again, since the
-    hold keeps its older messages from the cut; a listing at another revision, of a stored
-    copy or of such a held thread drops the entry."""
+    hold keeps its older messages from the cut, unless the rule judged it with them
+    (`_LeftOut.uncut`); a listing at another revision, of a stored copy or of such a held
+    thread judged with the cut drops the entry."""
     item = str(f["id"])
-    revision = t.bot_left_out.get(item)
-    if revision is None:
+    entry = t.bot_left_out.get(item)
+    if entry is None:
         return False
-    cut = t.cutoff()
-    uncut = cut is not None and at < cut and bool(t.held.covers(t.src.name, uri))
-    if prior is None and revision == f["modifiedTime"] and not uncut:
+    hold_lifts_cut = _before_cut(t, at) and bool(t.held.covers(t.src.name, uri))
+    if (
+        prior is None
+        and entry.revision == f["modifiedTime"]
+        and (entry.uncut or not hold_lifts_cut)
+    ):
         return True
     del t.bot_left_out[item]
     return False
+
+
+def _before_cut(t: _Turn, at: datetime) -> bool:
+    """Whether a thread started at `at` began before the retention cut-off, so the cut
+    leaves its first messages out of its copy unless a legal hold keeps them."""
+    cut = t.cutoff()
+    return cut is not None and at < cut
 
 
 def _count_bot_thread(t: _Turn) -> None:
@@ -3866,7 +3915,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         t.remove(uri, cause="optout")
         return "removed"
     if _bot_only(t, cid, messages, rendered):
-        _leave_out_bot_thread(t, f, uri, stored=True)
+        _leave_out_bot_thread(t, f, uri, stored=True, cutoff=cutoff)
         return "removed"
     replies = _reply_count(messages)
     # A copy noted for governance is written again: the write's check decides the note.
