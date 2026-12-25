@@ -165,5 +165,40 @@
         "served_covers": ""
       }
     }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "locate"],
+    "ops": ["knowledge.source.locate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "locate",
+      "https://docs.example.com/d/1",
+      "--org",
+      "acme",
+      "--namespace",
+      "team",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.locate": {
+        "entries": [
+          {
+            "entry": "https://docs.example.com/d/1",
+            "matches": [
+              {
+                "source": "handbook",
+                "kind": "notion",
+                "state": "indexed",
+                "address": "notion:page:1"
+              }
+            ]
+          }
+        ]
+      }
+    }
   }
 ]

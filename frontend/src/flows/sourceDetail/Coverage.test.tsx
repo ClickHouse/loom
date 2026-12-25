@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
@@ -11,7 +12,7 @@ import {
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE } from "../../test/renderAsRoles";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
-import { Coverage } from "./Coverage";
+import { CHECK_A_LINK, Coverage } from "./Coverage";
 
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
 const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
@@ -62,14 +63,14 @@ const UNREAD: KnowledgeSourceUnread = {
   ],
 };
 
-function show(detail: KnowledgeSourceDetail, caller: SourceCaller = ADMIN) {
+function show(detail: KnowledgeSourceDetail, caller: SourceCaller = ADMIN, hidden = false) {
   return render(
     <Coverage
       org="acme"
       namespace="docs"
       detail={detail}
       caller={caller}
-      hidden={false}
+      hidden={hidden}
       onWaitingChanged={() => {}}
       channels={{
         busy: null,
@@ -193,5 +194,28 @@ describe("Coverage, Not read, in a source's details", () => {
       expect(await view.findByRole("alert")).toHaveTextContent("Request id rq-7f3a");
       expect(view.queryByRole("heading", { name: /Not read/ })).toBeNull();
     });
+  });
+});
+
+describe("Coverage, Check a link", () => {
+  afterEach(cleanup);
+  const button = () => screen.queryByRole("button", { name: CHECK_A_LINK });
+
+  // Fails when a reader, or an admin whose source details are withheld, is offered it.
+  it("offers Check a link to the place's administrator alone", () => {
+    show(DETAIL);
+    expect(button()).not.toBeNull();
+    cleanup();
+    show(DETAIL, READER);
+    expect(button()).toBeNull();
+    cleanup();
+    show(DETAIL, ADMIN, true);
+    expect(button()).toBeNull();
+  });
+
+  it("opens the dialog over the details", async () => {
+    show(DETAIL);
+    await userEvent.setup().click(button()!);
+    expect(await screen.findByRole("dialog", { name: "Check a link" })).toBeInTheDocument();
   });
 });

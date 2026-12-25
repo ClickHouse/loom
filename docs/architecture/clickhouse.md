@@ -345,7 +345,10 @@ read them there:
 
 `dated_at` holds a document's date: its source date when it has one, else its write
 time. A value in the metadata that is no time, or one outside the range, never fails an
-insert. No sort key, partition key, TTL or skip index names the columns. A part written
+insert. No sort key, partition key or TTL names the columns. One bloom filter skip index,
+`source_link_bloom` (migration 411), names `source_link`, so `knowledge.source.locate`
+finds the documents that store a link without reading every granule of the namespace
+([check a link](document-sources.md#check-a-link)). A part written
 before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).

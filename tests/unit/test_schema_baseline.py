@@ -395,6 +395,7 @@ def test_the_journal_files() -> None:
         "377_knowledge_source_card_owner.sql",
         "397_knowledge_source_passes.sql",
         "410_knowledge_source_unread.sql",
+        "411_documents_source_link_index.sql",
     ]
 
 

@@ -31,6 +31,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
+import type { LocateAnswer } from "../lib/sourceLocate";
 import type { SourceLifecycle } from "../lib/sourceArchive";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
@@ -182,6 +183,17 @@ export async function explainAccess(
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
     { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
+}
+
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
     opts.signal,
   );
 }

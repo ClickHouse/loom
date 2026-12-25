@@ -394,6 +394,14 @@ operation.
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
+- `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
+  a namespace admin pastes links or stored addresses and reads, for each document they
+  name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
+  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
+  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
+  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
+  only and calls no upstream
+  ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
   `loom knowledge source remove --delete-documents --reason privacy`;

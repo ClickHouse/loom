@@ -2708,6 +2708,24 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
+// KnowledgeSourceLocateEntry is a model used by Loom operations.
+type KnowledgeSourceLocateEntry = wire.KnowledgeSourceLocateEntry
+
+// KnowledgeSourceLocateHolder is a model used by Loom operations.
+type KnowledgeSourceLocateHolder = wire.KnowledgeSourceLocateHolder
+
+// KnowledgeSourceLocateInput is the request to knowledge.source.locate.
+type KnowledgeSourceLocateInput = wire.KnowledgeSourceLocateInput
+
+// KnowledgeSourceLocateMatch is a model used by Loom operations.
+type KnowledgeSourceLocateMatch = wire.KnowledgeSourceLocateMatch
+
+// KnowledgeSourceLocateOutput is the response from knowledge.source.locate.
+type KnowledgeSourceLocateOutput = wire.KnowledgeSourceLocateOutput
+
+// KnowledgeSourceLocateUnrecognised is a model used by Loom operations.
+type KnowledgeSourceLocateUnrecognised = wire.KnowledgeSourceLocateUnrecognised
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
 
@@ -9858,6 +9876,17 @@ func (s KnowledgeService) SourceLive(ctx context.Context, in KnowledgeSourceLive
 	return callOperation[KnowledgeSourceLiveOutput](s.client, ctx, "knowledge.source.live", in)
 }
 
+// SourceLocate calls knowledge.source.locate.
+func (s KnowledgeService) SourceLocate(ctx context.Context, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceLocateOutput](s.client, ctx, "knowledge.source.locate", in)
+}
+
 // SourceParseLinks calls knowledge.source.parse_links.
 func (s KnowledgeService) SourceParseLinks(ctx context.Context, in KnowledgeSourceParseLinksInput) (*KnowledgeSourceParseLinksOutput, error) {
 	if in.Namespace == "" {
@@ -14530,6 +14559,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.inspect":               {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.list":                  {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true, replays: true},
+	"knowledge.source.locate":                {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.push_confirm":          {idempotent: false, readOnly: false, replays: false},

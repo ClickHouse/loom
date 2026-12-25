@@ -1004,6 +1004,29 @@ def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _locate_columns(result: dict[str, Any]) -> dict[str, str]:
+    """What a `knowledge.source.locate` answer found: `out_entries`, how many entries it
+    answered, and `out_states`, its matches by state as `state=count`, a match in an item
+    the caller is not admitted to as `listing` and an entry that names nothing as
+    `unrecognised`. Counts and state codes only: never a link, an address or an entry id."""
+    entries = result.get("entries")
+    if not isinstance(entries, list):
+        return {}
+    states: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        found = [
+            m.get("state") or "listing" for m in entry.get("matches") or [] if isinstance(m, dict)
+        ]
+        for state in found or (["unrecognised"] if entry.get("unrecognised") else []):
+            states[str(state)] = states.get(str(state), 0) + 1
+    out = {RESULT_PREFIX + "entries": str(len(entries))}
+    if (packed := _numeric_map(states)) is not None:
+        out[RESULT_PREFIX + "states"] = packed
+    return out
+
+
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
@@ -1090,6 +1113,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(coverage_columns(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
+        if op_name == "knowledge.source.locate":
+            out.update(_locate_columns(result))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"

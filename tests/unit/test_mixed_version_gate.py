@@ -1928,3 +1928,40 @@ def test_a_part_the_base_build_answers_is_read_by_the_outcome_the_helper_names(
         ("http://base", "gate-n-1", "gate://gate-n-1/a"),
         ("http://head", "gate-n-1", "read"),
     ]
+
+
+_LOCATED = {"entries": [{"entry": "gdrive:mixed-version-check", "matches": []}]}
+# How a build call reports a refusal: the build, the op and the status first.
+_ABSENT = AssertionError("N-1 knowledge.source.locate: 404 {}")
+_FAILED = AssertionError("N-1 knowledge.source.locate: 500 {}")
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "failures"),
+    [
+        pytest.param(_LOCATED, _ABSENT, 0, id="absent"),
+        pytest.param(_LOCATED, _LOCATED, 0, id="served"),
+        pytest.param(_LOCATED, _FAILED, 1, id="failed"),
+        pytest.param(_LOCATED, {"entries": []}, 1, id="served-empty"),
+        pytest.param({"entries": []}, _ABSENT, 1, id="n-empty"),
+    ],
+)
+def test_a_link_check_answers_on_n_and_404_or_the_same_on_the_base_build(
+    new: dict, old: dict | AssertionError, failures: int
+) -> None:
+    """Fails when N does not answer each entry, or when a base build refuses the op with
+    anything but 404 or serves it with other entries."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict) -> dict:
+        assert op == "knowledge.source.locate" and body["entries"] == ["gdrive:mixed-version-check"]
+        answer = new if build == "N" else old
+        if isinstance(answer, AssertionError):
+            raise answer
+        return answer
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.link_check_across()
+    assert len(scenario.failures) == failures

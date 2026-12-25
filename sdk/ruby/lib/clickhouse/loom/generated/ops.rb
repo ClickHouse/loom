@@ -254,6 +254,7 @@ module ClickHouse
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[audience reply_chars org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[audience reply_chars org namespace].freeze, %w[org namespace].freeze),
         "knowledge.source.live" => OpSpec.new("knowledge.source.live", "knowledge", "source_live", true, true, "viewer", "experimental", %w[audience reply_chars org namespace name resource_id].freeze, %w[org namespace name resource_id].freeze),
+        "knowledge.source.locate" => OpSpec.new("knowledge.source.locate", "knowledge", "source_locate", true, false, "admin", "experimental", %w[org namespace entries source].freeze, %w[org namespace entries].freeze, false),
         "knowledge.source.parse_links" => OpSpec.new("knowledge.source.parse_links", "knowledge", "source_parse_links", true, true, "viewer", "experimental", %w[reply_chars org namespace links].freeze, %w[org namespace links].freeze),
         "knowledge.source.push_configure" => OpSpec.new("knowledge.source.push_configure", "knowledge", "source_push_configure", false, false, "admin", "experimental", %w[org namespace name enabled agent user_id session_id].freeze, %w[org namespace name].freeze, false),
         "knowledge.source.push_confirm" => OpSpec.new("knowledge.source.push_confirm", "knowledge", "source_push_confirm", false, false, "admin", "experimental", %w[org namespace name generation challenge_fingerprint signing_secret].freeze, %w[org namespace name generation].freeze, false),
@@ -2628,6 +2629,13 @@ module ClickHouse
         # Required: org, namespace, name, resource_id.
         def source_live(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.live", body, fields, request_options)
+        end
+
+        # `knowledge.source.locate` (admin, Idempotency-Key, no replay, experimental).
+        # Where Loom stands on links or stored addresses: every document each names, with its
+        # Required: org, namespace, entries.
+        def source_locate(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.locate", body, fields, request_options)
         end
 
         # `knowledge.source.parse_links` (viewer, read-only, experimental).

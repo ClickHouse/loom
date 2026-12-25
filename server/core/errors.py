@@ -1786,6 +1786,9 @@ class BackendUnavailableError(LoomServerError):
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
     settings, and nothing was written.
+    `knowledge.source.locate` answers it when a stored row, a keep-out entry, an exclusion
+    list, a listing's unread row or the caller's access plan that decides its answer could
+    not be read: nothing partial is answered; resend the call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

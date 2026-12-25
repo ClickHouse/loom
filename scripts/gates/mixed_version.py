@@ -165,6 +165,9 @@ Then it writes from each build and reads from the other, and checks:
   after N set an override of the withhold setting;
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- a link check (`knowledge.source.locate`) answers each entry in order on N, and a
+  base build that does not serve it answers 404, which the dashboard shows as a
+  server that does not check links yet;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -738,6 +741,7 @@ class Scenario:
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
+        self.link_check_across()
         self.qualification_across()
         self.put_dates_across()
         self.links_by_fact_maintained()
@@ -3050,6 +3054,29 @@ class Scenario:
             all("gate-preview" not in names for names in listed.values()),
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
+
+    def link_check_across(self) -> None:
+        """A stored address checked on each build. N answers each entry in order, read
+        from stored state. A base build that does not serve `knowledge.source.locate`
+        answers 404, which the dashboard shows as a server that does not check links yet;
+        one that serves it answers the same entries."""
+        op = "knowledge.source.locate"
+        entries = ["gdrive:mixed-version-check"]
+        body = {"org": self.org, "namespace": self.ident["namespace"], "entries": entries}
+        new = self.call("N", op, body)
+        self.check(
+            [e.get("entry") for e in new.get("entries") or []] == entries,
+            "N answers a link check entry by entry",
+        )
+        try:
+            old = self.call("N-1", op, body)
+        except AssertionError as refusal:
+            self.check(_no_such_op(refusal, op), "N-1 answers a link check it does not have as 404")
+        else:
+            self.check(
+                [e.get("entry") for e in old.get("entries") or []] == entries,
+                "N-1 answers a link check entry by entry, as N does",
+            )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source

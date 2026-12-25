@@ -11505,6 +11505,71 @@ export interface KnowledgeSourceLiveOutput {
   document?: KnowledgeSourceLiveDocument | null;
 }
 
+export interface KnowledgeSourceLocateInput {
+  /** The org. */
+  org: string;
+  /** The namespace whose sources to look in. */
+  namespace: string;
+  /** Links or stored addresses, 1 to 20; answered in this order. */
+  entries: string[];
+  /** Look only at this source of the namespace; '' for all. */
+  source?: string;
+}
+
+export interface KnowledgeSourceLocateEntry {
+  /** The entry as given. */
+  entry: string;
+  /** Each distinct document the entry names, at most 16. */
+  matches?: KnowledgeSourceLocateMatch[];
+  /** More than 16 documents match. */
+  more?: boolean;
+  /** Set when the entry names no document. */
+  unrecognised?: KnowledgeSourceLocateUnrecognised | null;
+}
+
+export interface KnowledgeSourceLocateMatch {
+  /** The source's name; '' when none is known. */
+  source?: string;
+  /** The source kind. */
+  kind?: string;
+  /** indexed, excluded, retired, pending, withheld or not_seen; '' for an item the caller is not admitted to. */
+  state?: "indexed" | "excluded" | "retired" | "pending" | "withheld" | "not_seen" | "";
+  /** The document's address as Loom stores it. */
+  address?: string;
+  /** Why the state holds: `person` (kept out by a person erasure), an unread reason, `acl_stale`, `unverified_copy` or `stale_copy` (a copy no worker verified in tim */
+  reason?: string;
+  /** The rule that keeps it out, when one does. */
+  rule_id?: string;
+  /** Every active keep-out entry that holds the address, oldest first. */
+  holders?: KnowledgeSourceLocateHolder[];
+  /** fresh, stale or unknown: how current the source's listing is, for an item the caller is not admitted to; '' otherwise. */
+  listing_state?: string;
+  /** When the source's listing recorded it unread, ISO UTC. */
+  seen_at?: string;
+}
+
+export interface KnowledgeSourceLocateHolder {
+  /** The keep-out entry's id. */
+  entry_id: string;
+  /** When the entry was made, ISO UTC. */
+  created_at: string;
+  /** The entry keeps the document out whole; false when it keeps out only the person's turns of a document that stays stored. */
+  whole: boolean;
+}
+
+export interface KnowledgeSourceLocateUnrecognised {
+  state?: "unrecognised";
+  /** What to give instead. */
+  message: string;
+  /** The source kinds whose host the link is on and whose link forms do not read it. */
+  kinds_not_reading?: string[];
+}
+
+export interface KnowledgeSourceLocateOutput {
+  /** One answer per entry, in the order given. */
+  entries?: KnowledgeSourceLocateEntry[];
+}
+
 export interface KnowledgeSourceParseLinksInput {
   reply_chars?: number | null;
   /** The org. */
@@ -24084,6 +24149,7 @@ export type OpName =
   | "knowledge.source.inspect"
   | "knowledge.source.list"
   | "knowledge.source.live"
+  | "knowledge.source.locate"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
@@ -24660,6 +24726,7 @@ export interface OpMap {
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
+  "knowledge.source.locate": { input: KnowledgeSourceLocateInput; output: KnowledgeSourceLocateOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
@@ -25236,6 +25303,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "knowledge.source.locate", group: "knowledge", method: "sourceLocate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },

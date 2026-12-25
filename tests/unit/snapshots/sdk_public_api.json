@@ -1363,6 +1363,10 @@
               "body",
               "options"
             ],
+            "source_locate": [
+              "body",
+              "options"
+            ],
             "source_parse_links": [
               "body",
               "options"

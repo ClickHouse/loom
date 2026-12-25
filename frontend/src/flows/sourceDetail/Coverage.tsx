@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   canReadAgain,
@@ -29,6 +30,11 @@ import {
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
+
+const CheckLinkDialog = lazy(() => import("../CheckLinkDialog").then((m) => ({ default: m.CheckLinkDialog })));
+
+/** The button that opens Check a link. */
+export const CHECK_A_LINK = "Check a link";
 
 /** When the source's first and its last complete listing ended, from its sync block. */
 export const FIRST_COMPLETE = "First complete listing";
@@ -191,9 +197,10 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
 
 /**
  * How much of a source Loom has read: its progress line for every reader, and for the
- * place's administrator what its last full listing did not read and the controls over what
- * it reads (a Slack source's channels, and those its follow item found that wait for their
- * notice). Another reader is told how many channels wait, never which.
+ * place's administrator what its last full listing did not read, **Check a link**, which
+ * says where Loom stands on pasted links across the place's sources, and the controls over
+ * what it reads (a Slack source's channels, and those its follow item found that wait for
+ * their notice). Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -216,6 +223,8 @@ export function Coverage({
 }) {
   const controls = coverageControlsShown(caller) && detail.kind === "slack" && !hidden;
   const notRead = coverageControlsShown(caller) && !hidden && "unread" in detail;
+  const checksLinks = coverageControlsShown(caller) && !hidden;
+  const [checking, setChecking] = useState(false);
   return (
     <div className="space-y-4">
       <MetaList>
@@ -232,6 +241,18 @@ export function Coverage({
         )}
       </MetaList>
       {notRead && <NotReadSection detail={detail} />}
+      {checksLinks && (
+        <div>
+          <Button type="secondary" htmlType="button" onClick={() => setChecking(true)}>
+            {CHECK_A_LINK}
+          </Button>
+        </div>
+      )}
+      {checksLinks && checking && (
+        <Suspense fallback={null}>
+          <CheckLinkDialog place={{ org, namespace }} onClose={() => setChecking(false)} />
+        </Suspense>
+      )}
       {controls ? (
         <>
           <WaitingChannels
