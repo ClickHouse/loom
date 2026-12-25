@@ -7,12 +7,13 @@ replica's readiness, the question, the conversation's audience and where its ans
 goes and, for a mapped person, Loom's confirmation that it acts for them. A refused turn
 gets the app's own sentence, and no answer is asked for. A replica that is not ready
 refuses every turn with the unavailable note before it reads the question, a read that
-needs the platform's history scopes in a channel, and so before its first Loom call. The
-checks read through caches, so the answering pass repeats them without new calls, and
-refuses with the same sentence when a fact changed between the passes. Only the
-admission pass counts the question against its person's limit, in every attempt: the
-count leaves the turn's own row out, so a turn whose earlier pass ended before or after
-the count is counted once.
+needs the platform's history scopes in a channel, and so before its first Loom call; in
+the admission pass, which has not yet resolved where the answer goes, only the asker sees
+it outside a direct conversation. The checks read through caches, so the answering pass
+repeats them without new calls, and refuses with the same sentence when a fact changed
+between the passes. Only the admission pass counts the question against its person's
+limit, in every attempt: the count leaves the turn's own row out, so a turn whose
+earlier pass ended before or after the count is counted once.
 
 The admission pass records where the answer goes (`audience.resolve`): the question's
 thread, or the asker's direct conversation with the app when not everyone in the
@@ -286,15 +287,19 @@ class Runner:
     ) -> tuple[Resolution, ConversationKind] | Refused:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
-        when its members cannot be read. Its members are read only when the rules need
-        them (`audience.reads_members`); a mapped private conversation's membership check
-        reads them first, afresh, and the read for its guests finds them kept."""
+        when its members cannot be read, by the membership check or after it. Its members
+        are read only when the rules need them (`audience.reads_members`); a mapped
+        private conversation's membership check reads them first, afresh, and the read
+        for its guests finds them kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private":
                 member = await self.membership.check(ref, group, request_id=turn.request_id)
+                if member.reason == "platform_failed":
+                    # Nothing of the members was kept, so a read of them would ask again.
+                    return admission.LOOKUP_FAILED
                 if member.reason == "became_public":
                     facts = dataclasses.replace(facts, kind="public")
             try:
@@ -312,12 +317,14 @@ class Runner:
         """Whether the replica is ready (`state`). A replica that is not refuses the turn
         with the unavailable note, settling it with the first failing check as the reason,
         so no question is asked while Loom's trust, its acting-for or the app's token is
-        broken."""
+        broken. The admission pass has not resolved where the answer goes, so outside a
+        direct conversation only the asker sees its note."""
         failures = state.failures
         if not failures:
             return True
         unavailable = Refused("unavailable", "error", failures[0].name)
-        await self._refuse(turn, unavailable, kind)
+        place: ir.Place | None = "private" if turn.was == "stored" and kind != "direct" else None
+        await self._refuse(turn, unavailable, kind, place=place)
         logs.error(
             "not_ready_refusal",
             turn_id=turn.turn_id,
@@ -353,9 +360,18 @@ class Runner:
             metrics.REFUSALS.add(1, {"reason": reason})
         return False
 
-    async def _refuse(self, turn: Turn, refused: Refused, kind: ConversationKind | None) -> None:
-        """Post the refusal's entry and settle the turn with its outcome and reason."""
-        await self._note(turn, refused.entry, self._vars(refused.entry, turn), kind=kind)
+    async def _refuse(
+        self,
+        turn: Turn,
+        refused: Refused,
+        kind: ConversationKind | None,
+        *,
+        place: ir.Place | None = None,
+    ) -> None:
+        """Post the refusal's entry, for `place` when given, and settle the turn with its
+        outcome and reason."""
+        vars = self._vars(refused.entry, turn)
+        await self._note(turn, refused.entry, vars, kind=kind, place=place)
         if await self.finish(turn, "failed", refused.outcome, refused.reason):
             if refused.outcome in _REFUSALS:
                 metrics.REFUSALS.add(1, {"reason": refused.reason})
@@ -437,7 +453,7 @@ class Runner:
             if withheld:
                 metrics.WITHHELD_NOTES.add(1)
         # An answer got through: the next misconfiguration alerts the owner again.
-        await alerts.settle(self.store, "loom_misconfigured")
+        await alerts.release(self.store, "loom_misconfigured")
 
     async def _deliver(
         self,
@@ -491,12 +507,16 @@ class Runner:
         *,
         kind: ConversationKind | None,
         run_id: str = "",
+        place: ir.Place | None = None,
     ) -> None:
-        """A note to the asker in place of the answer: where the answer goes, and under
-        `asker` delivery with the pointer the asker alone sees in the conversation."""
+        """A note to the asker in place of the answer: where the answer goes, for `place`
+        when given, and under `asker` delivery with the pointer the asker alone sees in
+        the conversation."""
         target = self.answer_target(turn)
         if turn.delivery != "asker":
-            await self.post(turn, target, entry, vars, part="note", run_id=run_id, kind=kind)
+            await self.post(
+                turn, target, entry, vars, part="note", run_id=run_id, kind=kind, place=place
+            )
             return
         await self.post(turn, target, entry, vars, part="note", run_id=run_id, place="dm")
         await self._pointer(turn, kind)

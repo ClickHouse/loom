@@ -3,6 +3,7 @@ misconfigured; an answer that gets through makes the next refusal alert again.""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
@@ -118,4 +119,32 @@ async def test_an_alert_that_could_not_be_sent_is_tried_again(
     for _ in range(3):
         await alerts.owner_alert(store, platform, cfg, "audience_map_public", "channel-2", vars)
     assert calls == [Target.dm("owner-1")] * 2
+    assert [p.payload.entry for p in platform.posts] == ["owner_audience_map_public"]
+
+
+async def test_an_alert_cancelled_while_it_posts_is_sent_by_the_next_pass(
+    store: Store,
+    platform: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = make_runner(identity=OWNER).cfg
+    real_post = platform.post
+    posting = asyncio.Event()
+
+    async def stalled(target: Target, *args: Any, **kwargs: Any) -> Any:
+        posting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(platform, "post", stalled)
+    vars = {"conversation": "channel-2"}
+    alert = alerts.owner_alert(store, platform, cfg, "audience_map_public", "channel-2", vars)
+    sending = asyncio.create_task(alert)
+    await posting.wait()
+    # As when the readiness loop stops, or a drain cancels a turn, mid-post.
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    monkeypatch.setattr(platform, "post", real_post)
+    await alerts.owner_alert(store, platform, cfg, "audience_map_public", "channel-2", vars)
     assert [p.payload.entry for p in platform.posts] == ["owner_audience_map_public"]

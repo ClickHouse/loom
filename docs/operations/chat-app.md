@@ -285,8 +285,9 @@ audience:
 - A group `audience.workspace` or `audience.private` names should hold every full member
   of the workspace. One replica counts the members outside it every
   `audience.group_check_s` (an hour by default); while anyone is outside, before the
-  first count, or once the last count is two periods old, a private channel answers the
-  asker alone and a public one reads under `everyone`. `audience.public_while_incomplete: keep` reads a public channel under the
+  first count, or once the last count is two periods old with no count running, or one
+  failed since, a private channel answers the asker alone and a public one reads under
+  `everyone`. `audience.public_while_incomplete: keep` reads a public channel under the
   group even then, which widens what its answers may cite to the group's reach. A count
   makes one membership check every 3 seconds after its first 20, about 18 for each
   person outside, so a large workspace takes minutes to count and leaves the turns most
@@ -295,8 +296,8 @@ audience:
   audience names a group. The owner gets a direct message, once per cause, for a public
   channel in the map, for a group with members outside it, for a group whose latest
   count failed, with the reason (`group_not_registered` names a bot not registered for
-  it, `count_overdue` a count that has not succeeded for two periods), and for Loom
-  refusing answers as misconfigured.
+  it, `count_overdue` a group with no count succeeding for two periods and none
+  running), and for Loom refusing answers as misconfigured.
 
 The app reads a conversation's members on a mention in a public channel, a mapped one,
 or any private one when `audience.private` names an audience, and reads at most 20,000
@@ -408,9 +409,9 @@ A pass also carries warnings, which leave the replica ready:
 `audience_workspace_public`, `audience_map_public` with the public channel's id, and
 `audience_group_incomplete` with the group and how many full members are outside it
 (`50+` past 50), or `unchecked` when its latest count failed, such as for a bot not
-registered for the group, or none succeeded for two periods. A failed count's reason is
-in its `group_check_failed` log line and the owner's alert; the last count is used until
-it is two periods old.
+registered for the group, or none succeeded for two periods and none runs. A failed
+count's reason is in its `group_check_failed` log line and the owner's alert; the last
+count is used until it is two periods old.
 `loom_chat_app_readiness_warnings{warning}` reads 1 for each, and
 `loom_chat_app_audience_group_outside_members{group}` the count.
 

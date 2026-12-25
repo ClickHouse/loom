@@ -239,10 +239,14 @@ class Store(Protocol):
     async def meta_claim(self, key: str) -> bool:
         """Write `key` unless it exists: True for exactly one of any claims made at once."""
 
-    async def meta_delete(self, key: str) -> None: ...
+    async def meta_delete(self, keys: Collection[str]) -> None:
+        """Delete each of `keys`."""
 
-    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
-        """Delete every key starting with `prefix` but those in `keep`."""
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
+        """Delete every key starting with `prefix` but those in `keep`, of those last
+        written at least `older_than_s` ago."""
 
     async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
         """True for one holder per `period_s`: the replica that runs a periodic job."""
@@ -250,6 +254,10 @@ class Store(Protocol):
     async def meta_renew(self, key: str, holder: str) -> bool:
         """Start the period of the lease `holder` holds again; False once another holder
         took it."""
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        """Whether a holder took or renewed the lease within `period_s`, so no other
+        holder may take it yet."""
 
     async def meta_release_lease(self, key: str, holder: str) -> None:
         """End the lease `holder` holds, so any holder may take it; a lease another

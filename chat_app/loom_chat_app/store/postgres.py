@@ -263,6 +263,7 @@ INSERT INTO chat_app_meta (key, value) VALUES ($1, '') ON CONFLICT (key) DO NOTH
 
 _META_RELEASE = """
 DELETE FROM chat_app_meta WHERE starts_with(key, $1) AND NOT key = ANY($2::text[])
+  AND updated_at <= now() - make_interval(secs => $3)
 """
 
 _META_LEASE = """
@@ -274,6 +275,12 @@ RETURNING key
 
 _META_RENEW = """
 UPDATE chat_app_meta SET updated_at = now() WHERE key = $1 AND value = $2 RETURNING key
+"""
+
+_META_LEASE_HELD = """
+SELECT EXISTS (
+    SELECT 1 FROM chat_app_meta
+     WHERE key = $1 AND updated_at >= now() - make_interval(secs => $2))
 """
 
 _META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = $1 AND value = $2"
@@ -631,13 +638,15 @@ class PostgresStore:
         async with self._conn() as conn:
             return await conn.fetchval(_META_CLAIM, key) is not None
 
-    async def meta_delete(self, key: str) -> None:
+    async def meta_delete(self, keys: Collection[str]) -> None:
         async with self._conn() as conn:
-            await conn.execute("DELETE FROM chat_app_meta WHERE key = $1", key)
+            await conn.execute("DELETE FROM chat_app_meta WHERE key = ANY($1::text[])", list(keys))
 
-    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
         async with self._conn() as conn:
-            await conn.execute(_META_RELEASE, prefix, list(keep))
+            await conn.execute(_META_RELEASE, prefix, list(keep), float(older_than_s))
 
     async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
         async with self._conn() as conn:
@@ -646,6 +655,10 @@ class PostgresStore:
     async def meta_renew(self, key: str, holder: str) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_META_RENEW, key, holder) is not None
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        async with self._conn() as conn:
+            return bool(await conn.fetchval(_META_LEASE_HELD, key, float(period_s)))
 
     async def meta_release_lease(self, key: str, holder: str) -> None:
         async with self._conn() as conn:

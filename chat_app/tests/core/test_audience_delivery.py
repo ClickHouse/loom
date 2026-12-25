@@ -15,7 +15,13 @@ import pytest
 from conftest import Backend, ask
 from fake_loom import ABSENT, FakeLoom
 from loom_chat_app import intake
-from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError, Target
+from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    ConversationKind,
+    ConversationRef,
+    PlatformError,
+    Target,
+)
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.readiness import Failure, State
@@ -123,23 +129,31 @@ async def test_a_guest_in_the_conversation_sends_the_answer_to_the_asker_alone(
     assert "audience" not in fake_loom.options[-1]
 
 
+@pytest.mark.parametrize(("kind", "cfg"), [("public", {}), ("private", MAPPED)])
 async def test_a_conversation_whose_members_cannot_be_read_is_refused_before_loom(
     store: Store,
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     monkeypatch: pytest.MonkeyPatch,
+    kind: ConversationKind,
+    cfg: dict[str, Any],
 ) -> None:
-    in_channel(platform, "public")
+    in_channel(platform, kind)
+    reads: list[ConversationRef] = []
 
     async def unread(ref: ConversationRef) -> list[str]:
+        reads.append(ref)
         raise PlatformError("internal_error", retryable=False)
 
     monkeypatch.setattr(platform, "members", unread)
-    done = await mention(store, platform, make_runner())
+    done = await mention(store, platform, make_runner(identity=OWNER, audience=cfg))
     assert (done.state, done.outcome, done.reason) == ("failed", "refused", "conversation_lookup")
     assert placed(platform) == [("check_failed", THREAD, "member-1")]
-    assert fake_loom.requests == []
+    # Read once: a mapped conversation's membership check that failed to read them
+    # refuses the turn, and no read repeats it.
+    assert len(reads) == 1
+    assert (fake_loom.requests, fake_loom.members_asked) == ([], [])
 
 
 @pytest.mark.parametrize(

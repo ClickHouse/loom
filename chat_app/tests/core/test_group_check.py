@@ -11,17 +11,17 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from conftest import Backend
+from conftest import Backend, Clock
 from fake_loom import FakeLoom
 from loom_chat_app import audience
 from loom_chat_app.adapters.base import Target
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
-from loom_chat_app.readiness import Readiness, State
+from loom_chat_app.readiness import Readiness
 from loom_chat_app.store.base import Store
 
-from core.turns import in_channel, mention
+from core.turns import audience_pass, in_channel, mention, passed
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -30,29 +30,15 @@ PRIVATE = {"private": "group:staff"}
 INCOMPLETE = ("owner_audience_group_incomplete", {"count": "1", "group": "group:staff"})
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.now = time.time()
-
-    def __call__(self) -> float:
-        return self.now
-
-
 @dataclass
 class Replica:
     readiness: Readiness
     runner: Runner
 
-    async def passed(self) -> State:
-        """A readiness pass, then the owner's alerts the loop sends after it."""
-        state = await self.readiness.check_once()
-        await self.readiness.alert_owner()
-        return state
-
 
 @pytest.fixture
 def clock() -> Clock:
-    return Clock()
+    return Clock(time.time())
 
 
 @pytest.fixture
@@ -100,8 +86,8 @@ async def test_a_group_missing_a_member_answers_private_conversations_to_the_ask
 ) -> None:
     in_channel(workspace, "private", "ana")
     r = replica(PRIVATE)
-    await r.readiness.audience_pass()
-    state = await r.passed()
+    await audience_pass(r.readiness)
+    state = await passed(r.readiness)
     assert [(w.name, w.detail) for w in state.warnings] == [
         ("audience_group_incomplete", "group:staff=1")
     ]
@@ -114,8 +100,8 @@ async def test_a_group_missing_a_member_answers_private_conversations_to_the_ask
     fake_loom.members["group:staff"].add("bo@example.com")
     backend.clock.advance(3601)
     clock.now += 3600
-    await r.readiness.audience_pass()
-    assert (await r.passed()).warnings == ()
+    await audience_pass(r.readiness)
+    assert (await passed(r.readiness)).warnings == ()
     done = await mention(store, workspace, r.runner, "m2")
     assert (done.state, done.delivery) == ("posted", "thread")
     assert fake_loom.options[-1]["audience"] == "group:staff"
@@ -135,8 +121,8 @@ async def test_a_public_conversation_under_a_group_missing_a_member(
 ) -> None:
     in_channel(workspace, "public", "ana")
     r = replica({"workspace": "group:staff", "public_while_incomplete": while_incomplete})
-    await r.readiness.audience_pass()
-    await r.passed()
+    await audience_pass(r.readiness)
+    await passed(r.readiness)
     done = await mention(store, workspace, r.runner)
     assert (done.state, done.delivery) == ("posted", "thread")
     assert fake_loom.options[-1]["audience"] == read_under
@@ -151,8 +137,8 @@ async def test_a_count_that_reaches_its_cap_names_fifty_or_more(
     platform.people = {f"p{i}": member(f"p{i}") for i in range(audience.OUTSIDE_CAP + 10)}
     monkeypatch.setattr(audience, "PACE_S", 0.0)
     r = replica(PRIVATE)
-    await r.readiness.audience_pass()
-    state = await r.passed()
+    await audience_pass(r.readiness)
+    state = await passed(r.readiness)
     assert [(w.name, w.detail) for w in state.warnings] == [
         ("audience_group_incomplete", "group:staff=50+")
     ]
@@ -164,11 +150,11 @@ async def test_one_replica_counts_a_period_and_every_replica_warns_from_its_coun
     workspace: MemoryPlatform, fake_loom: FakeLoom, replica: Callable[..., Replica]
 ) -> None:
     first, second = replica(PRIVATE), replica(PRIVATE)
-    await first.readiness.audience_pass()
+    await audience_pass(first.readiness)
     asked = len(fake_loom.members_asked)
-    await second.readiness.audience_pass()
+    await audience_pass(second.readiness)
     assert len(fake_loom.members_asked) == asked
     for r in (first, second):
-        state = await r.passed()
+        state = await passed(r.readiness)
         assert [w.detail for w in state.warnings] == ["group:staff=1"]
     assert to_owner(workspace) == [INCOMPLETE]

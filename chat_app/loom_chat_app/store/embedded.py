@@ -247,10 +247,13 @@ ON CONFLICT (key) DO NOTHING
 RETURNING key
 """
 
+_META_DELETE = "DELETE FROM chat_app_meta WHERE key IN (SELECT value FROM json_each(:keys))"
+
 _META_RELEASE = """
 DELETE FROM chat_app_meta
 WHERE substr(key, 1, length(:prefix)) = :prefix
   AND key NOT IN (SELECT value FROM json_each(:keep))
+  AND updated_at <= :cutoff
 """
 
 _META_LEASE = """
@@ -263,6 +266,8 @@ RETURNING key
 _META_RENEW = """
 UPDATE chat_app_meta SET updated_at = :now WHERE key = :key AND value = :holder RETURNING key
 """
+
+_META_LEASE_HELD = "SELECT 1 FROM chat_app_meta WHERE key = :key AND updated_at >= :cutoff"
 
 _META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = :key AND value = :holder"
 
@@ -809,11 +814,18 @@ class EmbeddedStore:
     async def meta_claim(self, key: str) -> bool:
         return bool(await self._rows(_META_CLAIM, {"key": key}))
 
-    async def meta_delete(self, key: str) -> None:
-        await self._rows("DELETE FROM chat_app_meta WHERE key = :key", {"key": key})
+    async def meta_delete(self, keys: Collection[str]) -> None:
+        await self._rows(_META_DELETE, {"keys": json.dumps(list(keys))})
 
-    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
-        await self._rows(_META_RELEASE, {"prefix": prefix, "keep": json.dumps(list(keep))})
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
+        def release(db: sqlite3.Connection, now: datetime) -> None:
+            cutoff = iso(now - timedelta(seconds=older_than_s))
+            args = {"prefix": prefix, "keep": json.dumps(list(keep)), "cutoff": cutoff}
+            db.execute(_META_RELEASE, args)
+
+        await self._run(release)
 
     async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
         def lease(db: sqlite3.Connection, now: datetime) -> bool:
@@ -825,6 +837,13 @@ class EmbeddedStore:
 
     async def meta_renew(self, key: str, holder: str) -> bool:
         return bool(await self._rows(_META_RENEW, {"key": key, "holder": holder}))
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        def held(db: sqlite3.Connection, now: datetime) -> bool:
+            cutoff = iso(now - timedelta(seconds=period_s))
+            return bool(db.execute(_META_LEASE_HELD, {"key": key, "cutoff": cutoff}).fetchall())
+
+        return await self._run(held)
 
     async def meta_release_lease(self, key: str, holder: str) -> None:
         await self._rows(_META_RELEASE_LEASE, {"key": key, "holder": holder})

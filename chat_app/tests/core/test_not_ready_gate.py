@@ -1,7 +1,8 @@
 """While a readiness check fails, a question gets the unavailable note with its request
 id and never reaches Loom, and an error log names the checks; once they pass, the next
 question is answered. The note comes before the question is read, so a channel's question
-the app lacks the scope to read still gets it."""
+the app lacks the scope to read still gets it, and before where the answer goes is
+resolved, so in a channel only the asker sees it."""
 
 from __future__ import annotations
 
@@ -95,5 +96,6 @@ async def test_a_channel_question_the_app_may_not_read_yet_gets_unavailable(
         "error",
         "missing_scope:groups:history",
     )
-    assert placed(platform) == [("unavailable", Target("channel-1", "m1"), "")]
+    # A private channel's answers go to the asker alone by default: so does the note.
+    assert placed(platform) == [("unavailable", Target("channel-1", "m1"), "member-1")]
     assert fake_loom.requests == []

@@ -1,7 +1,9 @@
-"""Driving one turn through intake and both passes, as a replica's loops do."""
+"""Driving one turn through intake and both passes, and readiness beside them, as a
+replica's loops do."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from conftest import ask
@@ -9,6 +11,7 @@ from loom_chat_app import intake
 from loom_chat_app.adapters.base import ConversationInfo, ConversationKind, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.readiness import Readiness, State
 from loom_chat_app.store.base import Store, Turn, turn_id
 
 TTL = 30
@@ -59,3 +62,16 @@ async def mention(store: Store, platform: MemoryPlatform, runner: Runner, key: s
 def placed(platform: MemoryPlatform) -> list[tuple[str, Target, str]]:
     """Each post's entry, target and the person it is private to ('' for everyone)."""
     return [(p.payload.entry, p.target, p.private_to) for p in platform.posts]
+
+
+async def passed(check: Readiness) -> State:
+    """A readiness pass, then the owner's alerts the loop sends after it."""
+    state = await check.check_once()
+    await check.alert_owner()
+    return state
+
+
+async def audience_pass(check: Readiness) -> None:
+    """The map's read and each group's count, which the readiness loop runs beside its
+    passes."""
+    await asyncio.gather(*(job() for job in check.audience_jobs().values()))

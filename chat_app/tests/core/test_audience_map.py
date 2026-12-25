@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Callable
 
 import pytest
+from conftest import Clock
 from fake_loom import FakeLoom
 from loom_chat_app import audience, metrics
 from loom_chat_app.adapters.base import ConversationInfo
@@ -23,14 +24,6 @@ pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 MAPPED = {"map": {"channel-1": "group:eng"}}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @pytest.fixture

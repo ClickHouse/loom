@@ -12,8 +12,8 @@
 
 A map entry that is not used, because the conversation is public or its check failed,
 falls back to the rule after it and never to its group. A group with full members of the
-workspace outside it, or with no count under two periods old (`GroupCheck`), is not used
-for a private conversation, and a public one is read under `everyone` instead unless
+workspace outside it, or with no count it may still use (`GroupCheck`), is not used for a
+private conversation, and a public one is read under `everyone` instead unless
 `audience.public_while_incomplete` keeps it.
 Each fallback narrows what an answer may reach, or sends it to the asker alone.
 """
@@ -83,7 +83,13 @@ class Resolution:
 class MemberResult:
     ok: bool
     reason: Literal[
-        "ok", "became_public", "guest_member", "outside_member", "unmapped_member", "lookup_failed"
+        "ok",
+        "became_public",
+        "guest_member",
+        "outside_member",
+        "unmapped_member",
+        "platform_failed",
+        "lookup_failed",
     ]
 
 
@@ -93,7 +99,7 @@ class GroupState:
 
     outside: int
     capped: bool = False  # the count stopped at `OUTSIDE_CAP`
-    # False while no count under two periods old is stored: the group counts as incomplete.
+    # False while no count it may use is stored: the group counts as incomplete.
     checked: bool = True
     failed: str = ""  # why the latest count failed, or `OVERDUE`; '' when it succeeded
 
@@ -103,8 +109,7 @@ class GroupState:
 
 
 UNCHECKED: Final = GroupState(1, checked=False)
-# Why a stored count is no longer used: none succeeded for two periods, as long as the
-# directory serves a person.
+# Why a stored count is no longer used: none succeeded for two periods, and none runs now.
 OVERDUE: Final = "count_overdue"
 
 
@@ -318,6 +323,7 @@ def _log_failed_read(read: asyncio.Task[None]) -> None:
     )
 
 
+_PLATFORM_FAILED: Final = MemberResult(False, "platform_failed")
 _LOOKUP_FAILED: Final = MemberResult(False, "lookup_failed")
 
 
@@ -353,16 +359,16 @@ class MembershipCheck:
         """`ok`; `became_public` for a conversation now public; `guest_member` when a
         guest of the workspace is a member, whose answer goes to the asker alone whatever
         Loom says; `unmapped_member` when a person has no verified email; `outside_member`
-        when Loom finds one outside the group or names none; `lookup_failed` when the
-        platform or Loom did not answer. The members a check reads are kept as
-        `Directory.members` keeps them."""
+        when Loom finds one outside the group or names none; `platform_failed` when the
+        platform did not answer, and `lookup_failed` when Loom did not. The members a
+        check reads are kept as `Directory.members` keeps them."""
         if (kept := self._results.get((ref, group))) is not None:
             return kept
         try:
             result = await self._check(ref, group, request_id)
         except (PlatformError, LoomFailure) as e:
             logs.warning("membership_check_failed", error=e.code, request_id=request_id)
-            return _LOOKUP_FAILED
+            return _PLATFORM_FAILED if isinstance(e, PlatformError) else _LOOKUP_FAILED
         self._results.put((ref, group), result)
         return result
 
@@ -388,6 +394,10 @@ def _chunks(emails: Sequence[str]) -> list[Sequence[str]]:
 
 def _result_key(group: str) -> str:
     return f"group_check:{group}"
+
+
+def _lease_key(group: str) -> str:
+    return f"group_check_lease:{group}"
 
 
 def _why(e: PlatformError | LoomFailure) -> str:
@@ -430,8 +440,9 @@ class GroupCheck:
     outside each group `audience.workspace` or `audience.private` names: one without a
     verified email counts as outside. One replica counts each group per
     `audience.group_check_s` and stores the count; every replica reads it. A count is
-    used until it is two periods old, as long as the directory serves a person: past
-    that, with no count since, the group counts as incomplete."""
+    used for two periods, as long as the directory serves a person for. Past that it is
+    used only while the next count runs, its lease renewed, and no count failed since;
+    otherwise the group counts as incomplete."""
 
     def __init__(
         self,
@@ -451,35 +462,37 @@ class GroupCheck:
         self._holder = holder
         self._sleep = sleep
         self._clock = clock
+        self._period_s = cfg.group_check_s
         self._kept_s = 2 * cfg.group_check_s
 
-    async def run(self, *, request_id: str) -> None:
-        """Count each group this replica holds the period's lease for, and store it. A
-        count that fails is logged and its reason stored beside the last count, so
-        readiness warns of it. It drops its lease, so the next pass of any replica counts
-        again, unless the directory is past the adapter's bound: the next count then
-        waits out the period."""
-        for group in self._cfg.groups():
-            lease = f"group_check_lease:{group}"
-            if not await self._store.meta_lease(lease, self._holder, self._cfg.group_check_s):
-                continue
-            try:
-                state = await self._count(group, lease, request_id)
-            except (PlatformError, LoomFailure) as e:
-                logs.warning("group_check_failed", error=e.code, request_id=request_id)
+    async def run(self, group: str, *, request_id: str) -> None:
+        """Count the group when this replica takes the period's lease, and store the
+        count. A count that fails is logged and, while this replica still holds the
+        lease, its reason is stored beside the last count, so readiness warns of it, and
+        the lease dropped, so the next pass of any replica counts again, unless the
+        directory is past the adapter's bound: the next count then waits out the
+        period."""
+        lease = _lease_key(group)
+        if not await self._store.meta_lease(lease, self._holder, self._period_s):
+            return
+        try:
+            state = await self._count(group, lease, request_id)
+        except (PlatformError, LoomFailure) as e:
+            logs.warning("group_check_failed", error=e.code, request_id=request_id)
+            if await self._store.meta_renew(lease, self._holder):
                 await self._failed(group, _why(e))
                 if not (isinstance(e, PlatformError) and e.code == TOO_MANY_PEOPLE):
                     await self._store.meta_release_lease(lease, self._holder)
-                continue
-            if state is None:
-                continue
-            checked_at = datetime.fromtimestamp(self._clock(), UTC).isoformat()
-            row = {"outside": state.outside, "capped": state.capped, "checked_at": checked_at}
-            await self._store.meta_put(_result_key(group), json.dumps(row))
+            return
+        if state is None:
+            return
+        checked_at = datetime.fromtimestamp(self._clock(), UTC).isoformat()
+        row = {"outside": state.outside, "capped": state.capped, "checked_at": checked_at}
+        await self._store.meta_put(_result_key(group), json.dumps(row))
 
     async def states(self) -> dict[str, GroupState]:
         """Each group's last stored count, naming why the latest count failed when it
-        did; `UNCHECKED` for one never counted, unread or two periods old."""
+        did; `UNCHECKED` for one never counted, unread or overdue."""
         return {group: await self._state(group) for group in self._cfg.groups()}
 
     async def _state(self, group: str) -> GroupState:
@@ -489,7 +502,9 @@ class GroupCheck:
         outside = row.get("outside")
         if not isinstance(outside, int) or isinstance(outside, bool):
             return replace(UNCHECKED, failed=failed)
-        if self._clock() - _epoch(row.get("checked_at")) >= self._kept_s:
+        if self._clock() - _epoch(row.get("checked_at")) >= self._kept_s and (
+            failed or not await self._store.meta_lease_held(_lease_key(group), self._period_s)
+        ):
             return replace(UNCHECKED, failed=failed or OVERDUE)
         return GroupState(outside, row.get("capped") is True, failed=failed)
 

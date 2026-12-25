@@ -3775,6 +3775,15 @@ an answer whose echo differs from what the app sent is never posted.
   replica reads every `audience.group_check_s` and serves for up to two of them. So a
   full member made a guest may still read the answers posted in a conversation they are
   in for up to two periods, two hours at the default.
+- **A group an audience names is trusted by its count.** A conversation read under
+  `audience.workspace` or `audience.private` is not checked member by member: its group
+  is used while the last count found every full member of the workspace in it. Someone
+  removed from the group, or a full member who joined the workspace after the last
+  count, counts as outside only from the next count that succeeds, so the answers read
+  under the group are posted where that person reads them until then: about a period
+  after the last count plus the next count's own run, or two periods once a count
+  fails. A member the directory does not yet hold is looked up alone, and is not checked
+  against the group either.
 - **A map entry is never used for a public conversation.** Anyone in the workspace can
   join a public conversation, so its members say nothing of who reads the answer; it is
   read under the workspace's audience instead, and the owner is told the entry is
@@ -3784,14 +3793,15 @@ an answer whose echo differs from what the app sent is never posted.
   workspace are outside sends the answer to the asker alone in a direct message, or
   reads it under `everyone`, which admits only what everyone may read: never under the
   group asked for. A lookup of the conversation's members that fails refuses the turn.
-  A group's count is used for at most two periods of `audience.group_check_s`, as long
-  as the directory serves a person: while counts keep failing, the group falls back as
-  one with someone outside once its last count is that old, and from the first failed
-  count readiness warns `audience_group_incomplete` with `unchecked` and the owner is
-  alerted. One operator setting widens: under `audience.public_while_incomplete: keep`,
-  a public conversation is read under its group even while full members are outside it
-  or it is unchecked, and readiness warns `audience_group_incomplete` once a count finds
-  someone outside or fails.
+  A group's count is used for two periods of `audience.group_check_s`, as long as the
+  directory serves a person for, and past them only while the next count runs and none
+  failed since: while counts keep failing, the group falls back as one with someone
+  outside once its last count is two periods old, and from the first failed count
+  readiness warns `audience_group_incomplete` with `unchecked` and the owner is alerted.
+  One operator setting widens: under `audience.public_while_incomplete: keep`, a public
+  conversation is read under its group even while full members are outside it or it is
+  unchecked, and readiness warns `audience_group_incomplete` once a count finds someone
+  outside or fails.
 
 ## Response headers
 

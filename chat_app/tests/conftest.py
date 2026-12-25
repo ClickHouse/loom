@@ -45,6 +45,16 @@ READY = State(0.0, (), (), ("handbook",))
 RETURN_URL = "https://chat.example.com/delegation/callback"
 
 
+class Clock:
+    """A clock a test sets, for the code that reads seconds: `now`, 1000 unless given."""
+
+    def __init__(self, now: float = 1000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
 class ManualClock:
     """The wall clock plus an offset a test moves forward."""
 

@@ -8,11 +8,11 @@ import asyncio
 import dataclasses
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from conftest import Backend
+from conftest import Backend, Clock
 from fake_loom import FakeLoom
 from loom_chat_app import audience
 from loom_chat_app.adapters.base import (
@@ -42,14 +42,6 @@ REFUSED = (
         "reason": "group_not_registered",
     },
 )
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @pytest.mark.parametrize(
@@ -318,7 +310,8 @@ async def test_a_failed_lookup_fails_the_check_and_is_never_kept(
     assert await check.check(REF, "group:eng", request_id="chat-1") == failed
     fake_loom.members_error = None
     private_channel.conversation_error = PlatformError("internal_error", retryable=True)
-    assert await check.check(REF, "group:eng", request_id="chat-2") == failed
+    unread = MemberResult(False, "platform_failed")
+    assert await check.check(REF, "group:eng", request_id="chat-2") == unread
     private_channel.conversation_error = None
     assert await check.check(REF, "group:eng", request_id="chat-3") == OK
 
@@ -545,7 +538,9 @@ async def test_a_closed_directory_cancels_its_read_in_flight(
 
 
 pytest_backend = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
-LEASE = "group_check_lease:group:staff"
+GROUP = "group:staff"
+LEASE = f"group_check_lease:{GROUP}"
+RESULT = f"group_check:{GROUP}"
 
 
 def group_check(
@@ -557,9 +552,10 @@ def group_check(
     directory: audience.Directory | None = None,
     slept: list[float] | None = None,
     clock: Callable[[], float] = time.time,
+    paced: Callable[[float], Awaitable[None]] | None = None,
 ) -> audience.GroupCheck:
     """A count of `group:staff`, whose pacing waits are recorded in `slept`, not waited,
-    and whose counts age on `clock`."""
+    or taken by `paced`, and whose counts age on `clock`."""
     cfg = AudienceConfig(workspace="group:staff")
     waits = [] if slept is None else slept
 
@@ -568,7 +564,7 @@ def group_check(
 
     directory = directory or audience.Directory(platform, cfg)
     return audience.GroupCheck(
-        cfg, store, directory, loom_client, holder=holder, sleep=sleep, clock=clock
+        cfg, store, directory, loom_client, holder=holder, sleep=paced or sleep, clock=clock
     )
 
 
@@ -591,10 +587,10 @@ async def test_the_group_count_finds_each_full_member_outside_it(
     }
     check = group_check(platform, loom_client, store)
     assert await check.states() == {"group:staff": audience.UNCHECKED}
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     # Two outside the group, and one with no verified email counted as outside.
     assert await check.states() == {"group:staff": GroupState(3)}
-    stored = json.loads(await store.meta_get("group_check:group:staff") or "{}")
+    stored = json.loads(await store.meta_get(RESULT) or "{}")
     assert (stored["outside"], stored["capped"]) == (3, False)
 
 
@@ -605,7 +601,7 @@ async def test_the_group_count_stops_at_its_cap(
     people = [member(f"p{i}") for i in range(audience.OUTSIDE_CAP + 10)]
     platform.people = {p.user_id: p for p in people}
     check = group_check(platform, loom_client, store)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     [state] = (await check.states()).values()
     assert (state.outside, state.capped, state.count) == (
         audience.OUTSIDE_CAP,
@@ -620,8 +616,8 @@ async def test_one_replica_counts_each_group_per_period(
 ) -> None:
     platform.people = {"ana": member("ana")}
     fake_loom.members["group:staff"] = {"ana@example.com"}
-    await group_check(platform, loom_client, store, "replica-a").run(request_id="chat-1")
-    await group_check(platform, loom_client, store, "replica-b").run(request_id="chat-2")
+    await group_check(platform, loom_client, store, "replica-a").run(GROUP, request_id="chat-1")
+    await group_check(platform, loom_client, store, "replica-b").run(GROUP, request_id="chat-2")
     assert len(fake_loom.members_asked) == 1
 
 
@@ -649,7 +645,7 @@ async def test_the_count_paces_its_calls_past_a_burst_and_holds_its_lease(
 
     monkeypatch.setattr(audience, "BURST", 2)
     monkeypatch.setattr(store, "meta_renew", renewing)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     # Four outside: their list, its halves, then each person alone.
     assert len(fake_loom.members_asked) == 7
     assert slept == [audience.PACE_S] * 5
@@ -682,7 +678,7 @@ async def test_a_count_whose_lease_another_replica_took_stores_nothing(
 
     monkeypatch.setattr(audience, "BURST", 1)
     monkeypatch.setattr(store, "meta_renew", taken)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     assert len(fake_loom.members_asked) == calls
     assert await check.states() == {"group:staff": audience.UNCHECKED}
 
@@ -718,7 +714,7 @@ async def test_a_count_after_a_failed_read_a_turn_started_stores_the_failure_not
     platform.members_of["channel-1"] = ["ana"]
     await directory.members(REF)  # a turn's, which starts the read
     check = group_check(platform, loom_client, store, directory=directory)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     # Never an empty directory taken for a complete group; the lease dropped, so the
     # next pass of any replica counts again.
     assert await check.states() == {"group:staff": failed("ratelimited")}
@@ -733,12 +729,12 @@ async def test_a_failed_count_drops_its_lease_for_the_next_pass(
     platform.people = {"ana": member("ana")}
     fake_loom.members_error = REFUSED
     check = group_check(platform, loom_client, store)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     # Stored as failed, with Loom's reason, so every replica warns of it.
     assert await check.states() == {"group:staff": failed("group_not_registered")}
     fake_loom.members_error = None
     fake_loom.members["group:staff"] = {"ana@example.com"}
-    await group_check(platform, loom_client, store, "replica-b").run(request_id="chat-2")
+    await group_check(platform, loom_client, store, "replica-b").run(GROUP, request_id="chat-2")
     assert await check.states() == {"group:staff": GroupState(0)}
 
 
@@ -754,38 +750,72 @@ async def test_a_failed_count_leaves_the_last_count_standing_for_two_periods(
     fake_loom.members["group:staff"] = {"ana@example.com"}
     clock = Clock()
     check = group_check(platform, loom_client, store, clock=clock)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     backend.clock.advance(3600)  # the period's lease ends
     clock.now += 3600
     fake_loom.members_error = REFUSED
-    await check.run(request_id="chat-2")
+    await check.run(GROUP, request_id="chat-2")
     assert len(fake_loom.members_asked) == 2
     # The latest failure stands beside the count, so readiness warns of it.
     standing = GroupState(0, failed="group_not_registered")
     assert await check.states() == {"group:staff": standing}
     # Every later count fails too: two periods after the last count, the group falls back.
     clock.now += 3599
-    await check.run(request_id="chat-3")
+    await check.run(GROUP, request_id="chat-3")
     assert await check.states() == {"group:staff": standing}
     clock.now += 1
-    await check.run(request_id="chat-4")
+    await check.run(GROUP, request_id="chat-4")
     assert len(fake_loom.members_asked) == 4
     assert await check.states() == {"group:staff": failed("group_not_registered")}
 
 
 @pytest_backend
 async def test_a_count_two_periods_old_with_none_since_is_overdue(
-    platform: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient, store: Store
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    loom_client: LoomClient,
+    store: Store,
+    backend: Backend,
 ) -> None:
     platform.people = {"ana": member("ana")}
     fake_loom.members["group:staff"] = {"ana@example.com"}
     clock = Clock()
     check = group_check(platform, loom_client, store, clock=clock)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
+    backend.clock.advance(3601)  # the period's lease ends, and no count takes it
     clock.now += 2 * 3600 - 1
     assert await check.states() == {"group:staff": GroupState(0)}
     clock.now += 1
     assert await check.states() == {"group:staff": failed(audience.OVERDUE)}
+
+
+@pytest_backend
+async def test_a_count_running_past_two_periods_keeps_the_last_count_in_use(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    loom_client: LoomClient,
+    store: Store,
+    backend: Backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform.people = {"ana": member("ana"), "bo": member("bo")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    clock = Clock()
+    check = group_check(platform, loom_client, store, clock=clock)
+    await check.run(GROUP, request_id="chat-1")
+    backend.clock.advance(3601)
+    clock.now += 2 * 3600
+    assert await check.states() == {"group:staff": failed(audience.OVERDUE)}
+    seen: list[dict[str, GroupState]] = []
+
+    async def paced(seconds: float) -> None:
+        # The next count, run long after the last: its lease is held and renewed.
+        seen.append(await check.states())
+
+    monkeypatch.setattr(audience, "BURST", 1)
+    running = group_check(platform, loom_client, store, "replica-b", clock=clock, paced=paced)
+    await running.run(GROUP, request_id="chat-2")
+    assert seen == [{"group:staff": GroupState(1)}] * 2
 
 
 @pytest_backend
@@ -795,7 +825,7 @@ async def test_only_a_directory_past_the_adapter_s_bound_keeps_the_count_s_lease
 ) -> None:
     platform.people_error = PlatformError(code, retryable=False)
     check = group_check(platform, loom_client, store)
-    await check.run(request_id="chat-1")
+    await check.run(GROUP, request_id="chat-1")
     assert await check.states() == {"group:staff": failed(code)}
     # Past the bound, no replica reads the whole directory again before the period ends;
     # a missing scope, fixed by installing the app again, is counted at the next pass.
@@ -811,15 +841,21 @@ async def test_a_failed_count_leaves_a_lease_another_replica_took(
     backend: Backend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    counted = json.dumps({"outside": 0, "capped": False, "checked_at": "2026-05-04T09:00:00"})
+
     async def slow_read() -> list[Person]:
-        # The directory's read outlasts the period, and another replica takes the lease.
+        # The directory's read outlasts the period: another replica takes the lease and
+        # stores its count before the read fails.
         backend.clock.advance(3600)
         assert await store.meta_lease(LEASE, "replica-b", 3600)
+        await store.meta_put(RESULT, counted)
         raise PlatformError("ratelimited", retryable=True)
 
     monkeypatch.setattr(platform, "everyone", slow_read)
-    await group_check(platform, loom_client, store).run(request_id="chat-1")
+    await group_check(platform, loom_client, store).run(GROUP, request_id="chat-1")
+    # Neither its lease nor its count is touched.
     assert await store.meta_get(LEASE) == "replica-b"
+    assert await store.meta_get(RESULT) == counted
 
 
 def failed(why: str) -> GroupState:
