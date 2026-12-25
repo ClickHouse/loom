@@ -17,8 +17,9 @@ who reads every namespace the answer read.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, get_args
@@ -275,7 +276,7 @@ async def handle_assistant_feedback_list(
         raise ValidationError("since must be before until", reason="window_empty")
     scope = ("assistant.feedback.list", input.org, input.namespace)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
-    read = await feedback_store.page_runs(
+    runs = await feedback_store.page_runs(
         input.org,
         input.namespace,
         since=since,
@@ -287,7 +288,7 @@ async def handle_assistant_feedback_list(
         limit=input.limit + 1,
         retention=retention,
     )
-    page = read[: input.limit]
+    page = runs[: input.limit]
     if not page:
         return AssistantFeedbackListOutput()
     rows = await feedback_store.rows_of_runs(
@@ -321,21 +322,26 @@ async def handle_assistant_feedback_list(
             cited_by_run.get(run_id, []),
             reach,
             include_notes=input.include_notes,
+            labels=input.labels,
+            labeler_kind=input.labeler_kind or "",
         )
         if item is not None:
             items.append(item)
     if None in reach.values():
         degradations.partial("grant_gate", "reach_withheld", "reach_unverified")
     next_cursor = ""
-    if len(read) > input.limit:
+    if len(runs) > input.limit:
         next_cursor = encode_bound_cursor(scope, page[-1]["answered_at"], str(page[-1]["run_id"]))
     return AssistantFeedbackListOutput(items=items, next_cursor=next_cursor)
 
 
 async def _reach_of(org: str, names: Iterable[str]) -> dict[str, bool | None]:
     """Whether the caller reads each of `names` as a viewer now, by the request's gate:
-    None where the check could not be verified. One cached check per distinct name."""
-    return {n: await authz.row_reach(org, n, Role.VIEWER) for n in set(names)}
+    None where the check could not be verified. One cached check per distinct name, all
+    at once."""
+    distinct = sorted(set(names))
+    verdicts = await asyncio.gather(*(authz.row_reach(org, n, Role.VIEWER) for n in distinct))
+    return dict(zip(distinct, verdicts, strict=True))
 
 
 def _label(row: Mapping[str, Any]) -> LabelRow | None:
@@ -349,7 +355,6 @@ def _label(row: Mapping[str, Any]) -> LabelRow | None:
     else:
         return None
     return LabelRow(
-        kind=row["kind"],
         labeler=str(row["labeler"]),
         labeler_kind=labeler_kind,
         label=str(row["label"]),
@@ -398,9 +403,12 @@ def _item(
     reach: Mapping[str, bool | None],
     *,
     include_notes: bool,
+    labels: Collection[str],
+    labeler_kind: str,
 ) -> AnswerFeedbackItem | None:
-    """One run of the page from its rows and its answer's `citations`; None when no label
-    of it counts any more (a retraction landed between the two reads). The answer row
+    """One run of the page from its rows and its answer's `citations`; None when the label
+    it counts no longer passes the call's `labels` and `labeler_kind` (empty keeps any), or
+    none counts: a label or a retraction landed between the two reads. The answer row
     gives the namespaces read; with it gone (its asker erased), the newest label gives
     them and no item is cited."""
     labelled = sorted(
@@ -409,7 +417,11 @@ def _item(
         reverse=True,
     )
     effective = effective_label([label for _, label in labelled])
-    if effective is None:
+    if (
+        effective is None
+        or (labels and effective.label not in labels)
+        or labeler_kind not in ("", effective.labeler_kind)
+    ):
         return None
     answer = next((r for r in rows if r["kind"] == "answer"), None)
     read = [str(n) for n in (answer or labelled[0][0])["namespaces_read"]]

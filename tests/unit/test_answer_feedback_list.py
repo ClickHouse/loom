@@ -8,7 +8,6 @@ checked for on clickhouse-local where it is installed. CH-free otherwise
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -297,11 +296,30 @@ async def test_a_label_counts_by_its_row_kind_as_the_statement_counts_it(world: 
     ]
 
 
-async def test_a_run_whose_labels_were_all_withdrawn_since_the_page_is_left_out(
-    world: World,
+@pytest.mark.parametrize(
+    ("filters", "labels", "kept"),
+    [
+        ({"labels": ["wrong"], "labeler_kind": "person"}, [_label("ada@example.com", "wrong")], 1),
+        ({}, [_label("ada@example.com", "retracted")], 0),
+        ({"labels": ["wrong"]}, [_label("ada@example.com", "correct")], 0),
+        (
+            {"labeler_kind": "automation"},
+            [
+                _label("sa:triage-bot", "wrong", labeler_kind="automation"),
+                _label("ada@example.com", "wrong", minutes=2),
+            ],
+            0,
+        ),
+    ],
+)
+async def test_a_run_whose_counted_label_left_the_filters_since_the_page_is_left_out(
+    world: World, filters: dict[str, Any], labels: list[dict[str, Any]], kept: int
 ) -> None:
-    world.runs(_page()).rows(_answer(), _label("ada@example.com", "retracted"))
-    assert (await world.list()).items == []
+    """The page's statement kept the run as `wrong` by a person; a label or a retraction
+    stored before the second read changes the label it counts, which the filters no longer
+    keep, or leaves none."""
+    world.runs(_page()).rows(_answer(), *labels)
+    assert len((await world.list(**filters)).items) == kept
 
 
 async def test_a_run_whose_answer_row_is_gone_reads_its_newest_labels_namespaces(
@@ -379,8 +397,9 @@ def _literal(at: datetime) -> str:
     return f"'{at:%Y-%m-%d %H:%M:%S}.{at.microsecond // 1000:03d}'"
 
 
-def _seed(runs: dict[str, tuple[datetime, list[LabelRow]]]) -> list[str]:
-    """The table and an insert of each run: its answer row and its labels as given."""
+def _seed(runs: dict[str, tuple[datetime, list[LabelRow]]], *, kind: str = "") -> list[str]:
+    """The table and an insert of each run: its answer row and its labels as given, each a
+    judge row when the judge gave it and a label row otherwise, or all of `kind`."""
     values = []
     for run, (at, labels) in runs.items():
         values.append(
@@ -389,7 +408,8 @@ def _seed(runs: dict[str, tuple[datetime, list[LabelRow]]]) -> list[str]:
         )
         values += [
             f"({_literal(at)}, {_literal(r.recorded_at)}, '{ORG}', '{HOME}', '{run}', "
-            f"'{r.kind}', '{r.labeler}', '{r.labeler_kind}', '{r.label}', '{r.note}', "
+            f"'{kind or ('judge' if r.labeler_kind == 'judge' else 'label')}', "
+            f"'{r.labeler}', '{r.labeler_kind}', '{r.label}', '{r.note}', "
             f"{r.version}, ['{HOME}', '{READ}'], [], 365)"
             for r in labels
         ]
@@ -403,7 +423,6 @@ def _row(
     labeler: str, kind: str, label: str, at: datetime, version: int = 1, note: str = ""
 ) -> LabelRow:
     return LabelRow(
-        kind="judge" if kind == "judge" else "label",
         labeler=labeler,
         labeler_kind=kind,  # type: ignore[arg-type]
         label=label,
@@ -500,10 +519,8 @@ async def test_the_page_counts_a_label_row_only_as_a_persons_or_automations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    stray = replace(
-        _row("sa:grader", "person", "correct", now - timedelta(minutes=9)), labeler_kind="judge"
-    )
-    seeded = _seed({RUN_A: (now - timedelta(minutes=10), [stray])})
+    stray = _row("sa:grader", "judge", "correct", now - timedelta(minutes=9))
+    seeded = _seed({RUN_A: (now - timedelta(minutes=10), [stray])}, kind="label")
     monkeypatch.setattr(ch, "get_client", lambda: clickhouse_local.LocalCH(*seeded))
     assert await _page_of(now) == []
 

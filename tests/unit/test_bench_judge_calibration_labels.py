@@ -143,6 +143,16 @@ def test_labels_read_back_as_written_and_a_line_missing_a_key_is_named(tmp_path:
         jc.read_labels(path)
 
 
+@pytest.mark.parametrize(
+    ("line", "error"), [("[1, 2]", "not a JSON object"), ('{"answer_id": ', "not JSON")]
+)
+def test_a_line_that_is_not_a_json_object_is_named(tmp_path: Path, line: str, error: str) -> None:
+    path = tmp_path / "labels.jsonl"
+    path.write_text("\n" + line + "\n")
+    with pytest.raises(ValueError, match=rf"labels\.jsonl:2: {error}"):
+        jc.read_labels(path)
+
+
 def test_the_dataset_mode_needs_a_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as stopped:
         _main(monkeypatch, "--labels-from", "dataset")

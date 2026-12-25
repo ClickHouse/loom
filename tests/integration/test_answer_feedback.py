@@ -535,7 +535,6 @@ def _label_row(row: dict[str, Any]) -> LabelRow:
     """A seeded label or judge row as the domain reads it. A run's labels are stored at
     distinct times, so no version is needed to order them."""
     return LabelRow(
-        kind=row["kind"],
         labeler=row["labeler"],
         labeler_kind=row["labeler_kind"],
         label=row["label"],

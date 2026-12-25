@@ -126,13 +126,18 @@ def loom_labels(
 
 def read_labels(path: Path) -> list[HumanLabel]:
     """The labels of a JSON-lines file in `HumanLabel`'s shape. Raises ValueError naming the
-    line and the key of a line that lacks one."""
+    file and line of a line that is not a JSON object, and the key of one that lacks one."""
     fields = [f.name for f in dataclasses.fields(HumanLabel)]
     out: list[HumanLabel] = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
-        record = json.loads(line)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{path}:{n}: not JSON ({e.msg})") from e
+        if not isinstance(record, dict):
+            raise ValueError(f"{path}:{n}: not a JSON object")
         missing = [f for f in fields if not isinstance(record.get(f), str)]
         if missing:
             raise ValueError(f"{path}:{n}: no {missing[0]!r}")

@@ -72,7 +72,7 @@ One page of the namespace's labelled answers, newest first.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `items` | `list[AnswerFeedbackItem]` |  |
+| `items` | `list[AnswerFeedbackItem]` | The labelled answers of this page, newest first. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
 
 ## `assistant.feedback.submit`

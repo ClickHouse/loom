@@ -673,6 +673,7 @@ class AnswerFeedbackItem(BaseModel):
 
 
 class AssistantFeedbackListOutput(AudienceEcho):
+    # The labelled answers of this page, newest first.
     items: list[AnswerFeedbackItem] = Field(default_factory=list)
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""

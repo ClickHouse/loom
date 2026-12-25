@@ -2240,8 +2240,9 @@ table until every live replica runs that migration, since an older replica's era
 no step for it: until then an answer streams with no record (its completion's
 `feedback_recorded` false, counted in `loom.answer.record_failures`) and
 `assistant.feedback.submit` answers 503
-`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
-and a label on a run it answered is missing, as that run has no record
+`rollout_incomplete` with a 30-second retry. A build N-1 answers both
+`assistant.feedback.submit` and `assistant.feedback.list` as unknown, and a label on a
+run it answered is missing, as that run has no record
 ([rule 882](rolling-upgrades.md#the-rules)). Historical additive migrations and retained
 metadata stay readable by an older build. Runtime replacement is a capability cutover,
 not proof that old and new assistant implementations can share every deployment setting.

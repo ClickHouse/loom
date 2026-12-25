@@ -84,7 +84,6 @@ AT = datetime(2026, 3, 1, 12, 0)
 def _row(labeler_kind: str, label: str, *, minutes: int = 0, version: int = 1) -> LabelRow:
     """A label `minutes` after AT; each row its own labeler."""
     return LabelRow(
-        kind="judge" if labeler_kind == "judge" else "label",
         labeler=f"{labeler_kind}-{minutes}-{version}",
         labeler_kind=labeler_kind,  # type: ignore[arg-type]
         label=label,

@@ -104,7 +104,6 @@ def audience_admits(audience: str, principals: frozenset[str]) -> bool:
 class LabelRow:
     """One labeler's latest label of a run, or the online judge's."""
 
-    kind: Literal["label", "judge"]
     labeler: str
     labeler_kind: EffectiveKind  # a judge row reads 'judge'
     label: str
