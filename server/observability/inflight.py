@@ -11,12 +11,13 @@ against its budget.
 - A live leg's age is its wall time against its deadline.
 
 `register` exports, per `kind` and `loom.transport`, the oldest age, the count and the
-largest age-to-budget ratio; `LoomStuckWork` fires on the ratio. Each entry logs one warning
-the first time a reading finds it at twice its budget, naming the kind, the op and the
+largest age-to-budget ratio; `LoomStuckWork` fires on the ratio. The first metrics export
+that reads an entry at twice its budget logs one warning naming the kind, the op and the
 request id, so stuck work shows while it runs and not only in the row it writes when it
-ends. Private work opens no entry, and work whose call or HTTP request is marked for a
-mirror is left out, as `public_diagnostics` leaves it out: in an MCP batch, a mark made by
-an earlier entry covers the later ones. The registry holds this process's work only.
+ends; a process that exports no metrics logs none. Private work opens no entry, and work
+whose call or HTTP request is marked for a mirror is left out, as `public_diagnostics`
+leaves it out: in an MCP batch, a mark made by an earlier entry covers the later ones. The
+registry holds this process's work only.
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ class Entry:
             return max(0.0, wall)
         return max(0.0, wall - (w.provider_wait_ms_at(now) + w.gate_wait_ms) / 1000.0)
 
-    def private(self) -> bool:
+    def marked(self) -> bool:
         """Marked for a mirror, by its own call or by another call of its HTTP request."""
         return any(bag is not None and bag.mirror_marked for bag in (self.work, self.owner))
 
@@ -141,6 +142,13 @@ def _open_request() -> Entry | None:
     return entry if entry is not None and not entry.closed else None
 
 
+def detach_request() -> None:
+    """This context no longer updates its request's entry: a copy of the call's context that
+    binds a row of its own (`mcp_ledger.emit_token_refusal`) would otherwise give the call
+    its fresh bag and its consumer's budget."""
+    _request.set(None)
+
+
 def attach_work(bag: RequestWork) -> None:
     """The request's bag, whose waits its age leaves out."""
     if (entry := _open_request()) is not None:
@@ -201,7 +209,7 @@ def snapshot(now: float | None = None) -> dict[tuple[str, str], Reading]:
         (kind, transport): Reading() for kind in KINDS for transport in TRANSPORTS
     }
     for e in live:
-        if e.private():
+        if e.marked():
             continue
         age = e.age_s(t)
         budget = e.budget_s  # read once: its request may resolve it again meanwhile

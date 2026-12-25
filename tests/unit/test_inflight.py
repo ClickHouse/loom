@@ -24,7 +24,7 @@ from server.core import request_work
 from server.core.diagnostics import private_work
 from server.core.logging_config import request_id_var
 from server.core.request_work import RequestWork
-from server.observability import budgets, inflight, invocation
+from server.observability import budgets, inflight, invocation, ledger
 from server.observability.budget_shape import note_budget_shape
 from server.observability.consumer import set_current_consumer
 from server.operations.base import Operation, Role
@@ -32,7 +32,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from server.tasks.api.models_task import MAX_WAIT_SECONDS
-from server.transport import gates, mcp_call
+from server.transport import gates, mcp_call, mcp_ledger
 from tests.unit._mcp_request import handle_request
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE, _caller
@@ -128,6 +128,30 @@ def test_a_requests_budget_is_its_ops_largest_for_its_consumer(
             assert entry.budget_s == pytest.approx(largest_s * 10)
 
     contextvars.copy_context().run(request)
+
+
+def test_a_refusal_row_leaves_its_calls_entry_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+    monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", '{"bench": {"*": "10x"}}')
+    monkeypatch.setattr(ledger, "emit_agent_event", lambda **_: None)
+    largest_s = max(OP_SHAPE_BUDGETS_P99_MS["memory.delete"].values()) / 1000
+    alice = AuthInfo("alice", "o", ("n",), (Role.WRITER,), False)
+
+    def call() -> None:  # in a context of its own: the consumer stays in it
+        set_current_consumer("")
+        with inflight.track("request", "mcp") as entry:
+            assert entry is not None
+            bag = request_work.begin()
+            inflight.attach_work(bag)
+            # The row binds a fresh bag and the consumer the connection names, in its own
+            # context: the call keeps its bag and its budget.
+            mcp_ledger.emit_token_refusal(
+                "memory.delete", alice, error_code="NAMESPACE_NOT_ACCESSIBLE", consumer="bench"
+            )
+            assert entry.work is bag
+            assert (entry.op, entry.budget_s) == ("memory.delete", pytest.approx(largest_s))
+
+    contextvars.copy_context().run(call)
 
 
 def test_a_request_whose_shape_is_noted_late_is_not_read_against_its_base_budget(
@@ -297,6 +321,26 @@ def test_an_assistant_ask_call_is_tracked_by_its_answer(
 
     asyncio.run(ask())
     assert during == [[("answer", "http")]]
+    assert registry == set()
+
+
+def test_a_cancelled_call_is_no_longer_in_flight(registry: set[inflight.Entry]) -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+
+        async def call() -> None:
+            with invocation.http_call({}, "memory.search"):
+                started.set()
+                await asyncio.Event().wait()  # until cancelled
+
+        task = asyncio.create_task(call())
+        await started.wait()
+        assert [(e.kind, e.op) for e in registry] == [("request", "memory.search")]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
     assert registry == set()
 
 

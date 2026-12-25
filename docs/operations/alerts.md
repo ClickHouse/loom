@@ -553,11 +553,12 @@ alert's `kind`, names the process and the transport whose ratio fired:
 max by (instance, loom_transport) (loom_inflight_oldest_budget_ratio{kind="request"})
 ```
 
-The work is still running, so no ledger row names it yet. When an entry first reaches
-twice its budget, the process logs one warning, `work in flight at N times its budget`,
+The work is still running, so no ledger row names it yet. The first metrics export that
+reads an entry at twice its budget logs one warning, `work in flight at N times its budget`,
 with `kind`, `op` (`-` for an answer or a leg), `request` (the request id), `age_s` and
-`budget_s` (in seconds), and no tenant, argument or content. At the chart's defaults the
-alert fires about ten minutes after that line.
+`budget_s` (in seconds), and no tenant, argument or content; a process that exports no
+metrics logs none. At the chart's defaults the alert fires about ten minutes after that
+line.
 
 First step, by kind:
 

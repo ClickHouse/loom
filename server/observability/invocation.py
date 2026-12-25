@@ -361,7 +361,7 @@ def _call_span(
 
 def name_call(operation: str) -> None:
     """Name the current call's span after the operation it resolved to, and hold its
-    in-flight entry to that op's budget."""
+    in-flight entry to the largest budget of that op (`inflight.set_budget`)."""
     span = _active.get().call
     if span is not None:
         _name(span, operation)
