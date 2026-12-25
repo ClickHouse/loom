@@ -261,14 +261,15 @@ async def pending(
     return cast("list[dict[str, Any]]", rows)
 
 
-async def merged_links(ch: Any, org: str, repo_id: str) -> list[RunLinkRow]:
-    """Every link of the repository to a PR it holds as merged, whole, to be written again."""
+async def told_links(ch: Any, org: str, repo_id: str) -> list[RunLinkRow]:
+    """Every link of the repository to a PR that a PR history gave, or gave merge facts,
+    whole, to be written again."""
     rows = await ch.query_all(
         f"""
         SELECT {", ".join(RUN_LINK_COLUMNS)}
         FROM loom.code_run_links FINAL
         PREWHERE org = {{org:String}} AND repo_id = {{repo_id:String}} AND pr_number > 0
-        WHERE state = 'linked' AND merged
+        WHERE state = 'linked' AND (source != 'explicit' OR merged)
         """,
         params={"org": org, "repo_id": repo_id},
     )

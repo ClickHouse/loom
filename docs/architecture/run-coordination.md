@@ -624,9 +624,10 @@ resolver, which reads the PR history every pass. For a `pr_number` it writes the
 marker once. When that pull request is the only one the run named that can hold a pending
 commit (`marked_pr`, the rule a new commit follows), the commit gets a linked row and then
 its `moved` version, in the same insert block, so no reader sees it pending and linked at
-once. An explicit marker over the run's trailer marker keeps that marker's `recorded_at`
-and merge facts. `run.complete` records its links before it closes the run or counts
-usage, so a failed insert closes nothing and a retry stores no sha twice.
+once. An explicit marker over the run's trailer marker keeps that marker's `recorded_at`;
+the merge facts are the PR history's to tell. `run.complete` records its links before it
+closes the run or counts usage, so a failed insert closes nothing and a retry stores no sha
+twice.
 
 **Trailers.** A pull request's full body is in hand only while the `code_pr_history`
 worker syncs it (`_sync_repo`, `walk_window`); the ledger keeps an excerpt. There
@@ -667,9 +668,10 @@ merged at or after the commit, not one open at the time: a commit pushed before 
 opened belongs to it, and a PR on a reused branch name that merged before the commit is
 left out. The pass checks its lease before it writes, and two overlapping passes write the
 same keys. A failure is the pass's error and leaves the commits pending. Before an entry's
-history is deleted as another repository's (`pr_history_source.settle`), `unlink` deletes
-the trailer markers it gave and writes the commits resolved by it pending again; a link the
-run made itself stays, without the merge facts it had copied.
+history is deleted as another repository's (`pr_history_source.settle`), `unlink` keeps the
+repository's trailer markers and resolved commits whose pull request the history of another
+entry of the same remote holds, deletes the other markers and writes the other commits
+pending again; a link the run made itself stays, without merge facts nothing confirms.
 
 `run.get` reads the run's links (`for_run`), each commit and pull request named with its
 repository, and for a repository whose code namespace the caller reads, the merge facts

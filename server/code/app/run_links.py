@@ -20,6 +20,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
@@ -160,7 +161,8 @@ async def record(run: RunRef, commits: Sequence[CommitRef], pr_number: int | Non
     if pr_number is not None:
         if pr_number not in explicit_branches:
             # An explicit marker replaces the run's trailer marker on the PR, in its
-            # partition, and keeps the merge facts it carried.
+            # partition. The merge facts are the PR history's to tell: a trailer read a
+            # moment ago may be of a history replaced since (`unlink`).
             prior = trailer_rows.get(pr_number)
             rows.append(
                 _link(
@@ -173,7 +175,6 @@ async def record(run: RunRef, commits: Sequence[CommitRef], pr_number: int | Non
                     recorded_at=now if prior is None else prior["recorded_at"],
                     version=version,
                     branch=run.branch,
-                    **({} if prior is None else _merge_cols(prior)),
                 )
             )
         rows += _moved_to(run, pr_number, named_markers, moving, claimed, version)
@@ -269,14 +270,6 @@ async def _merge_times(
 
 def _commit_cols(branch: str, subject: str, committed_at: Any) -> dict[str, Any]:
     return {"branch": branch, "subject": subject, "committed_at": to_naive_utc(committed_at)}
-
-
-def _merge_cols(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "merged": bool(row.get("merged")),
-        "merge_sha": str(row.get("merge_sha") or ""),
-        "merged_at": to_naive_utc(row.get("merged_at")),
-    }
 
 
 def _link(
@@ -722,36 +715,43 @@ async def record_trailers(cfg: Any, prs: Sequence[Any]) -> TrailerMarks:
     return TrailerMarks(len(rows), ambiguous)
 
 
-async def unlink(cfg: Any, repo: Any) -> None:
-    """Take back the links the entry's stored PR history gave its repository's runs, before
-    the history is deleted as another repository's (`pr_history_source.settle`): a link is
-    of that history when the history holds a PR of its number merged at its time. A trailer
-    marker is deleted, a commit the resolver linked waits for it again, and a link the run
-    made itself stays, without the merge facts it took from that PR."""
+async def unlink(cfg: Any, repo: Any, entries: Sequence[Any]) -> None:
+    """Take back what PR histories told of the runs of `cfg`'s repository, before the entry's
+    own, another repository's, is deleted (`pr_history_source.settle`). A link does not say
+    which history gave it, so one stays only while the history of one of `entries`, which is
+    the repository's own, holds its PR: by number and merge time, or by number and head for
+    a commit linked to an open one. Of the others a trailer marker is deleted, a commit the
+    resolver linked waits for it again, and a link the run made itself stays, without merge
+    facts. A direct push names no PR and stays."""
     repo_id = repo_id_of_entry(cfg)
     if not repo_id:
         return
     ch = get_client()
     with query_tag(LINKS_TAG):
-        of_prs: dict[int, list[RunLinkRow]] = {}
-        for r in await store.merged_links(ch, cfg.org, repo_id):
-            of_prs.setdefault(int(r["pr_number"]), []).append(r)
+        told = await store.told_links(ch, cfg.org, repo_id)
         merges: set[tuple[int, datetime]] = set()
-        for numbers in chunks(sorted(of_prs)):
-            merges.update(await repo.pr_authors(cfg.org, cfg.namespace, numbers))
-        taken = [
-            r
-            for n, links in of_prs.items()
-            for r in links
-            if r["merged_at"] and (n, to_naive_utc_second(r["merged_at"])) in merges
-        ]
+        heads: set[tuple[int, str]] = set()
+        for e in entries:
+            for numbers in chunks(sorted({int(r["pr_number"]) for r in told})):
+                merges.update(await repo.pr_authors(e.org, e.namespace, numbers))
+            for shas in batched(sorted({r["sha"] for r in told if r["source"] == "sha"}), 500):
+                found = await repo.prs_by_head_sha(e.org, e.namespace, shas)
+                heads.update((n, sha) for sha, numbers in found.items() for n in numbers)
+
+        def confirmed(r: RunLinkRow) -> bool:
+            number, at = int(r["pr_number"]), r["merged_at"]
+            return (number, r["sha"]) in heads or bool(
+                at and (number, to_naive_utc_second(at)) in merges
+            )
+
+        taken = [r for r in told if not confirmed(r)]
         await store.insert_links(ch, [row for r in taken if (row := _untold(r)) is not None])
         await store.delete_derived(ch, cfg.org, repo_id, taken)
 
 
 def _untold(row: RunLinkRow) -> RunLinkRow | None:
-    """The link version that stands in place of `row` once its PR is another repository's;
-    None for a trailer marker."""
+    """The link version that stands in place of `row` once nothing confirms its PR; None for a
+    trailer marker."""
     told: RunLinkRow = {
         **row,
         "merged": False,

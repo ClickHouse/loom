@@ -56,6 +56,8 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(step, "get_client", lambda: None)
     monkeypatch.setattr(speaker_decisions, "name_authors", AsyncMock(return_value=True))
     monkeypatch.setattr(step.run_links, "unlink", AsyncMock())
+    monkeypatch.setattr(step.repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setattr(step, "repo_for_namespace", lambda _org, _ns: _entry())
     return ready
 
 

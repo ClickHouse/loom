@@ -348,11 +348,13 @@ async def refresh_namespace(
     """One trunk's pass: the labelled fixes of the window (ledger + QA), the
     table's stamps, then the composed read per fix — paced, capped, budgeted
     — written in batches with one computed_at / version per pass. Nothing is made of a
-    history that `pr_history_source` is about to replace, nor written of one replaced since."""
+    history, the trunk's or a release branch's, that `pr_history_source` is about to
+    replace, nor written of one replaced since."""
     from server.code.app import pr_history_source
 
-    if not await pr_history_source.settled(cfg, code_repo):
-        return
+    for c in (cfg, *sibs):
+        if not await pr_history_source.settled(c, code_repo):
+            return
     started = time.monotonic() if started is None else started
     days = int(settings.code_backport_gaps_days)
     cap = int(settings.code_backport_gaps_prs_per_pass)
@@ -393,7 +395,7 @@ async def refresh_namespace(
             )
         )
         if len(batch) >= INSERT_EVERY * max(1, len(sibs)):
-            async with pr_history_source.held(cfg, code_repo):
+            async with pr_history_source.held(cfg, code_repo, branches=sibs):
                 await repo.insert_rows(batch)
             result.statements += 1
             result.rows_written += len(batch)
@@ -402,7 +404,7 @@ async def refresh_namespace(
         if wait > 0:
             await asyncio.sleep(wait)
     if batch:
-        async with pr_history_source.held(cfg, code_repo):
+        async with pr_history_source.held(cfg, code_repo, branches=sibs):
             await repo.insert_rows(batch)
         result.statements += 1
         result.rows_written += len(batch)

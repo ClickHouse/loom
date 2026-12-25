@@ -38,12 +38,14 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any, Final
 
 from server.auth import machines
 from server.code.app import run_links
+from server.code.app.index import repo_registry
 from server.code.app.index.entry_lock import EntryLockHeld, entry_lease_ttl_s, pass_lease
+from server.code.domain.index.repos import configured_repos, repo_for_namespace
 from server.core import governance_journal, leases
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.errors import BackendUnavailableError
@@ -75,30 +77,39 @@ def mining_lease(org: str, ns: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def lease(org: str, ns: str) -> AsyncIterator[None]:
-    """Hold the namespace's history as it is for the block: no step starts, none is running.
-    `SourceMoved` when another process keeps it past `_WAIT_S`."""
+async def lease(org: str, *namespaces: str) -> AsyncIterator[None]:
+    """Hold the namespaces' histories as they are for the block: no step starts, none is
+    running. `SourceMoved` when another process keeps one past `_WAIT_S`."""
     try:
-        async with pass_lease("code_pr_history_source", org, ns, wait_s=_WAIT_S):
+        async with contextlib.AsyncExitStack() as stack:
+            for ns in sorted(set(namespaces)):  # in one order, so that no two holders wait
+                await stack.enter_async_context(
+                    pass_lease("code_pr_history_source", org, ns, wait_s=_WAIT_S)
+                )
             yield
     except EntryLockHeld as e:
-        raise SourceMoved(f"{org}/{ns}: another process holds the PR history") from e
+        raise SourceMoved(f"{org}: another process holds a PR history: {e}") from e
 
 
 @contextlib.asynccontextmanager
-async def held(cfg: Any, repo: Any, read_from: str | None = None) -> AsyncIterator[None]:
-    """Hold the entry's history (`lease`) for a block that stores what was made of it, from
-    this check of its source to the block's last write. `SourceMoved`, before anything is
-    written, unless it is the repository `cfg`'s remote names, and `read_from`'s when given:
-    the `source` a caller that did not `settle` first asked before it read. Nothing for an
-    entry not read from GitHub, whose source never changes."""
-    if cfg is None or cfg.pr_source != "github":
+async def held(
+    cfg: Any, repo: Any, read_from: str | None = None, *, branches: Sequence[Any] = ()
+) -> AsyncIterator[None]:
+    """Hold the entry's history (`lease`), and those of `branches`, for a block that stores
+    what was made of them, from this check of their sources to the block's last write.
+    `SourceMoved`, before anything is written, unless each is the repository its remote
+    names, and the entry's `read_from`'s when given: the `source` a caller that did not
+    `settle` first asked before it read. Nothing for an entry not read from GitHub, whose
+    source never changes."""
+    read = [c for c in (cfg, *branches) if c is not None and c.pr_source == "github"]
+    if not read:
         yield
         return
-    async with lease(cfg.org, cfg.namespace):
-        now = await source(cfg, repo)
-        if not _same(now, cfg.remote_repo) or not _same(now, read_from or now):
-            raise SourceMoved(f"{cfg.label}: PR history not stored: it is now {now}'s")
+    async with lease(read[0].org, *(c.namespace for c in read)):
+        for c in read:
+            now = await source(c, repo)
+            if not _same(now, c.remote_repo) or (c is cfg and not _same(now, read_from or now)):
+                raise SourceMoved(f"{c.label}: PR history not stored: it is now {now}'s")
         yield
 
 
@@ -118,7 +129,9 @@ async def steady[T](cfg: Any, repo: Any, read: Callable[[str], Awaitable[T]]) ->
 async def settle(cfg: Any, repo: Any) -> str:
     """'' once the entry's stored PR history is its remote's, so it may be read; else why it
     may not be read yet. An entry that is not read from GitHub was always read from its
-    remote or its mirror. The record is written last: a step cut short is done again."""
+    remote or its mirror. `cfg` may be older than the registry, which is read again here: a
+    caller with a remote the entry has left does not switch it back. The record is written
+    last: a step cut short is done again."""
     if await settled(cfg, repo):
         return ""
     if not await machines.fleet_at(get_client(), PR_HISTORY_SOURCE_MIGRATION):
@@ -129,7 +142,8 @@ async def settle(cfg: Any, repo: Any) -> str:
     org, ns = cfg.org, cfg.namespace
     try:
         async with (
-            lease(org, ns),
+            # Every entry of the remote: what their histories confirm stays (`unlink`).
+            lease(org, ns, *(c.namespace for c in _of_one_remote(cfg))),
             leases.cluster_lease(mining_lease(org, ns), ttl_s=entry_lease_ttl_s(), wait_s=_WAIT_S),
         ):
             # A replica that lags would show neither another process's record nor every row,
@@ -139,11 +153,17 @@ async def settle(cfg: Any, repo: Any) -> str:
                 decision_reads(),
                 governance_journal.not_journalled("code.pr_history_source"),
             ):
+                if not await repo_registry.read_registry():
+                    return f"{cfg.label}: PR history not read: the registry could not be read"
+                now = repo_for_namespace(org, ns)
+                if now is None or not _same(now.remote_repo, cfg.remote_repo):
+                    return f"{cfg.label}: PR history not read: its remote has changed"
                 if await _is_the_remotes(cfg, repo):
                     return ""
                 if not await _authors_kept(cfg, repo):
                     return f"{cfg.label}: PR history not read: its decisions are being rewritten"
-                await run_links.unlink(cfg, repo)
+                its_own = [c for c in _of_one_remote(cfg) if await settled(c, repo)]
+                await run_links.unlink(cfg, repo, its_own)
                 deleted = await repo.delete_pr_history(org, ns)
                 await repo.delete_state_keys(org, ns, list(_CURSORS))
             pass_context.check_stop()
@@ -158,6 +178,16 @@ async def settle(cfg: Any, repo: Any) -> str:
         deleted,
     )
     return ""
+
+
+def _of_one_remote(cfg: Any) -> list[Any]:
+    """The configured entries of `cfg`'s org whose remote is `cfg`'s."""
+    repo_id = run_links.repo_id_of_entry(cfg)
+    return [
+        c
+        for c in configured_repos()
+        if c.org == cfg.org and run_links.repo_id_of_entry(c) == repo_id
+    ]
 
 
 async def settled(cfg: Any, repo: Any) -> bool:

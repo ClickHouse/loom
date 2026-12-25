@@ -13,19 +13,24 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.clients import github
 from server.clients.github import GhItem, MergedPR, ReviewComment
 from server.code.app import pr_history_source as source_step
-from server.code.domain.index.repos import RepoConfig, set_registry_repos
+from server.code.app import run_links
+from server.code.app.index import repo_registry
+from server.code.domain.index.repos import RepoConfig, registry_repos, set_registry_repos
+from server.code.domain.run_links import RunRef
 from server.code.store import backport_gaps
 from server.code.store.index import CodeRepo, build_row, pr_decision_reads
 from server.code.store.pr_reviews_rows import review_rows
@@ -41,6 +46,7 @@ from server.erasure.store import pg_ledger
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import decision_sources
 from server.settings import settings
+from server.tasks.store.runs import RunSession
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -139,8 +145,10 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
 
 
 @pytest.fixture
-async def entry() -> AsyncIterator[Callable[..., RepoConfig]]:
-    """Adds an entry of a fresh org, read from GitHub unless its fields say otherwise."""
+async def entry(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., RepoConfig]]:
+    """Adds an entry of a fresh org, read from GitHub unless its fields say otherwise. The
+    registry's table holds none of them, so the step's read of it leaves the snapshot."""
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
     await get_client().connect()
     org = unique_org("prsource")
     added: list[RepoConfig] = []
@@ -1231,6 +1239,7 @@ async def test_a_brief_or_a_verdict_holds_the_source_while_it_is_stored(
 
         monkeypatch.setattr(gaps, "collect_fixes", fixes)
         sibling = replace(cfg, namespace="b", git_branch="1.0")
+        await CodeRepo().set_state(cfg.org, "b", source_step.STATE_KEY, "fork/app")
         await gaps.refresh_namespace(
             cfg,
             [sibling],
@@ -1418,87 +1427,207 @@ async def test_a_catch_up_position_is_of_one_repository(
     assert (again.since_resolved, titles(again)) == ("receipt", ["org/app 11"])
 
 
-async def test_the_step_takes_back_the_links_the_other_repositorys_prs_gave(
-    entry: Callable[..., RepoConfig],
-    asked: list[tuple[str, str]],
-    fleet: dict[str, int],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An older build linked runs of the remote's repository by org/app's 4: a trailer marker
-    and a commit of the branch it was merged from. Both go with it, the commit waiting for
-    its pull request again; a link a run made itself stays, and so does the marker that
-    fork/app's own 3 gave through another entry."""
-    from server.code.app import run_links
-    from server.code.domain.run_links import CommitRef, RunRef
-    from server.tasks.store.runs import RunSession
+def _run(cfg: RepoConfig, run_id: str, branch: str = "") -> RunRef:
+    return RunRef(
+        org=cfg.org,
+        namespace="runs",
+        run_id=run_id,
+        agent="a",
+        user_id="u",
+        session_id=run_id,
+        actor="",
+        client="",
+        presence="on",
+        repo_id=run_links.repo_id_of_entry(cfg),
+        repo_name="app",
+        branch=branch,
+    )
 
-    cfg = entry()
-    repo_id = run_links.repo_id_of_entry(cfg)
+
+async def _links(cfg: RepoConfig) -> dict[str, tuple[int, str, str, bool]]:
+    """Run -> the PR, state, source and merge fact of its one link of `cfg`'s repository."""
+    rows = await get_client().query_all(
+        "SELECT run_id, pr_number, state, source, merged FROM loom.code_run_links FINAL"
+        " WHERE org = {org:String} AND repo_id = {r:String} AND state != 'moved'",
+        {"org": cfg.org, "r": run_links.repo_id_of_entry(cfg)},
+    )
+    return {r["run_id"]: (r["pr_number"], r["state"], r["source"], bool(r["merged"])) for r in rows}
+
+
+@pytest.fixture
+def runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every run id a trailer names is a run of the namespace `runs`."""
 
     async def sessions(_org: str, run_id: str) -> list[RunSession]:
         return [RunSession("runs", run_id, NOW, None, "a", "u")]
 
     monkeypatch.setattr(run_links, "run_sessions", sessions)
 
-    def ref(run_id: str, branch: str = "") -> RunRef:
-        return RunRef(
-            org=cfg.org,
-            namespace="runs",
-            run_id=run_id,
-            agent="a",
-            user_id="u",
-            session_id=run_id,
-            actor="",
-            client="",
-            presence="on",
-            repo_id=repo_id,
-            repo_name="app",
-            branch=branch,
-        )
 
-    async def linked() -> dict[str, list[tuple[int, str]]]:
-        found = await run_links.for_prs(cfg.org, repo_id, [3, 4])
-        out: dict[str, list[tuple[int, str]]] = {}
-        for r in found:
-            out.setdefault(r["run_id"], []).append((r["pr_number"], r["link_source"]))
-        return out
+async def _ledger(cfg: RepoConfig, *prs: MergedPR) -> None:
+    rows = await w.pr_rows(CodeRepo(), cfg.org, cfg.namespace, list(prs), repository=cfg.repo)
+    await CodeRepo().insert_rows("code_pr_history", rows)
 
+
+async def test_a_link_stays_only_where_the_remotes_own_history_confirms_it(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    runs: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older build linked runs of the remote's repository by org/app's pull requests:
+    merged ones, an open one by its head, and one whose ledger row never came. All go with
+    the history, whatever it still says of them; the links that a second entry of the remote
+    gave stay, and so does what a run said itself."""
+    cfg, other = entry(), entry("fork/app")
     await _older_build_read(cfg)
     four = replace(_merged("org/app", 4, 3), head_ref="fix", body="Loom-Run: told\nLoom-Run: both")
-    rows = await w.pr_rows(CodeRepo(), cfg.org, cfg.namespace, [four], repository="org/app")
-    await CodeRepo().insert_rows("code_pr_history", rows)
-    sha = "c" * 40
-    commit = CommitRef(sha, "fix", "s", NOW - timedelta(days=4))
-    assert await run_links.record(ref("pushed", "fix"), [commit], None) == 1
-    result = w.CodePrHistoryResult()
+    await _ledger(cfg, four)
+    own = replace(_merged("fork/app", 3, 200), body="Loom-Run: own")  # past the window
+    await _ledger(other, own)
+    for of, n in ((cfg, 9), (other, 8)):
+        fields = {"org": of.org, "namespace": of.namespace, "number": n, "is_pr": True}
+        times = {"opened_at": NOW, "updated_at": NOW}
+        item = build_row("code_gh_items", **fields, **times, state="open", head_sha=f"{n}" * 40)
+        await CodeRepo().insert_rows("code_gh_items", [item])
+
+    ago = NOW - timedelta(days=4)
+    for run_id, sha, branch in (("pushed", "c", "fix"), ("open", "9", ""), ("own open", "8", "")):
+        commit = run_links.CommitRef(sha * 40, branch, "s", ago)
+        assert await run_links.record(_run(cfg, run_id, branch), [commit], None) == 1
     with monkeypatch.context() as mp:  # an older build held nothing
         mp.setattr(source_step, "held", lambda *_a: contextlib.nullcontext())
-        await run_links.resolve_pending(cfg, CodeRepo(), result)
-    assert (result.errors, result.links_resolved) == ([], 1)
-    await run_links.record_trailers(
-        cfg, [four, replace(MERGED["fork/app"][0], body="Loom-Run: own")]
-    )
-    await run_links.record(ref("both"), [], 4)
-    assert await linked() == {
-        "both": [(4, "explicit")],
-        "own": [(3, "trailer")],
-        "pushed": [(4, "branch")],
-        "told": [(4, "trailer")],
+        for of in (cfg, other):
+            result = w.CodePrHistoryResult()
+            mp.setattr(run_links, "trunk_namespace_of", lambda _o, _n, ns=of.namespace: ns)
+            await run_links.resolve_pending(of, CodeRepo(), result)
+            assert result.errors == []
+    cut = replace(_merged("org/app", 6, 3), body="Loom-Run: cut")
+    await run_links.record_trailers(cfg, [four, cut])
+    await run_links.record_trailers(other, [own])
+    own_word = {"pr_number": 4, "state": "linked", "source": "explicit", "sha": "", "branch": ""}
+    facts = {"merged": True, "merge_sha": "a" * 40, "merged_at": four.merged_at}
+    clock = {"recorded_at": four.merged_at, "version": time.time_ns()}
+    both = run_links._link(_run(cfg, "both"), **own_word, **facts, **clock, source_class="asserted")
+    await run_links.store.insert_links(get_client(), [both])  # as an older build copied them
+    kept = {
+        "own": (3, "linked", "trailer", True),
+        "own open": (8, "linked", "sha", False),
+    }
+    assert await _links(cfg) == kept | {
+        "both": (4, "linked", "explicit", True),
+        "told": (4, "linked", "trailer", True),
+        "cut": (6, "linked", "trailer", True),
+        "pushed": (4, "linked", "branch", True),
+        "open": (9, "linked", "sha", False),
     }
 
-    assert (await w.run_pass()).errors == []
-    assert await _titles(cfg) == FORKS_OWN
-    assert await linked() == {"both": [(4, "explicit")], "own": [(3, "trailer")]}
-    rows = await get_client().query_all(
-        "SELECT run_id, state, merged FROM loom.code_run_links FINAL"
-        " WHERE org = {org:String} AND repo_id = {r:String} AND state != 'moved' ORDER BY run_id",
-        {"org": cfg.org, "r": repo_id},
-    )
-    assert [(r["run_id"], r["state"], bool(r["merged"])) for r in rows] == [
-        ("both", "linked", False),
-        ("own", "linked", True),
-        ("pushed", "pending", False),
-    ]
+    assert await source_step.settle(cfg, CodeRepo()) == ""
+    waiting = (0, "pending", "", False)
+    assert await _links(cfg) == kept | {
+        "both": (4, "linked", "explicit", False),
+        "pushed": waiting,
+        "open": waiting,
+    }
     # fork/app's own 4 names the run in turn: its marker is written.
     await run_links.record_trailers(cfg, [replace(MERGED["fork/app"][1], body="Loom-Run: told")])
-    assert (await linked())["told"] == [(4, "trailer")]
+    assert (await _links(cfg))["told"] == (4, "linked", "trailer", True)
+
+
+async def test_a_run_that_names_a_pr_meanwhile_brings_no_merge_facts_back(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    runs: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step runs between the read of the run's trailer marker and the write of the
+    explicit one that replaces it."""
+    cfg = entry()
+    await _older_build_read(cfg)
+    four = replace(_merged("org/app", 4, 3), body="Loom-Run: both")
+    await run_links.record_trailers(cfg, [four])
+    real = run_links.store.link_set
+
+    async def step_after(*a: Any, **k: Any) -> Any:
+        stored = await real(*a, **k)
+        assert [r["source"] for r in stored] == ["trailer"]
+        assert await source_step.settle(cfg, CodeRepo()) == ""
+        return stored
+
+    monkeypatch.setattr(run_links.store, "link_set", step_after)
+    await run_links.record(_run(cfg, "both"), [], 4)
+    assert await _links(cfg) == {"both": (4, "linked", "explicit", False)}
+
+
+async def test_a_walk_that_outlived_its_configuration_does_not_switch_back(
+    settled_entry: RepoConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass read fork/app and kept the entry for its walk; the remote moved to team/app
+    before the walk began. Nor does a server whose registry snapshot is older switch it."""
+    cfg, walkable = settled_entry, []
+    await w._sync_entry(cfg, CodeRepo(), w.CodePrHistoryResult(), walkable)
+    assert walkable == [cfg]
+    assert await _moves_to(cfg, "team/app") == ""
+    row = {"org": cfg.org, "namespace": cfg.namespace, "number": 1, "title": "team/app 1"}
+    row |= {"opened_at": NOW, "updated_at": NOW}
+    await CodeRepo().insert_rows("code_gh_items", [build_row("code_gh_items", **row)])
+
+    result = w.CodePrHistoryResult()
+    await w._backfill_windows(walkable, CodeRepo(), w._pass_budget(), result)
+    assert "its remote has changed" in result.note
+
+    [moved] = registry_repos()
+    set_registry_repos([cfg], frozenset())
+
+    async def read_registry() -> bool:
+        set_registry_repos([moved], frozenset())
+        return True
+
+    monkeypatch.setattr(repo_registry, "read_registry", read_registry)
+    assert "its remote has changed" in await source_step.settle(cfg, CodeRepo())
+    assert (await _titles(cfg))["code_gh_items"] == ["team/app 1"]
+    assert (await _state(cfg))["pr_history_source"] == "team/app"
+
+
+async def test_a_backport_verdict_goes_with_either_history(
+    settled_entry: RepoConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A verdict is made of the trunk's history and its release branch's: the step of the
+    branch deletes it, and one computed while the branch's source moved is not stored."""
+    from server.code.workers import backport_gaps as gaps
+
+    cfg = settled_entry
+    release = replace(cfg, namespace=f"{cfg.namespace}-1-0", git_branch="1.0")
+    await CodeRepo().set_state(cfg.org, release.namespace, source_step.STATE_KEY, "fork/app")
+    moves: list[str] = []
+
+    async def fixes(*_a: Any, **_k: Any) -> dict[int, dict[str, Any]]:
+        return {4: {"labels": ["pr-must-backport"], "title": "4", "merged_at": NOW}}
+
+    async def verdict(_req: Any) -> Any:
+        if moves:
+            assert await _moves_to(release, moves.pop()) == ""
+        row = {"namespace": release.namespace, "branch": "1.0", "verdict": "covered"}
+        branches = [row | {"epistemic": "exact"}]
+        return SimpleNamespace(branches=branches, fix={}, causes=[], tracker_unavailable=False)
+
+    monkeypatch.setattr(gaps, "collect_fixes", fixes)
+
+    async def refresh(branch: RepoConfig) -> None:
+        store = backport_gaps.CodeBackportGapsRepo()
+        out = gaps.BackportGapsResult()
+        await gaps.refresh_namespace(
+            cfg, [branch], store, CodeRepo(), result=out, now=NOW, runner=verdict
+        )
+
+    await refresh(release)
+    assert (await _verdicts(cfg))[4].settled
+    assert await _moves_to(release, "team/app") == ""
+    assert await _verdicts(cfg) == {}
+
+    moves.append("late/app")
+    with pytest.raises(source_step.SourceMoved):
+        await refresh(replace(release, git_remote="https://github.com/team/app.git"))
+    assert moves == [] and await _verdicts(cfg) == {}
