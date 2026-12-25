@@ -81,8 +81,10 @@ class Bucket(httpx.AsyncBaseTransport):
         self.instead: dict[tuple[str, str], httpx.Response] = {}
         # A `Content-Length` sent in place of the body's own, by bucket and key.
         self.lengths: dict[tuple[str, str], str] = {}
-        # The objects whose GET is answered only after a minute, by bucket and key.
+        # The objects whose GET is answered only after a minute, by bucket and key, and
+        # the seconds every GET waits before it is answered, a round trip to the store.
         self.stalled: set[tuple[str, str]] = set()
+        self.round_trip_s = 0.0
         # The bytes one chunk of a body holds, and the bytes of bodies that were read.
         self.chunk = 64 * 1024
         self.read = 0
@@ -114,6 +116,8 @@ class Bucket(httpx.AsyncBaseTransport):
         named = self._named(request)
         if named in self.stalled:
             await asyncio.sleep(60)
+        if self.round_trip_s:
+            await asyncio.sleep(self.round_trip_s)
         if named in self.instead:
             return self.instead[named]
         data = self.objects.get(named)

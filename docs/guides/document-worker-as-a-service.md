@@ -1660,16 +1660,15 @@ instead of `object_missing`.
   fail at every turn never keep it from the rows after them.
 - **It reads a file only when the turn has time for it.** The time is the file's size at
   4 MiB a second, plus two minutes, which the put after the upload keeps. With less
-  left, a turn that read a row before this one and moved its place in the listing on
-  commits its place right before this row and ends `partial` before the read, so the
-  next turn starts at the row. Ending gains nothing when the turn read no row before it,
-  or is still at the place it started from: the next turn would reach the row no sooner.
-  Such a turn counts the file `too_large`, commits its place past that row and goes on.
-  A turn that goes on with a walk lists the newest rows again first, and when they are
-  current that leaves its place where it started. A file larger than any turn can carry
-  is counted `too_large` and passed. A read slower than 4 MiB a second that is still
-  going two minutes before the turn's end is cut there, Loom stores nothing of it, and
-  the turn treats the file as one it had no time for.
+  left, a turn that read another row of the same page before this one commits its place
+  right before this row and ends `partial` before the read, so the next turn starts at
+  the row. A turn that read no row of the page before it would gain the next turn
+  nothing by ending: that turn would start where the page does, after reading the rows
+  written to the table since. It counts the file `too_large`, commits its place past
+  that row and goes on. A file larger than any turn can carry is counted `too_large` and
+  passed. A read slower than 4 MiB a second that is still going two minutes before the
+  turn's end is cut there, Loom stores nothing of it, and the turn treats the file as
+  one it had no time for.
 - **It retires a copy by its row.** A row marked deleted loses its copy, and with
   `deletion_mode: snapshot` so does a row the table no longer holds. An object missing
   from its bucket never retires a copy.
@@ -1710,7 +1709,7 @@ reason of `sync.unconverted_reasons`, except a file waiting for its transcriptio
 | An audio or video file waiting for transcription                                                                    | Counted in `sync.pending_transcription`, and not read again while it waits.                                                                                    |
 | The upload was gone before its put                                                                                  | Counted `failed`.                                                                                                                                              |
 | Loom answers `OVERLOADED` to the file's put or upload, or `extractor_unavailable` to a put of it (below)            | The turn ends `failed` with `internal` at that row, and the cursor stays before it: the next turn, after its wait, lists the row again and the rows after it.  |
-| `extractor_unavailable` to the put naming the upload, before the turn read another row (below)                      | Counted `failed`; the turn commits its place past the row and goes on. A later row answered so ends the turn `internal`, with its place right before that row. |
+| `extractor_unavailable` to the put naming the upload, before the turn read another row of its page                  | Counted `failed`; the turn commits its place past the row and goes on. A later row answered so ends the turn `internal`, with its place right before that row. |
 | 429, or 503 with `Retry-After`                                                                                      | The turn ends `failed` with `rate_limited`.                                                                                                                    |
 | A connection that fails, a private address the block does not allow, a redirect, 408, 5xx or another status not 200 | The turn ends `failed` with `upstream_unavailable`.                                                                                                            |
 | A credential file that cannot be read                                                                               | The turn ends `needs_reconnect`.                                                                                                                               |
@@ -1721,11 +1720,12 @@ Loom answers `OVERLOADED` while it is busy or in a rollout, and `extractor_unava
 when no extractor answered: it is busy or unreachable, or did not finish the file. A
 file the extractor never finishes is answered so at each turn, and would hold every turn
 at its row. So when the put naming a file's upload is answered `extractor_unavailable`,
-a turn that read a row before it and moved its place on commits its place right before
+a turn that read another row of the same page before it commits its place right before
 the row and ends `internal`, so the next turn starts at the row. A turn that read no row
-before it, or is still at the place it started from, would only meet the row again at
-the next turn: it passes the row. A passed row is read again when a listing next names
-it, at the next full listing at the latest.
+of the page before it would only meet the row again at the next turn: it passes the row.
+The row's own read counts, so a turn passes one row of a page at most and ends at the
+next, as at every row while no extractor answers. A passed row is read again when a
+listing next names it, at the next full listing at the latest.
 
 A store refuses every request the credential signs, not one object, with the error codes
 `InvalidAccessKeyId`, `SignatureDoesNotMatch` (a wrong secret), `ExpiredToken`,
@@ -1789,12 +1789,12 @@ The reasons are `size differs`, `sha256 differs`, `served encoded`, `missing` (4
 `refused by the bucket` (any other refusal of the object), `outside the buckets`,
 `invalid <column>`, `no current row` for a `--row` the table holds no current row of,
 and a turn's error code, such as `upstream_unavailable` or `reconnect_required`, for a
-read that failed as a turn's would. The checks have two minutes, plus the time
-`--max-bytes` takes at 4 MiB a second, the slowest read a turn plans for. The rows
-checked by then are reported, and the rest, a read still going among them, count as
-`<n> rows not fetched: out of time`, which fails the check: the store or the table
-answered slower than a turn plans for, and a turn would cut those reads too. A check
-whose byte bound alone left every row unread prints
+read that failed as a turn's would. The checks have two minutes, plus two seconds for
+each sampled row's request and the time `--max-bytes` takes at 4 MiB a second, the
+slowest read a turn plans for. The rows checked by then are reported, and the rest, a
+read still going among them, count as `<n> rows not fetched: out of time`, which fails
+the check: the store or the table answered slower than a turn plans for, and a turn
+would cut those reads too. A check whose byte bound alone left every row unread prints
 `INFO object_rows: <n> rows not fetched: past --max-bytes <bound>`, and counts neither
 way.
 

@@ -2312,3 +2312,66 @@ async def test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again(
     named_again = "unchanged" if newest == "current" else "no_extractor"
     assert (again.counts[named_again], again.counts[passed]) == (1, 1)
     assert sorted(loom.copies) == ["row-1", "row-2", *copied]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "error", "passed"),
+    [
+        ("extractor", "internal", "failed"),
+        ("signature", "reconnect_required", "object_refused"),
+        ("time", "", "too_large"),
+    ],
+)
+async def test_a_resumed_walk_passes_a_file_at_a_page_head_while_rows_are_written(
+    password: Path, key_file: Path, refusal: str, error: str, passed: str
+) -> None:
+    """Fails when a turn that resumes a walk ends at a file it gives up at the head of a
+    walk page because its listing by change fetched a row written since the last turn:
+    with a row written before every turn, every turn would end at the file, and no row
+    older than it would ever be copied. The turn that fetched a row of the file's page
+    before it ends there, and the next one, which fetches a newer row first, passes the
+    file and copies the rows after it. The refusals are those of
+    `test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again`."""
+    file_key = "calls/Week 3 review.pdf"
+    loom, store, table = _Held(), _store(), Table()
+    loom.features = ["originals"]
+
+    def write(n: int) -> None:
+        """Write row `n` and its object, older than row `n + 1` by more than the lookback."""
+        store.put(f"calls/{n}.pdf", _PDF)
+        table.rows.append(_object_row(f"row-{n}", START_MS + n * 100_000, f"calls/{n}.pdf", _PDF))
+
+    size = len(_PDF)
+    if refusal == "extractor":
+        loom.upload_answers["row-3"] = "extractor_unavailable"
+    elif refusal == "signature":
+        refused = b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
+        store.instead["team-recordings", file_key] = httpx.Response(403, content=refused)
+    else:
+        window = loom.turn_ends_in_s - COMMIT_RESERVE_S - ORIGINAL_RESERVE_S
+        size = window * ORIGINAL_MIN_BYTES_PER_S
+    store.put(file_key, _PDF)
+    table.rows.append(_object_row("row-3", START_MS + 300_000, file_key, _PDF, size_bytes=size))
+    for n in (1, 2, 4, 5, 6):
+        write(n)
+    # The rows the turn fetches before the file read nothing of the bucket.
+    loom.probe_answers = dict.fromkeys(["row-4", "row-7", "row-8"], "no_extractor")
+    held = _manifest(password, key_file, page_rows=2)
+    # The walk's first page is read, and its second fails.
+    table.instead[("walk", 2)] = httpx.Response(503)
+    first = await _turn(loom, table, held, store=store)
+    assert (first.error, sorted(loom.copies)) == ("upstream_unavailable", ["row-5", "row-6"])
+
+    write(7)
+    resumed = await _turn(loom, table, held, store=store)
+
+    assert (resumed.error, resumed.listing) == (error, "partial")
+    assert resumed.counts["no_extractor"] == 2 and resumed.counts[passed] == 0
+    assert json.loads(loom.checkpoint)["down"] == [START_MS + 400_000, "cm93LTQ="]
+
+    write(8)
+    again = await _turn(loom, table, held, store=store)
+
+    assert again.error == ""
+    assert (again.counts["no_extractor"], again.counts[passed]) == (2, 1)
+    assert sorted(loom.copies) == ["row-1", "row-2", "row-5", "row-6"]

@@ -12,8 +12,8 @@ sent nothing.
 
 The cases skip when the server's extractor declares no PDF (`no_extractor`), and the
 per-document case where the server does not require sign-in or takes no new mirrored
-source, as the table contract's does. The tests import the worker package, which is
-installed beside the server:
+source, as the table contract's does: that case runs in CI's auth-on step with mirrored
+sources on. The tests import the worker package, which is installed beside the server:
 `uv pip install --python .venv/bin/python --no-deps -e ./source_worker`."""
 
 from __future__ import annotations

@@ -642,6 +642,27 @@ async def test_a_file_given_up_moves_the_cursor_past_it_and_a_later_one_ends_the
     assert [c["counts"]["passed"] for c in server.commits] == [1, 1, 2, 2]
 
 
+async def test_a_turn_that_ends_at_a_file_commits_the_position_past_an_excluded_row() -> None:
+    """Fails when a turn that ends at a file it gave up commits the position before an
+    excluded row listed ahead of the file while it counts that row passed: the next turn
+    would list the row again and count it a second time in the listing's progress. The
+    commit at the file passes the rows up to it, the excluded one included, and the next
+    turn's commits pass the rest."""
+    server, files = _FileServer(), _Files({key: key.encode() for key in "abcd"})
+    files.page_size, server.excluded = 4, ["b"]
+    server.upload_answers["c"] = "extractor_unavailable"
+
+    report = await _file_turn(server, files)
+
+    assert (report.error, server.checkpoint, files.opened) == ("internal", "2", ["a", "c"])
+
+    server.upload_answers.clear()
+    report = await _file_turn(server, files)
+
+    assert files.started[-1] == "2" and sorted(server.copies) == ["a", "c", "d"]
+    assert [c["counts"]["passed"] for c in server.commits] == [2, 2, 2, 2]
+
+
 @pytest.mark.parametrize("cut", ["turn", "reader"])
 async def test_a_file_read_too_slowly_as_a_turns_first_row_is_too_large(
     cut: Literal["turn", "reader"],

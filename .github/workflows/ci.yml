@@ -1634,6 +1634,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_table_contract.py::test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names
+          tests/integration/test_worker_manifest_objects.py::test_a_manifest_row_whose_list_is_stale_is_read_from_no_bucket
           tests/integration/test_access_explain.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py

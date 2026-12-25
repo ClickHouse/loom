@@ -62,6 +62,9 @@ _DESCRIPTION: Final = (
 # The seconds the checks may take together, besides the reads of a manifest's objects:
 # the rows `object_rows` has not reached by then are counted as not fetched, and fail it.
 CHECK_SECONDS: Final = 120
+# The seconds a sampled row's read may take besides its bytes: the request's round trip
+# to the store, with room for a slow one. `object_rows` reads its rows one at a time.
+ROW_SECONDS: Final = 2
 _NOT_TABLE: Final = "table-check reads a table profile"
 
 
@@ -159,8 +162,10 @@ async def run_checks(
         profiled = Finding("profile", "PASS", source.declared())
         seconds: float = CHECK_SECONDS
         if source.reads_objects:
-            # Each object is read whole, at the slowest rate a turn plans for.
-            seconds += sample.max_bytes / ORIGINAL_MIN_BYTES_PER_S
+            # Each object is read whole, at the slowest rate a turn plans for, by a
+            # request of its own.
+            rows = len(sample.ids) or sample.rows
+            seconds += sample.max_bytes / ORIGINAL_MIN_BYTES_PER_S + rows * ROW_SECONDS
         deadline = asyncio.get_running_loop().time() + seconds
         checked = await source.check(item or source.items[0], deadline=deadline, sample=sample)
         return [profiled, *checked]

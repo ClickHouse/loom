@@ -768,7 +768,9 @@ def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
         store.put("calls/week-5.pdf", b"the deck of week 6")
     store.stalled.add(("team-recordings", "calls/week-3.pdf"))
     held = _manifest(password, credential(tmp_path / "objects.json"))
+    # A second for the checks, and none for a row's request: the stalled read is cut then.
     monkeypatch.setattr(table_check, "CHECK_SECONDS", 1)
+    monkeypatch.setattr(table_check, "ROW_SECONDS", 0)
 
     code, lines, _ = _check(
         monkeypatch, capsys, Table(rows), held, "--max-bytes", "1024", store=store
@@ -793,6 +795,30 @@ def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
         "week-4.pdf",
         "week-3.pdf",
     ]
+
+
+def test_many_small_objects_each_get_the_time_of_their_request(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when the checks' time grows with the bytes they may read but not with the
+    rows they read: many small objects, each read after a round trip a turn takes in its
+    stride, would run past it and fail the check as rows not fetched."""
+    store = Bucket()
+    store.round_trip_s = 0.05
+    rows = _clean(store, 30)
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+    # A second for the checks and the bytes: the time of 20 of the store's round trips.
+    monkeypatch.setattr(table_check, "CHECK_SECONDS", 1)
+
+    code, lines, _ = _check(
+        monkeypatch, capsys, Table(rows), held, "--rows", "30", "--max-bytes", "1024", store=store
+    )
+
+    assert (code, lines[-2]) == (0, "PASS object_rows: 30 rows match their objects (561 B read)")
+    assert len(store.requests) == 30
 
 
 @pytest.mark.parametrize("fault", ["credential", "address"])
