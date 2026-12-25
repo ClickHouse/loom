@@ -1742,13 +1742,14 @@ or an unlogged Postgres table, a delivery table or an erasure scope type has no 
 change that adds a mechanism adds its row and its case. A row may instead state why no case
 is needed. On content shards the census also lists each table the content-shard schema
 creates, each worker of `server/workers/registry.py` whose module is a content module or
-imports one, and each lease kind in the `LEASE_KINDS` tuple a content module must assign
-when it imports `server/core/leases.py`, as must each module of its package it imports,
-where a lease helper sits. A content module imports the content directory, or a content
-module of its own package under `server/` (such as `server/knowledge/`), at any depth: a
-worker sits a few imports above the store module that reads a shard. Each needs a content
-case that covers it or a row; a row may name the change whose case will cover it, and only a
-case of that change replaces it.
+imports one, and each lease kind in a module's `LEASE_KINDS` tuple. A content module imports
+the content directory, or a content module of its own package under `server/` (such as
+`server/knowledge/`), at any depth: a worker sits a few imports above the store module that
+reads a shard. A module that imports `server/core/leases.py` must assign `LEASE_KINDS` when
+it imports the directory, is a module of its package that such a module imports (where a
+lease helper sits) or is a content worker's module. Each such table, worker and lease kind
+needs a content case that covers it or a row; a row may name the change whose case will
+cover it, and only a case of that change replaces it.
 
 `scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
 one owner, the change that adds the mechanism it faults, and lands with that change; the

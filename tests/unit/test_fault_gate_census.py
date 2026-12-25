@@ -6,11 +6,12 @@ claiming a case its profile's timeline does not run. The rows name the weaker gu
 ClickHouse-only documents, which its profile checks in its place.
 
 Content shards: a planted shard table, content lease kind or content worker fails until a
-content case lists it or a row names it, and a content module that imports the leases
-declares its lease kinds in a tuple the census reads. A module that imports a content module
-of its own domain is one too, and a lease helper a content module imports declares its
-kinds; the closure stops at the domain. A row its owner's case covers must go, a case of
-another owner does not replace it, and a mechanism the plan gives one owner needs that
+content case lists it or a row names it. A content module imports the content directory or a
+content module of its own domain; the closure stops at the domain. A module that imports the
+leases declares its lease kinds in a tuple the census reads when it imports the directory,
+is a module of its domain such a module imports (a lease helper) or is a content worker's
+module; other content modules are not asked. A row its owner's case covers must go, a case
+of another owner does not replace it, and a mechanism the plan gives one owner needs that
 owner's case or row, beside which other owners' cases may list it."""
 
 from __future__ import annotations
@@ -254,12 +255,49 @@ def test_a_worker_and_a_lease_helper_a_few_imports_from_the_directory_count(tree
     ]
 
 
+def test_lease_kinds_are_read_near_the_directory_not_across_its_closure(tree: Path) -> None:
+    """With the directory planted in a module much of its domain imports, LEASE_KINDS is
+    asked of that module, the modules of its domain it imports and the content workers'
+    modules: not of the modules that import it, nor of those further below."""
+    app = "server/knowledge/app"
+    _plant(
+        tree,
+        f"{app}/planted_writes.py",
+        "from server.core import content_directory\nfrom server.knowledge.app import planted_helper\n",
+    )
+    leases = "from server.core import leases\n"
+    _plant(
+        tree, f"{app}/planted_helper.py", f"{leases}from server.knowledge.app import planted_deep\n"
+    )
+    _plant(tree, f"{app}/planted_deep.py", leases)
+    _plant(
+        tree,
+        f"{app}/planted_users.py",
+        f"{leases}from server.knowledge.app import planted_writes\n",
+    )
+    _plant(
+        tree,
+        f"{app}/planted_suite.py",
+        "from server.knowledge.app import planted_users, planted_checks\n",
+    )
+    _plant(tree, f"{app}/planted_checks.py", leases)
+    worker = "server/knowledge/workers/planted_pass.py"
+    _plant(tree, worker, f"{leases}from server.knowledge.app import planted_suite\n")
+    _plant_worker(tree, "planted_pass", "server.knowledge.workers.planted_pass")
+    assert census.check(tree, registered=()) == [
+        f"{app}/planted_helper.py imports server.core.leases and assigns no LEASE_KINDS",
+        f"{worker} imports server.core.leases and assigns no LEASE_KINDS",
+        "worker planted_pass has no fault case or census row",
+    ]
+
+
 def test_the_import_closure_stops_at_the_domain(tree: Path) -> None:
-    """Across domains nearly every module reaches every other, so a module of another
-    domain that imports a content module is no content module, and a lease module of another
-    domain a content module imports is not asked for its kinds. A worker's own module may
-    import a content module of any domain."""
+    """Across domains nearly every module reaches every other, so where two domains import
+    the directory, a module of one that imports a content module of the other is no content
+    module, and a lease module of one that a content module of the other imports is not
+    asked for its kinds. A worker's own module may import a content module of any domain."""
     _plant_module(tree, "LEASE_KINDS = ()\nfrom server.memory.app import other_lease\n")
+    _plant(tree, "server/memory/app/shard_reads.py", "from server.core import content_directory\n")
     _plant(tree, "server/memory/app/other_lease.py", "from server.core import leases\n")
     _plant(
         tree, "server/memory/app/reader.py", "from server.knowledge.app import planted_content\n"

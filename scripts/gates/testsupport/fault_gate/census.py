@@ -531,10 +531,13 @@ def lease_kinds(root: Path, sources: Iterable[_Source]) -> tuple[set[str], list[
             if _LEASES in imports:
                 problems.append(f"{where} imports {_LEASES} and assigns no {LEASE_KINDS}")
             continue
-        elements = value.elts if isinstance(value, ast.Tuple) else [value]
-        declared = [_lease_kind(tree, e) for e in elements]
-        if not isinstance(value, ast.Tuple) or None in declared:
-            problems.append(f"{where}:{value.lineno}: {LEASE_KINDS} is not a tuple of lease kinds")
+        unreadable = f"{where}:{value.lineno}: {LEASE_KINDS} is not a tuple of lease kinds"
+        if not isinstance(value, ast.Tuple):
+            problems.append(unreadable)
+            continue
+        declared = [_lease_kind(tree, e) for e in value.elts]
+        if None in declared:
+            problems.append(unreadable)
             continue
         kinds.update(k for k in declared if k)
     return kinds, problems
@@ -551,16 +554,20 @@ def workers(root: Path) -> dict[str, str]:
     return {str(ast.literal_eval(e.args[0])): str(ast.literal_eval(e.args[1])) for e in rows}
 
 
-def content_workers(root: Path, modules: set[str]) -> set[str]:
-    """The workers whose module is one of `modules` or imports one."""
-    found: set[str] = set()
+def content_workers(
+    root: Path, modules: set[str], sources: Mapping[str, _Source]
+) -> dict[str, _Source]:
+    """The workers whose module is one of `modules` or imports one, each with its module."""
+    found: dict[str, _Source] = {}
     for name, module in workers(root).items():
-        if module in modules:
-            found.add(name)
-            continue
-        path = root / Path(*module.split(".")).with_suffix(".py")
-        if path.is_file() and _imports(ast.parse(path.read_text())) & modules:
-            found.add(name)
+        source = sources.get(module)
+        if source is None:
+            path = root / Path(*module.split(".")).with_suffix(".py")
+            if not path.is_file():
+                continue
+            source = _source(path, path.read_text())
+        if module in modules or source.imports & modules:
+            found[name] = source
     return found
 
 
@@ -568,11 +575,13 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     """The content mechanisms in the tree as (kind, name), and what is wrong with a module's
     lease kinds.
 
-    A content module imports the content directory, or a content module of its own domain:
-    a worker or an app module sits a few imports above the store module that reads a shard.
+    A content module imports the content directory, or a content module of its own domain: a
+    worker or an app module sits a few imports above the store module that reads a shard.
     The closure stays within a domain, since across domains nearly every module reaches
-    every other. Lease kinds come from the content modules and from the modules of their
-    domain they import, at any depth, where a lease helper they call sits."""
+    every other. Lease kinds come from the modules that import the directory, the modules of
+    their domain they import (where a lease helper sits) and the content workers' own
+    modules, not from the whole closure: above a module much of its domain imports sits most
+    of the domain."""
     sources = content_sources(root)
     # Each module's imports of its own domain's modules, and the reverse.
     below = {
@@ -585,10 +594,13 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
             above[name].add(module)
     seeds = [m for m, s in sources.items() if CONTENT_DIRECTORY in s.imports]
     modules = _reach(seeds, above)
-    kinds, problems = lease_kinds(root, [sources[m] for m in sorted(_reach(modules, below))])
+    by_worker = content_workers(root, modules, sources)
+    asked = {sources[n].path: sources[n] for m in seeds for n in (m, *below[m])}
+    asked |= {s.path: s for s in by_worker.values()}
+    kinds, problems = lease_kinds(root, [asked[p] for p in sorted(asked)])
     found = {("table", t) for t in shard_tables(root)}
     found |= {("lease", k) for k in kinds}
-    found |= {("worker", w) for w in content_workers(root, modules)}
+    found |= {("worker", w) for w in by_worker}
     return found, problems
 
 
