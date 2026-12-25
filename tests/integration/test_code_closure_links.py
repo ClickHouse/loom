@@ -107,23 +107,18 @@ async def _written_by_an_older_build(entry: Any, change: Any) -> None:
     from server.code.store.index import CodeRepo
     from server.code.store.index.rows import pr_history_row
 
-    await CodeRepo().insert_rows(
-        "code_pr_history",
-        [
-            pr_history_row(
-                org=entry.org,
-                namespace=entry.namespace,
-                pr_number=change.number,
-                title=change.title,
-                body_excerpt=change.body,
-                author=change.author,
-                files=change.files,
-                merged_at=change.merged_at,
-                merge_commit_sha=change.merge_commit_sha,
-                linked=[ISSUE],
-            )
-        ],
+    row = pr_history_row(
+        org=entry.org,
+        namespace=entry.namespace,
+        pr_number=change.number,
+        title=change.title,
+        body_excerpt=change.body,
+        author=change.author,
+        files=change.files,
+        merged_at=change.merged_at,
+        merge_commit_sha=change.merge_commit_sha,
     )
+    await CodeRepo().insert_rows("code_pr_history", [row | {"linked_issues": [ISSUE]}])
 
 
 async def _synced(entry: Any, *changes: Any) -> None:

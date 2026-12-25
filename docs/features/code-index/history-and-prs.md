@@ -153,9 +153,8 @@ completes, an older PR may be missing from closure. A pass after which the ledge
 unchanged costs one aggregate read of it, and one whose new rows the sync already
 derived under the current rule costs a second, over the PRs' derivation records;
 otherwise, as for an entry that keeps cut PRs derived under an earlier rule, the pass
-reads every PR's version and record. The ledger's `linked_issues` column keeps the
-numbers of the entry's own repository that the rule reads from the description at sync
-time, which an earlier release reads during an upgrade.
+reads every PR's version and record. Nothing reads the ledger's `linked_issues` column,
+and a row the worker writes leaves it empty.
 
 ### History stays inside the indexed head
 
