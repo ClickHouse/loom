@@ -90,11 +90,11 @@ def record(
         _count(basis, kept, "written")
         return len(kept)
     except Exception as e:  # noqa: BLE001 — a credit must not fail the citing call
-        failed(basis, e)
+        record_failure(basis, e)
         return 0
 
 
-def failed(basis: Basis, error: BaseException) -> None:
+def record_failure(basis: Basis, error: BaseException) -> None:
     """Count credits of `basis` that could not be worked out or queued, and log it at most
     once a minute, naming the error's class only: no key or text."""
     metrics.record_citation_credit(basis=basis, kind="", outcome="error")

@@ -379,13 +379,55 @@ async def test_a_credit_that_fails_leaves_the_label_stored(
     monkeypatch.setattr(feedback.citation_credits, "live_items", unreadable)
     monkeypatch.setattr(
         feedback.citation_credits,
-        "failed",
+        "record_failure",
         lambda basis, error: failed.append((basis, type(error).__name__)),
     )
     world.answers(_answer_row(citations=CITED))
     out = await world.submit(_auth("bo@example.com"), label="correct")
     assert out.label == "correct" and len(world.labels()) == 1
     assert (failed, world.credits) == ([("person_label", "RuntimeError")], [])
+
+
+@pytest.mark.parametrize("raises", [False, True])
+async def test_a_credit_read_that_could_not_verify_a_grant_leaves_the_label_unmarked(
+    world: World, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    """A read beneath the credit's (the label scope of a document read) that hides a row
+    because a grant could not be read marks nothing: the credit does not decide the
+    label, whose own checks passed."""
+
+    async def unverified(org: str, namespace: str, items: Any) -> set[tuple[str, str]]:
+        fail_closed.note_answered_unverified()
+        if raises:
+            raise RuntimeError("the store")
+        return set()
+
+    monkeypatch.setattr(feedback.citation_credits, "live_items", unverified)
+    monkeypatch.setattr(feedback.citation_credits, "record_failure", lambda *_: None)
+    world.answers(_answer_row(citations=CITED))
+    await world.submit(_auth("bo@example.com"), label="correct")
+    assert len(world.labels()) == 1
+    assert not fail_closed.answered_unverified()
+
+
+async def test_a_label_request_marked_before_its_credit_stays_marked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The credit restores the mark as the label's checks left it, never clears it."""
+
+    async def label_credits(org: str, record: Any) -> list[CreditItem]:
+        assert fail_closed.answered_unverified()
+        return []
+
+    monkeypatch.setattr(feedback, "label_credits", label_credits)
+    world.answers(_answer_row(citations=CITED))
+    request_work.begin()
+    fail_closed.note_answered_unverified()
+    with _as(_auth("bo@example.com")):
+        await feedback.handle_assistant_feedback_submit(
+            AssistantFeedbackSubmitInput(org=ORG, run_id=RUN, label="correct")
+        )
+    assert fail_closed.answered_unverified()
 
 
 # How each run is out of the caller's reach: its answer row, if any, what the caller

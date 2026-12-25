@@ -208,12 +208,20 @@ async def label_credits(org: str, record: AnswerRecord) -> list[CreditItem]:
 
 async def _credit_label(org: str, record: AnswerRecord, labeler: Labeler) -> None:
     """Credit what a person's label stands behind against the answer's run, under the
-    person. Never fails the label, which is stored already."""
+    person. Never fails the label, which is stored already, nor marks the request
+    unverified: the label's own checks ran before, and a read beneath the credit's (the
+    label scope a document read takes, a memory row read) that could not verify a grant
+    credits nothing there without deciding the label."""
+    bag = request_work.current()
+    unverified = bag is not None and bag.answered_unverified
     try:
         items = await label_credits(org, record)
     except Exception as e:  # noqa: BLE001 — a credit must not fail the label
-        citation_credits.failed("person_label", e)
+        citation_credits.record_failure("person_label", e)
         return
+    finally:
+        if bag is not None:
+            bag.answered_unverified = unverified
     citation_credits.record(
         "person_label", items, org=org, run_id=record.run_id, bound_user=labeler.user_id
     )
