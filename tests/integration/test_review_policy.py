@@ -2613,7 +2613,9 @@ def _accepted(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _refused_item(space: _Space, item: dict[str, Any]) -> None:
+def _refused_item(
+    space: _Space, item: dict[str, Any], reason: str = review_policy.REVIEW_REQUIRED
+) -> None:
     """A service account's bulk accept of `item` answers 200 with the pair `failed`
     in the rule's words, and settles nothing."""
     answered = _bot(space, "conflicts.bulk_accept", {"items": [item]})
@@ -2622,7 +2624,7 @@ def _refused_item(space: _Space, item: dict[str, Any]) -> None:
     assert (out["resolved"], out["stale"], out["failed"]) == (0, 0, 1), out
     (result,) = out["results"]
     assert (result["memory_id"], result["peer_id"]) == (item["memory_id"], item["peer_id"])
-    assert (result["status"], result["reason"]) == ("failed", review_policy.REVIEW_REQUIRED)
+    assert (result["status"], result["reason"]) == ("failed", reason)
     assert _conflicted(space) == {"style", "style_v2"}
 
 
@@ -2909,16 +2911,25 @@ def test_a_service_account_settles_a_conflict_between_one_users_rows(space: _Spa
     assert _conflicted(space, user_id="u1") == set()
 
 
+@pytest.mark.parametrize(
+    ("settings", "reason"),
+    [
+        ({"review_policy": "independent"}, review_policy.REVIEW_REQUIRED),
+        ({"writer_proposals": "required"}, review_policy.MEMBER_REQUIRED),
+    ],
+)
 def test_a_service_accounts_bulk_accept_of_a_shared_pair_answers_it_failed_in_the_rules_words(
     space: _Space,
+    settings: dict[str, str],
+    reason: str,
 ) -> None:
     """Fails when a service account's bulk accept settles a shared pair under the rule,
     answers the pair with another status or message, or fails the whole call; and when
     the same item from a person no longer settles the pair."""
     first, second = _conflict(space)
-    space.turn("independent")
+    assert space.register(**settings).status_code == 200
     item = _accepted(first, second)
-    _refused_item(space, item)
+    _refused_item(space, item, reason)
 
     accepted = space.call("conflicts.bulk_accept", {"items": [item]}, "alice")
     assert (accepted["resolved"], accepted["results"][0]["status"]) == (1, "resolved"), accepted

@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.memory.domain import trust
@@ -276,7 +276,7 @@ def enforce_policy(
         raise AuthInsufficientError(message, reason="review_required")
 
 
-def refused(e: BaseException) -> bool:
+def refused(e: BaseException) -> TypeGuard[AuthInsufficientError]:
     """Whether `e` is the rule's refusal, and no other 403."""
     return isinstance(e, AuthInsufficientError) and e.extra.get("reason") == "review_required"
 

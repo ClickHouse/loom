@@ -297,14 +297,13 @@ is not a person where the rule is on:
 A background pass that the rule refuses counts the refusal as `review_required` in its
 result and goes on to its next row: the code-link pass that follows a rename.
 
-The rule is read at every write by a writer who is not a person and is never cached, so
-a write that begins after the rule was turned on is not served through any replica. When
-the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
-and stores nothing, whether the rule is on or off; a person's write is stored. A
-`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
-place of the 503: the pair with a reason that says to
-[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
-`code: "OVERLOADED"` and the 503's message in `detail`.
+Every shared write reads both review rules without a cache, including a write by a person.
+A write that begins after an admin changes a rule uses the new rule on every replica.
+If the read fails, the server stores nothing and returns 503 `OVERLOADED` with
+`retry_after_s: 1`, even when both rules are off. `conflicts.bulk_accept` marks the pair
+`failed` and asks the caller to [send it again](./conflicts-and-refusal.md#resolving-conflicts).
+`namespace.tune_apply` marks the guide draft `failed` with `code: "OVERLOADED"` and
+the message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 
