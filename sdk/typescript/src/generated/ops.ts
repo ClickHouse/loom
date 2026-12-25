@@ -11063,12 +11063,12 @@ export interface KnowledgeSourceRevalidation {
   /** When the last walk over every copy ended, ISO UTC; empty before the first one ends. */
   previous_rotation_ended_at?: string;
   /** How the last pass ended: complete, partial (stopped by the sync pass's bounds or the upstream's rate, so it retired nothing it was not through with) or error; e */
-  last_pass?: string;
+  last_pass?: "" | "complete" | "partial" | "error";
   /** The copies the last pass read again from the upstream. */
   last_checked?: number;
-  /** The copies it retired because the upstream answered them missing, a copy a legal hold keeps included. */
+  /** The copies it retired because the upstream answered them missing, with each copy whose retirement it deferred under a legal hold. */
   last_retired?: number;
-  /** The copies the upstream moved whose old address it retired, a copy a legal hold keeps included. */
+  /** The copies the upstream moved whose old address it retired, with each retirement it deferred under a legal hold. */
   last_moved?: number;
 }
 

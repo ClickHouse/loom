@@ -491,11 +491,53 @@ def test_an_address_an_item_moved_away_from_is_recorded_by_its_lookup(
     deletes = Deletes(set())
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    asyncio.run(source_sync.retire_confirmed(_source(), MOVED, run(), turn))
+    asyncio.run(source_sync.retire_confirmed(_source(), [MOVED], run(), turn))
     assert deletes.deleted == [MOVED] and turn.removed == 1
     recorded, settled = inserts
     assert [(r["cause"], _decided(r)) for r in recorded] == [("store_retired", Decided("lookup"))]
     assert _states(settled) == {MOVED: "removed"}
+
+
+def test_confirmed_addresses_are_recorded_a_page_at_a_time_and_counted_as_retired(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when each confirmed retirement writes its own two record inserts, or when an
+    address another writer holds now is answered as retired."""
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+
+    async def free(src: KnowledgeSource, uri: str) -> bool:
+        return uri != KEPT  # another writer holds it now
+
+    monkeypatch.setattr(source_sync, "_free", free)
+    turn = source_sync.TurnResult()
+    answer = asyncio.run(source_sync.retire_confirmed(_source(), [GONE, KEPT, MOVED], run(), turn))
+    assert answer == (3, {GONE, MOVED}) and turn.removed == 2
+    recorded, settled = inserts
+    assert _states(recorded) == {GONE: "candidate", KEPT: "candidate", MOVED: "candidate"}
+    assert _states(settled) == {GONE: "removed", KEPT: "cancelled", MOVED: "removed"}
+
+
+def test_confirmed_retirements_out_of_time_answer_how_far_they_got(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    turn = source_sync.TurnResult()
+    late = iter([False, True])
+    answer = asyncio.run(
+        source_sync.retire_confirmed(
+            _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: next(late)
+        )
+    )
+    assert answer == (1, {GONE}) and deletes.deleted == [GONE]
+    assert _states(inserts[-1]) == {GONE: "removed", MOVED: "cancelled"}
 
 
 def test_a_removed_or_paused_worker_source_still_names_its_profile() -> None:

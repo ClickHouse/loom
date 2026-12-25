@@ -126,11 +126,14 @@ def test_unread_holds_defer_and_retire_nothing(
 # ---- row 2: the address a written document moved away from ----
 
 
-def _moved(sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch) -> Any:
+def _moved(
+    sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch, *uris: str
+) -> tuple[source_sync.TurnResult, tuple[int, set[str]]]:
+    """`retire_confirmed` over `uris` (HELD by default): the turn, and what it answered."""
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    asyncio.run(source_sync.retire_confirmed(_source(), HELD, run(), turn))
-    return turn
+    answer = asyncio.run(source_sync.retire_confirmed(_source(), uris or [HELD], run(), turn))
+    return turn, answer
 
 
 def test_a_held_prior_address_is_deferred_not_retired(
@@ -138,7 +141,7 @@ def test_a_held_prior_address_is_deferred_not_retired(
 ) -> None:
     sync["held"] = held_on(HELD, no=9)
     deletes = Deletes(set())
-    turn = _moved(sync, deletes, monkeypatch)
+    turn, _ = _moved(sync, deletes, monkeypatch)
     assert deletes.deleted == [] and turn.deferred == 1
     assert records.deferrals[0]["docs"] == {HELD: (9,)}
     assert records.deferrals[0]["cause"] == "store_retired"
@@ -175,7 +178,7 @@ def test_a_hold_landing_before_the_retire_defers_it(
         return fresh
 
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    turn = _moved(sync, Deletes({HELD}), monkeypatch)  # the backstop refuses
+    turn, _ = _moved(sync, Deletes({HELD}), monkeypatch)  # the backstop refuses
     assert turn.deferred == 1 and records.deferrals[0]["docs"] == {HELD: nos}
 
 
@@ -186,8 +189,34 @@ def test_a_refused_unheld_address_is_not_recorded(
         return False
 
     monkeypatch.setattr(source_sync, "_free", not_ours)
-    turn = _moved(sync, Deletes(set()), monkeypatch)
+    turn, answer = _moved(sync, Deletes(set()), monkeypatch)
     assert records.deferrals == [] and (turn.removed, turn.deferred) == (0, 0)
+    assert answer == (1, set())  # done with, and neither retired nor deferred
+
+
+def test_held_addresses_are_deferred_in_one_write_and_the_others_retired(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    other = "kb://eng/held-too.md"
+    sync["held"] = held_on(HELD, other)
+    deletes = Deletes(set())
+    turn, answer = _moved(sync, deletes, monkeypatch, HELD, FREE, other)
+    (call,) = records.deferrals
+    assert call["docs"] == {HELD: (7,), other: (7,)} and deletes.deleted == [FREE]
+    assert (turn.removed, turn.deferred, answer) == (1, 2, (3, {HELD, FREE, other}))
+
+
+def test_an_address_whose_retirement_waits_on_the_hold_is_left_as_it_is(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    """Fails when a retirement confirmed again writes a second deferral, and its audit
+    row, for an address whose retirement already waits on the hold, or counts it."""
+    sync["held"] = held_on(HELD)
+    records.add(HELD, "store_retired")
+    deletes = Deletes(set())
+    turn, answer = _moved(sync, deletes, monkeypatch)
+    assert records.deferrals == [] and deletes.deleted == []
+    assert (turn.deferred, answer) == (0, (1, set()))
 
 
 # ---- row 4: the retirement queue, and a worker commit's reports ----

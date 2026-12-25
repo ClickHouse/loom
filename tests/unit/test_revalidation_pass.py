@@ -7,18 +7,20 @@ stopped; a legal hold deferring the retirement; and the status a source shows of
 
 Run over the fake page reader and test-kind revalidator of
 `tests/unit/test_revalidation_core.py`, with `source_sync.retire_confirmed` recording the
-addresses it is asked to retire, except where a hold defers the real one.
+addresses it is asked to retire, except where a case runs the real one over a recording
+delete.
 
 A defect these fail on: a pass that hands more than the setting allows or a copy checked
 within the age; a removal or move applied from a pass the revalidator or the budget
 stopped, or not applied by a complete one; a cursor moved past a reported copy a pass did
 not apply; a take that does not shrink after a cut or grow back after a complete pass; a
-held copy deleted; a retirement after the source was removed; a status block that counts
-what the pass did not retire."""
+held copy deleted, or deferred again by each rotation; a retirement after the source was
+removed; a status block that counts what the pass did not retire."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -202,37 +204,63 @@ async def test_a_deadline_before_the_first_copy_shrinks_to_the_least(world: _Wor
     assert _handed(rv) == [_uri(i) for i in range(50)]
 
 
+def _deletes(monkeypatch: pytest.MonkeyPatch, then: Callable[[], None] = lambda: None) -> Deletes:
+    """The source's real retirements (`retire_confirmed`) over a recording delete, which
+    calls `then` after each one."""
+    monkeypatch.setattr(source_sync, "retire_confirmed", _RETIRE_CONFIRMED)
+    deletes = Deletes(set())
+
+    async def delete(input: Any, *, review_route: str = "") -> Any:
+        out = await deletes(input, review_route=review_route)
+        then()
+        return out
+
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", delete)
+    return deletes
+
+
 async def test_the_turns_bounds_stop_the_retirements_before_the_next_report(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, sync: dict[str, Any], records: Records, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first retirement spends the turn's document bound: the copy after it waits,
     and the cursor stays before it."""
     _copies(world, 6)
     _registered(world, outcomes={"item-1": "gone", "item-4": "gone"})
     run = _pass()
-
-    async def retire_then_cut(src: Any, uri: str, r: Any, turn: Any) -> None:
-        world.retired.append(uri)
-        run.left = 0
-
-    monkeypatch.setattr(source_sync, "retire_confirmed", retire_then_cut)
+    deletes = _deletes(monkeypatch, then=lambda: setattr(run, "left", 0))
     _, state = await _phase(run=run)
     entry = _entry(state)
-    assert world.retired == [_uri(1)]
+    assert deletes.deleted == [_uri(1)]
     assert (entry["after"], entry["last"]["pass"], entry["take"]) == (_uri(3), "partial", 50)
     assert (entry["last"]["retired"], entry["previous_rotation_ended_at"]) == (1, "")
 
 
-async def test_a_held_gone_copy_is_deferred_and_kept(
+async def test_a_copy_no_longer_the_sources_is_left_and_not_counted(
+    world: _World, sync: dict[str, Any], records: Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _copies(world, 3)
+    _registered(world, outcomes={"item-0": "gone", "item-2": "gone"})
+    deletes = _deletes(monkeypatch)
+
+    async def free(src: Any, uri: str) -> bool:
+        return uri != _uri(2)  # another writer holds it now
+
+    monkeypatch.setattr(source_sync, "_free", free)
+    turn, state = await _phase()
+    assert deletes.deleted == [_uri(0)] and turn.removed == 1
+    entry = _entry(state)
+    assert (entry["last"]["pass"], entry["last"]["retired"]) == ("complete", 1)
+    assert world.counter.added["retired"] == 1
+
+
+async def test_a_held_gone_copy_is_deferred_once_and_kept(
     world: _World,
     sync: dict[str, Any],
     records: Records,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _copies(world, 3)
-    monkeypatch.setattr(source_sync, "retire_confirmed", _RETIRE_CONFIRMED)
-    deletes = Deletes(set())
-    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    deletes = _deletes(monkeypatch)
     sync["held"] = held_on(_uri(1))
     _registered(world, outcomes={"item-1": "gone"})
     turn, state = await _phase()
@@ -241,6 +269,11 @@ async def test_a_held_gone_copy_is_deferred_and_kept(
     assert call["docs"] == {_uri(1): (7,)} and call["cause"] == "store_retired"
     assert call["decided"] == Decided("lookup")
     assert _entry(state)["last"]["retired"] == 1
+    # A later rotation reads it again: its retirement already waits on the hold, so no
+    # second record and audit row is written, and the pass retired nothing.
+    turn, state = await _phase()
+    assert len(records.deferrals) == 1 and (turn.removed, turn.deferred) == (0, 0)
+    assert _entry(state)["last"]["retired"] == 0
 
 
 async def test_a_source_removed_during_the_rereads_retires_nothing(
@@ -264,7 +297,7 @@ async def test_a_failed_retirement_keeps_the_rotation_as_stored(
     _copies(world, 3)
     _registered(world, outcomes={"item-1": "gone"})
 
-    async def down(*a: Any) -> None:
+    async def down(*a: Any, **k: Any) -> None:
         raise ConnectionError("store down")
 
     monkeypatch.setattr(source_sync, "retire_confirmed", down)

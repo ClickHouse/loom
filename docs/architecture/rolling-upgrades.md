@@ -10799,16 +10799,11 @@ in ClickHouse as before.
        lease.
      - N-1 does not know the two settings; `loom settings` lists them on N alone.
 
-     - N's complete pass retires the copies the revalidator reported gone and the
-       addresses moved copies left. A build whose pass applies neither moves its cursor
-       past them, so they come back in the next rotation, when N's pass applies them; it
-       hands the setting's count whatever `take` holds, and keeps `take` as stored.
-
-     A rollback leaves `revalidate` unread and the retirements as they are, each with
-     the removal record and audit row of any sync retirement.
+     N's pass retires nothing and writes no alias (rule 597 adds what a complete pass
+     applies), so a rollback leaves `revalidate` unread and nothing else behind.
      `tests/unit/test_revalidation_core.py` (a state without the key starts a rotation,
-     and an unknown key in it stays) and `tests/unit/test_revalidation_pass.py` check
-     N's side; the mixed-version gate does not check this rule.
+     and an unknown key in it stays) checks N's side; the mixed-version gate does not
+     check this rule.
 
 517. **A keyed write applies once, and a keyed call fails closed** (migration
      `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
@@ -13032,6 +13027,26 @@ in ClickHouse as before.
      alone. `tests/unit/test_memory_vector_writes.py` checks the gate and
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
+
+597. **A complete revalidation pass retires the copies it confirmed gone or moved** (no
+     migration): once the revalidator has gone through every copy it was handed, N's
+     pass retires each copy reported gone and the address each moved copy left, and
+     keeps in the `revalidate` entry of the source's sync state `take`, the most copies
+     the next pass hands, and the pass's `last.retired` and `last.relocated`
+     ([revalidation](document-sources.md#revalidation)). N-1 is rule 516's N, whose pass
+     applies nothing. While both builds serve:
+     - N-1's pass moves its cursor past the copies reported gone or moved, so they come
+       back in the next rotation, when N's pass applies them.
+     - N-1 hands the setting's count whatever `take` holds, and writes the entry over
+       the one it read, so `take` stays. Its `last` holds no `retired` or `relocated`,
+       which N's status block reads as 0.
+     - A pass of either build and a turn of the other never overlap: both take the
+       source's turn lease.
+
+     A rollback leaves `take` unread and the retirements as they are, each with the
+     removal record and audit row of any sync retirement.
+     `tests/unit/test_revalidation_pass.py` and `tests/unit/test_revalidation_rotation.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

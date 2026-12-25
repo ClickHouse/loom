@@ -1911,31 +1911,86 @@ async def _retire_or_defer(
     refuses the delete, and holds that cannot be read (`held` None: the release leg judges
     the record once they read). Answers the documents retired and deferred."""
     namespace = home(src)[0]
-    hit = await _held_now(src, namespace, uri, held) if held is not None else {uri: ()}
+    hit = await _held_now(src, namespace, [uri], held) if held is not None else {uri: ()}
     if uri not in hit:
         if await retire_page(src, [uri], cause="store_retired", decided=decided, pass_id=pass_id):
             return 1, 0
-        hit = await _held_now(src, namespace, uri, None)  # refused: a hold landed since?
+        hit = await _held_now(src, namespace, [uri], None)  # refused: a hold landed since?
         if uri not in hit:
             return 0, 0  # no longer the source's
     return 0, await _defer_retired(src, {uri: hit[uri]}, decided, pass_id)
 
 
-async def retire_confirmed(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
-    """Retire the source's copy at `uri`, which a read of its own item decided: the item
-    moved away from it, or its upstream answered it gone (`_retire_or_defer`, decided by
-    lookup, which a legal hold defers). The address is the turn's, so `retire_absent`
-    leaves it."""
-    turn.addresses_touched.add(uri)
-    retired, deferred = await _retire_or_defer(
-        src,
-        uri,
-        document_removals.decided_for(src, "lookup"),
-        run.pass_id,
-        await _turn_holds(src, turn),
+async def retire_confirmed(
+    src: KnowledgeSource,
+    uris: Sequence[str],
+    run: Pass,
+    turn: TurnResult,
+    *,
+    out_of_time: Callable[[], bool] | None = None,
+) -> tuple[int, set[str]]:
+    """Retire the source's copies at `uris`, each decided by a read of its own item: the
+    item moved away from it, or its upstream answered it gone (by lookup). A copy a legal
+    hold covers, by any source tag of its head or its address, and every copy while the
+    holds cannot be read, gets a deferred `store_retired` record instead, which the
+    release leg retires once nothing holds it; one whose retirement already waits on a
+    hold is left as it is. The others are retired a page at a time (`retire_page`): a copy
+    no longer the source's is left alone, and one a hold placed since refused is deferred.
+    `out_of_time`, asked before each retirement, ends them early. The addresses are the
+    turn's, so `retire_absent` leaves them. Answers how many of `uris`, from the first, it
+    is done with, and the ones it retired or deferred."""
+    namespace = home(src)[0]
+    decided = document_removals.decided_for(src, "lookup")
+    turn.addresses_touched.update(uris)
+    held = await _turn_holds(src, turn)
+    kept: dict[str, tuple[int, ...]] = (
+        dict.fromkeys(uris, ()) if held is None else await _held_now(src, namespace, uris, held)
     )
-    turn.removed += retired
-    turn.deferred += deferred
+    waiting: set[str] = set()
+    if kept:
+        waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
+    applied = await _defer_confirmed(
+        src, {uri: nos for uri, nos in kept.items() if uri not in waiting}, decided, run, turn
+    )
+    free = [uri for uri in uris if uri not in kept]
+    tried = 0  # of `free`, from the first: `retire_page` asks `left` before each one
+
+    def left() -> bool:
+        nonlocal tried
+        if out_of_time is not None and out_of_time():
+            return True
+        tried += 1
+        return False
+
+    for page in itertools.batched(free, document_removals.MAX_ADDRESSES):
+        start = tried
+        retired = await retire_page(
+            src, page, cause="store_retired", decided=decided, pass_id=run.pass_id, out_of_time=left
+        )
+        turn.removed += len(retired)
+        applied |= retired
+        # Refused: no longer the source's, or a hold placed since keeps it.
+        if refused := [uri for uri in free[start:tried] if uri not in retired]:
+            now = await _held_now(src, namespace, refused, None)
+            applied |= await _defer_confirmed(src, now, decided, run, turn)
+        if tried < start + len(page):
+            return uris.index(free[tried]), applied
+    return len(uris), applied
+
+
+async def _defer_confirmed(
+    src: KnowledgeSource,
+    docs: Mapping[str, tuple[int, ...]],
+    decided: Decided,
+    run: Pass,
+    turn: TurnResult,
+) -> set[str]:
+    """`_defer_retired` for each of `docs` (address -> the holds covering it), a page at a
+    time, counted in the turn's `deferred`. Answers the addresses deferred."""
+    for page in itertools.batched(docs, document_removals.MAX_ADDRESSES):
+        deferring = {uri: docs[uri] for uri in page}
+        turn.deferred += await _defer_retired(src, deferring, decided, run.pass_id)
+    return set(docs)
 
 
 async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
@@ -1956,14 +2011,14 @@ async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
 
 
 async def _held_now(
-    src: KnowledgeSource, namespace: str, uri: str, held: HeldSet | None
+    src: KnowledgeSource, namespace: str, uris: Sequence[str], held: HeldSet | None
 ) -> dict[str, tuple[int, ...]]:
-    """The holds covering `uri` (from `held`, else read fresh); the address with none when
-    they cannot be read."""
+    """The held ones of `uris` with the holds covering each (from `held`, else read
+    fresh); every address with none when they cannot be read."""
     try:
-        return await legal_holds.held_documents(src.org, namespace, [uri], held=held)
+        return await legal_holds.held_documents(src.org, namespace, uris, held=held)
     except HoldsUnreadable:
-        return {uri: ()}
+        return dict.fromkeys(uris, ())
 
 
 async def file_gone(
@@ -2162,7 +2217,7 @@ async def _written(
     if prior is None and turn.room is not _Unread.UNREAD:
         turn.room -= 1
     if prior and prior["source_uri"] != uri:
-        await retire_confirmed(src, prior["source_uri"], run, turn)
+        await retire_confirmed(src, [prior["source_uri"]], run, turn)
 
 
 async def _rechecked(

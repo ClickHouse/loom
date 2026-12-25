@@ -219,10 +219,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
 
     async def retire_confirmed(
-        src: KnowledgeSource, uri: str, run: source_sync.Pass, turn: source_sync.TurnResult
-    ) -> None:
-        w.retired.append(uri)
-        turn.removed += 1
+        src: KnowledgeSource,
+        uris: Sequence[str],
+        run: source_sync.Pass,
+        turn: source_sync.TurnResult,
+        *,
+        out_of_time: Callable[[], bool] | None = None,
+    ) -> tuple[int, set[str]]:
+        for n, uri in enumerate(uris):
+            if out_of_time is not None and out_of_time():
+                return n, set(uris[:n])
+            w.retired.append(uri)
+            turn.removed += 1
+        return len(uris), set(uris)
 
     async def current(src: KnowledgeSource) -> KnowledgeSource:
         return src

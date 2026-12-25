@@ -410,9 +410,11 @@ runs none.
   address. Each retirement is decided by `lookup`, as a sync's own move check decides the
   retirement of the address an item left: a copy that is no longer the source's is left
   alone, and a copy a legal hold covers gets a deferred `store_retired` record instead,
-  which the hold's release retires. The source is read again before the first
-  retirement, so one removed during the re-reads retires nothing. A copy is retired only
-  by that per-item answer, never for being absent from a listing.
+  which the hold's release retires, unless its retirement already waits on a hold, so a
+  held copy read again in a later rotation writes no second record. The held copies are
+  deferred together and the others retired a page at a time. The source is read again
+  before the first retirement, so one removed during the re-reads retires nothing. A copy
+  is retired only by that per-item answer, never for being absent from a listing.
 - **What a partial pass keeps.** A pass the revalidator ended early applies no `gone` and
   no `moved`, not even for the copies before the stop: a stop often follows an auth or
   rate failure the revalidator may have misread. Its cursor moves only over the copies it
@@ -439,8 +441,8 @@ runs none.
   not know is kept as stored. `knowledge.source.list` and `knowledge.source.inspect` show
   it as `sync.revalidated`: when the rotation in progress started, when the previous one
   ended, the last pass's outcome, the copies it read again (`last_checked`), and those it
-  retired as gone (`last_retired`) or moved (`last_moved`), a copy a legal hold keeps
-  included; null before the first pass and for a mirrored source. The dashboard's source
+  retired as gone (`last_retired`) or moved (`last_moved`), each retirement it deferred
+  under a legal hold included; null before the first pass and for a mirrored source. The dashboard's source
   details show it as one Recheck line. One `info` line per pass gives the counts and no
   address, and `loom.knowledge.revalidation` counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's

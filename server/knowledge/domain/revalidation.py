@@ -24,7 +24,7 @@ import bisect
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Final, Literal, get_args
 
 MARKS_MAX = 24  # not a setting: marks a rotation keeps, halved when over, the last kept
 PAGE = 500  # not a setting: copies one page read returns
@@ -32,7 +32,9 @@ SCAN_PAGES = 40  # not a setting: pages one pass reads, so it scans 20,000 copie
 TAKE_MIN = 50  # not a setting: the fewest copies a pass hands after the turn's bounds stopped one
 
 STATE_KEY = "revalidate"  # the sync state's key of the rotation
-PASSES = ("complete", "partial", "error")  # how a pass ended, as its `last` entry says
+# How the last pass ended, as its `last` entry says; '' before the first.
+LastPass = Literal["", "complete", "partial", "error"]
+LAST_PASSES: Final = get_args(LastPass)  # a tuple: `in` never hashes a malformed value
 
 Verdict = Literal["due", "young_check", "young_write"]
 
@@ -218,7 +220,7 @@ def shown(stored: Any) -> dict[str, Any] | None:
     return {
         "rotation_started_at": r.rotation_started_at,
         "previous_rotation_ended_at": r.previous_rotation_ended_at,
-        "last_pass": outcome if outcome in PASSES else "",
+        "last_pass": outcome if outcome in LAST_PASSES else "",
         "last_checked": count("checked", "skipped", "gone", "moved"),
         "last_retired": count("retired"),
         "last_moved": count("relocated"),

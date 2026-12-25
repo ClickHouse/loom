@@ -46,6 +46,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
+from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -823,7 +824,7 @@ class KnowledgeSourceRevalidation(BaseModel):
         description="When the last walk over every copy ended, ISO UTC; empty before the "
         "first one ends.",
     )
-    last_pass: str = Field(
+    last_pass: LastPass = Field(
         default="",
         description="How the last pass ended: complete, partial (stopped by the sync "
         "pass's bounds or the upstream's rate, so it retired nothing it was not through "
@@ -835,14 +836,14 @@ class KnowledgeSourceRevalidation(BaseModel):
     last_retired: int = Field(
         default=0,
         ge=0,
-        description="The copies it retired because the upstream answered them missing, a "
-        "copy a legal hold keeps included.",
+        description="The copies it retired because the upstream answered them missing, "
+        "with each copy whose retirement it deferred under a legal hold.",
     )
     last_moved: int = Field(
         default=0,
         ge=0,
-        description="The copies the upstream moved whose old address it retired, a copy a "
-        "legal hold keeps included.",
+        description="The copies the upstream moved whose old address it retired, with "
+        "each retirement it deferred under a legal hold.",
     )
 
 

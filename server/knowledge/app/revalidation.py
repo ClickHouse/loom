@@ -209,17 +209,18 @@ async def run_phase(
         _record(turn, stored, None, "error", RevalidateResult(), _Applied())
         return
     picked = scan.picked
-    stopped = result.stopped or ("deadline" if applied.done < len(picked) else "")
-    if stopped:
-        # A stopped revalidator: past the copies it got through, up to the first it
-        # reported gone or moved, which only a complete pass applies. A stopped applying:
-        # up to the first copy it did not apply. Either copy is handed first next time.
-        done = _checked_prefix(picked, result) if result.stopped else applied.done
+    if result.stopped:
+        # Past the copies the revalidator got through, up to the first it reported, which
+        # only a complete pass applies; `take` follows all it got through.
+        done, reached = _checked_prefix(picked, result), _processed(picked, result)
+    else:
+        done = reached = applied.done  # all of them, unless the turn's bounds stopped `_apply`
+    stopped = result.stopped or ("deadline" if done < len(picked) else "")
+    if stopped:  # the first copy not done with is handed first next time
         r = advance(r, picked[done - 1].source_uri if done else r.after, ended=False, now=now)
     else:
         r = advance(r, scan.scanned_to, ended=scan.ended, now=now)
     if picked:  # a pass that handed nothing says nothing of how many copies fit
-        reached = _processed(picked, result) if result.stopped else applied.done
         r = replace(r, take=next_take(take, limit, stopped=stopped, reached=reached))
     partial = bool(stopped) or scan.cut
     outcome = "partial" if partial else "complete"
@@ -314,18 +315,31 @@ def _processed(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> 
     return max(0, min(len(picked), got))
 
 
+def _reports(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> dict[int, bool]:
+    """The copies of `picked` the revalidator reported, by their place in it, in order:
+    True for one it named gone, False for one it named moved. A move to the copy's own
+    address leaves no address behind and is no report."""
+    gone = set(result.gone) - {""}
+    moved = {m.file_id: m.new_uri for m in result.moved if m.file_id}
+    return {
+        i: copy.file_id in gone
+        for i, copy in enumerate(picked)
+        if copy.file_id in gone or moved.get(copy.file_id, copy.source_uri) != copy.source_uri
+    }
+
+
 def _checked_prefix(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> int:
     """How many of `picked`, from the first, a stopped revalidator got through before the
-    first copy it reported gone or moved, which a stopped pass does not apply."""
-    reported = {*result.gone, *(m.file_id for m in result.moved)} - {""}
+    first copy it reported (`_reports`), which a stopped pass does not apply."""
     n = _processed(picked, result)
-    return next((i for i, copy in enumerate(picked[:n]) if copy.file_id in reported), n)
+    return min(next(iter(_reports(picked, result)), n), n)
 
 
 class _Applied(NamedTuple):
     """What `_apply` did: how many of the picked copies, from the first, it is done with;
     the gone copies it retired; and the moved ones whose old address it retired. A copy
-    whose retirement a legal hold defers counts too, as the turn's `deferred`."""
+    whose retirement a legal hold defers counts too, but not one whose retirement already
+    waits on a hold, nor one no longer the source's."""
 
     done: int = 0
     retired: int = 0
@@ -342,29 +356,28 @@ async def _apply(
     """Apply what a revalidator that went through every copy of `picked` reported, in
     their order: retire each copy it named gone, and the address each copy it named
     moved left, the copy already written at its new address
-    (`source_sync.retire_confirmed`: a legal hold defers the retirement, and a copy no
-    longer the source's is left alone). The source is read again before the first
-    retirement, as before any write, so one removed during the re-reads retires nothing
-    (SourceGone). Stops before a copy once the turn's bounds are reached; a copy with
-    neither report needs nothing."""
-    gone = set(result.gone) - {""}
-    moved = {m.file_id: m.new_uri for m in result.moved if m.file_id}
-    # A move to the copy's own address leaves no address behind to retire.
-    reported = [
-        (i, copy, copy.file_id in gone)
-        for i, copy in enumerate(picked)
-        if copy.file_id in gone or moved.get(copy.file_id, copy.source_uri) != copy.source_uri
-    ]
-    if reported:
-        await source_sync.require_current(src)
-    retired = relocated = 0
-    for i, copy, is_gone in reported:
-        if run.cut_by():
-            return _Applied(i, retired, relocated)
-        await source_sync.retire_confirmed(src, copy.source_uri, run, turn)
-        retired += is_gone
-        relocated += not is_gone
-    return _Applied(len(picked), retired, relocated)
+    (`source_sync.retire_confirmed`, which a legal hold defers). The source is read again
+    before the first retirement, as before any write, so one removed during the re-reads
+    retires nothing (SourceGone). Stops before a copy once the turn's bounds are reached;
+    a copy with neither report needs nothing."""
+    reports = _reports(picked, result)
+    if not reports:
+        return _Applied(len(picked))
+    await source_sync.require_current(src)
+    done, applied = await source_sync.retire_confirmed(
+        src,
+        [picked[i].source_uri for i in reports],
+        run,
+        turn,
+        out_of_time=lambda: bool(run.cut_by()),
+    )
+    kinds = [gone for i, gone in reports.items() if picked[i].source_uri in applied]
+    places = list(reports)
+    return _Applied(
+        places[done] if done < len(places) else len(picked),
+        retired=kinds.count(True),
+        relocated=kinds.count(False),
+    )
 
 
 def _copy(row: Mapping[str, Any], written_at: datetime) -> RevalidationCopy:

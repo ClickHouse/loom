@@ -23517,7 +23517,7 @@ class KnowledgeSourceRevalidation(TypedDict, total=False):
 
     rotation_started_at: NotRequired[str]
     previous_rotation_ended_at: NotRequired[str]
-    last_pass: NotRequired[str]
+    last_pass: NotRequired[Literal["", "complete", "partial", "error"]]
     last_checked: NotRequired[int]
     last_retired: NotRequired[int]
     last_moved: NotRequired[int]
