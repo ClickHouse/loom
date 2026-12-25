@@ -1016,26 +1016,28 @@ The links are read where the code is:
   serves at most three; when it, or one matched member's read, fails or runs past that
   bound, the definition carries `lessons_unread: true`, so a caller can tell it apart from
   a symbol with none. The lessons it still carries may then be incomplete.
-- `code.search`, `code.callers`, `code.callees`, `code.impact`, `code.outline` and a task's
-  `code.context_pack` attach `lessons` for the answer's top files
-  (`code_result_lessons_paths`): from the same namespaces, less any other repository's code
-  namespace, the memories linked to code in each file or naming it by its path or a tail of it
-  (a bare filename, `search/handler.py`; an absolute path is trusted to name a file below the
-  root that it ends in), each with its `code_state`, within `code_result_lessons_tokens`. Each
-  row carries `path`, `memory_key`, `namespace`, `excerpt`, `code_state`, `rev` (the first 12
-  characters of the commit its link was anchored at) for a linked row, `first_written` (the
-  day it was first written) for a row with a code state, `changed_since` (the
-  commit that put its code in a changed, unresolved or missing state) when one is known, and
-  `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
-  file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. These rows' links
-  are checked against the trunk only: on an answer from another branch, a row that check
-  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
-  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
-  counts the rows the cap, a cut or that rule left out. A decision or constraint is served
-  whole or left out. The read runs after the answer, never enters the search memo, and is
-  skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token
-  narrowed to its own user or session.
+- `code.search`, `code.grep`, `code.read`, `code.callers`, `code.callees`, `code.impact`,
+  `code.enclosing`, `code.outline` and a task's `code.context_pack` attach `lessons` for the
+  answer's top files (`code_result_lessons_paths`): from the same namespaces, less any other
+  repository's code namespace, the memories linked to code in each file or naming it by its
+  path or a tail of it (a bare filename, `search/handler.py`; an absolute path is trusted to
+  name a file below the root that it ends in), each with its `code_state`, within
+  `code_result_lessons_tokens` and a `code.search` call's `token_budget`. Each row carries
+  `path`, `memory_key`, `namespace`, `excerpt`, `code_state`, `rev` (the first 12 characters
+  of the commit its link was anchored at) for a linked row, `first_written` (the day it was
+  first written) for a row with a code state, `changed_since` (the commit that put its code
+  in a changed, unresolved or missing state) when one is known, and `supersedes_key` when it
+  replaces an older row, and `code_moved` (its links to code in the file that is now at
+  another path or symbol than it was written against) when there are any; a row another row
+  read for the answer supersedes is not served. These rows' links are checked against the
+  trunk only: on an answer from another branch, a row that check found `fresh` or `moved`
+  reads `code_state: "unknown"` with no `rev` or `code_moved`, and a `changed`, `unresolved`
+  or `missing` row reads as on trunk. `lessons_left_out` counts the rows those caps, a cut,
+  the reply's room or that rule left out: the lessons beside an answer's rows take only the
+  room the rest of the reply leaves, while a task briefing's are the items its cut pages. A
+  decision or constraint is served whole or left out. The read runs after the answer, never
+  enters the search memo, and is skipped for `include_lessons: false`, with
+  `code_result_lessons` off, or for a token narrowed to its own user or session.
 - `code.grep` in matches mode focuses inline lessons on the definitions its
   matches name in trunk files. When selecting files to read, grep prefers
   files with a current lesson linked to a matched definition at the returned

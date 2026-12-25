@@ -341,6 +341,7 @@ class CodeClient:
         *,
         symbol_id: str = "",
         include_body: bool = True,
+        source_mode: Literal["inline", "numbered"] = "inline",
         include_history: bool = True,
         include_examples: bool = True,
         example_context_lines: int = 0,
@@ -386,6 +387,9 @@ class CodeClient:
         empty list means no line was found, and `uses_skipped` names why
         a requested read gave none.
 
+        `source_mode="numbered"` prefixes each source line with its one-based
+        number and a tab. The default returns raw source.
+
         `near_paths` (up to 20 files you are looking at) or `pr_number` (a
         merged PR in the ledger) ranks several matching definitions by the
         change at hand — same file, same directory, co-change history, path
@@ -410,6 +414,8 @@ class CodeClient:
             "include_lessons": include_lessons,
             "token_budget": token_budget,
         }
+        if source_mode != "inline":
+            body["source_mode"] = source_mode
         if uses is not None:
             body["uses"] = bool(uses)
             if uses:

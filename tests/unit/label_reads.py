@@ -5,18 +5,20 @@ condition from `label_scope`.
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
 module's or one it imports), or through a module-level string it uses that does, or a
-module-level tuple or list of such strings' names (`STATEMENTS = (_ONE, _TWO)`). It also
-reads the tables of each statement builder it calls (a function `analyse` is told builds a
-statement around the condition its caller hands it), so a caller that hands a builder the
-plain namespace term is a read without the condition. A function is guarded when it calls
-a `label_scope` condition (`where`, `where_pg`, `terms`, `fill`, `filled`,
-`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a
-labelled org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`),
-calls a guarded function that reads no labelled table itself (a condition builder, in its
-module or imported), or is nested in a guarded function. A function that applies `admits`
-to rows it is handed (`ROW_FILTERS`) builds no condition: a call to it guards no read of
-its caller. A function that takes the plain filter (`label_scope.every_row`), or builds a
-`LabelScope` by hand, is marked too.
+module-level tuple, list or dict of such strings' names (`STATEMENTS = (_ONE, _TWO)`, a
+dict by its values). A string imported from another module counts for the tables it names
+itself, never for those of the names it holds, so an imported tuple of statement names
+reads nothing. A function also reads the tables of each statement builder it calls (a
+function `analyse` is told builds a statement around the condition its caller hands it),
+so a caller that hands a builder the plain namespace term is a read without the
+condition. A function is guarded when it calls a `label_scope` condition (`where`,
+`where_pg`, `terms`, `fill`, `filled`, `namespaces_sql`, `pg_namespaces`, `admits`,
+`admits_row`, `kept_rows`), asks for a labelled org scope (`resolve_org_scope` or
+`every_namespace_scope` with `labelled=True`), calls a guarded function that reads no
+labelled table itself (a condition builder, in its module or imported), or is nested in a
+guarded function. A function that applies `admits` to rows it is handed (`ROW_FILTERS`)
+builds no condition: a call to it guards no read of its caller. A function that takes the
+plain filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -131,12 +133,16 @@ def _part(node: ast.AST) -> str | None:
 
 
 def _listed(node: ast.AST) -> str | None:
-    """A tuple or list of strings and names as one text, each name as the `{name}` field
-    it stands for, so a read through the tuple reads what each name's string reads; None
-    for any other node, or one holding something else."""
-    if not isinstance(node, ast.Tuple | ast.List):
+    """A tuple or list of strings and names, or a dict's values, as one text, each name as
+    the `{name}` field it stands for, so a read through the tuple or dict reads what each
+    name's string reads; None for any other node, or one holding something else."""
+    if isinstance(node, ast.Dict):
+        elements = node.values
+    elif isinstance(node, ast.Tuple | ast.List):
+        elements = node.elts
+    else:
         return None
-    parts = [_part(element) for element in node.elts]
+    parts = [_part(element) for element in elements]
     if not parts or None in parts:
         return None
     return " ".join(part for part in parts if part is not None)

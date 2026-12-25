@@ -40,12 +40,12 @@ _CONTROLS = (
     "first_correct_seconds",
     "wall_seconds",
 )
-_NAME = re.compile(r"[A-Za-z0-9_.-]{1,160}")
+CLIENT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 _POINTER = re.compile(r"- .+?:\d+(?:-\d+)?(?: .*|$)")
 
 
 def _name(value: Any) -> str:
-    if not isinstance(value, str) or not _NAME.fullmatch(value):
+    if not isinstance(value, str) or not CLIENT_NAME.fullmatch(value):
         raise ValueError("invalid name")
     return value
 
@@ -60,6 +60,10 @@ def _number(value: Any) -> int | float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf:
         return value
     return None
+
+
+def _cut(result: Row) -> bool:
+    return bool(result.get("truncated") or result.get("isTruncated") or result.get("deferred"))
 
 
 class Session:
@@ -119,14 +123,18 @@ class Session:
         self.calls[name] += 1
         self.pending[key] = name, args, len(self.spans.events)
 
-    def _finish_call(self, key: str, content: Any, failed: bool) -> None:
+    def _finish_call(self, key: str, content: Any, failed: bool, *, cut: bool) -> None:
         name, args, start = self.pending.pop(key)
+        if cut:
+            # A parseable prefix still leaves delivery unknown.
+            self.spans.missing()
+            return
         # A parallel read can finish after an answer it was issued before.
         if (
             start != len(self.spans.events)
             and not failed
             and (
-                name in ("Read", "Bash", "command_execution")
+                name in ("Read", "Grep", "Bash", "command_execution")
                 or any(e["kind"] == "reset" for e in self.spans.events[start:])
             )
         ):
@@ -183,6 +191,7 @@ class Session:
                         _id(block["tool_use_id"]),
                         block.get("content"),
                         block.get("is_error", False),
+                        cut=_cut(block),
                     )
 
     def _item(self, item: Row, complete: bool) -> None:
@@ -217,6 +226,7 @@ class Session:
                 key,
                 result.get("content") if tag == "mcp_tool_call" else item.get("aggregated_output"),
                 failed,
+                cut=_cut(item) or (tag == "mcp_tool_call" and _cut(result)),
             )
 
     def exec_event(self, event: Row, kind: str) -> None:

@@ -95,6 +95,35 @@ File and blob numbers are aliases valid only within one receipt.
 
 Run the offline checks with `.venv/bin/python -m pytest -q bench/test_client_receipts.py`.
 
+## Repeated navigation during localization
+
+Pass `--navigation` to `bench/agent_localization_ab.py` for a localization
+comparison on pinned checkouts. The runner pins the commit before invoking the
+client and checks the original tool results after stopping the timer. This
+option uses the same calls and prompts as the ordinary run.
+
+The per-attempt `navigation` object counts native `Read` and `Grep` calls.
+Its `overlap` counts each such call once if it returned at least one line
+already delivered by an index tool since the last reset. A grep content
+reply must contain at most 32 lines in `path:line:text` form. File lists and
+counts deliver no source. Check numbered definitions, related bodies and flow
+windows against the exact Git lines. Signatures and omitted lines alone earn
+no credit. A repeated line can be necessary for editing.
+
+An ordinary symbol or edit reply can omit the index head. In this localization
+mode, `checkout_only` marks a comparison based on exact source text and
+coordinates in the pinned checkout. This checks overlap without certifying
+the index revision. A conflicting stamp still invalidates coverage. The
+ordinary issue-fix collector continues to require revision evidence.
+
+The separate navigation summary keeps failed attempts. It sums observed turns,
+new input, cache creation, cache reads, output and client dollars by arm.
+A missing measurement leaves its total null. Compare the number of verified
+attempts with the number attempted. Missing evidence, uncertain order,
+compaction during a read or unrecognized source makes the overlap total
+unknown. The costing excludes service charges. These counters can explain
+changes in an observed bill. They cannot assign a price to one repeated line.
+
 ## Inspect repeated reads across resumed turns
 
 For a diagnostic run, concatenate the native streams in order. Each resumed

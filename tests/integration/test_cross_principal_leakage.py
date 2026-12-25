@@ -14201,7 +14201,6 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
     from server.knowledge.domain import media
     from server.knowledge.store import sources
     from tests.integration._consolidation import process_stores
-    from tests.integration._payloads import unsent
 
     t = await _meeting_copy(control_plane_url, mint_test_token, ch_client)
 
@@ -14223,12 +14222,84 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
         job = await ingest_jobs.get(t.org, mirror, job_id)
         assert job is not None and job["source_uri"] == media.job_uri(held.source_id, address)
 
+    _no_reader_finds_the_job(t, job_id, media.job_uri_prefix(held.source_id))
+
+
+async def test_a_worker_original_s_media_job_is_answered_to_no_reader_of_the_namespace(
+    control_plane_url, mint_test_token, ch_client, monkeypatch
+) -> None:
+    """Fails when the transcription job of a source worker's audio original, queued in a
+    mirrored source's mirror with the copy's title and access list (a `table` job), is
+    answered to a viewer or an admin of the namespace while it waits:
+    `knowledge.ingest_status` with its id answers as for an id never queued, and
+    `knowledge.inspect` names neither the job, its source nor its title. The control: the
+    job is in the mirror, at the copy's job address, holding the title."""
+    from server.auth import machines
+    from server.knowledge.app import extractors, ingest_jobs, media_sources, mirrors
+    from server.knowledge.domain import access_list, media
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from server.knowledge.domain.sources import mirror_uri_suffix
+    from server.knowledge.store import sources
+    from server.memory.domain.labels import LabelSet
+    from tests.integration._consolidation import process_stores
+
+    t = await _meeting_copy(control_plane_url, mint_test_token, ch_client)
+
+    async def current(migration: int) -> bool:
+        return True
+
+    async def routed(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(extractors, "media_route", routed)
+    title = _canary()
+    async with process_stores(control_plane_url):
+        held = await sources.get_source(t.org, t.ns, "meeting-calls")
+        assert held is not None
+        mirror = await mirrors.live_mirror(t.org, t.ns)
+        assert mirror
+        src = dataclasses.replace(held, mirror=mirror)
+        # A worker copy's address in the mirror, as a put resolves it.
+        address = assigned_uri(held.source_id, "row-1") + mirror_uri_suffix(held.source_id)
+        upload_id = str(uuid.uuid4())
+        ref = media.MediaSourceRef(
+            media_sources.TABLE, held.source_id, "row-1", upload_id, "r1", 4096, address
+        )
+        worker = media_sources.WorkerCopy(
+            upload_id=upload_id,
+            sha256="c" * 64,
+            title=title,
+            tags=[],
+            metadata={},
+            transcription={},
+            access_json=access_list.to_json(access_list.AccessList(emails=(_ATTENDEE,))),
+            label=LabelSet((), (), "bot", "service_account", declaration="implicit"),
+        )
+        job_id = await media_sources.submit(
+            src, ref, fmt="audio", media_type="audio/mp4", worker=worker
+        )
+        assert job_id is not None
+        job = await ingest_jobs.get(t.org, mirror, job_id)
+        assert job is not None and job["source_uri"] == media.job_uri(held.source_id, address)
+        assert job["title"] == title
+
+    _no_reader_finds_the_job(t, job_id, media.job_uri_prefix(held.source_id), title)
+
+
+def _no_reader_finds_the_job(t: _PrivateThread, job_id: str, *named: str) -> None:
+    """A viewer and an admin of the namespace are told nothing of the job `job_id`, which
+    lives in the namespace's mirror: `knowledge.ingest_status` with its id answers as for
+    an id never queued, and neither it nor `knowledge.inspect` names the job or any of
+    `named`."""
+    from tests.integration._payloads import unsent
+
     never_id = str(uuid.uuid4())
     for who in ("n", "a"):
         token = t.tokens[who]
         at = {"org": t.org, "namespace": t.ns}
         mine, never = (
-            _post(control_plane_url, token, "knowledge.ingest_status", {**at, "ingestion_id": i})
+            _post(t.base, token, "knowledge.ingest_status", {**at, "ingestion_id": i})
             for i in (job_id, never_id)
         )
         assert mine.status_code == never.status_code, (who, mine.text[:300])
@@ -14236,10 +14307,11 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
             assert mine.json()["found"] is False, (who, mine.text[:300])
             asked = {**at, "ingestion_id": job_id}
             assert unsent(mine, asked) == unsent(never, {**at, "ingestion_id": never_id}), who
-        inspected = _post(control_plane_url, token, "knowledge.inspect", at)
+        inspected = _post(t.base, token, "knowledge.inspect", at)
         assert inspected.status_code == 200, (who, inspected.text[:300])
         assert job_id not in inspected.text, who
-        assert media.job_uri_prefix(held.source_id) not in inspected.text, who
+        for name in named:
+            assert name not in mine.text and name not in inspected.text, (who, name)
 
 
 def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:

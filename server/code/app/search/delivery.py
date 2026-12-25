@@ -18,6 +18,7 @@ from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core import ch
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
+from server.observability import degradations
 
 _RECHECK = re.compile(
     r"\b(?:verify|check|inspect|read|review|re-?(?:read|check|visit|verify)|again|repeat|"
@@ -82,13 +83,17 @@ async def overlap(
         ]
         return fractions, sum(map(len, intervals.values()))
 
+    budget = st.result.budget
     seconds = _MAX_SECONDS
-    if st.result.budget is not None:
-        seconds = min(seconds, (st.result.budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
+    if budget is not None:
+        seconds = min(seconds, (budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
+        if seconds <= 0:
+            # What is left belongs to serving the page: nothing is read.
+            st.work["overlap_unavailable"] = 1
+            budget.drop("visible ranges skipped")
+            return None
     started = time.monotonic()
     try:
-        if seconds <= 0:
-            raise TimeoutError
         with (
             ch.stops_when_cut(),
             ch.statement_timeout(seconds),
@@ -106,12 +111,17 @@ async def overlap(
         if not kept or time.monotonic() - started >= seconds:
             raise TimeoutError
     except Exception as exc:
-        # Only a failed optional metadata read can be ignored. Refusals must reach the caller.
+        # A failed optional check keeps the order. Refusals must reach the caller.
         if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
         st.work["overlap_unavailable"] = 1
+        if isinstance(exc, TimeoutError) and budget is not None and seconds < _MAX_SECONDS:
+            # The request's deadline set this bound: the budget working, not a fallback.
+            budget.drop("visible ranges cut at the deadline")
+        else:
+            degradations.partial("code_index", "overlap_unavailable", exc)
         return None
     st.work["delivered_ranges"] = count
     st.work["overlap_units"] = sum(f > 0 for f in fractions)

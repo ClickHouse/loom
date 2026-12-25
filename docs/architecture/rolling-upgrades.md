@@ -2897,9 +2897,12 @@ in ClickHouse as before.
      295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
      whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
      `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
-     the scan does not list. N-1 reads neither table. A document head the mover copies
-     records no chunks (`chunks_revision` and `chunks_version` NULL) until its next write
-     that inserts chunks, a state that lasts: every later build serves such a head by its
+     the scan does not list. N-1 reads neither table. `--abort` records `aborting` in
+     `loom.authority` from emptying the copy until it ends, which N-1 never meets, as no
+     replica runs N-1 from the first pass: N's removals from the copy refuse on it, naming
+     the abort, until `--abort`, run again, ends. A document head the mover copies records
+     no chunks (`chunks_revision` and `chunks_version` NULL) until its next write that
+     inserts chunks, a state that lasts: every later build serves such a head by its
      revision alone (`server/knowledge/domain/serving.py`).
      `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
      `tests/unit/test_document_purge_store.py` the purge's,
@@ -20800,7 +20803,48 @@ in ClickHouse as before.
      `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
      runs no purge by N-1.
 
-859. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+859. **A source worker puts originals** (`425_worker_originals_gate.sql`, no statement;
+     `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
+     `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
+     `knowledge.source.worker.put`, and the source media jobs of kind `table` they
+     queue). N lists `originals` among a claim answer's `server_features`, and takes a
+     claim upload and a put of an original or a transcript, only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then), so no N-1 process stores an
+     original's put as text, refuses its fields, or runs a `table` job, which N-1 fails
+     `unsupported_source`. The put's new fields are optional and its new statuses are
+     answered only to a put that sent an original; a worker that sees no `originals`
+     sends text, which both builds take. A claim upload holds its own admission pool,
+     `claim_upload_bytes`, five times `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`
+     (1.25 GiB at the default) a process, taken only while a worker's body is read or a
+     put reads a transcript original back.
+
+     Rolled back to N-1, an open `table` job ends `unsupported_source` with nothing
+     written, the claim upload it held expires, and the worker, whose claims no longer
+     list `originals`, sends text again. The copies N wrote stay as the source's copies.
+     `tests/unit/test_worker_originals.py` and `tests/unit/test_schema_baseline.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+860. **A code answer's lessons are fitted after its rows** (no migration; no stored form or
+     wire field changes). N fits a `code.grep`, `code.callers`, `code.callees`,
+     `code.impact`, `code.enclosing` or `code.outline` reply by its largest top-level list
+     other than `lessons`, then puts back the lessons the budget has room for and counts the
+     others in `lessons_left_out`; N-1 fits it by its largest top-level list, which can be
+     `lessons`. A `cut.next` names a position in the list its reply was cut in and the
+     digest of that list (`reply_set`), so a continuation of a reply that one build cut in
+     its lessons and the other in its rows is served from that position in the other list,
+     with `set_changed: true`: its pages can serve rows again or skip some. N-1 cuts a
+     `code.read` reply, which names no continuation, in its largest list too, where N cuts
+     its rows and puts back the lessons that fit. N serves a reply of any of these ops, or
+     of `code.search`, whose lessons alone overran the budget, which N-1 refuses with
+     `reply_budget_too_small` unless it cut that reply in its lessons, and on N a
+     `code.search` page or MCP places reply under a `token_budget` carries only the lessons
+     that budget leaves room for, where N-1 carries every one. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_code_result_lessons.py` and `tests/unit/test_code_search_places.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+861. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
      migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
      gains `pending`). N answers the write of a new key that `set_after_answer` takes once
      its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
