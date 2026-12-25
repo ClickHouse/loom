@@ -80,7 +80,7 @@ def _sites(methods: frozenset[str]) -> re.Pattern[bytes]:
     return re.compile(rf"[.@]\s*({'|'.join(sorted(methods))})(?=\s*[(<])".encode())
 
 
-_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "forEach"})
+_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "dispatchEvent", "forEach"})
 _PY_SITES = _sites(
     _ON | OBSERVER_METHODS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"}
 )
@@ -338,11 +338,29 @@ class _File:
         if not arguments:
             return
         first = arguments[0]
-        if method in _ON:
-            key = self._literal(first) if len(arguments) > 1 else ""
-            if key and (handler := self._function(arguments[1])):
+        if method == "dispatchEvent":
+            key = self._dispatch_name(first)
+            yield self._event("dispatch", key, line, self._dispatch_scope(named), receiver)
+        elif method in _ON and len(arguments) > 1:
+            key = self._literal(first)
+            target = not self._python and method == "addEventListener"
+            if not key and not target:
+                return
+            handler = self._function(arguments[1])
+            # A local closure without a symbol has a registration site but no link.
+            if (
+                handler
+                or target
+                and _unwrap(arguments[1]).type
+                in ("identifier", "arrow_function", "function_expression")
+            ):
                 yield self._event(
-                    "on", key, line, handler, receiver, optional=_optional_member(named.parent)
+                    "listen" if target else "on",
+                    key,
+                    line,
+                    handler,
+                    receiver,
+                    optional=_optional_member(named.parent),
                 )
         elif method == "emit":
             if key := self._literal(first):
@@ -368,6 +386,37 @@ class _File:
         elif method == "connect" and (signal := self._signal(receiver)):
             if handler := self._function(first):
                 yield self._event("on", signal, line, handler, receiver)
+
+    def _dispatch_scope(self, node: Any) -> str:
+        """A nested closure or a second function on the line can have a different owner."""
+        owner = self._outer_of(node)
+        if owner is None:
+            return self._path
+        if owner.type not in _FUNCTION_NODES:
+            return ""
+        name = self._method(owner)
+        declared = owner.parent if owner.parent.type in _HOLDERS else owner
+        return self._symbols.get((name, _line(declared)), "")
+
+    def _dispatch_name(self, value: Any) -> str:
+        """Only an inline construction with an unshadowed Event or CustomEvent."""
+        node = _unwrap(value)
+        if node.type != "new_expression" or not node.child_by_field_name("arguments"):
+            return ""
+        constructor = node.child_by_field_name("constructor")
+        if constructor is None or constructor.type != "identifier":
+            return ""
+        name = self._text(constructor)
+        if (
+            name not in ("Event", "CustomEvent")
+            or name in self._top
+            or name in self._import_words
+            or self._local(constructor, name) is not None
+            or f"{module_scope(self._path)}::{name}" in self._functions
+        ):
+            return ""
+        arguments = _arguments(node)
+        return self._literal(arguments[0]) if arguments else ""
 
     def _keyword(self, call: Any, name: str) -> list[Any]:
         """The value of the keyword argument `name`."""
@@ -406,7 +455,7 @@ class _File:
         head = self._source[start : min(emitter.end_byte, start + 8 * _MAX_CONTAINER)]
         written = " ".join(head.decode("utf-8", "ignore").split())[:_MAX_CONTAINER]
         receiver = self._tokens(emitter)
-        if role == "on" and (optional or self._conditional(emitter)):
+        if role in ("on", "listen") and (optional or self._conditional(emitter)):
             receiver = CONDITIONAL_RECEIVER + receiver
         return Registration(role, key, line, symbol, written, receiver)
 

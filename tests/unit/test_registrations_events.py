@@ -51,7 +51,7 @@ ROWS = {
         (32, "on", "closed", "src.billing.refunds::notify", "events", ""),
         (33, "on", "click", "src.billing.refunds::notify", "$(el)", ""),
         (34, "on", "exit", "src.billing.refunds::notify", "process", ""),
-        (35, "on", "resize", "src.billing.refunds::notify", "window", ""),
+        (35, "listen", "resize", "src.billing.refunds::notify", "window", ""),
     ],
     "app/signals.py": [
         (13, "list_add", "add_callback()", "", "Hooks.callbacks", "type:Hooks"),
@@ -732,3 +732,32 @@ def install():
 """
     guarded = f"conditional:{BUS}"
     assert _receivers(source, "src/pay.py") == [BUS, guarded, guarded, BUS, guarded]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import { Event } from './other';",
+        "class Event {}",
+        "function Event(kind) { this.type = 'other'; }",
+        "const Event = CustomEvent;",
+    ],
+)
+def test_shadowed_event_constructor_keeps_only_the_unresolved_dispatch(source: str) -> None:
+    source += "\nfunction pay() { bus.dispatchEvent(new Event('paid')); }\n"
+    [fact] = _facts(source, "src/pay.ts")
+    assert (fact.role, fact.key, fact.symbol, fact.line) == ("dispatch", "", "src.pay::pay", 2)
+
+
+def test_nested_listener_and_literal_event_target_channel_are_independent_facts() -> None:
+    source = """import { bus } from './bus';
+function start() {
+    if (!enabled) return;
+    const change = () => {};
+    bus.addEventListener(kind, change);
+}
+function pay() { bus.dispatchEvent(new CustomEvent<string>(`paid`, {detail: "x"})); }
+"""
+    first, second = _facts(source, "src/pay.ts")
+    assert first == Registration("listen", "", 5, "", "bus", "conditional:" + BUS)
+    assert second == Registration("dispatch", "paid", 7, "src.pay::pay", "bus", BUS)

@@ -478,3 +478,46 @@ def test_fill_replaces_an_unguarded_fact_of_the_same_blob(monkeypatch: pytest.Mo
     _ingest(store, source.replace(b"if (!enabled) return; ", b""), B, path=path)
     [fact] = store.live(TABLE, ORG, NS, path=path, role="on")
     assert fact["receiver"] == old.receiver
+
+
+def test_event_target_refill_and_incremental_dispatch_match_a_clean_ingest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = "src/pay.ts"
+    source = (
+        b"import { bus } from './bus';\nfunction bill() {}\n"
+        b"bus.addEventListener('paid', bill);\nfunction pay() { bus.dispatchEvent(new Event('paid')); }\n"
+    )
+    store = _Store()
+    blob = blob_sha(source)
+    store.unread = [{**_file(path, blob), "lang": "typescript"}]
+    old = Registration("on", "paid", 3, "src.pay::bill", "bus", "module:src/bus#bus")
+    rows = ingest_reconcile.registration_rows(ORG, NS, path, "typescript", [old], [], blob, A, 6)
+    asyncio.run(store.insert_rows(TABLE, rows))
+
+    async def read_blobs(_git_dir: str, blobs: list[str], **_: Any) -> dict[str, bytes]:
+        assert blobs == [blob]
+        return {blob: source}
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    result = _fill(store)
+    assert not result.errors and result.registration_files == 1
+    assert {r["role"] for r in store.live(TABLE, ORG, NS)} == {"file", "listen", "dispatch"}
+
+    def live(repo: _Store) -> list[tuple[Any, ...]]:
+        return sorted(
+            (r["role"], r["key"], r["line"], r["symbol"], r["receiver"])
+            for r in repo.live(TABLE, ORG, NS)
+        )
+
+    for edit in (
+        source,
+        source.replace(b"Event('paid')", b"Event(channel)"),
+        source.replace(b"dispatchEvent(new Event('paid'))", b"emit('paid')"),
+    ):
+        if edit != source:
+            _ingest(store, edit, B, path=path)
+        clean = _Store()
+        _ingest(clean, edit, B, path=path)
+        assert live(store) == live(clean)
+        assert store.markers() == {path: (blob_sha(edit), FACTS_VERSION)}
