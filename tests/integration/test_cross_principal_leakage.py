@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import itertools
 import json
@@ -1966,6 +1967,9 @@ _ANALYST_DIFFERS = (
     "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
     "which chDB does not have"
 )
+# Under the Lite harness, the ops that answer a documented 5xx there by design, with the
+# status and code each must answer: the same difference, for a walk that sends every read.
+_LITE_REFUSED = {"insights.query": (503, "ANALYSIS_UNAVAILABLE")}
 
 
 def _doc_set_answer(base: str, token: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -7293,10 +7297,11 @@ def test_another_tenants_correction_on_the_same_report_id_is_not_linked_from_the
 def test_two_principals_under_one_label_each_see_only_their_runs_window(
     control_plane_url, ch_client, mint_test_token
 ) -> None:
-    """Two principals who may both read a team namespace open runs under one label in
-    their own namespaces, one after the other. Fails when one principal's answer holds
-    a team item read under the label outside that principal's own run's window, or the
-    reader, actor, token or session of any read."""
+    """Two principals who may both read a team namespace begin a run under one label in
+    their own namespaces, one after the other; the second opens under an id of its own,
+    a run id being one record of its org. Each team read is filed under both runs' ids.
+    Fails when one principal's answer holds a team item read outside that principal's
+    own run's window, or the reader, actor, token or session of any read."""
     org = unique_org("reliance-label")
     tag = uuid.uuid4().hex[:6]
     team, label, nonce = f"team-{tag}", f"shared-label-{tag}", _canary()
@@ -7314,29 +7319,37 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
         return r.json()
 
+    runs: dict[str, str] = {}
+
     def team_read(who: str, key: str, at: datetime) -> None:
+        """A read of the team's `key` by `who` at `at`, filed under each run's id."""
         reader = [f"{who}-{tag}", f"jti-{who}-{nonce}", f"user-{who}-{nonce}"]
-        row = [at, org, team, "memory", key, 1, "memory.get", label, *reader, f"sess-{nonce}"]
-        ch_client.insert("loom.read_receipts", [row], column_names=_RELIANCE_RECEIPT)
+        rows = [
+            [at, org, team, "memory", key, 1, "memory.get", run, *reader, f"sess-{nonce}"]
+            for run in runs.values()
+        ]
+        ch_client.insert("loom.read_receipts", rows, column_names=_RELIANCE_RECEIPT)
 
     def second() -> datetime:
         return datetime.now(UTC).replace(microsecond=0)
 
-    assert ok("ann", "run.begin", {"agent": "a", "goal": "first", "run_id": label})["run_id"] == (
-        label
-    )
-    team_read("ann", "read-in-anns-window", second())
+    runs["ann"] = ok("ann", "run.begin", {"agent": "a", "goal": "first", "run_id": label})["run_id"]
+    assert runs["ann"] == label
+    in_anns_window = second()
     ok("ann", "run.complete", {"run_id": label, "status": "completed"})
     closed = second()
     # A receipt's time is a whole second: bob's run opens in a later one than ann's closed in.
     wait_until(lambda: second() > closed, description="the next second")
-    assert ok("bob", "run.begin", {"agent": "a", "goal": "second", "run_id": label})["run_id"] == (
-        label
-    )
+    runs["bob"] = ok("bob", "run.begin", {"agent": "a", "goal": "second", "run_id": label})[
+        "run_id"
+    ]
+    # The label is ann's run: bob's opens under an id the server made.
+    assert runs["bob"] != label
+    team_read("ann", "read-in-anns-window", in_anns_window)
     team_read("bob", "read-in-bobs-window", second())
 
     def listed(who: str) -> dict[str, Any]:
-        return ok(who, "run.reliance", {"run_id": label, "namespaces": [team]})
+        return ok(who, "run.reliance", {"run_id": runs[who], "namespaces": [team]})
 
     wait_until(lambda: listed("bob")["items"], description="bob's read is listed")
     answers = {who: listed(who) for who in homes}
@@ -13273,7 +13286,8 @@ def test_a_clustered_namespace_answers_no_other_principal(
     from server.core.vectors.index import domain as vi
     from tests.integration import _vector_index
 
-    org, other_org = unique_org("leak-ivf"), unique_org("leak-ivf-other")
+    # Neither org id holds a word the refusals below must not: a refusal quotes its org.
+    org, other_org = unique_org("leak-clustered"), unique_org("leak-clustered-other")
     ns = f"clustered-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
     text = f"{nonce} {nonce} {nonce} ledger of the north vault"
@@ -13689,6 +13703,9 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     at = {"org": org, "namespace": ns}
     status, change = "knowledge.vector_search_status", "knowledge.vector_search_set"
     owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    # Before the org's first call: each server process reads an org's methods once and
+    # keeps them a while, so a row written after the add is read as the default.
+    _in_process.run(lambda: _vector_index.set_method(org, ns))
     put = _post(
         control_plane_url,
         owner,
@@ -13696,16 +13713,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         {**at, "source_uri": "doc://v", "content": f"{_canary()} ledger of the north vault"},
     )
     assert put.status_code == 200, put.text[:300]
-    _in_process.run(lambda: _vector_index.set_method(org, ns))
 
-    def held() -> tuple[str, int]:
-        """Positive control: the namespace's admin reads its method and its size."""
+    def held() -> tuple[str, str, int]:
+        """Positive control: the namespace's admin reads its method, that the namespace
+        set it (the default is the same method), and its size."""
         mine = _post(control_plane_url, owner, status, at)
         assert mine.status_code == 200, mine.text[:300]
         scope = whole_scope(mine.json())
-        return scope["configured"], scope["rows"]
+        return scope["configured"], scope["source"], scope["rows"]
 
-    assert held() == ("hnsw", 1)
+    assert held() == ("hnsw", "override", 1)
     # The build is held by the org's share of the memory budget: the namespace's admin
     # reads the setting and the graph's loaded bytes.
     share, figure = "vector_index_memory_org_share_max", 987_654_321
@@ -13760,6 +13777,9 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         written_scope = _post(control_plane_url, owner, change, {**at, **scoped})
         assert written_scope.status_code == 200, written_scope.text[:300]
         assert written_scope.json()["changed"] is True, written_scope.text[:300]
+    # A change binds the server process that wrote it at once and every other one within
+    # the time a process keeps an org's state (`state.forget`).
+    time.sleep(vi.STATE_CACHE_SECONDS + 2.0)
     named = _post(control_plane_url, owner, status, {**at, "vector_class": "conversations"})
     assert all(agent in named.text for agent in agents), named.text[:300]
     labelled = _post(control_plane_url, reader, status, at)
@@ -13817,7 +13837,8 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
 
-    assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row
+    # None of the refused calls wrote a method row.
+    assert held() == ("hnsw", "override", 1)
 
 
 def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
@@ -19064,6 +19085,7 @@ def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summa
         + ["summary_embedding", "embedding_model", "embedding_dim", "reach_removed"],
     )
     _removals(ch_client, org, target, removed)
+    written_at = time.monotonic()
 
     lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
     holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
@@ -19073,6 +19095,9 @@ def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summa
         interval=1.0,
         description="the lapsed entry adopted",
     )
+    # The row was written past the server, so each of its processes adopts it when its
+    # own copy of the org's entries runs out: one answer is one process.
+    time.sleep(max(0.0, written_at + _ADOPTED_S - time.monotonic()))
     for transport in ("http", "mcp"):
         got = reads(lacking, transport)
         assert got["facts"]["rows"] == [], (transport, got["facts"])
@@ -19642,7 +19667,8 @@ def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
     standard namespace of its org it holds no grant on and lists its grants (the positive
     control). On a restricted namespace of its org it is refused as a writer of the org is,
     and so are its third-party client session on the standard namespace and another org's
-    admin on both. No refusal holds a canary or says the namespace is restricted."""
+    admin on both. No refusal holds a canary, and only the org admin's own token, which
+    administers access there, is told the namespace is restricted."""
     nonce = _canary()
     tag = uuid.uuid4().hex[:6]
     org, other = unique_org("leak-oa"), unique_org("leak-ob")
@@ -19682,15 +19708,16 @@ def test_an_org_admin_administers_its_orgs_standard_namespaces_and_no_other(
     session = person(org, own, ["org_admin"], "ann", session_id=f"client-{tag}")
     other_admin = person(other, own, ["org_admin"], "ben", **dashboard)
     writer_on_vault = read(person(org, [team], ["writer"], "wren"), vault)
-    for who, token, ns in (
-        ("org admin on the restricted namespace", admin, vault),
-        ("third-party session", session, team),
-        ("other org's admin", other_admin, team),
-        ("other org's admin on the restricted namespace", other_admin, vault),
+    for who, token, ns, told in (
+        ("org admin on the restricted namespace", admin, vault, True),
+        ("third-party session", session, team, False),
+        ("other org's admin", other_admin, team, False),
+        ("other org's admin on the restricted namespace", other_admin, vault, False),
     ):
         r = read(token, ns)
         assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
-        assert nonce not in r.text and "restricted" not in r.text.lower(), f"{who}: {r.text[:300]}"
+        assert nonce not in r.text, f"{who}: {r.text[:300]}"
+        assert ("restricted" in r.text.lower()) is told, f"{who}: {r.text[:300]}"
     assert read(admin, vault).status_code == writer_on_vault.status_code
 
 
@@ -21337,21 +21364,26 @@ async def test_a_parked_page_withholds_a_namespace_its_caller_lost_and_serves_th
         org=org, namespaces=[home, shared], roles=["admin", "writer"], subject="owner@loom.test"
     )
     token = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject=reader)
+    # The second namespace's writer has a token of its own: a write is a read of its
+    # namespace, and `labels: []` after a read of another namespace is refused.
+    other = mint_test_token(org=org, namespaces=[shared], roles=["writer"], subject="sa:shared")
     grant = {"org": org, "namespace": shared, "subject": reader}
     async with pages._client(control_plane_url, admin) as owner:
         await pages._documents(owner, org, home, 6)
-        for i in range(6):
-            content = "Shared harbor ledger " + "harbor ledger " * (3 - i % 3) + "tideline " * 40
-            await pages._post(
-                owner,
-                "knowledge.upsert",
-                {
-                    "org": org,
-                    "namespace": shared,
-                    "source_uri": f"doc://shared/{i}",
-                    "content": content,
-                },
-            )
+        async with pages._client(control_plane_url, other) as writer:
+            for i in range(6):
+                words = "harbor ledger " * (3 - i % 3) + "tideline " * 40
+                await pages._post(
+                    writer,
+                    "knowledge.upsert",
+                    {
+                        "org": org,
+                        "namespace": shared,
+                        "source_uri": f"doc://shared/{i}",
+                        "content": "Shared harbor ledger " + words,
+                        "labels": [],
+                    },
+                )
         await pages._post(owner, "grants.create", {**grant, "role": "viewer"})
         body = pages._search(org, home, namespaces=[shared])
         async with pages._client(control_plane_url, token) as http:
@@ -22615,10 +22647,16 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
         texts: list[str] = []
 
         def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
-            r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
+            def whole() -> httpx.Response | None:
+                """An answer, its text kept; None for one cut before the caller's own
+                notes were read, which is asked again."""
+                r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
+                texts.append(r.text)
+                return None if r.status_code == 200 and _NOTES_UNREAD in r.text else r
+
+            r = wait_until(whole, max_wait=30.0, interval=1.0, description=op)
             assert r.status_code == 200, (op, r.text[:300])
-            texts.append(r.text)
-            assert "degraded" not in r.json(), (op, r.text[:300])
+            assert "degraded" not in r.json(), (op, r.json()["degraded"])
             return r.json()
 
         rows: dict[str, dict[str, Any]] = {}
@@ -23755,10 +23793,16 @@ def _team_reads() -> list[Any]:
     ]
 
 
+# What `degraded` names when a read's time ran out before the caller's own notes were read.
+_NOTES_UNREAD = "private_notes_unread"
+
+
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:
     """What of an answer says that a private note exists: a nonce of one, a field its owner
-    alone is served, or the op or the section that is about notes."""
-    text = json.dumps(unsent(response, sent))
+    alone is served, or the op or the section that is about notes. A read cut before the
+    caller's own notes were read says so to any caller (`private_notes.beside`): its code
+    tells of no note."""
+    text = json.dumps(unsent(response, sent)).replace(_NOTES_UNREAD, "")
     words = [*(f'"{field}":' for field in _PRIVATE_FIELDS), "move_to_team", "private_notes"]
     return seed.leaked(text) + [word for word in words if word in text]
 
@@ -23916,6 +23960,7 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
     answered: set[str] = set()
     shows_the_teams: set[str] = set()
     reads = _team_reads()
+    lite_refused = _LITE_REFUSED if os.environ.get("LOOM_IT_LITE") == "1" else {}
     for op in reads:
         for body, r in _ask_team(control_plane_url, noted_team, who, op):
             if found := _tells_of_a_note(noted_team.seed, r, body):
@@ -23923,7 +23968,10 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
             if r.status_code != 422:
                 exercised.add(op.name)
             if r.status_code >= 500:
-                failed[op.name] = r.status_code
+                # Another op's 5xx may hold no error body: only a listed op's is parsed.
+                code = r.json().get("detail", {}).get("code") if op.name in lite_refused else ""
+                if (r.status_code, code) != lite_refused.get(op.name):
+                    failed[op.name] = r.status_code
             elif r.status_code == 200:
                 answered.add(op.name)
                 if op.name == "memory.get_by_id" and op.name in told:
@@ -23945,8 +23993,16 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
 def test_the_owner_finds_the_note(control_plane_url, noted_team) -> None:
     """The positive control of the walk: its bodies, sent by Pat."""
     reads = {op.name: op for op in _team_reads()}
-    for name in sorted(_SHOWS_NOTES):
+
+    def with_notes(name: str) -> httpx.Response | None:
+        """Pat's answer; None for one cut before the notes were read, which is asked again."""
         _, r = _ask_team(control_plane_url, noted_team, "owner", reads[name])[0]
+        return None if r.status_code == 200 and _NOTES_UNREAD in r.text else r
+
+    for name in sorted(_SHOWS_NOTES):
+        r = wait_until(
+            functools.partial(with_notes, name), max_wait=30.0, interval=1.0, description=name
+        )
         assert r.status_code == 200, f"{name}: {r.text[:300]}"
         assert noted_team.seed.nonces[0] in r.text, f"{name} does not show the owner the note"
         assert '"private":true' in r.text or "(private)" in r.text, f"{name} shows it unlabelled"
@@ -24951,8 +25007,9 @@ def test_entity_suggestions_out_of_reach_answers_as_missing(
 
     org, tag = unique_org("leak-entity-sugg"), uuid.uuid4().hex[:6]
     ns_a, ns_b, nobody = f"sug-a-{tag}", f"sug-b-{tag}", f"sug-x-{tag}"
-    mention = f"entity:service/secret-{tag}"
-    made = decision(org, ns_a, mention)
+    # The decision holds a pair of its own: a suggestion whose pair one holds is not listed.
+    mention, settled = f"entity:service/secret-{tag}", f"entity:service/settled-{tag}"
+    made = decision(org, ns_a, settled)
     seed_pairs(ch_client, org, ns_a, [suggestion(org, ns_a, mention, 1), made])
 
     def ask(tok: str, op: str, body: dict[str, Any], ns: str, *hidden: str) -> tuple[int, str]:
@@ -24967,7 +25024,7 @@ def test_entity_suggestions_out_of_reach_answers_as_missing(
     admin_b = token(mint_test_token, org, ns_b, "admin")
     for op, body in (
         ("entity.suggestions", {}),
-        ("entity.history", {"entity": mention}),
+        ("entity.history", {"entity": settled}),
     ):
         theirs, absent = ask(admin_b, op, body, ns_a), ask(admin_b, op, body, nobody)
         assert theirs[0] == 403, theirs
@@ -24978,7 +25035,7 @@ def test_entity_suggestions_out_of_reach_answers_as_missing(
     unknown = ask(admin_b, "entity.decide", {**revoke, "decision_id": random}, ns_b, random)
     assert by_id[0] in (403, 404), by_id
     assert by_id == unknown
-    assert mention not in by_id[1]
+    assert mention not in by_id[1] and settled not in by_id[1]
 
 
 def test_entity_decide_reads_a_record_of_another_namespace_as_none(
@@ -25579,13 +25636,20 @@ def test_a_label_reads_the_same_whatever_a_namespace_the_caller_cannot_read_hold
     restricted. Fails when a namespace the caller cannot read moves a field."""
     org, tag = unique_org("leak-label-same"), uuid.uuid4().hex[:6]
     team, other = f"team-{tag}", f"other-{tag}"
-    writer = mint_test_token(
-        org=org, namespaces=[team, other], roles=["writer"], subject="sa:label-writer"
-    )
+
+    def write(at: dict[str, Any], content: str) -> None:
+        # Each under a fresh token: a write is a read of its namespace, and `labels: []`,
+        # the bot's content from outside Loom, is refused after a read of another one.
+        writer = mint_test_token(
+            org=org, namespaces=[team, other], roles=["writer"], subject="sa:label-writer"
+        )
+        body = {**at, "content": content, "labels": []}
+        wrote = _post(control_plane_url, writer, "knowledge.upsert", body)
+        assert wrote.status_code == 200, wrote.text[:300]
+
     viewer = mint_test_token(org=org, namespaces=[team], roles=["viewer"], subject="sa:viewer")
     doc = {"org": org, "namespace": team, "source_uri": "notes/rota.md"}
-    wrote = _post(control_plane_url, writer, "knowledge.upsert", {**doc, "content": "Rota."})
-    assert wrote.status_code == 200, wrote.text[:300]
+    write(doc, "Rota.")
 
     def fetched() -> dict[str, Any]:
         r = _post(control_plane_url, viewer, "knowledge.get", doc)
@@ -25594,9 +25658,7 @@ def test_a_label_reads_the_same_whatever_a_namespace_the_caller_cannot_read_hold
 
     before = fetched()
     assert before["found"] is True and before["audience_label"] == "members", before
-    elsewhere = {"org": org, "namespace": other, "source_uri": "notes/vault.md"}
-    wrote = _post(control_plane_url, writer, "knowledge.upsert", {**elsewhere, "content": "V."})
-    assert wrote.status_code == 200, wrote.text[:300]
+    write({"org": org, "namespace": other, "source_uri": "notes/vault.md"}, "V.")
     assert fetched() == before
     _register(_restricted_row(org, other, "sa:label-writer", "restricted"))
     assert fetched() == before
@@ -25607,8 +25669,8 @@ async def test_a_mirrored_copy_is_labelled_item_access_and_names_no_reader(
 ) -> None:
     """The reader a copy's list names is served it labelled `item_access`, on a fetch and on
     a hit, a label that names no person, list or mirror; a person of the namespace the list
-    leaves out is answered as for a missing document, with no label field. Fails when an
-    answer tells of the list."""
+    leaves out is answered as for a missing document, with no label. Fails when an answer
+    tells of the list."""
     from server.knowledge.domain.access_list import AccessList
     from tests.integration import _mirrored_copy
     from tests.integration._consolidation import process_stores
@@ -25647,7 +25709,9 @@ async def test_a_mirrored_copy_is_labelled_item_access_and_names_no_reader(
     assert refused.status_code == 200, refused.text[:300]
     missing = refused.json()
     assert missing["found"] is False and nonce not in refused.text
-    assert not set(_LABEL_FIELDS) & missing.keys(), missing
+    # A missing document's answer keeps `source_class`, null, and no other label field.
+    assert missing.get("source_class") is None, missing
+    assert not (set(_LABEL_FIELDS) - {"source_class"}) & missing.keys(), missing
 
 
 def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
@@ -25666,13 +25730,18 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     )
     org, tag = unique_org("leak-label-deleg"), uuid.uuid4().hex[:6]
     ns, bot, person = f"team-{tag}", f"lbl{tag}x", f"p-{tag}@example.com"
-    body = {"name": bot, "org": org, "namespace_roles": [f"{ns}=viewer"]}
+    # A bot is given roles on registered namespaces alone.
+    _register(
+        {**_restricted_row(org, ns, "owner@example.com", "open"), "classification": "standard"}
+    )
+    body = {"name": bot, "org": org, "namespace_roles": [f"{ns}=viewer"], "generate_key": True}
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
     _grant(org, ns, person, "viewer", by="ops")
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="sa:writer")
     nonce = _canary()
-    doc = {"org": org, "namespace": ns, "source_uri": "notes/rota.md"}
+    # `labels: []`: the writer's bot declares content from outside Loom.
+    doc = {"org": org, "namespace": ns, "source_uri": "notes/rota.md", "labels": []}
     wrote = _post(
         control_plane_url, writer, "knowledge.upsert", {**doc, "content": f"{nonce} rota plan"}
     )
