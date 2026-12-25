@@ -1,7 +1,7 @@
 """An entry named after another GitHub repository than its remote, across the upgrade to the
 build that reads by the remote, on a real store: what it holds of the other repository goes
 before its first read, once, and only once no older server is live; nothing else goes
-(`server.code.app.pr_history_source`, rule 824 of docs/architecture/rolling-upgrades.md).
+(`server.code.app.pr_history_source`, rule 825 of docs/architecture/rolling-upgrades.md).
 
 The pass runs in this process against a fake GitHub that holds two repositories, `org/app`
 and its fork `fork/app`, which share the number 7. The rows an older build left are written
@@ -710,7 +710,7 @@ async def test_the_step_keeps_the_author_of_a_cited_pr_and_no_other(
 
 async def _rolled_back(cfg: RepoConfig) -> None:
     """An older build read org/app on top of the remote's history, and the operator deleted
-    the entry's record (the statement rule 824 gives)."""
+    the entry's record (the statement rule 825 gives)."""
     await _older_build_read(cfg)
     assert await _titles(cfg) != FORKS_OWN
     with governance_journal.not_journalled("code.pr_history_source"):

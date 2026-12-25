@@ -80,6 +80,24 @@ def test_substituted_spans_finds_the_one_differing_span() -> None:
     assert tfr.substituted_spans("Alice", "Alice moved") is None
 
 
+def test_replaced_span_reads_a_text_of_any_length() -> None:
+    assert tfr.replaced_span("theme: dark", "theme: light") == ("dark", "light")
+    assert tfr.replaced_span("theme: dark", "theme: solarized light") == ("dark", "solarized light")
+    # half of the shorter text, rounded down
+    assert tfr.replaced_span("User works at Acme Corp", "User works for Globex Inc") == (
+        "at acme corp",
+        "for globex inc",
+    )
+    # one word on each side is compared by character
+    assert tfr.replaced_span("用户使用Postgres", "用户使用MySQL") == ("postgres", "mysql")
+    # one side only adds, or too little is shared
+    assert tfr.replaced_span("用户住在柏林", "用户住在柏林市中心") is None
+    assert tfr.replaced_span("theme: dark", "theme: dark blue") is None
+    assert tfr.replaced_span("User loves coffee", "The user enjoys drinking coffee") is None
+    assert tfr.replaced_span("Some value", "Some other words entirely") is None
+    assert tfr.replaced_span("", "theme: dark") is None
+
+
 def test_plan_closes_the_stale_triple_and_writes_the_successor() -> None:
     open_triples = [
         {

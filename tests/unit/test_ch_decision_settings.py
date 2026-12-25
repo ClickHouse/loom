@@ -231,6 +231,7 @@ from server.memory.store import (
     history,
     label_heads_by_keys,
     label_sets,
+    review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
@@ -1770,6 +1771,7 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
@@ -3013,6 +3015,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
+@pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
 @pytest.mark.parametrize("funnel", sorted(FUNNELS))
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
