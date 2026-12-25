@@ -4644,6 +4644,7 @@ b06da956cbb0	SELECT org AS key, sum(upstream_cost_usd) AS total_cost_usd, count(
 b08df6cdb837	SELECT count() AS n FROM loom.ontology_code_refs WHERE org = {org:String} AND code_namespace = {ns:String}
 b0b64bff2aa9	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 b0beacc73bf1	DELETE FROM loom.chunk_terms WHERE ((org = {org:String} AND namespace = {ns:String}) AND (version_id IN {f_v0:Array(UInt64)})) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTI
+b0c3b3994dc1	SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line, argMax(from_qualified_name, version) AS from_qualified_name, argMax(to_qualified_name, version) AS to_qualified_name, argMax(confidenc
 b0c96c21befe	SELECT DISTINCT namespace, embedding_model FROM loom.chunk_ivf WHERE org = {org:String} AND (namespace IN {erased_ns:Array(String)} AND created_at < {before:DateTime} AND namespace NOT IN {f_ns:Array(
 b0caff83bb65	SELECT org, namespace, source_uri, doc_id, title, description, content, tags, metadata, version, superseded_at, ingested_at, blob_path, blob_size, toString(blob_content_type) AS blob_content_type, ori
 b0d5cb1d15b8	SELECT memory_id, version, agent, user_id, session_id, memory_key, created_at FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND memory_key IN {keys:Array(String)} AN

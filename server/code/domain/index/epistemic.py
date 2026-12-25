@@ -6,7 +6,8 @@ in fact exact. Both are knowable from what the handler already holds:
 
   exact        the compiler tier indexed every seed file, no call site named
                like a seed was declined by the fast-tier resolver, and no
-               override seed was left without its base declaration. The
+               override seed was left without its base declaration. Dependent
+               repairs have drained and the compiler tier is current. The
                edges ARE the callers (modulo dynamic dispatch through
                function pointers, which no static index sees).
   lower_bound  at least one of those failed; `causes` names which, as
@@ -35,6 +36,8 @@ in fact exact. Both are knowable from what the handler already holds:
                                          incoming answer, any file the
                                          namespace holds marked skipped, which
                                          may hold a caller no edge shows
+                 repair_pending          dependent files may still have old links
+                 repair_state_unread     the repair queues could not be checked
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it
@@ -66,6 +69,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 Epistemic = Literal["exact", "lower_bound"]
+RepairGap = Literal["", "repair_pending", "repair_state_unread"]
 
 CAUSE_UNRESOLVED = "unresolved_calls"
 CAUSE_AMBIGUOUS = "ambiguous_calls"
@@ -125,6 +129,8 @@ CAUSES: tuple[str, ...] = (
     CAUSE_EXTERNAL,
     CAUSE_CTOR,
     CAUSE_STALE,
+    "repair_pending",
+    "repair_state_unread",
     CAUSE_TRUNCATED,
     CAUSE_CONTRACT_MATCH,
     CAUSE_CROSS_REPO_NOT_SEARCHED,
@@ -147,6 +153,7 @@ def classify(
     dispatch_missing: bool = False,
     ctor_edges_absent: bool = False,
     scip_stale: bool = False,
+    repair_gap: RepairGap = "",
     truncated: bool = False,
 ) -> tuple[str, list[str]]:
     """(epistemic, causes). Order of causes is the enum order above so two
@@ -167,6 +174,8 @@ def classify(
         causes.append(CAUSE_CTOR)
     if scip_stale:
         causes.append(CAUSE_STALE)
+    if repair_gap:
+        causes.append(repair_gap)
     if truncated:
         causes.append(CAUSE_TRUNCATED)
     return ("exact" if not causes else "lower_bound"), causes
@@ -193,6 +202,7 @@ def envelope(
     dispatch_missing: bool = False,
     ctor_edges_absent: bool = False,
     scip_stale: bool = False,
+    repair_gap: RepairGap = "",
     truncated: bool = False,
 ) -> Envelope:
     """Classify a graph answer: epistemic and causes."""
@@ -205,6 +215,7 @@ def envelope(
         dispatch_missing=dispatch_missing,
         ctor_edges_absent=ctor_edges_absent,
         scip_stale=scip_stale,
+        repair_gap=repair_gap,
         truncated=truncated,
     )
     return Envelope(epistemic=ep, causes=causes)

@@ -9013,6 +9013,90 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     assert r.status_code in (403, 404) and name not in r.text, r.text[:200]
 
 
+def test_a_spec_summary_reads_only_the_reports_of_the_callers_namespace(
+    control_plane_url, seed, mint_test_token, worker_source_org
+) -> None:
+    """A worker profile's spec summary is built from the qualification reports stored on
+    the sources of the caller's namespace alone. Two agents' homes each hold a source
+    assigned the same profile digest, and only the first one's turn stores a report: its
+    namespace's assignment preview shows the spec, and the admin of the second home, who
+    previews an assignment of the same digest there, is shown none."""
+    # The seed's org is no `unique_org`, so the session purge never deletes its rows.
+    worker_source_org(seed.org)
+    tail = uuid.uuid4().hex[:6]
+    trust, digest = f"specfleet{tail}", uuid.uuid4().hex * 2
+    assigned: dict[str, tuple[dict[str, Any], str]] = {}
+    for agent in ("scout", "rover"):
+        home, worker = f"{trust}-{agent}", f"sa:{trust}:{agent}"
+        _register(
+            {
+                "org": seed.org,
+                "namespace": home,
+                "owner_email": worker,
+                "tags": [f"machine:{trust}"],
+            }
+        )
+        _grant(seed.org, home, worker, "admin", by=worker)
+        admin = mint_test_token(
+            org=seed.org, namespaces=[home], roles=["admin"], subject=f"host-{agent}-{tail}"
+        )
+        assign = {
+            "org": seed.org,
+            "namespace": home,
+            "name": f"notes{tail}",
+            "worker_subject": worker,
+            "reader": "pages",
+            "ref": "notes-1",
+            "generation": 1,
+            "profile_digest": digest,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        made = _post(control_plane_url, admin, "knowledge.source.worker_assign", assign)
+        assert made.status_code == 200, made.text[:300]
+        assigned[agent] = (assign, admin)
+
+    # The scout's turn qualifies its spec: the last commit stores a report of the digest.
+    scout, scout_admin = assigned["scout"]
+    worker = mint_test_token(
+        org=seed.org,
+        namespaces=[scout["namespace"]],
+        roles=["writer"],
+        subject=scout["worker_subject"],
+    )
+    poll = {"org": seed.org, "readers": ["pages"], "profile_digests": [digest]}
+    turn = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll)
+    assert turn.status_code == 200 and turn.json()["status"] == "claimed", turn.text[:300]
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "api_version": "2026-01",
+        "results": [{"word": "listing", "outcome": "proven"}],
+        "ran_at": datetime.now(UTC).isoformat(),
+    }
+    last = {
+        "org": seed.org,
+        "namespace": scout["namespace"],
+        "name": scout["name"],
+        "claim": turn.json()["claim"],
+        "seq": 1,
+        "done": True,
+        "listing": "complete",
+        "qualification": report,
+    }
+    ended = _post(control_plane_url, worker, "knowledge.source.worker.commit", last)
+    assert ended.status_code == 200 and ended.json()["qualification"] == "stored", ended.text
+
+    preview = "knowledge.source.worker_assign_preview"
+    shown = _post(control_plane_url, scout_admin, preview, scout)
+    assert shown.status_code == 200, shown.text[:300]
+    assert (shown.json()["spec"] or {}).get("api_version") == "2026-01", shown.text[:300]
+    rover, rover_admin = assigned["rover"]
+    other = _post(control_plane_url, rover_admin, preview, rover)
+    assert other.status_code == 200, other.text[:300]
+    assert other.json()["spec"] is None, other.text[:300]
+
+
 def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     control_plane_url, seed, tokens, mint_test_token, worker_source_org
 ) -> None:
@@ -19214,6 +19298,56 @@ def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
     other = send(ben)
     assert other.status_code == 200, other.text[:300]
     assert not replayed(other) and not other.json().get("idempotent_replay"), other.text[:300]
+
+
+def test_a_keyed_write_replays_only_to_a_call_through_the_same_party(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A stored answer is kept for the caller and each party its call runs through: a
+    person's keyed memory.update replays to the person (the positive control), while the
+    same body under the same key sent for that person by a trusted caller
+    (`X-Loom-On-Behalf-Of`) runs as that caller's own call and then replays its own
+    answer, and the person's resend is still answered as their first call was. `gateway`
+    is the caller CI's integration jobs trust (LOOM_TRUSTED_CALLERS)."""
+    tag = uuid.uuid4().hex[:6]
+    org, ns, person = unique_org("leak-idem-party"), f"team-{tag}", f"ann-{tag}@example.com"
+    own = mint_test_token(
+        org=org, namespaces=[ns], roles=["writer"], subject=person, is_service_account=False
+    )
+    as_person = {"Authorization": f"Bearer {own}"}
+    caller = _mapped_token(org, "gateway", {ns: "writer"})
+    for_person = {"Authorization": f"Bearer {caller}", "X-Loom-On-Behalf-Of": person}
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.get("/v1/whoami", headers=for_person).json().get("effective_subject") != person:
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    base = {"org": org, "namespace": ns, "agent": "a", "memory_key": "plan"}
+    made = _post(control_plane_url, own, "memory.set", {**base, "value": "draft"})
+    assert made.status_code == 200, made.text[:300]
+    update, key = {**base, "value": f"ship {_canary()}"}, str(uuid.uuid4())
+
+    def send(headers: dict[str, str]) -> httpx.Response:
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            keyed = {**headers, "Idempotency-Key": key}
+            return c.post("/v1/memory.update", json=update, headers=keyed)
+
+    def replayed(r: httpx.Response) -> bool:
+        return r.headers.get("X-Idempotent-Replay") == "true"
+
+    def resent(headers: dict[str, str], whose: str) -> httpx.Response:
+        return wait_until(
+            lambda: r if replayed(r := send(headers)) else None,
+            description=f"{whose} stored answer to replay",
+        )
+
+    first = send(as_person)
+    assert first.status_code == 200 and first.json()["updated"], first.text[:300]
+    assert resent(as_person, "the person's").json() == first.json()
+    through = send(for_person)
+    assert through.status_code == 200, through.text[:300]
+    assert not replayed(through), through.text[:300]
+    assert not through.json().get("idempotent_replay"), through.text[:300]
+    assert resent(for_person, "the trusted caller's").json() == through.json()
+    assert resent(as_person, "the person's").json() == first.json()
 
 
 @dataclasses.dataclass

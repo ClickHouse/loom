@@ -29,6 +29,7 @@ from server.code.app.symbol.coverage import (
     _replaced,
     _scip_coverage,
     _unindexed_paths,
+    repair_gap,
 )
 from server.code.app.symbol.diff import Hunk, _parse_unified_diff_full, unplaced_runs
 from server.code.app.symbol.edges import _pr_overlay, _walk_edges
@@ -305,10 +306,11 @@ async def _envelope(
     paths = list(dict.fromkeys(str(r["path"]) for r in kept))
     touched_paths, _ = _graph_paths(paths, kept)
     _, bare = _graph_paths(touch.seed_paths, touch.symbol_rows)
-    (unresolved, ambiguous), covered, unindexed = await asyncio.gather(
+    (unresolved, ambiguous), covered, unindexed, gap = await asyncio.gather(
         _declined_safe(repo, org, ns, kept, overlay),
         _scip_coverage(repo, org, ns, touched_paths, touch.symbol_rows),
         _unindexed_paths(repo, org, ns, bare),
+        repair_gap(repo, org, ns),
     )
     env = envelope(
         unresolved=unresolved,
@@ -316,6 +318,7 @@ async def _envelope(
         seed_paths=[*touched_paths, *sorted(unindexed)],
         scip_paths=covered - _replaced(overlay),
         unindexed_paths=unindexed,
+        repair_gap=gap,
     )
     return env.causes, len(unindexed)
 
