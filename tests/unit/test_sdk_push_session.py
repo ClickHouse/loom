@@ -291,22 +291,26 @@ async def test_a_dependency_outage_ends_the_turn_and_carries_its_wait() -> None:
 
 
 @pytest.mark.parametrize(
-    ("entry", "code"),
+    ("entry", "code", "category"),
     [
-        ({"error_code": "MODEL_ENDPOINT_INSECURE"}, "MODEL_ENDPOINT_INSECURE"),
-        ({"error_code": "MODEL_ENDPOINT_INSECURE", "retry_after_s": 0}, "MODEL_ENDPOINT_INSECURE"),
+        ({"error_code": "MODEL_ENDPOINT_INSECURE"}, "MODEL_ENDPOINT_INSECURE", "configuration"),
+        (
+            {"error_code": "MODEL_ENDPOINT_INSECURE", "retry_after_s": 0},
+            "MODEL_ENDPOINT_INSECURE",
+            "configuration",
+        ),
         # An entry that names no code: the session names the server's own failure.
-        ({}, "INTERNAL_ERROR"),
+        ({}, "INTERNAL_ERROR", "internal"),
     ],
 )
 async def test_a_failed_entry_that_asks_no_wait_ends_the_turn_with_its_code(
-    entry: dict[str, Any], code: str
+    entry: dict[str, Any], code: str, category: str
 ) -> None:
     """Fails when an entry the server failed with a code and no wait, such as one whose
     embedding call it does not send for its endpoint, is counted and the session goes on,
-    or the error names a wait: the session raises PushError with the server's code,
-    INTERNAL_ERROR for an entry that names none, a wait of 0 and `retryable` false, and
-    ends the turn `internal`."""
+    the error names a wait, or its category is not the one its code has on a direct call:
+    the session raises PushError with the server's code, INTERNAL_ERROR for an entry that
+    names none, a wait of 0 and `retryable` false, and ends the turn `internal`."""
     fake = FakeTurn()
     fake.put_batch = lambda ids: [{"status": "failed", **entry}]
     agent = await _agent(fake)
@@ -316,6 +320,7 @@ async def test_a_failed_entry_that_asks_no_wait_ends_the_turn_with_its_code(
             await push.finish()
     assert caught.value.code == code
     assert caught.value.retry_after_s == 0 and not caught.value.retryable
+    assert caught.value.category == category
     assert caught.value.documents == 0
     assert str(caught.value).endswith("run the session again")
     last = fake.ops("knowledge.source.worker.commit")[-1]

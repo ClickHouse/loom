@@ -44,7 +44,7 @@ from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Required, TypedDict
 
-from loom.errors import LoomError, NotAppliedError, _set_sdk_class
+from loom.errors import _NEVER_RETRIED, LoomError, NotAppliedError, _set_sdk_class
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -139,7 +139,8 @@ class PushError(LoomError):
     """A push turn that cannot go on. `code` names why (the server's code, such as
     `CLAIM_LOST` or `PROVIDER_UNAVAILABLE`); `retry_after_s` is the wait before running the
     session again, 0 for none; `documents` counts the documents the server answered before
-    it, which a session run again finds stored."""
+    it, which a session run again finds stored. A failure with a wait is a `dependency`
+    one; one with none has the category its code has on a direct call, else `internal`."""
 
     code = "PUSH_FAILED"
 
@@ -158,7 +159,8 @@ class PushError(LoomError):
         self.retry_after_s = retry_after_s
         self.documents = documents
         self.request_id = request_id
-        _set_sdk_class(self, "dependency" if retry_after_s else "internal", retry_after_s > 0)
+        category = "dependency" if retry_after_s else _NEVER_RETRIED.get(self.code, "internal")
+        _set_sdk_class(self, category, retry_after_s > 0)
 
 
 class PushNotDue(PushError):

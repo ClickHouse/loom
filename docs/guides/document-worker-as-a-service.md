@@ -1608,8 +1608,9 @@ goes on. A dependency the server reports down ends the turn: the session raises
 `PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
 Run the session again after the wait; the documents it already sent are found stored. An
 embedding call Loom does not send for its endpoint ends the turn the same way, with code
-`MODEL_ENDPOINT_INSECURE` and no wait: the session fails again until the endpoint is
-fixed ([model endpoint posture](../architecture/security.md#model-endpoint-posture)). An
+`MODEL_ENDPOINT_INSECURE`, the category `configuration` and no wait: the session fails
+again until the endpoint is fixed
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)). An
 exception in the service's own code ends the turn as failed, and leaving the session
 without `finish()` ends it partial, or failed when sending what is left fails. A server
 that does not serve the push contract (`push_contract` in a claim's `server_features`),
