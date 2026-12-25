@@ -23627,6 +23627,7 @@ export interface NamespaceRegisterInput {
 
 export interface NamespaceRegisterOutput {
   registered: boolean;
+  created?: boolean;
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
