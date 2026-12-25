@@ -278,6 +278,20 @@ function containsLine(file, output) {
 function claudeResults(rows, session, latest, add) {
   const main = rows.filter((r) => r?.sessionId === session && !r.isSidechain && r.uuid);
   let reply = main.pop();
+  // A Stop hook can leave its summary after the reply. It belongs to
+  // that reply only when the parent link reaches it directly.
+  if (reply?.type === "system" && reply.subtype === "stop_hook_summary") {
+    if (
+      reply.isCompactSummary ||
+      reply.isApiErrorMessage ||
+      reply.preventedContinuation ||
+      reply.hookErrors?.length ||
+      reply.failedHookErrorIndexes?.length ||
+      reply.parentUuid !== main.at(-1)?.uuid
+    )
+      return;
+    reply = main.pop();
+  }
   if (reply?.type !== "assistant" || reply.isApiErrorMessage || reply.message?.stop_reason !== "end_turn") return;
   for (let row = main.pop(); row; row = main.pop()) {
     if (

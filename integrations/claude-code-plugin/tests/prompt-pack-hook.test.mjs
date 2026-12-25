@@ -1678,6 +1678,50 @@ async function overlapFixture(t, options = {}) {
   return { ...fixture, ask, answer, transcript, commit };
 }
 
+test("overlap follows a linked stop hook summary back to a completed reply", async (t) => {
+  const { post, ask, transcript } = await overlapFixture(t);
+  await post();
+  const result = {
+    sessionId: "contract",
+    uuid: "result",
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: readCall.tool_use_id, content: "1→int f() { return 1; }" }],
+    },
+  };
+  const snapshot = { sessionId: "contract", uuid: "snapshot", parentUuid: "result", type: "attachment" };
+  const reply = {
+    sessionId: "contract",
+    uuid: "reply",
+    parentUuid: "snapshot",
+    type: "assistant",
+    message: { stop_reason: "end_turn" },
+  };
+  const summary = {
+    sessionId: "contract",
+    uuid: "summary",
+    parentUuid: "reply",
+    type: "system",
+    subtype: "stop_hook_summary",
+    hookErrors: [],
+    preventedContinuation: false,
+  };
+  transcript([result, snapshot, reply, summary]);
+  await ask(true);
+  for (const changed of [
+    { parentUuid: "other" },
+    { subtype: "compact_boundary" },
+    { isCompactSummary: true },
+    { hookErrors: ["failed"] },
+    { preventedContinuation: true },
+  ]) {
+    transcript([result, snapshot, reply, { ...summary, ...changed }]);
+    await ask(false);
+  }
+  transcript([result, snapshot, { ...reply, message: { stop_reason: "max_tokens" } }, summary]);
+  await ask(false);
+});
+
 test("overlap uses distinct delivered ranges on the completed branch without replacing local reads", async (t) => {
   const { post, dir, index, env, base, ask, answer, transcript, commit, seen } = await overlapFixture(t);
   const source = ["int f() {", "  return 1; }"];
