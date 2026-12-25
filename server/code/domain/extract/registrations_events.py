@@ -623,8 +623,12 @@ class _File:
 
     @cached_property
     def _symbols(self) -> dict[tuple[str, int], str]:
-        """A symbol's name and first line -> its qualified name."""
-        return {(s.name, s.start_line): s.qualified_name for s in self._pf.symbols}
+        """A name and first line identify a symbol only when unique in the file."""
+        symbols: dict[tuple[str, int], str] = {}
+        for symbol in self._pf.symbols:
+            key = symbol.name, symbol.start_line
+            symbols[key] = "" if key in symbols else symbol.qualified_name
+        return symbols
 
     def _reference(self, value: Any) -> tuple[Any, str]:
         """The node and the text of the `f`, `this.h` or `Class.h` that `value` is, or that

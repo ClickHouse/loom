@@ -811,3 +811,19 @@ def test_dispatch_uses_the_owner_including_export_and_decorator_spans(
     source = owner % "bus.dispatchEvent(new Event('paid'));"
     [fact] = _facts(source, "src/pay.ts")
     assert (fact.key, fact.symbol) == ("paid", f"src.pay::{name}")
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+@pytest.mark.parametrize("separator", [" ", "\n"])
+def test_event_target_dispatch_does_not_guess_between_methods_on_one_line(
+    path: str, separator: str
+) -> None:
+    source = (
+        "import { bus } from './bus';\n"
+        "class A { pay() { bus.dispatchEvent(new Event('paid')); } }"
+        + separator
+        + "class B { pay() {} }"
+    )
+    [site] = _facts(source, path)
+    owner = "src.pay::A::pay" if separator == "\n" else ""
+    assert site == Registration("dispatch", "paid", 2, owner, "bus", BUS)
