@@ -1778,22 +1778,27 @@ file their receipts under), else the run bound to the request, else `req:<reques
 Over MCP the session's run labels a citation check by name, as it labels the receipted
 reads whose input has no `run_id`. So a run's served items and its credits pair up:
 `uncited_for_run` in `server/knowledge/store/citation_credits.py` gives the documents and
-memories a run was served in a namespace that it credited none of, for tests and
-benchmarks (`bench/relied_on_set.py --kind document`); a served item of another kind,
-such as a list entry or a skill, can take no credit and is left out. No op reads
-credits, and no answer carries a credit or a count of them.
+memories a run was served in a namespace that it credited none of, for tests; a served
+item of another kind, such as a list entry or a skill, can take no credit and is left
+out. `bench/relied_on_set.py --kind document` pairs each run's served and credited
+documents with its own statements. No op reads credits, and no answer carries a credit
+or a count of them.
 
 The citer is the caller: `actor` is `kind:subject` from the token, and the agent, user
 and session are read as a receipt reads them. `user_bound` is 1 when the credential
 vouches for the user: the user the token's read scope binds, the folded person who asked
 the answer, or the folded person who labelled it. A user the request only names to the
 transport is stored with 0, so that erasure finds the row. A count of distinct citers,
-`credit_counts`, counts the actor with the user only where `user_bound` is 1: one token
-that names five users counts once.
+`credit_counts`, counts a person's own credential (a `human:` actor) once, whatever user
+its rows name or bind, so a person who checks an item and labels it counts once. It
+counts a service account (a `process:` actor) once per user its credential vouched for
+(`user_bound` 1), and once for all the users its requests only named: one token that
+names five users counts once.
 
 A label credits a cited item only in a namespace the answer read that the labeler reads
 as a viewer now, and only when a read now still finds the item: a source with a live
-document, or a memory key the labeler reads a row of. The asker and an audience member
+document of the namespace that the labeler's label scope admits, as the citation check
+reads one, or a memory key the labeler reads a row of. The asker and an audience member
 may label an answer without reading every namespace it read, and a label can come long
 after the answer.
 
@@ -1803,9 +1808,14 @@ under private work or for a mirrored session, and none for an item under a reser
 which the table refuses with every row of its insert
 (`CONSTRAINT ordinary_namespaces_only`). Nothing is written until every live replica runs
 the table's migration (`409_citation_credits.sql`, `MIGRATION` in the store), since an
-older build's erasure has no step for it. `loom.citation.credits` counts each item by
-basis, kind and outcome (`written`, `mirror`, `private`, `gated`, `error`), and the gate
-and a failed credit are each logged at most once a minute.
+older build's erasure has no step for it. The gate does not reach the credits already
+written: after a rollback below that migration, an erasure the older build completes
+leaves the erased namespace's, user's or person's credits, and its census does not count
+them. So before such a rollback, truncate the table, and again once every newer process
+has exited and the send bound has passed, as for the receipts
+([rollback](../operations/upgrades.md#rollback)). `loom.citation.credits` counts each
+item by basis, kind and outcome (`written`, `mirror`, `private`, `gated`, `error`), and
+the gate and a failed credit are each logged at most once a minute.
 
 Credits are kept for `retention_read_receipts_days`, as the receipts they are read
 against are: the retention pass puts the same window on the table

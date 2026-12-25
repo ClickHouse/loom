@@ -195,8 +195,10 @@ class CitationAnswer(BaseModel):
     # rests on. A reference that carries a text hash is compared with any revision that
     # holds that text, so the revision tells whether the writer is the cited one's.
     _doc_revision: int = PrivateAttr(default=0)
-    # The stored version of that row, which tells apart two writes of one revision.
+    # The stored version of that row, which tells apart two writes of one revision, and
+    # the namespace that holds it.
     _doc_version: int = PrivateAttr(default=0)
+    _doc_namespace: str = PrivateAttr(default="")
     _doc_actor: str = PrivateAttr(default="")
     _doc_source_class: str = PrivateAttr(default="")
     _doc_ingested_at: datetime | None = PrivateAttr(default=None)

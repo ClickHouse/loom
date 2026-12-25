@@ -41,7 +41,11 @@ receipts say it was served; a credit for a document the run was not served is
 dropped and counted.
 
     python bench/relied_on_set.py --org <org> --days 7 --kind document \\
-        --queries runs.jsonl --out-dir bench/datasets/relied_on_documents
+        --queries runs.jsonl
+
+The document sets go to `bench/datasets/relied_on_documents` unless `--out-dir`
+names another directory, since the memory sets' directory holds files of the same
+names.
 """
 
 from __future__ import annotations
@@ -57,6 +61,10 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# Where each kind's datasets go unless --out-dir names a directory: both kinds name a
+# namespace's file `<org>__<namespace>.json`, so one kind never overwrites the other's.
+OUT_DIRS = {"memory": "bench/datasets/relied_on", "document": "bench/datasets/relied_on_documents"}
 
 
 @dataclass
@@ -479,7 +487,11 @@ def main(argv: list[str] | None = None) -> int:
         default=20,
         help="Skip namespaces with fewer questions than this (too small to sweep).",
     )
-    p.add_argument("--out-dir", default="bench/datasets/relied_on")
+    p.add_argument(
+        "--out-dir",
+        default="",
+        help=f"Default: {OUT_DIRS['memory']}, or {OUT_DIRS['document']} with --kind document.",
+    )
     p.add_argument(
         "--kind",
         choices=("memory", "document"),
@@ -495,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.kind == "document" and not args.queries:
         p.error("--kind document needs --queries")
+    args.out_dir = args.out_dir or OUT_DIRS[args.kind]
     return asyncio.run(main_async(args))
 
 

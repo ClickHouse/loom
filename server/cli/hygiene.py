@@ -6,10 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
@@ -633,7 +633,7 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             late = 0
             for table in _late_tables():
                 late += await _late_rows_left(
-                    ch, row, scope_type, scope, spellings, cut, resume=resume, late=table
+                    ch, row, scope_type, scope, spellings, cut, resume=resume, table=table
                 )
             history = await _shared_versions_left(ch, row, scope_type, scope, cut, resume=resume)
             living = await _living_documents_left(
@@ -1070,6 +1070,42 @@ async def _orphan_row_links_left(
     return sum(left.values())
 
 
+class _CountLate(Protocol):
+    """A count of a scope's rows that landed after its census (`count_late_read_receipts`)."""
+
+    def __call__(
+        self,
+        org: str,
+        scope_type: str,
+        scope_value: str | Sequence[str],
+        *,
+        spellings: Sequence[str],
+        verified_at: datetime,
+        ch: Any = ...,
+    ) -> Awaitable[int]: ...
+
+
+class _DeleteByNamespace(Protocol):
+    """A namespace step's delete (`delete_read_receipts_by_namespace`)."""
+
+    def __call__(
+        self,
+        org: str,
+        namespace: str | Sequence[str],
+        *,
+        before: datetime | None = ...,
+        ch: Any = ...,
+    ) -> Awaitable[int]: ...
+
+
+class _DeleteByUser(Protocol):
+    """A user step's delete (`delete_read_receipts_by_user`)."""
+
+    def __call__(
+        self, org: str, spellings: Sequence[str], *, up_to_recorded: bool = ..., ch: Any = ...
+    ) -> Awaitable[int]: ...
+
+
 @dataclass(frozen=True)
 class _LateTable:
     """A table whose rows a completed erasure's scope can gain after its census, re-verified
@@ -1077,9 +1113,9 @@ class _LateTable:
 
     name: str
     step: str
-    count: Callable[..., Awaitable[int]]
-    delete_ns: Callable[..., Awaitable[int]]
-    delete_user: Callable[..., Awaitable[int]]
+    count: _CountLate
+    delete_ns: _DeleteByNamespace
+    delete_user: _DeleteByUser
 
 
 def _late_tables() -> tuple[_LateTable, ...]:
@@ -1114,32 +1150,34 @@ async def _late_rows_left(
     cut: datetime,
     *,
     resume: bool,
-    late: _LateTable,
+    table: _LateTable,
 ) -> int:
-    """The saga's rows of `late` that landed after its census, counted and with `resume`
+    """The saga's rows of `table` that landed after its census, counted and with `resume`
     deleted by the saga's own step, bounded: how many are left."""
     from server.erasure.store import mutations as erasure_mutations
 
     org = str(row["org"])
 
     async def count() -> int:
-        return await late.count(org, scope_type, scope, spellings=spellings, verified_at=cut, ch=ch)
+        return await table.count(
+            org, scope_type, scope, spellings=spellings, verified_at=cut, ch=ch
+        )
 
     if not resume:
         found = await count()
-        print(f"    late {late.name}: {found}")
+        print(f"    late {table.name}: {found}")
         return found
     # The saga's id and step name the mutation: a run repeated after its wait ran out
     # finds its delete still pending and waits for it.
-    with erasure_mutations.saga_scope(str(row["id"])), erasure_mutations.step_scope(late.step):
+    with erasure_mutations.saga_scope(str(row["id"])), erasure_mutations.step_scope(table.step):
         if scope_type == "namespace":
-            deleted = await late.delete_ns(org, scope, before=cut, ch=ch)
+            deleted = await table.delete_ns(org, scope, before=cut, ch=ch)
         else:
-            deleted = await late.delete_user(org, spellings, up_to_recorded=True, ch=ch)
+            deleted = await table.delete_user(org, spellings, up_to_recorded=True, ch=ch)
     # The recount decides what is left, not the wait: a later run's delete carries the same
     # tag, and its wait can return on the earlier, finished one.
     left = await count() if deleted else 0
-    print(f"    late {late.name}: deleted {deleted}; left {left}")
+    print(f"    late {table.name}: deleted {deleted}; left {left}")
     return left
 
 

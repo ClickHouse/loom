@@ -614,6 +614,27 @@ async def live_versions(
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
 
 
+async def admitted_sources(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The sources of `source_uris` that hold a live document of `namespace` itself which
+    the request's label scope admits, in one read of each source's address only, not its
+    text. No source, no read."""
+    if not source_uris:
+        return set()
+    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": len(source_uris)}
+    label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(label, params)
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND {names}"
+        " AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+        " LIMIT {n:UInt32}",
+        params=params,
+    )
+    return {str(r["source_uri"]) for r in rows}
+
+
 class PageDocument(TypedDict):
     """What a page of search hits reads of one live document: its address and title,
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for

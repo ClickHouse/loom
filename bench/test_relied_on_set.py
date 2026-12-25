@@ -8,9 +8,13 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from bench import relied_on_set
 from bench.relied_on_set import (
     NamespaceSet,
     dedupe_pairs,
@@ -197,7 +201,23 @@ def test_a_document_dataset_says_its_gold_is_credits() -> None:
     assert ds["questions"][0]["gold_keys"] == ["kb://acme/a.md"]
 
 
-if __name__ == "__main__":
-    import pytest
+def test_each_kind_writes_to_its_own_directory_unless_one_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both kinds name a namespace's file alike, so a document run never overwrites the
+    memory sets."""
+    out_dirs: list[str] = []
 
+    async def main_async(args: Any) -> int:
+        out_dirs.append(args.out_dir)
+        return 0
+
+    monkeypatch.setattr(relied_on_set, "main_async", main_async)
+    relied_on_set.main(["--org", "acme"])
+    relied_on_set.main(["--org", "acme", "--kind", "document", "--queries", "runs.jsonl"])
+    relied_on_set.main(["--org", "acme", "--kind", "document", "--queries", "q", "--out-dir", "x"])
+    assert out_dirs == ["bench/datasets/relied_on", "bench/datasets/relied_on_documents", "x"]
+
+
+if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

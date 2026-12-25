@@ -26,9 +26,8 @@ from typing import Literal
 
 from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
-from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.naming import is_reserved_name
-from server.identity.app import request_scope as read_scope
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.citation_credits import BASIS_OPERATION, Basis, CreditItem, distinct
 from server.knowledge.store import citation_credits as store
 from server.knowledge.store import documents as documents_repo
@@ -107,8 +106,10 @@ def failed(basis: Basis, error: BaseException) -> None:
 
 async def live_items(org: str, namespace: str, items: Sequence[CreditItem]) -> set[tuple[str, str]]:
     """The (kind, item_key) pairs of `items` a read now finds in `namespace`: a source
-    that holds a live document, and a memory key the caller reads a row of. At most one
-    keyed read of each kind; neither records a receipt or an exposure."""
+    that holds a live document the caller's label scope admits, as the citation check
+    reads one (a copy of an assigned source nobody verified within the bound holds none),
+    and a memory key the caller reads a row of. At most one keyed read of each kind;
+    neither records a receipt or an exposure."""
     # Imported here: the memory handlers import the knowledge plane.
     from server.memory.app.handlers import rows_by_keys
 
@@ -116,8 +117,9 @@ async def live_items(org: str, namespace: str, items: Sequence[CreditItem]) -> s
     keys = list(dict.fromkeys(i.item_key for i in items if i.kind == "memory"))
     found: set[tuple[str, str]] = set()
     if uris:
-        live = await documents_repo.live_versions(org, namespace, uris)
-        found.update(("document", uri) for uri in live)
+        served = await copy_freshness.served(org, namespace, uris)
+        admitted = await documents_repo.admitted_sources(org, namespace, served)
+        found.update(("document", uri) for uri in admitted)
     if keys:
         found.update(("memory", row.memory_key) for row in await rows_by_keys(org, namespace, keys))
     return found
@@ -125,12 +127,13 @@ async def live_items(org: str, namespace: str, items: Sequence[CreditItem]) -> s
 
 def _citer(basis: Basis, org: str, run_id: str, bound_user: str) -> store.Citer:
     """Who cites, identified as the receipts identify a reader, with the actor as
-    `kind:subject` from the token."""
+    `kind:subject` from the token. The input names no user, so the reader's user is the
+    one the token's read scope binds whenever it binds one."""
     # Imported here: the receipts module reads the memory plane's serving paths.
-    from server.memory.app.read_receipts import request_reader
+    from server.memory.app.read_receipts import reader_in_scope, request_scope_or_none
 
-    reader = request_reader(_OrgOnly(org))
-    user_id = bound_user or reader.user_id
+    scope = request_scope_or_none()
+    reader = reader_in_scope(_OrgOnly(org), scope)
     return store.Citer(
         org=org,
         operation=BASIS_OPERATION[basis],
@@ -138,19 +141,10 @@ def _citer(basis: Basis, org: str, run_id: str, bound_user: str) -> store.Citer:
         request_id=reader.request_id,
         actor=writer_actor(),
         agent=reader.agent,
-        user_id=user_id,
-        user_bound=bool(bound_user) or (bool(user_id) and user_id == _scope_user()),
+        user_id=bound_user or reader.user_id,
+        user_bound=bool(bound_user or (scope is not None and scope.user_id)),
         session_id=reader.session_id,
     )
-
-
-def _scope_user() -> str:
-    """The user the token's read scope binds; '' for none and for a scope that does not
-    resolve."""
-    try:
-        return read_scope.request_scope().user_id or ""
-    except (AuthInsufficientError, IdentityIncompleteError):
-        return ""
 
 
 def _count(basis: Basis, items: Sequence[CreditItem], outcome: CreditOutcome) -> None:

@@ -2035,7 +2035,8 @@ These read data that belongs to a deployment and never enters the repository:
   `--dataset` over an existing corpus; they seed nothing.
 - `relied_on_set.py`: `loom.search_trace_log` and `loom.memory_usage_events`, written to
   `bench/datasets/relied_on/`; with `--kind document`, `loom.read_receipts` and
-  `loom.citation_credits` for the runs a `--queries` file names.
+  `loom.citation_credits` for the runs a `--queries` file names, written to
+  `bench/datasets/relied_on_documents/`.
 - `tracker_similar_bench.py`: gold from the tracker source through Loom's read-only client
   (`--env-file` names the credentials).
 - `clickgap_code_replay.py`, `clickgap_golden_replay.py`, `clickgap_migration_validate.py`:

@@ -121,26 +121,18 @@ async def handle_knowledge_citations_check(
 def _found_documents(
     input: KnowledgeCitationsCheckInput, output: KnowledgeCitationsCheckOutput
 ) -> Iterator[CreditItem]:
-    """The document of each `found` citation, under the namespace the check resolved, at
-    the revision it cited, else the one it compared. Read by `citation_credits.record`,
-    which never raises."""
-    auth = current_auth()
+    """The document of each `found` citation, under the namespace of the row the check
+    compared, at the revision it cited, else the one it compared. Read by
+    `citation_credits.record`, which never raises."""
     for citation, answer in zip(input.citations, output.citations, strict=True):
-        if answer.verdict != "found":
-            continue
-        try:
-            namespace = personal_namespace(
-                auth, input.org, citation.ref.namespace or input.namespace
+        if answer.verdict == "found":
+            yield CreditItem(
+                "document",
+                answer._doc_namespace,
+                citation.ref.key,
+                citation.ref.version or answer._doc_revision,
+                answer._doc_version,
             )
-        except ValueError:
-            continue
-        yield CreditItem(
-            "document",
-            namespace,
-            citation.ref.key,
-            citation.ref.version or answer._doc_revision,
-            answer._doc_version,
-        )
 
 
 async def check_citations(
@@ -405,6 +397,7 @@ async def _compared(
                         # the text, whichever revision holds it.
                         answer._doc_revision = row.revision
                         answer._doc_version = row.version
+                        answer._doc_namespace = row.namespace
                         answer._doc_actor = row.actor
                         answer._doc_source_class = row.source_class
                         answer._doc_ingested_at = row.ingested_at

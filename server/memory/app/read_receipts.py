@@ -44,7 +44,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from server.core import instances, request_work
 from server.core.ch import own_write_reads
@@ -77,6 +77,9 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.identity.domain.read_scope import ReadFilters
 
 log = logging.getLogger(__name__)
 
@@ -662,6 +665,25 @@ def request_reader(input: Any) -> store.Reader:
     the consumer the request named, the unmapped person a trusted caller named, and from
     the request's bound reach the bot it ran as and the audience its answer was served for
     (`Audience.wire`; none when the caller read for itself)."""
+    return reader_in_scope(input, request_scope_or_none())
+
+
+def request_scope_or_none() -> ReadFilters | None:
+    """The request's read scope; None under a narrowed token whose scope did not resolve,
+    since nothing validated the user and session its request names. Any other failure to
+    read the scope raises."""
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+    from server.identity.app.request_scope import request_scope
+
+    try:
+        return request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return None
+
+
+def reader_in_scope(input: Any, scope: ReadFilters | None) -> store.Reader:
+    """`request_reader` under `scope`, the request's read scope as
+    `request_scope_or_none` read it, for a caller that reads the scope too."""
     from server.auth import reach, unmapped_person
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
@@ -672,7 +694,7 @@ def request_reader(input: Any) -> store.Reader:
     # A receipt under private work names no one from the transport's identity.
     named_to_transport = {} if codes_only() else admitted_identity()
     subject = _caller_subject()
-    user_id, session_id = _read_as(input, subject, named_to_transport)
+    user_id, session_id = _read_as(input, subject, named_to_transport, scope)
     bound = reach.current()
     bot, audience = (bound.bot, bound.audience.wire()) if bound is not None else ("", "")
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
@@ -699,21 +721,17 @@ def request_reader(input: Any) -> store.Reader:
     )
 
 
-def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:
+def _read_as(
+    input: Any, subject: str, named_to_transport: Mapping[str, Any], scope: ReadFilters | None
+) -> tuple[str, str]:
     """The user and session a read ran as ('' is none): the input's, else the token's
     read scope, else what the request named to the transport (not every op's input has
     them: a document op's has neither).
 
-    A read served under a narrowed token whose scope did not resolve ran as neither:
-    nothing validated the user and session its request names, so they are not read, and
-    the receipt names the token's subject alone. Any other failure to read the scope
-    raises, and the answer has no receipt."""
-    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
-    from server.identity.app.request_scope import request_scope
-
-    try:
-        scope = request_scope()
-    except (AuthInsufficientError, IdentityIncompleteError):
+    A read served under a narrowed token whose scope did not resolve (`scope` None) ran
+    as neither: nothing validated the user and session its request names, so they are not
+    read, and the receipt names the token's subject alone."""
+    if scope is None:
         return "", ""
     # A transport traces a request that names no user under the token's subject. That is
     # `actor` on the receipt: a read made as no end user says so. A request that names

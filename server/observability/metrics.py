@@ -1313,7 +1313,9 @@ def _init_assistant_instruments(meter: Any) -> None:
         unit="1",
     )
     # Each item a checked citation credited, or did not: `written` counts the credits of
-    # each basis (one op each), and a rise of `gated` or `error` says credits are lost.
+    # each basis (one op each) queued for the read batch, and a rise of `gated` or `error`
+    # says credits are lost before the queue. A queued credit the batch drops is counted
+    # in `loom.read_batch.dropped_rows{table="loom.citation_credits"}`.
     _citation_credits = meter.create_counter(
         name="loom.citation.credits",
         description=(

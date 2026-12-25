@@ -11,6 +11,7 @@ from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.citation_credits import CREDIT_KINDS, Basis, CreditItem
+from server.memory.domain.trust import PROCESS_PREFIX
 
 TABLE = "loom.citation_credits"
 # The migration that creates TABLE (tests/unit/test_citation_credits.py ties it to the
@@ -82,22 +83,31 @@ async def credit_counts(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str, str], int]:
     """The distinct citing principals of each (kind, namespace, item_key) of `items`
-    within the last `days`: the actor, with the user only where the credential vouched
-    for it, so one token naming many users counts once. One `IN` list over a prefix of
-    the sort key, the org first. No item, no statement."""
+    within the last `days`. A person's own credential (a `human:` actor) counts once,
+    whatever user a row names or binds, so a person who checks an item and labels it
+    counts once. A service account counts once per user its credential vouched for, and
+    once for all the users its requests only named: one token naming many users counts
+    once. One `IN` list over a prefix of the sort key, the org first. No item, no
+    statement."""
     if not items:
         return {}
     rows = await (ch or _default_client()).query_all(
         """
         SELECT kind, namespace, item_key,
-               uniqExact(actor, if(user_bound = 1, user_id, '')) AS n
+               uniqExact(actor, if(user_bound = 1 AND startsWith(actor, {service:String}),
+                                   user_id, '')) AS n
         FROM loom.citation_credits
         WHERE org = {org:String}
           AND (kind, namespace, item_key) IN {items:Array(Tuple(String, String, String))}
           AND ts >= now() - toIntervalDay({days:UInt16})
         GROUP BY kind, namespace, item_key
         """,
-        params={"org": org, "items": [tuple(i) for i in items], "days": days},
+        params={
+            "org": org,
+            "items": [tuple(i) for i in items],
+            "days": days,
+            "service": PROCESS_PREFIX,
+        },
     )
     return {(str(r["kind"]), str(r["namespace"]), str(r["item_key"])): int(r["n"]) for r in rows}
 
@@ -106,8 +116,8 @@ async def uncited_for_run(
     org: str, namespace: str, run_id: str, *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The (kind, item_key) pairs of a kind a credit can name (`CREDIT_KINDS`) that the run
-    was served in `namespace` and credited none of, in order. For tests and benchmarks: no
-    op reads credits. The run's rows are found by `run_id_bloom_idx` in both tables."""
+    was served in `namespace` and credited none of, in order. For tests: no op reads
+    credits. The run's rows are found by `run_id_bloom_idx` in both tables."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT kind, item_key

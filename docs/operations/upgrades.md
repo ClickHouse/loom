@@ -2043,17 +2043,18 @@ An erasure the previous build completes once entity types exist leaves the type 
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
-The knowledge gaps, read receipts, knowledge reports and corrections steps below delete
-a table's rows twice: before the rollback, and again once every process of the newer
-build has exited and the send bound has passed since the last one exited. Removing a
-replica from the load balancer alone does not stop its background workers, and a
-process leaves the list of live replicas before its shutdown drains send their last
-rows, so record when the last newer process exits. The send bound is 15 s plus the
-largest write limit among the newer processes (`LOOM_CH_TIMEOUT_WRITE_S`, or 60 s when
-that setting is zero) plus 5 s, 80 s by default (`send_bound_s` in
-`server/core/rmt_carry.py`). Knowledge-gap rows and read receipts are not guarded
-inserts, so elapsed time alone does not settle them, and a waited async insert whose
-query timed out or was killed leaves `system.processes` while its rows stay queued.
+The knowledge gaps, read receipts, citation credits, knowledge reports and corrections
+steps below delete a table's rows twice: before the rollback, and again once every
+process of the newer build has exited and the send bound has passed since the last one
+exited. Removing a replica from the load balancer alone does not stop its background
+workers, and a process leaves the list of live replicas before its shutdown drains send
+their last rows, so record when the last newer process exits. The send bound is 15 s
+plus the largest write limit among the newer processes (`LOOM_CH_TIMEOUT_WRITE_S`, or
+60 s when that setting is zero) plus 5 s, 80 s by default (`send_bound_s` in
+`server/core/rmt_carry.py`). Knowledge-gap rows, read receipts and citation credits are
+not guarded inserts, so elapsed time alone does not settle them, and a waited async
+insert whose query timed out or was killed leaves `system.processes` while its rows stay
+queued.
 Before the second delete of those tables, confirm that on every ClickHouse replica
 neither `system.processes` nor `system.asynchronous_inserts` shows an insert into the
 table, and wait for one that does to end: killing it leaves its rows queued, and
@@ -2083,6 +2084,16 @@ person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
+Before rolling back to a build without citation credits (one before
+`409_citation_credits.sql`), run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.citation_credits SETTINGS max_table_size_to_drop = 0`,
+then run it again once every process of the newer build has exited, the send bound (80 s
+by default) has passed since the last one exited and the check above finds no insert
+into the table: that build's erasure has no step for the table, so an erasure it
+completes leaves the erased namespace's, user's or person's credits
+([read receipts](../architecture/read-receipts.md#citation-credits), rule 596). No
+setting is turned off first: the newer build writes no credit once it reads a live
+replica of that build.
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),

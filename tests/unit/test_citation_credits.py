@@ -26,7 +26,7 @@ from server.assistant.domain.feedback import AnswerRecord, CitedItem
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed
 from server.auth import context as auth_context
-from server.core import instances, request_work
+from server.core import instances, label_scope, naming, request_work
 from server.core.diagnostics import private_work
 from server.core.logging_config import request_id_var
 from server.identity.app import request_scope as scope_mod
@@ -198,13 +198,15 @@ def test_a_mirror_item_is_dropped_and_counted_and_the_others_are_queued(
     caller: Any, fleet: list[bool], queued: list[Any], ticks: list[Any]
 ) -> None:
     """The table refuses a mirror's name with every row of its insert, so the item never
-    reaches the queue."""
+    reaches the queue; a shadow namespace's item is dropped the same way."""
     mirrored = CreditItem("document", MIRROR, "kb://acme/private.md", 1)
-    assert _record(mirrored, DOC) == 1
+    shadowed = CreditItem("memory", naming.shadow_of(HOME), "refunds/window", 3)
+    assert _record(mirrored, shadowed, DOC) == 1
     [[row]] = queued
     assert row["namespace"] == HOME
     assert ticks == [
         ("citation_check", "document", "mirror", 1),
+        ("citation_check", "memory", "mirror", 1),
         ("citation_check", "document", "written", 1),
     ]
 
@@ -299,10 +301,10 @@ def test_a_failure_is_counted_and_never_raised(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def refused(_: Any) -> Any:
+    def refused(*_: Any) -> Any:
         raise RuntimeError("kb://acme/refunds.md was not readable")
 
-    monkeypatch.setattr(receipts_app, "request_reader", refused)
+    monkeypatch.setattr(receipts_app, "reader_in_scope", refused)
     with caplog.at_level(logging.WARNING, logger=citation_credits.__name__):
         assert _record(DOC) == 0
     assert queued == [] and ticks == [("citation_check", "", "error", 1)]
@@ -325,11 +327,15 @@ async def test_the_citer_count_counts_a_user_only_where_the_credential_vouched()
     }
     (read,) = ch.statements()
     sql = " ".join(read.sql.split())
-    assert "uniqExact(actor, if(user_bound = 1, user_id, ''))" in sql
+    # A user counts only under a service account's actor, and only where it is bound.
+    assert (
+        "uniqExact(actor, if(user_bound = 1 AND startsWith(actor, {service:String}),"
+        " user_id, ''))" in sql
+    )
     # The org first, then the sort-key prefix, within the receipts' window.
     assert "WHERE org = {org:String} AND (kind, namespace, item_key) IN" in sql
     assert "ts >= now() - toIntervalDay({days:UInt16})" in sql
-    assert read.params == {"org": ORG, "items": items, "days": 190}
+    assert read.params == {"org": ORG, "items": items, "days": 190, "service": "process:"}
     assert await store.credit_counts(ORG, [], days=190, ch=ch) == {}
     assert len(ch.statements()) == 1
 
@@ -374,16 +380,25 @@ _CREDIT_COLUMNS = "(org, namespace, kind, item_key, version, actor, user_id, use
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_one_token_naming_many_users_counts_once_on_clickhouse(tmp_path: Path) -> None:
-    """Five credits under five users the request named count one citer; two users the
-    credential bound under one token count two."""
+    """Five credits under five users the request named count one citer; two users a
+    service account's credential bound count two; a person who checks an item with their
+    own token, which binds no user, and labels it as their folded self counts once."""
     named = [("kb://acme/a.md", "process:sa:bot", f"u{n}", 0, f"r{n}") for n in range(5)]
-    bound = [("kb://acme/b.md", "human:ada", user, 1, "r9") for user in ("ada", "bo")]
-    insert = f"INSERT INTO {store.TABLE} {_CREDIT_COLUMNS} VALUES " + _credit_values(*named, *bound)
+    bound = [("kb://acme/b.md", "process:sa:bot", user, 1, "r9") for user in ("ada", "bo")]
+    person = [
+        ("kb://acme/c.md", "human:bo@example.com", "-", 0, "r10"),
+        ("kb://acme/c.md", "human:bo@example.com", "bo@example.com", 1, "r11"),
+    ]
+    insert = f"INSERT INTO {store.TABLE} {_CREDIT_COLUMNS} VALUES " + _credit_values(
+        *named, *bound, *person
+    )
     ch = _Local([clickhouse_local.ddl("citation_credits"), insert], tmp_path)
-    items = [("document", HOME, "kb://acme/a.md"), ("document", HOME, "kb://acme/b.md")]
+    keys = ("kb://acme/a.md", "kb://acme/b.md", "kb://acme/c.md")
+    items = [("document", HOME, key) for key in keys]
     assert await store.credit_counts(ORG, items, days=190, ch=ch) == {  # type: ignore[arg-type]
         ("document", HOME, "kb://acme/a.md"): 1,
         ("document", HOME, "kb://acme/b.md"): 2,
+        ("document", HOME, "kb://acme/c.md"): 1,
     }
     assert await store.credit_counts("other", items, days=190, ch=ch) == {}  # type: ignore[arg-type]
 
@@ -440,10 +455,13 @@ def _check_input(*refs: tuple[str, int]) -> KnowledgeCitationsCheckInput:
     )
 
 
-def _answer(verdict: str, revision: int = 0, version: int = 0) -> CitationAnswer:
-    """An answer compared with the row of `revision` stored as `version`."""
+def _answer(
+    verdict: str, revision: int = 0, version: int = 0, namespace: str = HOME
+) -> CitationAnswer:
+    """An answer compared with the row of `revision` stored as `version` in `namespace`."""
     answer = CitationAnswer.model_validate({"verdict": verdict})
     answer._doc_revision, answer._doc_version = revision, version
+    answer._doc_namespace = namespace
     return answer
 
 
@@ -474,21 +492,24 @@ def credited(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[CreditItem
 async def test_a_found_citation_credits_its_document_and_no_other_verdict_does(
     credited: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answers = (_answer("found", 7, 70), _answer("not_in_cited_revision", 3, 30))
-    monkeypatch.setattr(citations, "check_citations", _checked(*answers, _answer("found", 5, 50)))
-    monkeypatch.setattr(citations, "current_auth", lambda: None)
+    answers = (
+        _answer("found", 7, 70),
+        _answer("not_in_cited_revision", 3, 30, READ),
+        _answer("found", 5, 50, READ),
+    )
+    monkeypatch.setattr(citations, "check_citations", _checked(*answers))
     out = await citations.handle_knowledge_citations_check(
-        _check_input(("", 4), (READ, 3), (HOME, 0))
+        _check_input(("", 4), (READ, 3), (READ, 0))
     )
     assert [a.verdict for a in out.citations] == ["found", "not_in_cited_revision", "found"]
     # The cited revision when the reference names one, else the one compared; the
-    # namespace the check resolved, the request's for a reference that names none.
+    # namespace of the row the check compared.
     assert credited == [
         (
             "citation_check",
             [
                 CreditItem("document", HOME, "kb://acme/0.md", 4, 70),
-                CreditItem("document", HOME, "kb://acme/2.md", 5, 50),
+                CreditItem("document", READ, "kb://acme/2.md", 5, 50),
             ],
             ORG,
         )
@@ -675,15 +696,15 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
 ) -> None:
     reads: list[tuple[str, str, list[str]]] = []
 
-    async def live_versions(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+    async def admitted_sources(org: str, namespace: str, uris: list[str], **_: Any) -> set[str]:
         reads.append(("documents", namespace, uris))
-        return {"kb://acme/refunds.md": 9}
+        return {"kb://acme/refunds.md"}
 
     async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
         reads.append(("memory", namespace, keys))
         return [SimpleNamespace(memory_key="refunds/window")]
 
-    monkeypatch.setattr(documents_repo, "live_versions", live_versions)
+    monkeypatch.setattr(documents_repo, "admitted_sources", admitted_sources)
     monkeypatch.setattr(handlers, "rows_by_keys", rows_by_keys)
     items = [
         CreditItem("document", HOME, "kb://acme/refunds.md", 4),
@@ -704,3 +725,45 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
         ("document", "kb://acme/refunds.md")
     }
     assert [kind for kind, _, _ in reads] == ["documents"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_document_is_live_for_a_label_only_where_its_label_scope_admits_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace's own live documents the labeler's label scope admits, as the citation
+    check reads them: not one carrying a removed entry the labeler does not hold, a
+    deleted one, a readable shadow's row at the same address or another namespace's."""
+    shadow = naming.shadow_of(HOME)
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        assert (org, list(targets)) == (ORG, [HOME])
+        return label_scope.LabelScope(
+            targets=(HOME,), unheld={HOME: ("user:bo@example.com",)}, shadows={shadow: (0,)}
+        )
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    rows = ", ".join(
+        f"('{ORG}', '{ns}', 'kb://acme/{key}.md', 'Refunds.', {version}, {gone}, {removed})"
+        for ns, key, version, gone, removed in (
+            (HOME, "a", 1, "NULL", "[]"),
+            (HOME, "b", 1, "NULL", "['user:bo@example.com']"),
+            (HOME, "c", 2, "now()", "[]"),
+            (shadow, "d", 1, "NULL", "[]"),
+            (READ, "e", 1, "NULL", "[]"),
+        )
+    )
+    ch = _Local(
+        [
+            clickhouse_local.ddl("documents"),
+            "INSERT INTO loom.documents"
+            " (org, namespace, source_uri, content, version, superseded_at, reach_removed)"
+            f" VALUES {rows}",
+        ],
+        tmp_path,
+    )
+    uris = [f"kb://acme/{key}.md" for key in "abcde"]
+    assert await documents_repo.admitted_sources(ORG, HOME, uris, ch=ch) == {  # type: ignore[arg-type]
+        "kb://acme/a.md"
+    }
+    assert await documents_repo.admitted_sources(ORG, HOME, [], ch=ch) == set()  # type: ignore[arg-type]
