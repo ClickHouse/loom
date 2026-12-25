@@ -88,7 +88,7 @@ async def lease(org: str, *namespaces: str) -> AsyncIterator[None]:
                 )
             yield
     except EntryLockHeld as e:
-        raise SourceMoved(f"{org}: another process holds a PR history: {e}") from e
+        raise SourceMoved("another process holds the PR history") from e
 
 
 @contextlib.asynccontextmanager

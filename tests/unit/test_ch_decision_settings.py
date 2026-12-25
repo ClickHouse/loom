@@ -667,6 +667,8 @@ async def _other_history_deletion(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         held_leases(patch)
         patch.setattr(pr_history_source, "settled", AsyncMock(return_value=False))
+        patch.setattr(pr_history_source, "repo_for_namespace", lambda _org, _ns: cfg)
+        patch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
         patch.setattr(pr_history_source.machines, "fleet_at", AsyncMock(return_value=True))
         patch.setattr(pr_history_source, "get_client", lambda: client)
         patch.setattr(pr_history_source.run_links, "get_client", lambda: client)
