@@ -33,6 +33,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.read_receipts import MEMORY, receipts
 from tests.unit import receipt_fakes
 from tests.unit import test_dispute_mark as mark_tests
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
 from tests.unit.test_definition_disputes import NINETY, THIRTY
 
 namespace = mark_tests.namespace  # the fixture: a namespace's definitions
@@ -115,6 +116,83 @@ async def test_the_path_is_bound_and_a_stored_reference_is_compared_with_the_who
     # a decision or constraint is read up to the ceiling, every other row up to 600 bytes
     assert ch.params["whole_bytes"] == 1500 * mff.CHARS_PER_TOKEN * 12
     assert "if((memory_type = 'decision' OR hasAny(tags, ['decision', 'constraint']))" in ch.sql
+
+
+_SCOPE = "namespace = {ns:String}"
+
+
+def _stored(key: str, version: int, files: list[str], namespace: str = "n") -> str:
+    """One version of `key` in `loom.memory` that names `files`."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, files, version) VALUES ('o', '{namespace}', 'a', '-', '-',"
+        f" '{key}', 'semantic', 'v', {files!r}, {version})"
+    )
+
+
+def _file_params(path: str) -> dict[str, Any]:
+    """The parameters of the namespace read of `path` with no tag, status or kind filter."""
+    return {
+        "org": "o",
+        "ns": "n",
+        "p": path,
+        "tags": [],
+        "repo_tags": [],
+        "statuses": ["active", "conflicted"],
+        "lim": 50,
+        "whole_bytes": mff._whole_bytes(),
+        "whole_only": 0,
+        "standing_only": 0,
+        "full_values": 0,
+        "include_source_links": 0,
+        **fact_scope.in_line_params(ServeLine()),
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_file_read_judges_each_key_it_finds_by_its_newest_version() -> None:
+    """The keys read first from `files` take the merged read to each key's newest version: a
+    key whose newer version no longer names the file is not served, one whose newer version
+    names it is, and a tail or an absolute path ending in the path names it too."""
+    setup = [
+        ddl("memory"),
+        _stored("left", 1, ["src/a.py"]),
+        _stored("left", 2, ["src/b.py"]),
+        _stored("came", 1, ["src/b.py"]),
+        _stored("came", 2, ["src/a.py"]),
+        _stored("tail", 1, ["a.py"]),
+        _stored("absolute", 1, ["/work/repo/src/a.py"]),
+        _stored("deeper", 1, ["lib/src/a.py"]),
+        _stored("elsewhere", 1, ["src/a.py"], namespace="m"),
+    ]
+
+    rows = run(
+        setup, mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)), _file_params("src/a.py")
+    )
+
+    served = {(r["memory_key"], int(r["version"])) for r in rows}
+    assert served == {("came", 2), ("tail", 1), ("absolute", 1)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_file() -> None:
+    """`FINAL` reads every column of each granule it merges, so the merged read takes only
+    the keys found from `files`: over a namespace of rows about other files, it reads under
+    a quarter of the bytes the read without them does."""
+    others = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, files, version) SELECT 'o', 'n', 'a', '-', '-',"
+        " concat('k', toString(number)), 'semantic', randomPrintableASCII(2000),"
+        " ['src/other.py'], 1 FROM numbers(2000)"
+    )
+    setup = [ddl("memory"), others, _stored("named", 1, ["src/a.py"])]
+    params = _file_params("src/a.py")
+    merged_whole = f"  AND arrayExists(f -> {mff._FILE_MATCH}, files)"
+
+    keyed = bytes_read(setup, mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)), params)
+    whole = bytes_read(setup, mff._namespace_sql(_SCOPE, merged_whole), params)
+
+    assert keyed * 4 < whole
 
 
 @pytest.mark.asyncio

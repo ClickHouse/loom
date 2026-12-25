@@ -190,15 +190,29 @@ _ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
-# What a read keeps of its namespaces' rows: those naming the file, or those its code
-# links name.
-_NAMING_FILE = f"  AND arrayExists(f -> {_FILE_MATCH}, files)"
+# What a read keeps of its namespaces' rows: those naming the file (`_naming_file`), or
+# those its code links name.
 _LINKED = "  AND memory_id IN {linked:Array(UUID)}"
 _ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
 
 
+def _naming_file(scope: str) -> str:
+    """The rows under `scope` that name the file. `FINAL` reads every column of every row in
+    the scope before it filters on `files`, so the keys of the rows that name the file are
+    read first, without `FINAL`, from `files`, the sort key and the columns `scope` tests,
+    and the merged read takes only those keys. A key is kept when any of its versions names
+    the file and is in `scope`, the label's terms included, so those terms only narrow the
+    keys the merged read judges again on each key's newest version."""
+    return (
+        f"  AND arrayExists(f -> {_FILE_MATCH}, files)\n"
+        "  AND (org, namespace, agent, user_id, session_id, memory_key) IN (\n"
+        "    SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory\n"
+        f"    WHERE org = {{org:String}} AND {scope} AND arrayExists(f -> {_FILE_MATCH}, files))"
+    )
+
+
 def _namespace_sql(names: str, kept: str) -> str:
-    """The caller's namespace's rows `kept` keeps (`_NAMING_FILE` or `_LINKED`), under
+    """The caller's namespace's rows `kept` keeps (`_naming_file` or `_LINKED`), under
     `names`, its namespace condition (`label_scope.where`)."""
     return f"{_select(names)}{kept}{_ORDER}"
 
@@ -224,7 +238,7 @@ def _taken_up_sql(names: str) -> str:
         "OR hasAny(tags, {repo_tags:Array(String)}))"
     )
     return (
-        f"{_select(repo, _ROW_NAMESPACE)}{_NAMING_FILE}"
+        f"{_select(repo, _ROW_NAMESPACE)}{_naming_file(repo)}"
         f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
     )
 
@@ -1239,7 +1253,7 @@ async def _rows_for(
     names = await label_scope.where(params, org=input.org, targets=[namespace])
     ch = get_client()
     found, read = await asyncio.gather(
-        ch.query_all(_namespace_sql(names, _NAMING_FILE), params), linked
+        ch.query_all(_namespace_sql(names, _naming_file(names)), params), linked
     )
     links_of = read or {}
     if include_source_links:
@@ -1577,7 +1591,7 @@ async def _read_own(
     # are shared with other requests.
     with statement_timeout(_OWN_ROWS_SECONDS):
         found, links = await asyncio.gather(
-            ch.query_all(_own_sql(names, _NAMING_FILE), params), _linked(input, path, mine)
+            ch.query_all(_own_sql(names, _naming_file(names)), params), _linked(input, path, mine)
         )
         links_of = links or {}
         ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
