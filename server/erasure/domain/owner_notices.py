@@ -45,7 +45,7 @@ CUT_KEY: Final = "owner_notices_cut"
 MAX_NOTICES: Final = 1000  # not a setting: bounds the ledger row's detail
 # The build whose delivery worker sends a notice's outbox row as a notice: an older one
 # reads it as a memory event, so a webhook notice waits until every live process runs it.
-OWNER_NOTICE_MIGRATION: Final = 422
+OWNER_NOTICE_MIGRATION: Final = 423
 
 _CHANNELS: frozenset[str] = frozenset(get_args(Channel))
 _STATES: frozenset[str] = frozenset(get_args(NoticeState))

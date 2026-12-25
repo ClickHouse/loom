@@ -91,7 +91,9 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _hooks_of(*webhook_ids: str) -> app.Registry:
-    return {("acme", "chat"): tuple((w, frozenset(EVENT_TYPES)) for w in webhook_ids)}
+    return {
+        ("acme", "chat"): tuple(app.Subscription(w, frozenset(EVENT_TYPES)) for w in webhook_ids)
+    }
 
 
 # --- announcing -------------------------------------------------------------------------

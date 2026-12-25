@@ -20581,8 +20581,20 @@ in ClickHouse as before.
      gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
      build lists a window while N-1 serves.
 
-851. **An erasure tells a table or push source's owner webhook once every process sends
-     its notice as one** (`422_owner_notice_gate.sql`, no statement;
+851. **A webhook limited to one tag** (`422_memory_webhook_tag.sql`): the new columns
+     `required_tag` and `tagged_events` default to the empty string and an empty list.
+     A registration without a tag uses `events` as before. One with a tag leaves
+     `events` empty, so an older writer cannot announce an unrelated memory to it.
+     N-1 rejects the object form of `events` on registration. N waits for every live
+     replica to run migration 422 before accepting that form (`machines.require_fleet`).
+     Until then a registration with a tag returns 503 `rollout_incomplete`. An older
+     server could replace a subscription at the same URL without its tag. Remove
+     filtered registrations before rolling back.
+     `tests/unit/test_memory_webhooks.py` checks both the empty `events` list and
+     the refusal during an upgrade. The mixed-version gate does not check this rule.
+
+852. **An erasure tells a table or push source's owner webhook once every process sends
+     its notice as one** (`423_owner_notice_gate.sql`, no statement;
      `owner_notices.OWNER_NOTICE_MIGRATION`). N's namespace and person erasure sagas run
      `source_owner.capture` and `source_owner.notify`, which record the notices to the
      owners of the table and push sources they reach in the ledger row's `detail`
@@ -20593,7 +20605,7 @@ in ClickHouse as before.
      the Postgres authority N files the job in namespace '' with the source's name as the
      payload's `memory_key`, which N-1 does not read, so N-1 would POST it with an empty
      `source`. So N leaves a webhook notice `pending` until `machines.fleet_at` says every
-     live process runs migration 422, and N's `erasure_recovery` pass sends the pending
+     live process runs migration 423, and N's `erasure_recovery` pass sends the pending
      notices of completed erasures then; N sends an email notice at once, since no other
      build takes part in it. N-1 knows neither step: a saga N captured that N-1 resumes
      completes without the notify step, its notices left `pending` for N's recovery pass to

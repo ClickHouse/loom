@@ -1444,9 +1444,9 @@ it is sent, and a read that fails fails the step, which runs again. One erasure 
 outbox's among them, `source_owner.notify` enqueues each webhook notice
 (`state: "enqueued"`) and sends each email (`delivered`, or failed `mail_off` or
 `mail_refused`); the external backends, which hold no source copies, run after it. A
-webhook notice is enqueued only once every live process runs migration 422
+webhook notice is enqueued only once every live process runs migration 423
 (`machines.fleet_at`), since an older build's delivery worker reads the event as a memory
-event ([rolling upgrades](rolling-upgrades.md), rule 851); until then it stays `pending`.
+event ([rolling upgrades](rolling-upgrades.md), rule 852); until then it stays `pending`.
 What the step sent is checkpointed before it ends, also when the call's write deadline
 stops it, so a run again sends none of it twice. A notice that cannot be stored fails the
 step, which runs again; a repeat has the same event id, one per webhook, erasure and

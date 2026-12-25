@@ -153694,6 +153694,8 @@ pub struct WebhookInfo {
     pub url: String,
     pub secret_ref: String,
     pub events: Vec<WebhookInfoEventsItem>,
+    #[serde(default = "default_webhook_info_require_tag")]
+    pub require_tag: String,
     pub created_at: String,
     #[serde(default = "default_webhook_info_secret_present")]
     pub secret_present: bool,
@@ -153759,7 +153761,7 @@ pub struct WebhookRegisterOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum WebhookRegisterInputEventsItem {
+pub enum WebhookRegisterInputEvents0Item {
     #[serde(rename = "memory.written")]
     MemoryWritten,
     #[serde(rename = "memory.revised")]
@@ -153774,6 +153776,54 @@ pub enum WebhookRegisterInputEventsItem {
     MemoryErased,
     #[serde(rename = "source.erasure_notice")]
     SourceErasureNotice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaggedEventsTypesItem {
+    #[serde(rename = "memory.written")]
+    MemoryWritten,
+    #[serde(rename = "memory.revised")]
+    MemoryRevised,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TaggedEvents {
+    pub types: Vec<TaggedEventsTypesItem>,
+    pub require_tag: String,
+}
+impl TaggedEvents {
+    pub fn new(types: Vec<TaggedEventsTypesItem>, require_tag: impl Into<String>) -> Self {
+        Self {
+            types,
+            require_tag: require_tag.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum WebhookRegisterInputEvents {
+    Variant0(Vec<WebhookRegisterInputEvents0Item>),
+    Variant1(TaggedEvents),
+}
+impl<'de> Deserialize<'de> for WebhookRegisterInputEvents {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) =
+            serde_json::from_value::<Vec<WebhookRegisterInputEvents0Item>>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<TaggedEvents>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for WebhookRegisterInputEvents",
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153798,7 +153848,7 @@ pub struct WebhookRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub events: Option<Vec<WebhookRegisterInputEventsItem>>,
+    pub events: Option<WebhookRegisterInputEvents>,
 }
 impl WebhookRegisterInput {
     pub fn new(url: impl Into<String>, secret_ref: impl Into<String>) -> Self {
@@ -153818,7 +153868,7 @@ impl WebhookRegisterInput {
         self.namespace = Some(namespace.into());
         self
     }
-    pub fn events(mut self, events: Vec<WebhookRegisterInputEventsItem>) -> Self {
+    pub fn events(mut self, events: WebhookRegisterInputEvents) -> Self {
         self.events = Some(events);
         self
     }
@@ -178272,6 +178322,9 @@ fn default_usage_org_total_usd() -> Option<f64> {
 }
 fn default_webhook_deliveries_output_deliveries() -> Vec<WebhookDelivery> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_webhook_info_require_tag() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_webhook_info_secret_present() -> bool {
     serde_json::from_str("false").expect("schema default")
