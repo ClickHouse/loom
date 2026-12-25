@@ -1882,8 +1882,9 @@ async def fill_document_rows(
     org: str, rows: Sequence[Any], *, namespace: str | None = None
 ) -> None:
     """Set `on_hold` and `hold_ids` on each row (its `namespace`, or `namespace`, its
-    `source_uri` and `tags`) of a namespace the caller administers: at most one admin
-    check and one held set per namespace of the page."""
+    `source_uri` and `tags`) of a namespace the caller administers, on a request not
+    narrowed to an audience (`admin_held_sets`): at most one admin check and one held set
+    per namespace of the page."""
     if not rows:
         return
     held = await admin_held_sets(org, [namespace or r.namespace for r in rows])

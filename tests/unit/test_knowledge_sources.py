@@ -543,8 +543,8 @@ def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_p
 ) -> None:
     """Fails when a source read narrowed to an audience names the holds that defer a
     revocation purge, in a source's sync block or on a source the list no longer holds,
-    when it answers the purge's state or counts otherwise, or when an admin's read for
-    the caller alone names no hold."""
+    when it answers the purge's state, times or counts otherwise, or when an admin's
+    read for the caller alone names no hold."""
     src = _purged_source(fake)
     done = fake.revocations[src.source_id]
     # A source the list no longer holds, whose purge is pending again under the hold.
