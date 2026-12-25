@@ -17388,6 +17388,104 @@ def test_a_write_refused_under_an_audience_names_no_legal_hold(
     assert kept.status_code == 200 and kept.json()["source_uri"] == uri, kept.text[:300]
 
 
+def _answered(value: Any, at: str = "") -> set[str]:
+    """The key paths `value` answers: each leaf that is not null, an empty list or map
+    among them, with the items of a list under one path."""
+    if isinstance(value, dict) and value:
+        return {path for key, v in value.items() for path in _answered(v, f"{at}.{key}")}
+    if isinstance(value, list) and value:
+        return {path for v in value for path in _answered(v, f"{at}[]")}
+    return set() if value is None else {at}
+
+
+def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The email addresses of a meeting's participants, and parts of what the source
+    list, a source's inspect and the catalogue answer, go to the admins of a namespace.
+    The person who made a collection reads them for itself (the positive controls): the
+    participant's address, fields of the source and of its card that a reader with no
+    grant of their own is not answered, and the catalogue's lint. The same person's reads
+    narrowed to an audience that reads the collection, named in the body or in the
+    header, answer the meeting and its participant with no address, the source and its
+    card with the fields that reader is answered and no other, and `lint` in the
+    catalogue's `ignored_args`."""
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _lineage as lineage
+
+    org = unique_org("leak-admin-view")
+    collection, attendee = f"col-{uuid.uuid4().hex[:8]}", "u1@example.com"
+    maker = person_token(mint_test_token, org, "ci")
+    reader = person_token(mint_test_token, org, "u2")  # reads by the grant to everyone
+
+    def call(
+        op: str, body: dict[str, Any], *, header: str | None = None, token: str = maker
+    ) -> httpx.Response:
+        sent = {"org": org, "namespace": collection, **body}
+        headers = {"Authorization": f"Bearer {token}"}
+        if header is not None:
+            headers["X-Loom-Audience"] = header
+        return past_rate_limit_sync(
+            lambda: httpx.post(
+                f"{control_plane_url}/v1/{op}", json=sent, headers=headers, timeout=60
+            )
+        )
+
+    for op, body in (
+        ("collection.create", {}),
+        ("grants.create", {"subject": "everyone", "role": "viewer"}),
+    ):
+        made = call(op, body)
+        assert made.status_code == 200, f"{op}: {made.text[:300]}"
+        acl_change_adopted()
+    # A meeting of the recording source `calls`, which the write registers.
+    people = [Participant("U One", attendee, "")]
+    uri = _in_process.run(lambda: lineage.add_meeting(org, collection, people))
+
+    def emails(body: dict[str, Any], **how: Any) -> dict[str, str | None]:
+        """Each participant's address by name, as `knowledge.get` answers the meeting."""
+        doc = call("knowledge.get", {"source_uri": uri, **body}, **how)
+        assert doc.status_code == 200, f"{body} {how}: {doc.text[:300]}"
+        assert (attendee in doc.text) is (how.get("header") is None and not body), doc.text[:900]
+        return {p["name"]: p["email"] for p in doc.json()["discussion"]["participants"]}
+
+    views = (
+        ("knowledge.source.list", {}),
+        ("knowledge.source.inspect", {"name": "calls"}),
+        ("knowledge.catalog", {"lint": True}),
+    )
+
+    def read(body: dict[str, Any], **how: Any) -> tuple[dict[str, set[str]], list[str]]:
+        """The key paths the source's entry on the list, its inspect and its card in the
+        catalogue answer, and the arguments the catalogue ignored."""
+        answers = {}
+        for op, asked in views:
+            r = call(op, {**asked, **body}, **how)
+            assert r.status_code == 200, f"{op} {body} {how}: {r.text[:300]}"
+            answers[op] = r.json()
+        ignored = answers["knowledge.catalog"]["ignored_args"] or []
+        for op in ("knowledge.source.list", "knowledge.catalog"):
+            (answers[op],) = [s for s in answers[op]["sources"] if s["name"] == "calls"]
+        # An inspect echoes the audience sent, which is the request's and no view.
+        return {op: _answered(answer) - {".audience"} for op, answer in answers.items()}, ignored
+
+    # The controls: the maker administers the collection and reads more than a reader.
+    assert emails({}) == {"U One": attendee}
+    alone, ignored = read({})
+    as_reader, ignored_for_reader = read({}, token=reader)
+    assert (ignored, ignored_for_reader) == ([], ["lint"])
+    for op, paths in as_reader.items():
+        assert alone[op] > paths, f"{op}: {sorted(alone[op] ^ paths)}"
+
+    for body, header in (({"audience": "everyone"}, None), ({}, "everyone")):
+        how = "the header" if header else "the body"
+        assert emails(body, header=header) == {"U One": None}, how
+        narrowed, ignored = read(body, header=header)
+        assert ignored == ["lint"], how
+        for op, paths in as_reader.items():
+            assert narrowed[op] == paths, f"{how} {op}: {sorted(narrowed[op] ^ paths)}"
+
+
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
