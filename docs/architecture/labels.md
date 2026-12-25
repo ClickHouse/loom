@@ -609,7 +609,12 @@ version of a row matches alike; once it reads a label column (`LabelScope.reads_
 merges versions first. A cache of a read's answer keys on the scope beside the read's
 arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
 their namespace version as they were, so one reader's `memory.list` counts, query spellings
-or code search directories are never served to another. A stored `memory.ask` answer (a
+or code search directories are never served to another. The mentor's read of an agent
+(`mentor._agent_read`) runs bound to no caller, so its caller's scope is resolved first and
+handed to its statements: the read keys on that scope, every plain one as one key, and a
+scope that cannot be resolved, or rests on removals, label sets or a grant that could not
+be read, counts no labelled row rather than reading the plain filter. A stored
+`memory.ask` answer (a
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else

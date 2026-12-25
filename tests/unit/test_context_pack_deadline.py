@@ -303,9 +303,10 @@ def _patch_mentor_reads(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> Non
         hints=tuple(mentor_rules.evaluate_rules(usage, 3, facts, agent="a")),
     )
 
-    async def agent_read(identity: tuple[str, str, str], window_seconds: int) -> Any:
-        read = mentor._AgentRead(profile, set())
-        mentor._reads.put((*identity, window_seconds), read)
+    async def agent_read(identity: tuple[str, str, str], window_seconds: int, scope: Any) -> Any:
+        key = (*identity, window_seconds, mentor._scope_key(scope))
+        read = mentor._AgentRead(profile, set(), key)
+        mentor._reads.put(key, read)
         return read
 
     monkeypatch.setattr(mentor, "_agent_read", agent_read)

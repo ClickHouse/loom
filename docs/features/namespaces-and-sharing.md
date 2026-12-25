@@ -2964,6 +2964,20 @@ most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added
 removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
+The namespace's rows are counted as the caller's labels let it read them
+([labels](../architecture/labels.md#reading-labelled-rows)): its live and conflicted rows,
+the rows that carry entities, its documents and records (the `available` of `conflicts`,
+`graph`, `documents` and `records`), the rows this agent wrote that are documents or
+checkpoints, its writes marked duplicates after their answer, the credited keys no live row
+answers, and the length of the most read key's value. A reader from whom a teammate's
+private notes are hidden is told the counts of a namespace without them. A server process
+reads the agent once for each label scope its callers read the namespace under, and callers
+whose scopes leave out the same rows share that read. When the caller's scope cannot be
+worked out, or rests on label state or a grant that could not be read, no labelled row is
+counted: those counts are left out and `skipped` names each one
+(`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
+that rests on them is told, and the profile is read again within five minutes. A label or
+grant change shows in a token's profile within `LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.

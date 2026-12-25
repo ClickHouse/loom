@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
+import dataclasses
 import inspect
 import json
 import logging
@@ -43,6 +44,7 @@ from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
 from tests.unit.mentor_seed import seed_profile
+from tests.unit.principals import acting_as
 
 # The requests the plugin's hooks send for their two rows (the plugin's tests hold the hooks
 # to them).
@@ -582,8 +584,11 @@ class _LocalLedger:
         return found[0] if found else None
 
 
-def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
-    """The profile reads of `claude-code` over those calls, run by clickhouse-local."""
+def _ledger_reads(
+    rows: list[str], sets: tuple[str, ...] = (), scope: LabelScope | None = None
+) -> Any:
+    """The profile reads of `claude-code` over those calls, run by clickhouse-local, for a
+    caller with `scope` (the plain filter of `ns` unless given)."""
     from server.insights.store import mentor as store
 
     return store.ProfileReads(
@@ -593,6 +598,7 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
         7 * 86400,
         ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": (), "reads": ()},
         limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=scope or LabelScope(targets=("ns",)),
         ch=_LocalLedger(rows),
     )
 
@@ -642,20 +648,13 @@ def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_late_duplicate_statement_takes_the_label_condition(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_late_duplicate_statement_takes_the_label_condition() -> None:
     """Pins the late-duplicate statement under a scope that leaves rows out. Fails when it
     takes a row carrying a removal that lapsed for the scope, or a shadow row of a label set
     the scope does not read, or leaves out a shadow row of a set it reads, whose write the
-    ledger files under the namespace. This is not the profile's served count: the profile's
-    agent read binds no caller, so it reads the plain namespace filter."""
+    ledger files under the namespace."""
     entry = "finance#0:default_label"
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, unheld={"ns": (entry,)}, shadows={shadow_of("ns"): (7,)})
-
-    monkeypatch.setattr(label_scope, "_loader", load)
+    scope = LabelScope(targets=("ns",), unheld={"ns": (entry,)}, shadows={shadow_of("ns"): (7,)})
     call = _ledger_call
     keys = ("team/seen", "team/removed", "team/removed-among", "team/labelled", "team/unread")
     rows = [
@@ -667,7 +666,7 @@ def test_the_late_duplicate_statement_takes_the_label_condition(
         _memory_row("team/unread", "duplicate", namespace=shadow_of("ns"), label_set_id=8),
     ]
     # `team/seen` and `team/labelled`; the namespace filter alone counts the first three.
-    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 2
+    assert asyncio.run(_ledger_reads(rows, scope=scope).late_duplicates()) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -786,12 +785,13 @@ def _read_on_ledger(
     """Agent `a`'s calls, its reads of every agent and its outcomes over these calls, run
     by clickhouse-local, and the codes of the hints they fire."""
     monkeypatch.setattr("server.core.ch.get_client", lambda: _LocalLedger(list(rows)))
-    read = m._Read("o", "ns", "a", 7 * 86400)
+    read = m._Read("o", "ns", "a", 7 * 86400, LabelScope(targets=("ns",)))
 
     async def steps() -> None:
         await read.usage_by_op()
         await read.every_agent_reads()
         await read.outcomes()
+        await read.late_duplicates()
 
     asyncio.run(steps())
     hints = mentor_rules.evaluate_rules(read.usage, read.sessions, read.facts, agent="a")
@@ -1010,6 +1010,236 @@ def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         is None
     )
+
+
+# --- the caller's label scope ---------------------------------------------------
+
+# A removal entry the hidden readers do not hold, and the readers the scopes are for.
+_ENTRY = "finance#0:default_label"
+HIDDEN_A, HIDDEN_B, PLAIN = (
+    AuthInfo(subject=s, org="o", namespaces=("ns",), roles=(), is_service_account=False)
+    for s in ("hidden-a@o.test", "hidden-b@o.test", "plain@o.test")
+)
+# The statements over labelled rows, and the facts they fill.
+_LABELLED_READS = (M_LATE_DUP, M_RELY, M_HOTCHARS, M_NSROWS, M_DOCS, M_RECS, M_SHAPES)
+_LABELLED_STEPS = (
+    "late_duplicates",
+    "credited_keys",
+    "hot_keys",
+    "namespace_rows",
+    "documents",
+    "records",
+    "row_shapes",
+)
+_LABELLED_FACTS = (
+    "late_dup_sets",
+    "credited_keys",
+    "credited_unresolvable",
+    "max_gets_one_key",
+    "hot_get_key_chars",
+    "live_rows",
+    "entity_rows",
+    "conflicted_rows",
+    "documents",
+    "records",
+    "shape_oversized_values",
+    "shape_episodic_blobs",
+)
+# The agent's calls, and its namespace with rows only the plain readers read: a document,
+# two records, entity-bearing and conflicted rows, rows this agent wrote that are
+# documents and checkpoints, late duplicates and the rows six credited keys name. The
+# hot read key is short wherever a row holds it.
+_OWN: tuple[list[dict[str, Any]], int] = (_usage(memory__set=40, memory__search=10), 3)
+_SHARED: dict[str, Any] = {"credited_keys": 20, "max_gets_one_key": 30, "hot_get_key": "lease/x"}
+_WITH_HIDDEN: dict[str, Any] = {
+    **_SHARED,
+    "documents": 1,
+    "records": 2,
+    "entity_rows": 60,
+    "conflicted_rows": 3,
+    "live_rows": 150,
+    "oversized": 2,
+    "episodic_blobs": 1,
+    "late_dup_sets": 8,
+    "hot_key_chars": 40,
+}
+_WITHOUT_HIDDEN: dict[str, Any] = {**_SHARED, "credited_unresolvable": 6}
+
+
+class _Labelled(_CH):
+    """A store whose rows carrying `_ENTRY` are left out of a statement whose condition
+    leaves that entry out (it binds the entry under an `ls_u…` parameter), which answers
+    as `admitted`; every other statement answers as `everyone`. Notes the principal bound
+    when each statement over labelled rows is sent."""
+
+    def __init__(self, everyone: dict[str, Any], admitted: dict[str, Any]) -> None:
+        super().__init__(everyone)
+        self.admitted = _CH(admitted)
+        self.bound: list[AuthInfo | None] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        if any(marker in sql for marker in _LABELLED_READS):
+            self.bound.append(current_auth_var.get())
+        if any(k.startswith("ls_u") and _ENTRY in v for k, v in (params or {}).items()):
+            self.sqls.append(sql)
+            self.params.append(params or {})
+            return await self.admitted.query_one(sql, params)
+        return await super().query_one(sql, params)
+
+    def labelled_reads(self) -> int:
+        """How many agent reads counted labelled rows: one namespace rows statement each."""
+        return sum(M_NSROWS in sql for sql in self.sqls)
+
+
+def _labels(monkeypatch: pytest.MonkeyPatch, load: Any = None) -> list[AuthInfo | None]:
+    """Installs a loader that leaves `_ENTRY` out for the hidden readers, and gives the
+    others a plain scope that still names what they hold; returns the principal bound at
+    each load. `load(scope)`, given, answers in its place."""
+    seen: list[AuthInfo | None] = []
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        auth = current_auth_var.get()
+        seen.append(auth)
+        if auth in (HIDDEN_A, HIDDEN_B):
+            scope = LabelScope(targets=targets, unheld={"ns": (_ENTRY,)})
+        else:
+            scope = LabelScope(targets=targets, allowed=frozenset({"legal#0"}), org=org)
+        return await load(scope) if load is not None else scope
+
+    async def no_code(auth: Any, org: str) -> tuple[list[str], int]:
+        return [], 0
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(m, "_readable_code", no_code)
+    return seen
+
+
+def _labelled_store(monkeypatch: pytest.MonkeyPatch) -> _Labelled:
+    _wire(monkeypatch, {})
+    ch = _Labelled(_store(*_OWN, **_WITH_HIDDEN), _store(*_OWN, **_WITHOUT_HIDDEN))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    return ch
+
+
+def _profile_as(auth: AuthInfo | None) -> mentor_rules.MentorProfile:
+    with acting_as(auth):
+        profile = asyncio.run(m.mentor_profile("o", "ns", "a", auth=auth))
+    assert profile is not None
+    return profile
+
+
+def test_a_caller_whose_labels_hide_rows_is_counted_as_in_a_namespace_without_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact over labelled rows, a hint it fires or a plane's `available`
+    counts a row the caller's label scope leaves out: the agent's read is shared by every
+    caller, so it would reach the caller through each outlet."""
+    _labels(monkeypatch)
+    _labelled_store(monkeypatch)
+    hidden = _profile_as(HIDDEN_A)
+    everyone = _profile_as(PLAIN)
+    m.reset_cache()
+    _wire(monkeypatch, _store(*_OWN, **_WITHOUT_HIDDEN))
+    without = _profile_as(None)
+
+    assert hidden.facts == without.facts and hidden.hints == without.hints
+    assert handler._planes(hidden) == handler._planes(without)
+    planes = {p.plane: p.available for p in handler._planes(hidden)}
+    assert [planes[p] for p in ("documents", "records", "graph", "conflicts")] == [False] * 4
+    # The plain reader reads those rows, and is told so.
+    assert {k: everyone.facts[k] for k in ("documents", "records", "entity_rows")} == {
+        "documents": 1,
+        "records": 2,
+        "entity_rows": 60,
+    }
+    only_everyone = {
+        "facts_graph_unused",
+        "conflicts_pending",
+        "documents_as_memories",
+        "checkpoints_as_memory",
+        "duplicates_written",
+    }
+    assert only_everyone <= _codes(everyone) and not only_everyone & _codes(hidden)
+    assert "relied_on_missing_keys" in _codes(hidden) - _codes(everyone)
+
+
+def test_callers_share_the_agents_read_only_under_one_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when callers whose label scopes render different conditions share one read
+    of the agent, when callers under one scope (every plain one among them, whatever else
+    it names) read the agent apart, or when the scope is resolved for another principal
+    than the caller's or inside the agent's read, which binds no caller."""
+    seen = _labels(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    hidden = _profile_as(HIDDEN_A)
+    assert ch.labelled_reads() == 1
+    # Not bound: the scope is still the token's own.
+    assert asyncio.run(m.mentor_profile("o", "ns", "a", auth=HIDDEN_B)) is not hidden
+    assert m.cached_profile("o", "ns", "a", auth=HIDDEN_B).facts == hidden.facts  # type: ignore[union-attr]
+    assert ch.labelled_reads() == 1
+    plain = _profile_as(PLAIN)
+    assert ch.labelled_reads() == 2 and plain.facts["documents"] == 1
+    assert _profile_as(None).facts == plain.facts
+    assert ch.labelled_reads() == 2
+    assert seen == [HIDDEN_A, HIDDEN_B, PLAIN, None]
+    # Two reads of the agent: the plain scopes' and the hidden readers'.
+    scopes = [key[-1] for key in m._reads.keys_where(lambda key: True)]
+    assert len(scopes) == 2 and () in scopes and None not in scopes
+    assert set(ch.bound) == {None}
+
+
+@pytest.mark.parametrize(
+    "unread", ["loader_raises", "removals_unread", "label_sets_unread", "grant_unverified"]
+)
+def test_an_unresolved_label_scope_counts_no_labelled_row_and_the_profile_answers(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a caller whose label scope could not be resolved, or rests on label state
+    or a grant that could not be read, is counted under the plain namespace filter or a
+    narrower scope, is told a fact or a hint over labelled rows, or keeps that profile past
+    `FAILURE_TTL_SECONDS`; or when its profile fails."""
+    from server.auth import fail_closed
+
+    async def failing(scope: LabelScope) -> LabelScope:
+        if unread == "loader_raises":
+            raise RuntimeError("label state unread")
+        if unread == "grant_unverified":
+            fail_closed.note_answered_unverified()
+            return scope
+        if unread == "removals_unread":
+            return dataclasses.replace(scope, summary_unread=True)
+        return dataclasses.replace(scope, shadows_unread=True)
+
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _labels(monkeypatch, failing)
+    ch = _labelled_store(monkeypatch)
+    told = _profile_as(PLAIN)
+
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert not set(_LABELLED_FACTS) & set(told.facts)
+    assert {f"{step}: LabelScopeUnresolved" for step in _LABELLED_STEPS} <= set(told.skipped)
+    assert told.usage == {"memory.set": 40, "memory.search": 10}
+    assert told.facts["writers"] == 1 and told.facts["keys_asked"] == 0
+    planes = {p.plane: p.available for p in handler._planes(told)}
+    assert [planes[p] for p in ("documents", "records", "graph", "conflicts")] == [None] * 4
+    assert not _codes(told) & {
+        "facts_graph_unused",
+        "conflicts_pending",
+        "documents_as_memories",
+        "checkpoints_as_memory",
+        "duplicates_written",
+        "relied_on_missing_keys",
+        "coordination_loop",
+    }
+    # Kept briefly: once the label state reads again, the facts are counted.
+    _labels(monkeypatch)
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert _profile_as(PLAIN) is told
+    clock[0] += 2
+    assert _profile_as(PLAIN).facts["documents"] == 1
 
 
 # --- warm-ups in flight ---------------------------------------------------------
