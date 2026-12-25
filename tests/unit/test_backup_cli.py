@@ -1289,16 +1289,17 @@ def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup
 
 
 @pytest.mark.parametrize(
-    ("postgres", "omitted", "drop"),
+    ("postgres", "columns", "drop"),
     [
-        (True, {"github_token_enc"}, True),
-        (True, set(), False),
-        (True, {"github_token_enc", "namespace"}, False),
-        (False, {"github_token_enc"}, False),
+        (True, {"org", "namespace"}, True),
+        (True, {"org", "namespace", "github_token_enc"}, False),
+        (True, {"org"}, False),
+        (True, {"org", "namespace", "extra"}, False),
+        (False, {"org", "namespace"}, False),
     ],
 )
 def test_only_a_postgres_registry_mirror_restores_without_the_token_column(
-    offline: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool, omitted: set[str], drop: bool
+    offline: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool, columns: set[str], drop: bool
 ) -> None:
     """The empty target loses just the column the mirror leaves out. A full registry
     keeps it, and RESTORE still checks the definitions of all the other columns."""
@@ -1309,7 +1310,7 @@ def test_only_a_postgres_registry_mirror_restores_without_the_token_column(
     monkeypatch.setattr(backup, "_existing_tables", existing)
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     ch = offline.ch
-    ch.registry_copy -= omitted
+    ch.registry_copy = columns
     path = _path("governance", 5)
     assert backup.restore_groups([("governance", path)], apply=True) == 0
     alter = "ALTER TABLE loom.code_repos DROP COLUMN github_token_enc"
@@ -1364,7 +1365,7 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             ),
             "would exchange each table a migration sets the block-number columns on for its "
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
-            "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
+            "retention table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
             "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",

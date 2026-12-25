@@ -894,7 +894,7 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 "would exchange each table a migration sets the block-number columns on for "
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
-                "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
+                "each retention table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
                 "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
         restore_id = f"loom-restore-{group}-<id>"

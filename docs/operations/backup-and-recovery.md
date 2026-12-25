@@ -321,7 +321,7 @@ destination, so none of these may be production's:
 The governance journal is read from a copy too, taken after the last of the backups so it
 holds every record from their points on, since each journal store is one of those stores:
 
-- a bucket journal sits in the document bucket, under `<prefix>/governance-journal/`
+- a bucket journal sits in the document bucket, under `<prefix>-governance-journal/`
   (`LOOM_DOCUMENT_S3_PREFIX`). Copy every object under that prefix of production's bucket
   to the same key in the drill's bucket, and nothing else of production's: the drill reads
   its journal from its own document bucket;
