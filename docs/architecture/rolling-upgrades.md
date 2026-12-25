@@ -19941,6 +19941,7 @@ in ClickHouse as before.
      N-1 and the row's class from N; the whole answer names the row's class on both
      builds. Nothing is stored, so a rollback needs no step.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 827. **The dashboard reads an admin claim as admin on every namespace only where the server
      admits it past its claim** (no migration; no stored form or wire field differs). N's
@@ -19970,7 +19971,6 @@ in ClickHouse as before.
      admits nothing more. Nothing is stored, so a rollback needs no step.
      `frontend/src/lib/role.test.ts`, `frontend/src/lib/namespaceRole.test.ts` and
      `frontend/src/lib/canCall.test.ts` check N's side; the mixed-version gate does not
-
      check this rule.
 
 ## What checks them

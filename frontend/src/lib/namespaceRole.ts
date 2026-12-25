@@ -28,10 +28,10 @@ import { repoRoleWord } from "./namespace";
  *   token's flat VIEWER / WRITER / ADMIN claim, which the server honours on a namespace
  *   the claim reaches (`server/auth/authz.py::check_authorized`). list_mine answers a
  *   `jwt` row for each namespace the token names whose claim still reaches it
- *   (`live_claims`), never for `*`; the tab adds one for a namespace the token's org reach
- *   opens (`lib/ownReach.ts`). A `jwt` row the gate answered with no role, as on a
- *   restricted namespace the claim names, is not told apart from those and reads the
- *   claim too: the server refuses there;
+ *   (`live_claims`), never for `*`; the tab adds one for a namespace the server admits
+ *   the token to past its claim and grants (`readsOrg`, `lib/ownReach.ts`). A `jwt` row
+ *   the gate answered with no role, as on a restricted namespace the claim names, is not
+ *   told apart from those and reads the claim too: the server refuses there;
  * - anything else (list_mine not loaded yet, failed, a pending request, or no row):
  *   `null`, so no gated request is sent and no write is locked. A pending row is unknown
  *   on purpose, whatever the token claims. No row on a named namespace means a revoked

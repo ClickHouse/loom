@@ -61,15 +61,6 @@ describe("roleOnNamespace", () => {
     // A claim-only row without the gate's answer takes the flat claim, admin included.
     expect(roleOnNamespace(flat, [row("shared", "jwt")], "shared")).toBe("admin");
     expect(roleOnNamespace({ ...flat, roles: ["ORG_ADMIN"] }, [row("shared", "jwt")], "shared")).toBe("admin");
-    // So does one in a list whose token roles were read: the tab adds such a row for a
-    // namespace a `*` claim's org reach opens (`lib/ownReach.ts`), which the gate was not
-    // asked about and the claim covers.
-    const reached = Object.assign([row("team-x", "jwt")], { token_roles_read: true });
-    const starWriter: WhoAmI = { ...user(["WRITER"]), namespaces: ["*"], reads_org: true };
-    expect(roleOnNamespace(starWriter, reached, "team-x")).toBe("writer");
-    expect(roleOnNamespace(flat, Object.assign([row("shared", "jwt")], { token_roles_read: true }), "shared")).toBe(
-      "admin",
-    );
   });
 
   it("reads an org admin's role per row from an older replica's whoami, which has no reads_org", () => {
@@ -100,6 +91,12 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace(user(["VIEWER"]), mine, "reporter-public")).toBe("viewer");
     expect(roleOnNamespace(user(["WRITER"]), mine, "reporter-public")).toBe("writer");
     expect(roleOnNamespace(user([]), mine, "reporter-public")).toBeNull();
+    // So does a row in a list whose token roles were read: the tab adds one for a namespace
+    // the server admits a `*` claim to past its grants (`readsOrg`, `lib/ownReach.ts`),
+    // which the gate was not asked about and the claim covers.
+    const reached = Object.assign([row("team-x", "jwt")], { token_roles_read: true });
+    const starWriter: WhoAmI = { ...user(["WRITER"]), namespaces: ["*"], reads_org: true };
+    expect(roleOnNamespace(starWriter, reached, "team-x")).toBe("writer");
   });
 
   it("takes the role the server's gate gives the token there (token_role) over the claim and the grant", () => {

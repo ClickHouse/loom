@@ -131,7 +131,9 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *  (`authz.claim_cap`) and goes by alone on one a claim over named namespaces does not
  *  name. A pending row gives none. Not told apart here, and left to the server: a `jwt` row
  *  the gate answered with no role, as on a restricted namespace the claim names, from one
- *  it was not asked about (`lib/ownReach.ts` adds such a row to the list). */
+ *  it was not asked about (`lib/ownReach.ts` adds such a row to the list); and a `*` claim
+ *  below admin over a lower grant row, which reads the grant where the gate admits the
+ *  claim. */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry): NamespaceRole | null {
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
