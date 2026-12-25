@@ -11,8 +11,8 @@ script does:
       -> chunked POST to /v1/code.scip_ingest (<=8MB parts)
       -> poll /v1/code.scip_status until applied
 
-Deps (NOT server deps): `pip install 'protobuf>=7.35.1' httpx` — the protobuf
-runtime for the vendored bindings (vendor/scip_pb2.py), httpx for upload mode.
+Install pip packages 'protobuf>=7.35.1' and httpx for conversion and upload.
+For C++ with source add 'tree-sitter>=0.25' and 'tree-sitter-cpp>=0.23'.
 
 Usage:
     scip_to_delta.py --index index.scip --commit <sha> [--base <sha>]
@@ -1105,6 +1105,7 @@ class _SourceLines:
         self._base = root / prefix if (root is not None and root_is_checkout and prefix) else root
         self._cache: dict[str, list[str] | None] = {}
         self.unaligned: set[str] = set()
+        self.invalid_utf8: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -1118,11 +1119,16 @@ class _SourceLines:
                 self._cache.clear()
             try:
                 assert self._base is not None
-                with open(self._base / rel, encoding="utf-8", errors="replace", newline="") as fh:
+                with open(
+                    self._base / rel, encoding="utf-8", errors="surrogateescape", newline=""
+                ) as fh:
                     text = fh.read()
             except OSError:
                 self._cache[rel] = None
             else:
+                if re.search(r"[\udc80-\udcff]", text):
+                    self.invalid_utf8.add(rel)
+                    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
                 if _UNALIGNED_RE.search(text):
                     self.unaligned.add(rel)
                 self._cache[rel] = text.splitlines()
@@ -1617,6 +1623,7 @@ def _prepare(
     is_cxx = scheme == CXX_SCHEME
     ctors_complete = True  # only each scan's own skips count, not another pass's
     if src.available and is_cxx:
+        _cpp_parser()
         before = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
         ctors_complete = skips.failures == before
@@ -1714,6 +1721,31 @@ def _jvm_in_body(
     return line < end
 
 
+def _cpp_parser():
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    try:
+        from scip_cpp_sites import CppSites
+    except ImportError as exc:
+        raise SystemExit(
+            "C++ source needs pip install 'tree-sitter>=0.25' 'tree-sitter-cpp>=0.23'"
+        ) from exc
+    return CppSites
+
+
+def _factory_columns(lines: list[str] | None, encoding: int) -> list[str] | None:
+    """Match the ASCII factory patterns in the compiler's column units."""
+    if not lines or encoding == 3:
+        return lines
+
+    def pad(m):
+        c = m[0]
+        width = (2 if ord(c) > 0xFFFF else 1) if encoding == 2 else len(c.encode())
+        return "?" * width
+
+    return [s if s.isascii() else re.sub(r"[^\x00-\x7f]", pad, s) for s in lines]
+
+
 def _convert_document(doc, run: _Run) -> dict | None:
     """One document's file entry: its definitions, and the edges from them;
     None for a document the delta leaves out."""
@@ -1749,7 +1781,12 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # call is in when several start on its line
     factory_refs: list[tuple[int, int, str]] = []
     seen_defs: set[str] = set()
-    factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
+    factory_lines = (
+        _factory_columns(lines, getattr(doc, "position_encoding", 0))
+        if run.is_cxx and (ctors or not run.ctors_complete)
+        else lines
+    )
+    factory_ends = _factory_ends(doc, factory_lines, bool(ctors) or not run.ctors_complete)
     for occ in doc.occurrences:
         parsed = _parse_symbol(occ.symbol)
         if parsed is None:
@@ -1762,14 +1799,14 @@ def _convert_document(doc, run: _Run) -> dict | None:
             and occ.symbol.rstrip().endswith("#")
             and (qname in ctors or not run.ctors_complete)
         ):
-            if _factory_type_ref(lines, occ.range):
+            if _factory_type_ref(factory_lines, occ.range):
                 # `std::make_shared<T>(...)`: the type token is the only trace
                 # of the construction in this TU — a call to T's constructor
                 factory_refs.append((line, _col_of(occ.range), qname))
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
-                factory = _factory_type_ref_span(lines, occ.range, factory_ends)
+                factory = _factory_type_ref_span(factory_lines, occ.range, factory_ends)
                 if factory is not None:
                     factory_refs.append((factory[0] + 1, factory[1], qname))
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
@@ -1842,14 +1879,10 @@ def _convert_document(doc, run: _Run) -> dict | None:
     body_ends: dict[int, int] = {}
 
     cpp_sites = None
-    if run.is_cxx and lines is not None and (refs or factory_refs):
-        if str(_HERE) not in sys.path:
-            sys.path.insert(0, str(_HERE))
-        from scip_cpp_sites import CppSites
-
-        if body_lines is None:
+    if run.is_cxx and fn_defs and lines is not None and (refs or factory_refs):
+        if body_lines is None or rel in run.src.invalid_utf8:
             raise ValueError("cannot align C++ source lines to the index")
-        cpp_sites = CppSites(body_lines, getattr(doc, "position_encoding", 0), fn_defs)
+        cpp_sites = _cpp_parser()(body_lines, getattr(doc, "position_encoding", 0), fn_defs)
 
     def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
         """The JVM fallback binds a reference only inside the preceding callable's
@@ -1903,10 +1936,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 continue
             tq, _tkind, tsig = target
             if cpp_sites is not None:
-                parts = tq.rsplit("::", 2)
-                encl = cpp_sites.caller(
-                    ref_line, ref_col, constructor=len(parts) >= 2 and parts[-1] == parts[-2]
-                )
+                encl = cpp_sites.caller(ref_line, ref_col, constructor=_is_ctor_qname(tq))
             else:
                 encl = _enclosing(ref_line, ref_col)
             if encl is None:
@@ -1924,7 +1954,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # its class — and a single-constructor class keeps 1.0.
     for line, col, cls in factory_refs:
         encl = (
-            cpp_sites.caller(line, col, constructor=True)
+            cpp_sites.caller(line, col, factory=True)
             if cpp_sites is not None
             else _enclosing(line, col)
         )

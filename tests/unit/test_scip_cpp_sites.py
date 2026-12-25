@@ -79,3 +79,56 @@ def test_cpp_non_calls_and_nested_scopes(tmp_path: Path, src: str) -> None:
 def test_cpp_nested_and_direct_on_shared_line(tmp_path: Path) -> None:
     src = "void idle() {} int real() { auto f=[] {return 0;}; return submit(target()); }"
     assert _calls(tmp_path, src) == [("real", "target", 2)]
+
+
+def test_cpp_lambda_capture_initializer_belongs_to_outer_function(tmp_path: Path) -> None:
+    src = "void save() { auto f=[x=target()]{return target();}; }"
+    assert _calls(tmp_path, src) == [("save", "target", 2)]
+
+
+def test_cpp_utf8_replacement_character_is_valid_in_a_comment(tmp_path: Path) -> None:
+    assert _calls(tmp_path, "void save(){ target(); /*\ufffd*/ }") == [("save", "target", 2)]
+
+
+@pytest.mark.parametrize(
+    "expr,called", [("&std::make_shared<Widget>", False), ("std::make_shared<Widget>()", True)]
+)
+def test_cpp_factory_use(tmp_path: Path, expr: str, called: bool) -> None:
+    from tests.unit.test_code_ctor_call_edges import _MS, _W, NS, _convert, _ctor_edges, _docs, _occ
+
+    source = "void save(){ /*🦊*/ auto p=" + expr + "; }"
+
+    def at(token):
+        col = source.encode().index(token.encode())
+        return [0, col, col + len(token)]
+
+    header, _ = _docs()
+    use = NS(
+        relative_path="use.cpp",
+        symbols=[],
+        occurrences=[
+            _occ(at("save"), "cxx . . $ DB/save(b126dc7c1de90089).", 1),
+            _occ(at("make_shared"), _MS),
+            _occ(at("Widget"), _W),
+        ],
+    )
+    delta = _convert(tmp_path, use_cpp=source, docs=[header, use])
+    assert bool(_ctor_edges(delta, "use.cpp")) == called
+
+
+def test_cpp_missing_grammar_aborts_run(monkeypatch, tmp_path: Path) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "scip_cpp_sites", None)
+    with pytest.raises(SystemExit, match="tree-sitter-cpp"):
+        _calls(tmp_path, "void save(){target();}")
+
+
+def test_cpp_misaligned_reference_marks_file_stale(tmp_path: Path) -> None:
+    _calls(tmp_path, "void save(){target();}")
+    (tmp_path / "a.cpp").write_text("int target() { return 1; }\nvoid save()")
+    result = _converter().convert(
+        str(tmp_path / "index.scip"), None, [], "a" * 40, "", source_root=str(tmp_path)
+    )
+    assert result["skipped_files"] == ["a.cpp"]
+    assert result["files"] == []

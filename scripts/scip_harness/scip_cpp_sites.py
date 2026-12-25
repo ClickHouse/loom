@@ -53,14 +53,14 @@ class CppSites:
             return (line - 1, col) if col < len(text) else None
         if self.encoding == 1:
             raw = text.encode()
-            if col >= len(raw) or raw[col] & 0xC0 == 0x80 or "\ufffd" in text:
+            if col >= len(raw) or raw[col] & 0xC0 == 0x80:
                 return None
             return (line - 1, col)
         if line not in self.columns:
             units = offset = 0
             mapping = {}
             for char in text:
-                if char == "\ufffd" or (self.encoding not in (2, 3) and not char.isascii()):
+                if self.encoding not in (2, 3) and not char.isascii():
                     break
                 mapping[units] = offset
                 size = len(char.encode())
@@ -73,18 +73,34 @@ class CppSites:
     def _node(self, line: int, col: int) -> Node | None:
         point = self._point(line, col)
         if point is None:
-            return None
+            raise ValueError(f"C++ index position outside source at line {line}, column {col}")
         return self.root.descendant_for_point_range(point, (point[0], point[1] + 1))
 
-    def caller(self, line: int, col: int, *, constructor: bool = False) -> tuple[str, str] | None:
+    def caller(
+        self, line: int, col: int, *, constructor: bool = False, factory: bool = False
+    ) -> tuple[str, str] | None:
         node = self._node(line, col)
         if node is None or node.is_missing:
             return None
-        if not constructor and _function_value(node):
+        if factory:
+            # Taking the address of a factory constructs nothing.
+            while node.parent and node.type not in {
+                "template_function",
+                "call_expression",
+                "function_definition",
+            }:
+                node = node.parent
+            if node.type != "template_function" or _function_value(node):
+                return None
+        elif not constructor and _function_value(node):
             return None
         while node.parent is not None:
             parent = node.parent
-            if parent.type in {"lambda_expression", "ERROR"}:
+            if parent.type == "ERROR":
+                return None
+            if parent.type == "lambda_expression" and node != parent.child_by_field_name(
+                "captures"
+            ):
                 return None
             if parent.type == "function_definition":
                 if node == parent.child_by_field_name("body") or node.type in {
