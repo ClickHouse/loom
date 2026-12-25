@@ -20130,9 +20130,15 @@ in ClickHouse as before.
      ClickHouse edit can carry it onto new text. N-1 accepts `observe.record`
      without scheduling the action and returns no `capture_demote_days`. N returns
      null until the fleet is ready. Check that field before counting a timer as
-     set. On rollback the sweep leaves scheduled demotions pending. Table deletion
-     still uses the configured window. `tests/integration/test_memory_expiry.py`
-     checks both orders of capture and policy changes.
+     set. Before rolling back under the Postgres authority, pause memory writes
+     including workers that can create a revision. Keep N's delivery workers
+     running. N-1 refuses a delivery that carries the new interval. Resolve any
+     parked deliveries on N. Check the Postgres primary with
+     `SELECT count(*) FROM loom.memory_deliveries WHERE NOT settled`.
+     Wait for zero. Keep writes paused until N-1 takes over. On rollback the
+     sweep leaves scheduled demotions pending. Table deletion still uses the
+     configured window. `tests/integration/test_memory_expiry.py` checks both
+     orders of capture and policy changes.
 
 ## What checks them
 

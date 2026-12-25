@@ -217,6 +217,21 @@ def _stub(monkeypatch: pytest.MonkeyPatch, rows: list[MemoryRow]) -> tuple[_CH, 
     return ch, tombstoned_keys
 
 
+async def test_a_searchable_observation_keeps_its_low_score_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A write of the same observation as a semantic memory added a search vector.
+    row = _row(memory_type="semantic", expires_at=None, capture_demote_days=0, confidence=0.01)
+    ch, _ = _stub(monkeypatch, [row])
+    result = await X.run_pass(X.ExpiryConfig())
+    assert result.demoted == 1 and not result.failures
+    saved = ch.inserts[0][1][0]
+    assert saved["confidence"] == 0.01 and saved["capture_demote_days"] is None
+    assert _DEMOTE_REEMITS == [
+        (row.memory_key, {"confidence": 0.01, "expires_at": None, "version": saved["version"]})
+    ]
+
+
 @pytest.mark.asyncio
 async def test_sweep_writes_one_batched_insert_and_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [
@@ -1487,7 +1502,11 @@ async def test_committed_expiry_finishes_followups_after_repeated_cancellation(
             assert _DEMOTE_REEMITS == [
                 (
                     source.memory_key,
-                    X._demote_overrides(source, X.ExpiryConfig()) | {"version": written["version"]},
+                    {
+                        "expires_at": None,
+                        "confidence": written["confidence"],
+                        "version": written["version"],
+                    },
                 )
             ]
         else:

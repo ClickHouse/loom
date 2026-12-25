@@ -333,7 +333,7 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
             if committed_rows:
                 try:
                     await to_its_end(
-                        _after_expiry(committed_rows, committed_mirrors, res, cfg=cfg, ch=ch),
+                        _after_expiry(committed_rows, committed_mirrors, res, ch=ch),
                         name="memory.expiry.followups",
                     )
                 except asyncio.CancelledError:
@@ -355,7 +355,6 @@ async def _after_expiry(
     mirrors: list[tuple[str, Any, int]],
     res: ExpiryResult,
     *,
-    cfg: ExpiryConfig,
     ch: Any,
 ) -> None:
     await webhooks.announce(
@@ -364,7 +363,7 @@ async def _after_expiry(
             for row, (action, _r, _v) in zip(rows, mirrors, strict=True)
         ]
     )
-    items, demoted = _mirror_items(mirrors, cfg=cfg)
+    items, demoted = _mirror_items(rows, mirrors)
     try:
         await apply_mirror(items, demoted, ch=ch)
     except Exception as e:  # noqa: BLE001 — the memory rows are authoritative
@@ -372,13 +371,6 @@ async def _after_expiry(
         log.warning("memory_expiry_sweep: embeddings mirror failed for %d keys: %s", len(items), e)
         res.failures.append(f"mirror:{len(items)} keys: {type(e).__name__}")
         await record_mirror_failures(items, e, source_operation="memory.sweep_expired")
-
-
-def _demote_overrides(row: Any, cfg: ExpiryConfig) -> dict[str, Any]:
-    """What demote changes on the key's embedding rows, copied at the memory row's
-    version by `apply_mirror`. Tombstone and anonymize retire the vectors instead."""
-    conf = max(cfg.demote_floor, min(1.0, float(row.confidence or 0.0) * cfg.demote_factor))
-    return {"expires_at": None, "confidence": round(conf, 4)}
 
 
 async def _over_unmoved_heads(
@@ -476,18 +468,22 @@ MirrorItem = tuple[IdentityKey, int, str]
 
 
 def _mirror_items(
-    mirrors: list[tuple[str, Any, int]], *, cfg: ExpiryConfig
+    rows: list[dict[str, Any]], mirrors: list[tuple[str, Any, int]]
 ) -> tuple[list[MirrorItem], dict[IdentityKey, dict[str, Any]]]:
     """What each written row's post-action changes on the search side, and each demoted
     key's embedding overrides. A demoted 'high' head keeps no vector, so it has nothing
     to mirror."""
     items: list[MirrorItem] = []
     demoted: dict[IdentityKey, dict[str, Any]] = {}
-    for action, row, version in mirrors:
+    for saved, (action, row, version) in zip(rows, mirrors, strict=True):
         if action == "demote":
             if row.sensitivity == "high":
                 continue
-            demoted[identity_key(row)] = _demote_overrides(row, cfg)
+            # Mirror the committed score. A capture timer cannot raise a low score to the floor.
+            demoted[identity_key(row)] = {
+                "expires_at": saved["expires_at"],
+                "confidence": saved["confidence"],
+            }
         items.append((identity_key(row), version, action))
     return items, demoted
 
