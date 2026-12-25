@@ -162,6 +162,7 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
 | `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
+| `namespace_unavailable`   | Namespaces being restored or erased were left out; `namespaces` names them.     | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask

@@ -162,6 +162,7 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "namespace_unavailable": "namespaces being restored or erased left out",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)

@@ -26,7 +26,7 @@ from typing import get_args
 import pytest
 
 from scripts.gates.testsupport.fault_gate import census, schedule
-from scripts.gates.testsupport.fault_gate.cases import Case
+from scripts.gates.testsupport.fault_gate.cases import CASES, Case
 from server.erasure.api.erasure import ScopeType
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -349,6 +349,21 @@ def test_the_import_closure_stops_at_the_domain(tree: Path) -> None:
     ]
 
 
+def test_a_core_module_is_a_domain_of_its_own(tree: Path) -> None:
+    """Every domain imports server/core, so a content module there stands alone: a core
+    module it imports is not asked for its lease kinds, and a core module that imports it
+    is no content module."""
+    reader = "server/core/planted_reader.py"
+    _plant(tree, reader, "from server.core import content_directory, planted_lease\n")
+    _plant(tree, "server/core/planted_lease.py", "from server.core import leases\n")
+    _plant(tree, "server/core/planted_user.py", "from server.core import leases, planted_reader\n")
+    assert census.check(tree, registered=()) == []
+    _plant(tree, reader, "from server.core import content_directory, leases\n")
+    assert census.check(tree, registered=()) == [
+        f"{reader} imports server.core.leases and assigns no LEASE_KINDS"
+    ]
+
+
 @pytest.mark.parametrize(
     "imports",
     [
@@ -481,8 +496,9 @@ def test_two_owners_cases_may_fault_the_writer_lease() -> None:
     revocation = _case(
         "lease-lost-during-revocation", "permission-feed-evidence", leases=("content-writer",)
     )
-    assert census.check(ROOT, registered=(writer, revocation)) == []
-    assert census.check(ROOT, registered=(revocation,)) == [
+    registered = tuple(CASES.values())
+    assert census.check(ROOT, registered=(*registered, writer, revocation)) == []
+    assert census.check(ROOT, registered=(*registered, revocation)) == [
         "lease content-writer: content-writers owns it and has no case or row for it"
     ]
 

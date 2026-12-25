@@ -11,6 +11,7 @@ snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgre
           rung the stores are compared by partition sums, the Postgres heads of the keys in
           `keys` are read by key, and the scan reads only the erasures' scopes
 plant     the self-check's defects planted in the stores
+directory a content directory case on the run's shards (directory_cases.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
 authority). It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
@@ -940,7 +941,19 @@ async def plant(payload: Mapping[str, Any]) -> None:
         client.close()
 
 
-COMMANDS = {"facts": facts, "meetings": meetings, "snapshot": snapshot, "plant": plant}
+async def directory(payload: Mapping[str, Any]) -> dict[str, Any]:
+    from scripts.gates.testsupport.fault_gate import directory_cases
+
+    return await directory_cases.run(payload)
+
+
+COMMANDS = {
+    "facts": facts,
+    "meetings": meetings,
+    "snapshot": snapshot,
+    "plant": plant,
+    "directory": directory,
+}
 
 
 def main(argv: list[str]) -> int:

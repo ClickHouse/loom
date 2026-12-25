@@ -68,6 +68,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   kind: "its kind is not searched live",
   source_limit: "past the live source limit",
   access_lists: "too many access lists to check",
+  namespace_unavailable: "namespaces being restored or erased left out",
 };
 
 // A leg skipped for one of these reasons was narrowed away by the request.

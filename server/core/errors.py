@@ -1954,7 +1954,8 @@ class ErasureRunningError(LoomServerError):
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
     request began, and a live source's add, rotate or remove while an erasure of its
-    namespace is."""
+    namespace is. A content shard's writer answers it while its namespace's directory row
+    is `dropping` (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
