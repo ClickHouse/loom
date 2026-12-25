@@ -32,12 +32,14 @@ REBIND_ROUNDS = 3
 
 
 def edge_source(
-    git_dir: str, head: str, sem: asyncio.Semaphore
+    git_dir: str, head: str, sem: asyncio.Semaphore, *, failed: list[str]
 ) -> Callable[[str], Awaitable[tuple[str, bytes | None]]]:
     """The edges-only pass's reader: a file over `code_ingest_max_file_bytes` reads as
-    absent, its row left as the index phase (this run's or an earlier one's) wrote it."""
+    absent, its row left as the index phase (this run's or an earlier one's) wrote it. A
+    read that timed out also reads as absent, and its path joins `failed`, which the pass
+    tries once more."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.gitrepo import BlobTooLarge
+    from server.code.app.index.gitrepo import BlobTooLarge, GitTimedOut
 
     async def _source(path: str) -> tuple[str, bytes | None]:
         cap = int(settings.code_ingest_max_file_bytes)
@@ -45,6 +47,10 @@ def edge_source(
             try:
                 return path, await gitrepo.show_file(git_dir, head, path, max_bytes=cap)
             except BlobTooLarge:
+                return path, None
+            except GitTimedOut as e:
+                logger.warning("edge pass: %s: %s", path, e)
+                failed.append(path)
                 return path, None
 
     return _source
@@ -176,8 +182,9 @@ class _Resolver:
 
     async def run(self, paths: list[str], *, budget: bool = True) -> int:
         """How many of `paths`, in order, were taken on before the budget (none with
-        `budget` off). The files that failed are tried once more whatever the budget, as
-        `loom code backfill` does: the pass moves past them for good. Every read is
+        `budget` off). The files that failed, a source read among them, are tried once more
+        whatever the budget, as `loom code backfill` does: the pass moves past them for
+        good. Every read is
         sequential: the name table's last rows came from other connections, this slice's
         index phase among them, and a replica that has yet to receive them binds nothing."""
         with sequential_reads():
@@ -198,7 +205,7 @@ class _Resolver:
             self.cfg.org,
             self.cfg.namespace,
             paths,
-            source=edge_source(self.cfg.git_dir, self.head, self.sem),
+            source=edge_source(self.cfg.git_dir, self.head, self.sem, failed=self.failed),
             one=self._one,
             denylist=self.denylist,
             stop_after=self.stop_after if budget else None,

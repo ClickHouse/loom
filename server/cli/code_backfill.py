@@ -141,6 +141,8 @@ class _Run:
     sem: asyncio.Semaphore
     counters: dict[str, int] = field(default_factory=index_counters)
     edges: dict[str, int] = field(default_factory=edge_counters)
+    # The edge batch's files that failed: `edge_batch` tries them once more.
+    edge_failed: list[str] = field(default_factory=list)
 
     @classmethod
     async def open(
@@ -275,7 +277,7 @@ class _Run:
                     parsed=reads.parsed.get(path),
                 )
             except Exception as e:  # noqa: BLE001 — per-file, keep going
-                self.edges["errors"] += 1
+                self.edge_failed.append(path)
                 print(f"  ! second pass {path}: {type(e).__name__}: {e}", file=sys.stderr)
                 return
             # An extraction that failed is returned, not raised. A parse that ran and
@@ -283,20 +285,32 @@ class _Run:
             # kept the file, and its live edges stay. Only a parse that could not run is
             # counted.
             if stats.error and not stats.skipped:
-                self.edges["errors"] += 1
+                self.edge_failed.append(path)
                 print(f"  ! second pass {path}: {stats.error}", file=sys.stderr)
                 return
             self.edges["files"] += 1
             self.edges["edges"] += stats.edges_new
 
     async def edge_batch(self, paths: list[str]) -> str:
-        """One batch of the edge pass: "" once written, else why it stops the run."""
+        """One batch of the edge pass: "" once written, else why it stops the run. The
+        files that failed, a source read among them, are tried once more; those that fail
+        again are the batch's errors."""
+        self.edge_failed = []
+        await self._edge_rounds(paths)
+        if (again := self.edge_failed) and not write_failed(self.edges):
+            self.edge_failed = []
+            await self._edge_rounds(again)
+        self.edges["errors"] += len(self.edge_failed)
+        self.edge_failed = []
+        return write_failed(self.edges)
+
+    async def _edge_rounds(self, paths: list[str]) -> None:
         await _backfill_batch_rounds(
             self.repo,
             self.org,
             self.ns,
             paths,
-            source=edge_source(self.cfg.git_dir, self.head, self.sem),
+            source=edge_source(self.cfg.git_dir, self.head, self.sem, failed=self.edge_failed),
             one=self.edge_one,
             denylist=self.denylist,
             git_dir=self.cfg.git_dir,
@@ -305,7 +319,6 @@ class _Run:
             embedding_model=self.model_name,
             edges_only=True,
         )
-        return write_failed(self.edges)
 
 
 async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:

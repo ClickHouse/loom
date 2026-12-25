@@ -126,7 +126,7 @@ async def test_a_file_whose_edges_only_ingest_returned_an_error_counts_as_an_err
         asyncio.Semaphore(1),
     )
     await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = 1")
-    assert (run.edges["errors"], run.edges["files"]) == (1, 0)
+    assert (run.edge_failed, run.edges["files"]) == (["a.py"], 0)
 
 
 @pytest.mark.asyncio
@@ -156,8 +156,7 @@ async def test_a_parse_the_edges_only_ingest_declined_is_not_an_error(
         asyncio.Semaphore(1),
     )
     await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = (")
-    assert (run.edges["errors"], run.edges["files"], run.edges["edges"]) == (0, 1, 0)
-    assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == 0
+    assert (run.edge_failed, run.edges["files"], run.edges["edges"]) == ([], 1, 0)
 
 
 @pytest.mark.parametrize(
@@ -197,8 +196,56 @@ async def test_an_edges_only_parse_that_did_not_run_is_an_error(
         asyncio.Semaphore(1),
     )
     await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = 1\n")
-    assert (run.edges["errors"], run.edges["files"]) == (errors, 1 - errors)
-    assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == errors
+    assert (len(run.edge_failed), run.edges["files"]) == (errors, 1 - errors)
+
+
+@pytest.mark.parametrize(("timeouts", "errors"), [(1, 0), (2, 1)], ids=["once", "twice"])
+@pytest.mark.asyncio
+async def test_an_edge_batch_reads_a_timed_out_source_once_more(
+    monkeypatch: pytest.MonkeyPatch, timeouts: int, errors: int
+) -> None:
+    """A source read that timed out is tried again in the same batch, as the worker's
+    edge slice does, and counted only when it times out again."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import ingest as ing
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    reads: list[str] = []
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        reads.append(path)
+        if path == "a.py" and reads.count(path) <= timeouts:
+            raise gitrepo.GitTimedOut("git show timed out")
+        return b"x = 1\n"
+
+    async def ingest_file(*_a: Any, path: str, **_k: Any) -> FileIngestStats:
+        return FileIngestStats(path=path)
+
+    async def rounds(_repo: Any, _o: str, _n: str, paths: list[str], **kw: Any) -> None:
+        found = dict([await kw["source"](p) for p in paths])
+        for p, src in found.items():
+            if src is not None:
+                await kw["one"](argparse.Namespace(parsed={}), p, src)
+
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    monkeypatch.setattr(code_backfill, "_backfill_batch_rounds", rounds)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    assert await run.edge_batch(["a.py", "b.py"]) == ""
+    assert sorted(reads) == ["a.py", "a.py", "b.py"]
+    assert (run.edges["errors"], run.edges["files"]) == (errors, 2 - errors)
 
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])

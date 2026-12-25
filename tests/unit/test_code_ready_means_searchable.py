@@ -553,6 +553,33 @@ def test_an_edge_pass_parse_that_did_not_run_is_tried_again_then_reported(
     assert progress["stage"] == "ready"
 
 
+@pytest.mark.parametrize(("timeouts", "errors"), [(1, 0), (2, 1)], ids=["once", "twice"])
+def test_an_edge_pass_source_read_that_timed_out_is_tried_again_then_reported(
+    monkeypatch: pytest.MonkeyPatch, timeouts: int, errors: int
+) -> None:
+    """A source read that timed out costs its file, not the slice: the file is read once
+    more, and counted when that read times out too."""
+    from server.code.app.index import gitrepo
+
+    calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    reads: list[str] = []
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        reads.append(path)
+        if path == "a.cpp" and reads.count(path) <= timeouts:
+            raise gitrepo.GitTimedOut("git show timed out")
+        return b"int x;"
+
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(reads) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert sorted(_passes(calls)[1]) == ["a.cpp", "b.cpp"][errors:]
+    assert progress.get("edge_errors", 0) == errors
+    assert progress["stage"] == "ready"
+
+
 @pytest.mark.parametrize(
     "error",
     [
