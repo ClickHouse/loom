@@ -430,7 +430,7 @@ def registry_row(
         **namespace_lifecycle.patch_of(input),
         # An omitted set keeps the stored one; [] clears it.
         answer_defaults.FIELD: _set_or_stored(
-            answer_defaults.sent(input, input.namespace), existing, answer_defaults.FIELD, []
+            answer_defaults.sent(input), existing, answer_defaults.FIELD, []
         ),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
@@ -1936,8 +1936,9 @@ async def _label_settings_read(org: str, namespace: str) -> LabelSettingsOut | N
 
 
 async def _caller_administers(org: str, namespace: str) -> bool:
-    """Admin-only settings, the whole default answer set among them, and the exemption from
-    writer proposals require a verified grant. Return False if it cannot be read."""
+    """Admin-only settings (the whole default answer set among them, outside a narrowed
+    audience) and the exemption from writer proposals require a verified grant. Return
+    False if it cannot be read."""
     from server.auth.context import current_auth
 
     try:

@@ -312,7 +312,7 @@ class _CollectionEntry(BaseModel):
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
-    # of the collection, else only those the caller reaches.
+    # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)
     attribution_opt_out: OptOutReadField = None
     # `deny` when facet counts and facets group_by over person-typed fields are refused

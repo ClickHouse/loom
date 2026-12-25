@@ -104,9 +104,9 @@ DownRankFactorField = Annotated[
 AnswerDefaultsField = Annotated[
     NamedNamespaces | None,
     Field(
-        description="Namespaces an answer here reads, besides this one, when its request "
-        "names none; [] reads this namespace only and null keeps the stored set. At most "
-        "assistant_max_namespaces with this one.",
+        description="Namespaces an answer here also reads when its request names none, at "
+        "most assistant_max_namespaces with this one; [] reads this one only and null keeps "
+        "the set.",
     ),
 ]
 
@@ -712,7 +712,8 @@ class NamespaceGetOutput(AudienceEcho):
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
-    # of the namespace, else only those the caller reaches; None when not found.
+    # of the namespace outside a narrowed audience, else only those the caller reaches;
+    # None when not found.
     assistant_default_namespaces: list[str] | None = None
     # The most namespaces one answer reads, this one included (the server's
     # assistant_max_namespaces); None when not found.

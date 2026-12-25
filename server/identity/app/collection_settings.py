@@ -46,7 +46,7 @@ async def handle_collection_settings_set(
     org, namespace = input.org, input.namespace
     patch = namespace_lifecycle.patch_of(input)
     grouping = input.facet_person_grouping
-    if (defaults := answer_defaults.sent(input, namespace)) is not None:
+    if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
     if not patch and grouping is None and not sent and not input.dry_run:

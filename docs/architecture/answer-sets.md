@@ -42,7 +42,7 @@ namespace sets it through `namespace.register` or `collection.settings_set`:
 ```bash
 loom namespace set docs assistant_default_namespaces=docs-public \
   assistant_default_namespaces=docs-restricted --apply
-loom namespace set docs assistant_default_namespaces:=[] --apply
+loom namespace set docs assistant_default_namespaces:='[]' --apply
 ```
 
 A list sent replaces the stored one, `[]` clears it, and an omitted or null field keeps
@@ -69,8 +69,9 @@ refuses the answer 503 `BACKEND_UNAVAILABLE`; an answer never falls back to fewe
 namespaces than its admin chose.
 
 `namespace.get` and each `collection.list` entry serve the list. A caller who does not
-administer the namespace is served only the members it reaches, so the setting never
-names a namespace its reader cannot read. `namespace.get` also serves the deployment's
+administer the namespace is served only the members it reaches, and so is an admin under
+an audience that narrows the request, so the setting never names a namespace its reader,
+or the audience, cannot read. `namespace.get` also serves the deployment's
 `assistant_max_namespaces`, so a client bounds a choice before it sends one.
 
 ## Choosing the set
@@ -192,12 +193,15 @@ both SDKs then raise `NotAppliedError` in place of the answer
 ## Rolling upgrades
 
 The default set is a column of the namespace registry, `assistant_default_namespaces`.
-A replica of the previous build writes the registry row without it, which resets a stored
-set, so `namespace.register` and `collection.settings_set` refuse a change of the set
-503 `OVERLOADED`, reason `rollout_incomplete`, with `retry_after_s` 30, until every live
-replica has applied the migration (`server.auth.machines.require_fleet`). The previous
-build names the field in `ignored_args`, so an SDK caller gets `NotAppliedError`; it
-answers a request with no `namespaces` from the home namespace alone.
+Under the ClickHouse authority a replica of the previous build writes the registry row
+without it, which resets a stored set; under the Postgres authority its upsert keeps a
+column it does not name. Either way it answers a request with no `namespaces` from the
+home namespace alone, so `namespace.register` and `collection.settings_set` refuse a
+change of the set 503 `OVERLOADED`, reason `rollout_incomplete`, with `retry_after_s` 30,
+until every live replica has applied the migration
+(`server.auth.machines.require_fleet`). The previous build names the field in
+`ignored_args`, so an SDK caller gets `NotAppliedError`, but answers 422
+`VALIDATION_FAILED` to a `collection.settings_set` that sends no other setting.
 
 A replica of the previous build ignores `namespaces`, naming it in
 `ignored_args` on `assistant.ask`, and `loom.namespaces` and `loom.audience` on the chat
@@ -234,7 +238,7 @@ alone to a host that asked for an audience. Rules 879 and 883 of
 - The asker's reach, audience included, bounds every namespace of the set.
 - A request over the limit is refused whole, never cut.
 - A setting never names, to a reader who does not administer the namespace, a namespace
-  that reader cannot read.
+  that reader cannot read, nor, under a narrowed audience, one the audience cannot read.
 
 ## Related
 

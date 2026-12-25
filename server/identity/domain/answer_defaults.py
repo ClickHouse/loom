@@ -11,7 +11,8 @@ from typing import Final
 
 from server.core.errors import ValidationError
 
-# The migration that adds the column: an older build's rewrite of the registry row resets it.
+# The migration that adds the column: under the ClickHouse authority an older build's
+# rewrite of the registry row resets it.
 ANSWER_DEFAULTS_MIGRATION: Final = 443
 
 

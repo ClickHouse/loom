@@ -115,15 +115,20 @@ class ValidationError(LoomServerError):
     first cause only).
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters, and `namespaces_over_limit` for a request naming
+    for a question over 20,000 characters, `namespaces_over_limit` for a request naming
     more namespaces, the home namespace included, than `assistant_max_namespaces` (with
-    `count` and `limit`), or a list of more than 100. `assistant.feedback.submit` answers it
-    with `reason` `note_too_long` (with `limit`) for a note longer than
-    `answer_feedback_note_chars`, and `note_on_retracted` for a note sent with the label
-    `retracted`; nothing was written. `delegation.grant` answers it with
-    `reason` `nothing_to_approve` when the bot holds no namespace the person can read, or
-    none of those shown any more, and nothing was written; `delegation.consent_link` with
-    `reason` `link_too_long` for a `platform_user_hint`, return URL, client state and
+    `count` and `limit`), or a list of more than 100, and `default_namespaces_over_limit`
+    (with `count` and `limit`) for a request naming none whose home namespace's default
+    answer set is longer than that with it: an admin must shorten the set.
+    `namespace.register` and `collection.settings_set` answer it with `reason`
+    `namespaces_over_limit` (with `count` and `limit`) for a default answer set longer than
+    `assistant_max_namespaces` counted with the namespace, and nothing was written.
+    `assistant.feedback.submit` answers it with `reason` `note_too_long` (with `limit`) for
+    a note longer than `answer_feedback_note_chars`, and `note_on_retracted` for a note
+    sent with the label `retracted`; nothing was written. `delegation.grant` answers it
+    with `reason` `nothing_to_approve` when the bot holds no namespace the person can read,
+    or none of those shown any more, and nothing was written; `delegation.consent_link`
+    with `reason` `link_too_long` for a `platform_user_hint`, return URL, client state and
     audiences that make a link longer than a sign-in carries, with `field` `audiences` when
     the link fits without them and `return_url` otherwise, and with `field` `audiences` and
     `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
