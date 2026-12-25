@@ -2851,7 +2851,7 @@ async def test_an_export_refuses_while_a_hold_keeps_a_deletion_of_the_namespace_
     ):
         refused = await refusal(owed)
         assert refused.startswith("An erasure or a removal a legal hold kept back"), owed
-        assert "documents of 1 of the 1 namespaces" in refused, refused
+        assert "documents of the namespace to export," in refused, refused
         assert refused.endswith(
             f"and leave this namespace on the source: o/n. Found: o/n (documents owed: '{uri}')."
         ), refused
@@ -2909,7 +2909,7 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     assert f"on the source: o/b ({mark}), o/c ({mark}). Found: " in two, two
     # A namespace that also owes documents is told to stay, not to wait for its hold.
     stays = str(exp._owed_refusal({"o/n": ["'held.md'"]}, {"o/n": [lost]}, 1))
-    assert stays.startswith("1 of the 1 namespaces to export, marked"), stays
+    assert stays.startswith("The namespace to export, marked"), stays
     assert "still owes" not in stays, stays
     assert "confirmed the person's erasure again" not in stays, stays
     assert stays.endswith(
@@ -2927,8 +2927,8 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
     assert "still owes documents of 1 other namespace to export," in mixed, mixed
     assert "has judged, in 1 other namespace to export," in mixed, mixed
     assert (
-        "A namespace counted in both exports once its deletions have run and its copies are judged."
-        in mixed
+        "Where a namespace is counted in both, export it once its deletions have run and its "
+        "copies are judged." in mixed
     ), mixed
     assert mixed.endswith(
         f"leave these 2 namespaces on the source: o/x ({mark}), o/y. Found: o/x (documents "
@@ -2971,12 +2971,12 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
     person = f"'{'a' * 64}'"
     refused = await refusal(copy("o", "n", left, person, "", 1))
     assert refused.startswith("A person erasure left copies"), refused
-    assert "in 1 of the 1 namespaces" in refused, refused
+    assert "in the namespace to export," in refused, refused
     assert "confirmed the person's erasure again" in refused, refused
     assert "found by no confirmation" not in refused, refused
     assert refused.endswith(f"on the source: o/n. Found: o/n (erasures: {left})."), refused
     refused = await refusal(copy("o", "n", left, person, "", 1), copy("o", "n", unfound, "", "", 1))
-    assert refused.startswith("1 of the 1 namespaces to export, marked"), refused
+    assert refused.startswith("The namespace to export, marked"), refused
     assert "confirmed the person's erasure again" not in refused, refused
     named = (
         "on the source: o/n (holds copies no confirmation finds). Found: o/n (erasures: "
@@ -3001,8 +3001,8 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
     assert "export it once those have run" in both, both
     assert "export each once an admin" in both, both
     assert (
-        "A namespace counted in both exports once its deletions have run and its copies are judged."
-        in both
+        "Where a namespace is counted in both, export it once its deletions have run and its "
+        "copies are judged." in both
     ), both
     assert both.endswith(
         "leave these 2 namespaces on the source: o/n, o/other. Found: o/n (documents owed: "

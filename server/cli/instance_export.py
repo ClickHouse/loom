@@ -875,8 +875,9 @@ def _owed_refusal(
     said = []
     if stuck:
         one = len(stuck) == 1
+        count = _some(len(stuck), total, others=False)
         said.append(
-            f"{_some(len(stuck), total, others=False)}, {'' if one else 'each '}marked "
+            f"{count[:1].upper()}{count[1:]}, {'' if one else 'each '}marked "
             f'"{_UNCLEARED}" below, {"holds" if one else "hold"} copies that quote or name a '
             "person, left by an erasure that kept no email, chat member id or name of the "
             "person, as one that names the person by upstream ids alone may: no confirmation "
@@ -904,8 +905,8 @@ def _owed_refusal(
         )
     if set(rest) & set(confirmable):
         said.append(
-            "A namespace counted in both exports once its deletions have run and its copies "
-            "are judged."
+            "Where a namespace is counted in both, export it once its deletions have run and "
+            "its copies are judged."
         )
     leave = sorted(owed.keys() | unjudged.keys())
     these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
@@ -921,6 +922,8 @@ def _some(n: int, total: int, *, others: bool) -> str:
     """`n` of the `total` namespaces to export, or `n` others once some are told to stay."""
     if others:
         return f"{n} other namespace{'' if n == 1 else 's'} to export"
+    if total == 1:
+        return "the namespace to export"
     return f"{n} of the {total} namespaces to export"
 
 
