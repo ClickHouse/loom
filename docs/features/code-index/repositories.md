@@ -483,6 +483,10 @@ that remote, with a mirror of its own:
 - Where the org already indexes that remote under another name, the call asks first, as an
   add does ([A repository's name](#a-repositorys-name)): `CONFIRM_REQUIRED`, until
   `confirm` equals the name of the repository the branch joins.
+- It waits for an upgrade to end: while a process of a build before this is live, which
+  could take the branch's index for the owner of the repository's documents, the call
+  answers 503 `rollout_incomplete` and stores nothing. So does an add whose `repo_name` is
+  one another remote has here.
 
 The dashboard shows both remotes' branches on one card. Its **Add branch** then asks which
 remote the branch comes from, among those with an index you maintain, and adds it from that
@@ -522,9 +526,10 @@ asks nothing, and neither does an entry of the configuration. What two names ove
 remote have apart and in common:
 
 - Documents and decisions are kept in the namespace of each name's trunk, under that
-  namespace's access. In one collection they are not apart: a document's address holds the
-  remote's id, so each repository's pass retires the documents its own files and `paths` do
-  not name.
+  namespace's access. One collection takes the documents of one of them: a document's
+  address holds the remote's id, so `code.repo.set_documents` refuses the collection the
+  other name's documents are in ([writing the documents into a
+  collection](#writing-the-documents-into-a-collection)).
 - The `repo:<id>` tag is one: a memory that carries it counts as about either repository.
 - A lookup by that id, by the remote or by either name answers one repository only, the
   first listed: an operator's entry before one added here, then by namespace. A new name can
@@ -824,7 +829,8 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
 keep their stored values, so a caller that does not send them, such as `loom docs enable`,
 leaves them as they are. Each refusal below answers 422 and stores nothing:
 
-- `INVALID_COLLECTION`: a `collection` that names no collection.
+- `INVALID_COLLECTION`: a `collection` that names no collection, or one that holds the
+  documents of the same remote's index under another name.
 - `INVALID_LINK_RULES`: a link rule outside its pattern. That is a `link_strip_prefix`
   that starts with `/`, a `link_extension` that is not `keep`, `""` or a dot and 1-16
   letters or digits, a `link_index_names` entry that is empty, over 64 characters or
@@ -1060,6 +1066,11 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
   leaves `collection` out, or names the stored one again, keeps it unchecked, so a
   maintainer who does not administer it can still change the other fields, turn the
   documents off or write them into the trunk again.
+- Where the remote is indexed under [another name](#a-repositorys-name) too, a collection
+  takes the documents of one of the two: moving the documents to it, or turning them on
+  again there, answers 422 `INVALID_COLLECTION` while the other's are written there or
+  still leave it. The answer names the other index only to a caller who reads it. Two that
+  shared a collection before are left as they are; move one of them out.
 - The documents keep their addresses, tags, actor and provenance. Readers of the
   collection read them and find them with `knowledge.search` and `knowledge.list` there; a
   reader of the repository who does not read the collection does not, and `loom_search`

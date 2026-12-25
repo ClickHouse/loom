@@ -10,6 +10,7 @@ the set's card back from the collection."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -45,6 +46,7 @@ class _Admin:
         self.world = world
         self.admin_of: set[str] = {COL}
         self.unverified: set[str] = set()
+        self.reads: set[str] = set()
         self.asked: list[str] = []
         self.moves: list[tuple[str, str, str]] = []
         self.cards: list[str] = []
@@ -60,7 +62,10 @@ class _Admin:
         monkeypatch.setattr(catalog_admin, "move_card", self._move_card)
         monkeypatch.setattr(catalog_admin, "repository_card", self._repository_card)
 
-    async def _row_in_scope(self, org: str, ns: str, role: Any, **kw: Any) -> bool:
+    async def _row_in_scope(self, org: str, ns: str, role: Any = Role.VIEWER, **kw: Any) -> bool:
+        if role == Role.VIEWER:  # whether a refusal may name another index
+            assert org == ORG and kw == {"hides_answer": False}
+            return ns in self.reads
         assert org == ORG and role == Role.ADMIN and not kw
         self.asked.append(ns)
         return ns in self.admin_of and ns not in self.unverified
@@ -367,6 +372,57 @@ async def test_a_branch_no_longer_the_trunk_is_removed_once_its_documents_left(
     states.option(NS, enabled=True, collection=COL)
     states.option(trunk, enabled=True, collection=COL)  # the trunk's own set is there
     assert await repo_admin._card_to_take_back(cfg) is None
+
+
+@pytest.mark.asyncio
+async def test_a_collection_takes_a_remotes_documents_under_one_of_its_names_only(
+    admin: _Admin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """acme/handbook writes its documents into a collection, and the same remote is indexed
+    on another branch as acme/handbook-lite. Fails where the second name may name that
+    collection too, whose next pass would retire what its own globs leave out, while the
+    first one's are there or still leave, or where the refusal names an index the caller
+    does not read. Another collection, and the second name's own namespace, stay open to it."""
+    lite = replace(
+        admin.world.cfg, namespace="code-lite", repo="acme/handbook-lite", git_branch="dev"
+    )
+    states = _States()
+    monkeypatch.setattr(repos, "configured_repos", lambda: [admin.world.cfg, lite])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: states)
+    admin.admin_of.add("col-other")
+
+    async def ask(ns: str, **kw: Any) -> Any:
+        return await repo_admin.handle_code_repo_set_documents(
+            CodeRepoSetDocumentsInput(org=ORG, namespace=ns, **({"enabled": True} | kw))
+        )
+
+    async def refused(**kw: Any) -> str:
+        before, moves = await states.all_state(ORG, "code-lite"), list(admin.moves)
+        with pytest.raises(ValidationError) as e:
+            await ask("code-lite", paths=["README.md"], **kw)
+        assert e.value.to_detail()["code"] == "INVALID_COLLECTION"
+        assert await states.all_state(ORG, "code-lite") == before and admin.moves == moves
+        return e.value.message
+
+    await ask(NS, collection=COL)
+    said = await refused(collection=COL)
+    assert COL in said and NS not in said and "acme/handbook" not in said
+    await refused(collection=COL, enabled=False)  # the set's card is one there too
+    admin.reads.add(NS)
+    assert repr(NS) in await refused(collection=COL)
+    await ask("code-lite")
+    await ask("code-lite", collection="col-other")
+    await ask(NS, link_template=SITE)  # the first one's own option is still its to change
+
+    await ask(NS, enabled=False)
+    states.head(NS, docs.Brought(repo_id=RID, namespace=COL))  # no pass retired them yet
+    await refused(collection=COL)
+    states.head(NS, docs.Brought(repo_id=RID, leaving=((COL, RID),)))
+    await refused(collection=COL)
+    states.head(NS, docs.Brought(repo_id=RID))
+    await ask("code-lite", collection=COL)
+    with pytest.raises(ValidationError):  # turned on again, it would be the second one
+        await ask(NS)
 
 
 def test_the_gate_names_the_migration_that_adds_the_placed_scope() -> None:

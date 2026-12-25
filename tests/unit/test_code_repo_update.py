@@ -276,6 +276,68 @@ async def test_a_branch_add_stores_a_setting_only_once_the_whole_fleet_has_its_c
     assert len(_registered(plane)) == 2 and len(behind) == 1
 
 
+@pytest.mark.parametrize("by_add", [False, True], ids=["a branch add", "an add by repo_name"])
+async def test_a_second_remote_joins_a_name_only_once_the_whole_fleet_has_its_owner_rule(
+    plane: Any,  # noqa: F811
+    behind: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    by_add: bool,
+) -> None:
+    """An older process keeps the documents of a `repo` name at the namespace that sorts
+    first, so a fork named `a-fork` would have it retire the original's. Fails where the
+    fork is registered beside such a process; a branch of the original's remote asks nothing."""
+    from server.auth import machines
+    from server.code.domain.index.repos import CODE_REPO_NAME_STEM_MIGRATION as STEM
+    from server.code.domain.index.repos import CODE_REPO_SETTINGS_MIGRATION
+
+    async def _previous_build(_ch: Any, migration: int) -> bool:
+        behind.append(migration)
+        return migration <= STEM
+
+    monkeypatch.setattr(machines, "fleet_at", _previous_build)
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/handbook", branch="main"))
+    plane.ch.heads["code-handbook"] = "a" * 40
+
+    async def fork() -> Any:
+        if by_add:
+            return await admin.handle_code_repo_add(
+                CodeRepoAddInput(
+                    org=ORG,
+                    repo="fork/handbook",
+                    repo_name="acme/handbook",
+                    branch="main",
+                    name="a-fork",
+                )
+            )
+        return await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(
+                org=ORG,
+                namespace="code-handbook",
+                branch="main",
+                git_remote="fork/handbook",
+                name="a-fork",
+            )
+        )
+
+    grants = len(plane.grants)
+    with pytest.raises(OverloadedError) as refused:
+        await fork()
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    assert behind[-1] == CODE_REPO_SETTINGS_MIGRATION
+    assert len(_registered(plane)) == 1 and len(plane.grants) == grants
+    behind.clear()
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-handbook", branch="dev")
+    )
+    assert CODE_REPO_SETTINGS_MIGRATION not in behind
+
+    async def _upgraded(_ch: Any, _migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", _upgraded)
+    assert (await fork()).namespace == "code-a-fork"
+
+
 async def test_an_update_names_something_to_change(plane: Any) -> None:  # noqa: F811
     with pytest.raises(ValidationError, match="send at least one"):
         await admin.handle_code_repo_update(CodeRepoUpdateInput(org=ORG, namespace="code-widgets"))

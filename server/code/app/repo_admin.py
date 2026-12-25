@@ -570,6 +570,22 @@ async def _require_settings_fleet(columns: Mapping[str, Any]) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
 
 
+async def _require_second_remote_fleet(org: str, repo: str, git_remote: str) -> None:
+    """A remote joins a `repo` name another remote has here only once every live process
+    runs this build's migration: an older one keeps the name's documents at the namespace
+    that sorts first, whatever its remote, and would retire the first remote's. 503
+    `rollout_incomplete` until then, and nothing is written."""
+    want = repo_key(repo, git_remote)
+    if all(
+        c.org != org or c.repo != repo or repo_key(c.repo, c.git_remote) == want
+        for c in code_repos.configured_repos()
+    ):
+        return
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
+
+
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     """The account-claim name of one repository branch: the repository as `_indexed` reads
     it. A colon is no part of a namespace, so no namespace's claim is the same."""
@@ -674,9 +690,9 @@ def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) 
         "namespace, for that namespace's readers. What goes by the remote stays common to "
         "both: a memory tagged with the repository's id (repo:<id>) counts as about either, "
         "and a lookup by that id or by either name answers only one of them, which may be "
-        "the new one. Do not put the documents of both in one collection: each would retire "
-        "documents of the other. To add a branch to the repository already here, use "
-        "code.repo.add_branch; to go on, send the new name in `confirm`",
+        "the new one. A collection takes the documents of one of them only. To add a branch "
+        "to the repository already here, use code.repo.add_branch; to go on, send the new "
+        "name in `confirm`",
         code="CONFIRM_REQUIRED",
     )
 
@@ -715,6 +731,7 @@ async def _register(
         _branch_claimed(org, repo, git_remote, branch, by_path, confirm),
         _directories_held(repo, git_remote, directories or {}),
     ):
+        await _require_second_remote_fleet(org, repo, git_remote)
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
         # (`accounts_change`), as each holder of several account claims takes them, so no
@@ -3914,6 +3931,10 @@ async def handle_code_repo_set_documents(
         # A collection the option already names stays without asking again, so a
         # maintainer who no longer administers it still saves the rest of the option.
         await _require_collection(input.org, wanted.collection)
+    if wanted.collection and (
+        wanted.collection != previous.collection or (wanted.enabled and not previous.enabled)
+    ):
+        await _require_sole_name_in(wanted.collection, cfg, repo_id)
     if wanted.gated():
         # An older build would drop the fields and leave `{doc_path}` in the links.
         from server.core.ch import get_client
@@ -4008,6 +4029,38 @@ async def _require_collection(org: str, collection: str) -> None:
     raise NotFoundError(
         f"namespace {quoted_name(collection)} does not exist in org {quoted_name(org)}"
     )
+
+
+async def _require_sole_name_in(collection: str, cfg: Any, repo_id: str) -> None:
+    """INVALID_COLLECTION where an index of the same remote under another `repo` name writes
+    its documents into `collection`, or still leaves it: a document's address holds the
+    remote's id, so each name's pass would retire the other's documents there. An option
+    counts on its repository's trunk alone, a head row on every entry
+    (`_require_no_placed_documents`). The other index is named only to its readers."""
+    for other in code_repos.configured_repos():
+        if (
+            other.org != cfg.org
+            or other.repo == cfg.repo
+            or docs.repo_id(other.git_remote, other.repo) != repo_id
+        ):
+            continue
+        options, was = await _documents_state(other.org, other.namespace)
+        placing = (
+            options.enabled
+            and options.collection == collection
+            and trunk_namespace_of(other.org, other.namespace) == other.namespace
+        )
+        if not placing and collection not in (was.namespace, *(ns for ns, _ in was.leaving)):
+            continue
+        shown = await authz.row_in_scope(other.org, other.namespace, hides_answer=False)
+        holder = quoted_name(other.namespace) if shown else "an index of it under another name"
+        raise ValidationError(
+            f"{quoted_name(collection)} holds documents of this remote already, from {holder}: "
+            "both would write the same addresses there, and each would retire documents of the "
+            "other. Name another collection, or turn those documents off first and wait until "
+            "none is left there",
+            code="INVALID_COLLECTION",
+        )
 
 
 async def handle_code_repo_set_pr_decisions(

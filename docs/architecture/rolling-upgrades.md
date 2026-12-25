@@ -18998,7 +18998,10 @@ in ClickHouse as before.
      then an add, a branch add and an update that would are refused, 503
      `rollout_incomplete`, and nothing is written. An add that names none of them asks
      nothing of the fleet; a branch add asks where the index it is added from holds
-     `git_extra_branches`, `git_fetch_pr_heads` off or a named mirror. After a rollback the
+     `git_extra_branches`, `git_fetch_pr_heads` off or a named mirror. The same gate holds
+     an add or a branch add that gives a `repo` name a second remote: N-1 keeps the name's
+     documents at the namespace that sorts first, whatever its remote, and would retire the
+     first remote's documents there. After a rollback the
      columns and their values stay, so there an add on N-1 over a repository that was
      removed with such values keeps them. The mixed-version gate does not check this rule.
 
