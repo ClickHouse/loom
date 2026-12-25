@@ -138,6 +138,24 @@ describe("SpeakerSuppressions", () => {
     expect(second).toHaveTextContent(limited.limited_line);
   });
 
+  // Fails when a count the server could not read shows as no documents kept out whole.
+  it("says when the documents an entry keeps out whole could not be counted", async () => {
+    vi.mocked(listSuppressions).mockResolvedValueOnce({
+      entries: [
+        { ...ANA, documents_held_out: null },
+        { ...OTHER, documents_held_out: 0 },
+      ],
+      next_cursor: null,
+    });
+    render(<SpeakerSuppressions onErasure={vi.fn()} />);
+    await screen.findByText(OTHER.entry_id);
+    const [unread, none] = rows();
+    expect(unread).toHaveTextContent(
+      "last Dec 9, 2025; documents kept out whole not counted (the count could not be read)",
+    );
+    expect(none).not.toHaveTextContent("kept out whole");
+  });
+
   // Fails when the list's let-back sends the entry id as the confirmation or does not read
   // the list again after.
   it("lets one document back in from an entry, confirmed with the link typed", async () => {
