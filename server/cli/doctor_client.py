@@ -416,13 +416,14 @@ def token_check(
                 f"Fix: {_agent_token_fix(base_url) if agent else 'mint a new one soon'}.",
             )
     who = f"{_claim_name(claims.get('sub', '?'))} @ {_claim_name(claims.get('org', '?'))}"
-    names = claims.get("namespaces") or ["*"]
+    names = claims.get("namespaces", [])
     listed = quoted_names(names) if isinstance(names, list) else None
+    scope = listed if listed is not None else NAME_NOT_SHOWN
     kind = "service account" if claims.get("sa") else "user"
     return (
         name,
         PASS,
-        f"{kind} {who} from {source}; namespaces [{listed or NAME_NOT_SHOWN}]",
+        f"{kind} {who} from {source}; namespaces [{scope}]",
     )
 
 

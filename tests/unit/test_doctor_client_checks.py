@@ -274,6 +274,24 @@ def test_doctor_prints_names_without_quoting_nested_claims(
     assert "client:namespace" in out and "'coding' as writer" in out
 
 
+@pytest.mark.parametrize(
+    ("claims", "shown"),
+    [
+        ({}, "[]"),
+        ({"namespaces": []}, "[]"),
+        ({"namespaces": ["*"]}, "['*']"),
+        ({"namespaces": {}}, "[(name not shown)]"),
+        ({"namespaces": None}, "[(name not shown)]"),
+        ({"namespaces": False}, "[(name not shown)]"),
+    ],
+)
+def test_token_line_shows_a_wildcard_only_when_stated(claims: dict[str, Any], shown: str) -> None:
+    check = dc.token_check(
+        "t", "LOOM_API_KEY", {"sub": "bob", **claims}, NOW, _client.DEFAULT_BASE_URL, agent=False
+    )
+    assert check[2].endswith(f"namespaces {shown}")
+
+
 def test_token_line_keeps_the_subject_and_org_on_one_line() -> None:
     claims = {"sub": "team\nmember", "org": "acme\rbranch", "namespaces": ["coding"]}
     check = dc.token_check("t", "LOOM_API_KEY", claims, NOW, _client.DEFAULT_BASE_URL, agent=False)
