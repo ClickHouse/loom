@@ -20,6 +20,7 @@ from server.memory.domain.context_layout import (
     DISPUTE_READ,
     DISPUTE_UNSHOWN,
     _trim,
+    copied_claim,
     dispute_items,
     item_safe_cut,
     place_dispute_items,
@@ -42,6 +43,7 @@ _LEAD = (
 
 
 def _other(key: str, body: str | None = "ninety days", **over: Any) -> OtherClaim:
+    """Another claim under `key`, written in Loom unless `over` names another class."""
     return OtherClaim(
         **{
             "memory_key": key,
@@ -52,6 +54,7 @@ def _other(key: str, body: str | None = "ninety days", **over: Any) -> OtherClai
             "term": "Active User",
             "applies_to": {},
             "body": body,
+            "source_class": "asserted",
             **over,
         }
     )
@@ -648,6 +651,66 @@ def test_a_listing_says_which_item_holds_copied_text() -> None:
     assert fenced(_other(B), room) == ListedDispute(items=(line,), keys=(B,))
 
 
+def test_two_copied_claims_of_a_listing_take_the_room_of_the_fence_once() -> None:
+    """Fails when a listing charges the fence for each copied claim it prints, so the
+    second is left out of a room that holds both lines and one fence, or charges it
+    for a claim of Loom's own text printed before the first copied one."""
+    from server.memory.domain.context_layout import ListedDispute, listed_disputes
+
+    b = f"  - [definition/b by=agent:b] {_LEAD} ninety days{DISPUTE_READ}"
+    c = f"  - [definition/c by=agent:c] {_LEAD} ninety days"
+    room = len(b) + 1 + len(c) + 1 + 10
+
+    def fenced(first: str, room: int) -> Any:
+        claims = (_other(B, source_class=first), _other(C, source_class="external"))
+        hits = [(A, _detail(*claims))]
+        return listed_disputes(hits, ids=_ids(hits), room=room, line=_claim_line, fence=10)[0]
+
+    for first in ("imported", "asserted"):
+        assert fenced(first, room) == ListedDispute(items=(b, c), keys=(B, C), copied=True)
+        # One character less holds the first line alone, which then ends with the note.
+        assert fenced(first, room - 1) == ListedDispute(
+            items=(b + DISPUTE_UNSHOWN,), keys=(B,), copied=first == "imported"
+        )
+
+
+@pytest.mark.parametrize(
+    ("stored", "copied"),
+    [
+        ("", True),
+        ("unknown", True),
+        ("mirrored", True),
+        ("imported", True),
+        ("external", True),
+        ("asserted", False),
+        ("extracted", False),
+        ("observed", False),
+        ("derived", False),
+    ],
+)
+def test_a_claim_is_copied_unless_its_row_stores_a_class_loom_wrote(
+    stored: str, copied: bool
+) -> None:
+    """Fails when the body of a claim whose row stores no class, or a class Loom does
+    not know, is read as written in Loom: a text would print it unfenced."""
+    claim = _other(B, source_class=stored)
+    assert copied_claim(claim) is copied
+    assert copied_claim(claim.model_dump()) is copied
+    [item] = dispute_items(A, _detail(claim))
+    assert item.copied is copied
+    # A claim served without its text has nothing to fence.
+    assert not copied_claim(_other(B, body=None, source_class=stored))
+
+
+def test_a_claim_whose_wire_form_names_no_class_is_copied() -> None:
+    """Fails when a claim's wire form that leaves the class out, or names null, is read
+    as written in Loom."""
+    claim = _other(B).model_dump()
+    del claim["source_class"]
+    assert copied_claim(claim)
+    assert copied_claim({**claim, "source_class": None})
+
+
 def test_a_row_whose_claim_a_listing_left_out_says_so_itself() -> None:
     """Two rows list one claim that is no row: it is placed under the first, and the
     second starts with the lead that names it. Fails when the listing has no room for
@@ -722,6 +785,11 @@ def test_a_listing_tells_a_claim_by_its_memory_and_not_by_its_key() -> None:
         ListedDispute(lead=lead_b),
         ListedDispute(),
         ListedDispute(lead=_LEAD),
+    ]
+    assert listed(three[::-1], *ids[::-1]) == [
+        ListedDispute(lead=_LEAD),
+        ListedDispute(),
+        ListedDispute(lead=lead_b),
     ]
     cut = [(A, _detail(_other(B), incomplete=True)), (B, None)]
     noted = listed(cut, "id-definition/a", "id-of-a-narrower-row")
@@ -804,3 +872,78 @@ def test_a_cut_keeps_a_definition_cited_with_its_source_beside_its_claims() -> N
         assert item_safe_cut(text, cut) == start, cut
     longer = text.replace("definition/a#doc-7", "definition/ab#doc-7")
     assert item_safe_cut(longer, longer.index("ninety")) == longer.index("ninety")
+
+
+def test_a_cut_after_a_definition_that_starts_with_a_lead_stays_where_it_is() -> None:
+    """A definition that is another claim of the row above it starts with a lead, and
+    its own other claim is printed after it. Fails when a cut in that claim's item, or
+    in the definition's own, moves: the definition's line says that it is disputed, so
+    nothing drops with it."""
+    lead_b = _LEAD.replace("definition/a", "definition/b")
+    a = f"- [memory:n/definition/a by=agent:a] {lead_b} thirty days"
+    b = f"- [memory:n/definition/b by=agent:b] {_LEAD} ninety days"
+    c = f"- [memory:n/definition/c by=agent:c] {lead_b} sixty days{DISPUTE_READ}"
+    text = "\n".join([a, b, c])
+    for cut in (text.index("ninety"), text.index(c), text.index("sixty"), len(text) - 1):
+        assert item_safe_cut(text, cut) == cut, cut
+    # In the stack section the claim is labelled with its key alone, and the row after
+    # it names that key: the claim starts with a lead, so the row is cut alone.
+    stack = "\n".join(
+        [
+            "- [pinned/definition/a by=agent:a] thirty days",
+            f"- [definition/b by=agent:b] {_LEAD} ninety days",
+            f"- [recent_recall/definition/c by=agent:c] {lead_b} sixty days",
+        ]
+    )
+    assert item_safe_cut(stack, stack.index("sixty")) == stack.index("sixty")
+
+
+def test_rows_whose_values_start_with_the_leads_words_drop_with_the_item_above_them() -> None:
+    """The cut reads the printed text: a row whose stored value starts with the lead's
+    words, printed after an item that is labelled with the key they name and holds no
+    lead, is taken for a claim of that item. Fails when a cut in such a row, or in the
+    item above it, leaves an item cut in two, or when a cut in the last of two such
+    rows keeps one of them or the item above them."""
+    first = "- [memory:n/note by=agent:n] a note"
+    item = "- [memory:n/definition/a by=agent:a] thirty days"
+    quote_1 = f"- [memory:n/quote/1 by=agent:q] {_LEAD} a quoted line"
+    quote_2 = f"- [memory:n/quote/2 by=agent:q] {_LEAD} another quoted line"
+    last = "- [memory:n/other by=agent:o] another note"
+    text = "\n".join([first, item, quote_1, quote_2, last])
+    start, end = text.index(item), text.index(quote_2) + len(quote_2)
+    inside = (
+        start + 5,
+        text.index(quote_1),
+        text.index("a quoted"),
+        text.index(quote_2),
+        text.index("another quoted"),
+        end - 1,
+    )
+    for cut in inside:
+        assert item_safe_cut(text, cut) == start, cut
+    for cut in (start, end, text.index("another note")):
+        assert item_safe_cut(text, cut) == cut, cut
+    kept, was_cut = _trim(text, text.index("another quoted") + 16)
+    assert (kept, was_cut) == (f"{first}\n...[truncated]", True)
+    # After an item labelled with another key, such a row is cut as any other row is.
+    apart = "\n".join([first, quote_1])
+    assert item_safe_cut(apart, apart.index("a quoted")) == apart.index("a quoted")
+
+
+def test_a_definition_whose_value_holds_the_leads_words_keeps_its_claims() -> None:
+    """A lead is read where a line prints it, at the start of the item's text. Fails
+    when a definition whose stored value holds the lead's opening words further on is
+    taken for one that says it is disputed: a cut in the claim after it would keep
+    the definition's line, which reads as undisputed."""
+    definition = "- [memory:n/definition/a by=agent:a] thirty days, once DISPUTED with finance"
+    b = f"- [memory:n/definition/b by=agent:b] {_LEAD} ninety days{DISPUTE_READ}"
+    text = "\n".join([definition, b])
+    for cut in (5, text.index(b), text.index("ninety"), len(text) - 1):
+        assert item_safe_cut(text, cut) == 0, cut
+    # A lead after a label of the row's own is not read as one either: that row drops
+    # with a cut in the claim after it.
+    lead_b = _LEAD.replace("definition/a", "definition/b")
+    labelled = f"- [memory:n/definition/b by=agent:b] (out of date: PR #12 merged) {_LEAD} ninety"
+    c = f"- [memory:n/definition/c by=agent:c] {lead_b} sixty days"
+    text = "\n".join([labelled, c])
+    assert item_safe_cut(text, text.index("sixty")) == 0

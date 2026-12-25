@@ -2932,6 +2932,32 @@ async def test_another_claim_copied_from_outside_loom_is_fenced_on_its_line_in_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_the_block_fences_another_claim_of_no_class_loom_knows(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when the block prints the body of another claim whose row stores no class,
+    or a class Loom does not know, outside a data fence or with no line on what the
+    markers mean, or when it fences a claim of a class Loom wrote."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY))
+    mark_tests._put(namespace, (b, NINETY), source_class=stored)
+    out = await _block(monkeypatch, [_definition(namespace, a)])
+    _, row, claim, note = out.rendered.split("\n")
+    assert row == _THIRTY_ROW and note == prompt_fence.UNTRUSTED_NOTE
+    label = f"  - [definition/b by=agent:b] {mark_tests.LEAD_A} <<data body "
+    assert claim.startswith(label)
+    nonce, _, text = claim.removeprefix(label).partition(">> ")
+    assert text == f"{NINETY['body']} <</data {nonce}>>{DISPUTE_READ}"
+    mark_tests._put(namespace, (b, NINETY), source_class="asserted", version=2)
+    own = await _block(monkeypatch, [_definition(namespace, a)])
+    assert own.rendered.split("\n")[1:] == [
+        _THIRTY_ROW,
+        f"  - [definition/b by=agent:b] {mark_tests.LEAD_A} {NINETY['body']}{DISPUTE_READ}",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_team_row_under_the_key_of_another_definition_takes_no_lead_in_the_block(
     namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

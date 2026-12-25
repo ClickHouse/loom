@@ -694,8 +694,9 @@ def _governed_names(hit: Any) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class _SlotMemories:
-    """The memories slot 1 prints, in the pack's namespace, by id and by key: they leave
-    the pack's own sections, so each prints once. Empty for no slot."""
+    """The memories slot 1 prints, in the pack's namespace, by id and by key: they are no
+    row of the pack's own sections, where one prints only as another claim of a
+    definition a section prints. Empty for no slot."""
 
     ids: frozenset[str]
     keys: frozenset[str]
@@ -849,7 +850,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
     copied = False  # a line prints a row or passage copied from outside Loom
-    printed = _slot_memories(st.out_of_date_slot)  # slot 1's memories print there alone
+    # A memory slot 1 prints is no entry here, but one that is another claim of an entry's
+    # definition still prints as that claim, as it does in the `memories` section.
+    printed = _slot_memories(st.out_of_date_slot)
     for entry in out.entries:
         layer = entry.section
         # A memory the namespace lists: slot 1 may print it, and only it can be a claim

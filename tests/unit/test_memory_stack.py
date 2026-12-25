@@ -467,9 +467,11 @@ async def test_a_claim_the_stack_section_has_no_room_for_is_left_out_and_every_e
     assert not state.truncated
     # The same entries with room for the claim's line: it is printed under its
     # definition, and the text owes no note.
-    whole = _stack_section(out, 120).sections["memory_stack"].split("\n")
+    roomy = _stack_section(out, 120)
+    whole = roomy.sections["memory_stack"].split("\n")
     assert [whole[0], whole[2]] == [_THIRTY_ITEM, _NOTE_ITEM]
     assert whole[1].endswith(f"{NINETY['body']}{DISPUTE_READ}")
+    assert "copied" not in roomy.section_meta["memory_stack"]
 
     # The entries fill the budget: the note is held past it, and the entry after the
     # definition keeps its line.
@@ -545,17 +547,19 @@ async def test_a_line_of_a_stored_value_cannot_pass_as_a_claim_of_the_stack_sect
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry_class", ["imported", "asserted"])
+@pytest.mark.parametrize("claim_class", ["imported", "", "mirrored"])
 async def test_a_copied_claim_of_the_stack_section_takes_the_room_of_the_fence_once(
-    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch, entry_class: str
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch, entry_class: str, claim_class: str
 ) -> None:
     """The section's fence takes its room once, whether an entry's own line or the item
     of another claim is the first to hold copied text. Fails when a copied claim's item
     that fits beside the fence is left out because a copied entry had taken the fence's
-    room already, or when the item is printed in a section a token short of it and the
-    fence."""
+    room already, when the item is printed in a section a token short of it and the
+    fence, or when a claim whose row stores no class, or a class Loom does not know,
+    is printed in a section that is not marked to be fenced."""
     a, b = mark_tests.A, mark_tests.B
     mark_tests._put(namespace, (a, THIRTY), source_class=entry_class)
-    mark_tests._put(namespace, (b, NINETY), source_class="imported")
+    mark_tests._put(namespace, (b, NINETY), source_class=claim_class)
     pinned = [_served_head(namespace, a, pinned=1)]
     _, out, _ = await _definition_stack(monkeypatch, pinned, [_row("note", "A note.")])
     fence = fence_room("memory_stack")
@@ -671,6 +675,36 @@ async def test_an_entry_of_another_memory_under_a_claims_key_is_not_that_claim_i
         _THIRTY_ITEM,
         f"- [recent_recall/definition/b by=agent:a] {mark_tests.LEAD_A} a row",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_definition_slot_1_prints_is_still_printed_as_a_claim_of_the_stack_section(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory slot 1 prints is no entry of the section. Fails when the definition it
+    prints stays an entry, or when the definition it disputes, an entry of the
+    section, prints with no word of the dispute: the other definition is printed
+    after it as another claim, as it is when the stack never listed it."""
+    from server.memory.api.models_context import OutOfDateItem, OutOfDateSlot
+
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    pinned, recent = [_served_head(namespace, a, pinned=1)], [_served_head(namespace, b)]
+    _, out, _ = await _definition_stack(monkeypatch, pinned, recent)
+    assert [e.memory_key for e in out.entries] == [a, b]
+    state = context_pack._PackState(
+        ContextPackInput(org="o", namespace="n", agent="-"), _DEFAULT_SECTION_TOKENS["task"]
+    )
+    listed = OutOfDateItem.model_construct(
+        memory_key=b, memory_id=str(namespace["heads"][b].memory_id)
+    )
+    state.out_of_date_slot = OutOfDateSlot.model_construct(items=[listed])
+    context_pack._put_memory_stack(state, out)
+    assert state.sections["memory_stack"].split("\n") == [
+        _THIRTY_ITEM,
+        f"- [definition/b by=agent:b] {mark_tests.LEAD_A} {NINETY['body']}{DISPUTE_READ}",
+    ]
+    assert state.item_rows["memory_stack"] == [("n", a), None]
 
 
 @pytest.mark.asyncio

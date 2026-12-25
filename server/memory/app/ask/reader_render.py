@@ -20,6 +20,7 @@ from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     author_label,
     dispute_item_line,
+    dispute_of,
     one_item,
     place_dispute_items,
     unshown_note,
@@ -124,7 +125,7 @@ def reader_block(
             str(_get(h, "memory_key") or "")
             if (_get(h, "namespace") or namespace) == namespace
             else "",
-            _get(_get(h, "use_guidance"), "definition_dispute"),
+            dispute_of(_get(h, "use_guidance")),
         )
         for h in ordered
     ]

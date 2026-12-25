@@ -796,6 +796,27 @@ async def test_a_line_of_a_stored_value_cannot_pass_as_a_claim_of_a_pack_with_no
     assert out._served_rows == [("n", a), ("n", "notes/on-call")]
 
 
+@pytest.mark.parametrize(
+    ("stored", "copied"), [("", True), ("mirrored", True), ("asserted", False)]
+)
+async def test_a_pack_with_no_query_fences_a_claim_unless_its_row_stores_a_class_loom_wrote(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stored: str, copied: bool
+) -> None:
+    """Fails when the `memories` section of a pack with no query prints another claim
+    whose row stores no class, or a class Loom does not know, and the pack does not
+    fence the section, or when it fences the section for a claim of a class Loom wrote."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY), source_class="asserted")
+    mark_tests._put(namespace, (b, NINETY), source_class=stored)
+    out = await _listed_pack(monkeypatch, namespace, a)
+    assert out.sections["memories"].split("\n") == [
+        _THIRTY_ITEM,
+        f"{_CLAIM_B} {mark_tests.LEAD_A} {NINETY['body']}{DISPUTE_READ}",
+    ]
+    assert out.section_meta["memories"].get("copied", False) is copied
+    assert ("<memories>\n<<data memories " in out.rendered) is copied
+
+
 async def test_a_claim_printed_for_a_row_the_list_never_tried_is_no_served_row(
     namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

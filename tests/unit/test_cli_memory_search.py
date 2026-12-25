@@ -523,6 +523,23 @@ def test_the_human_output_prints_the_dispute_items(
     )
 
 
+@pytest.mark.parametrize(("chars", "printed"), [(160, "n" * 160), (161, "n" * 159 + "…")])
+def test_the_human_output_cuts_a_claims_body_past_160_characters(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], chars: int, printed: str
+) -> None:
+    """Fails when a claim's body that is exactly as long as an excerpt may be is cut, or
+    one a character longer is printed whole or cut with no mark."""
+    hit = _disputed_hit()
+    hit["use_guidance"]["definition_dispute"]["others"][0]["body"] = "n" * chars
+    _answering(monkeypatch, {"results": [hit]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out.splitlines()[3] == (
+        '      - [definition/b by=agent:b] DISPUTED with definition/a (name "active%20user"): '
+        f"none is preferred, so show both or ask which applies. {printed}"
+        " (every claim: memory.definitions.disputes)"
+    )
+
+
 def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

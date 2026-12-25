@@ -9,10 +9,10 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.memory.domain import prompt_fence, served_label
 from server.memory.domain.check_flags import CHECK_LINE_START
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, NOTE_KEY
+from server.memory.domain.provenance import copied_of
 
 # The pack's first line. Recalled text can come from anyone who writes to the namespace, so
 # the reader is told once that it is data, that an item names its author (`by=`), that a
@@ -174,8 +174,9 @@ def _name(detail: Any) -> str:
 
 def copied_claim(claim: Any) -> bool:
     """Whether another claim of a dispute object (a model or its wire form) is served with
-    a body its writer copied from outside Loom (`UNTRUSTED_CLASSES`)."""
-    return bool(_of(claim, "body")) and _of(claim, "source_class") in UNTRUSTED_CLASSES
+    a body a text fences as copied from outside Loom: its row stores a copied class, no
+    class, or one Loom does not know (`provenance.copied_of`)."""
+    return bool(_of(claim, "body")) and bool(copied_of(str(_of(claim, "source_class") or "")))
 
 
 def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
@@ -549,28 +550,30 @@ def _checks_end(text: str, start: int) -> int:
 def _claim_of(text: str, start: int) -> str:
     """The key the item whose `- [` line starts at `start` names in the lead its text
     starts with (`_CLAIM_LINE`); "" for an item whose text starts with none. This reads
-    the printed text, so in a section that prints a stored value bare, as `memories`
-    does, a row whose value starts with the lead's words, printed directly after an item
-    that is labelled with the key they name and holds no lead, is taken for a claim of
-    that item: a cut inside such a row drops the item before it as well, so the mistake
-    costs a whole item and never leaves one cut in two."""
+    the printed text. The `memories` and stack sections print a stored value bare, so
+    a row's value can start with the lead's words. Printed directly after an item that
+    is labelled with the key those words name and holds no lead (`_says_nothing`), such
+    a row is taken for a claim of that item. A cut inside the row, or inside the item
+    before it, then falls at that item's start. Several such rows in a row are walked
+    over together (`_definition_start`, `_claims_end`): a cut in the last drops all of
+    them and the item before. Each drops whole: the mistake cuts no item in two."""
     named = _CLAIM_LINE.match(text, start)
     return named[1] if named else ""
 
 
 def _says_nothing(text: str, start: int, key: str) -> bool:
     """Whether the item whose `- [` line starts at `start` is the definition under `key`
-    and that line says nothing of a dispute: it is labelled with `key`, alone, after its
+    and that line says nothing of a dispute: it is labelled with `key` after its
     namespace or layer, or before the `#` of the source resource a citation names
-    (`memory:<namespace>/<key>#<resource>`), and holds no lead. A definition whose line
-    holds a lead names another definition itself, so a cut after it leaves that word."""
+    (`memory:<namespace>/<key>#<resource>`), and its text starts with no lead
+    (`_claim_of`). A definition whose text starts with a lead names another definition
+    itself, so a cut after it leaves that word. The lead's words further on in the line
+    are not read, since a stored value can hold them; a value printed bare that starts
+    with them still reads as a lead. A lead that follows a label of the row's own, such
+    as an event's, is not read either: that row drops with a cut in the claims after it."""
     name = _ITEM_NAME.match(text, start)
-    end = text.find("\n", start)
-    line = text[start : len(text) if end == -1 else end]
-    labelled = name is not None and (
-        name[1] == key or name[1].endswith(f"/{key}") or f"/{key}#" in name[1]
-    )
-    return labelled and _DISPUTED_WITH not in line
+    labelled = name is not None and (name[1].endswith(f"/{key}") or f"/{key}#" in name[1])
+    return labelled and not _claim_of(text, start)
 
 
 def _definition_start(text: str, start: int) -> int:
@@ -591,7 +594,7 @@ def _definition_start(text: str, start: int) -> int:
 def _claims_end(text: str, start: int) -> int:
     """Where the last item of another claim ends that is printed after the definition
     whose `- [` line starts at `start`; -1 for an item no such item follows, and for a
-    definition whose own line holds a lead (`_says_nothing`)."""
+    definition whose own text starts with a lead (`_says_nothing`)."""
     end = _item_end(text, start)
     key = _claim_of(text, end + 1)
     if not key or not _says_nothing(text, start, key):

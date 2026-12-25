@@ -145,8 +145,11 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _put(namespace: dict[str, Any], *pairs: tuple[str, Any], **over: Any) -> None:
+    """Heads written in Loom, unless `over` names another class: a text prints such a
+    head as another claim unfenced."""
     for key, value in pairs:
-        namespace["heads"][key] = _head(key, value, **{"actor": f"agent:{key[-1]}", **over})
+        head = {"actor": f"agent:{key[-1]}", "source_class": "asserted", **over}
+        namespace["heads"][key] = _head(key, value, **head)
 
 
 def _hit(key: str, *, version: int = 1, memory_type: str = "definition") -> _MemorySearchHit:
