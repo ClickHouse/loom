@@ -2056,10 +2056,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read indexed lines. Ranges take path:start-end or path + [[start,end]]. "
-        "`prefix` reads a directory as one bundle within `token_budget`: whole files when "
-        "they fit, else every file's outline plus the most-called bodies; `count_only` "
-        "sizes it first."
+        "Read path:start-end or path + [[start,end]]. Pin ranges with `expected_commit`. "
+        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
+        "`count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "

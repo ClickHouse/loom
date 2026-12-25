@@ -10208,6 +10208,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each a read and a write of the upstream budget's row, up to 1 s of store wait at
     # most.
     "knowledge.source.worker.put": 3000,
+    # The turn's proof, one keyed read of the batch's addresses, the exclusion list,
+    # the keep-out entries and the copy count once, one screen of every text, up to four
+    # extractions, then one bulk write: one priors read, one vector lookup and one
+    # provider batch for up to 500 documents' windows, one chunks insert, one documents
+    # commit and the turn's proof again around them. Priced at the extractions and the
+    # embedding call.
+    "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
     # last page of a turn of a mirrored source has its own shape below.
