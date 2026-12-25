@@ -244,6 +244,7 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
         source("drive", { access: "mirrored", kind: "gdrive" }),
         source("chat", { access: "mirrored", kind: "slack" }),
         source("tracker", { access: "mirrored", kind: "linear" }),
+        source("meetings", { access: "mirrored", kind: "recording" }),
         source("mirror", { access: "mirrored" }),
       ],
       enabled: true,
@@ -273,6 +274,7 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
     await user.click(await within(dialog).findByLabelText("drive (copies in the mirror)"));
     expect(within(dialog).getByLabelText("chat (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("tracker (copies in the mirror)")).toBeEnabled();
+    expect(within(dialog).getByLabelText("meetings (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("mirror (its copies live elsewhere)")).toBeDisabled();
     await user.click(await within(dialog).findByLabelText("git.example/acme/handbook (12 documents)"));
     expect(within(dialog).queryByText(/0123456789|3 documents/)).toBeNull();
