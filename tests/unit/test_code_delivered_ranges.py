@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +18,7 @@ from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
 from server.code.domain.focus import covered_fraction
 from server.code.domain.units import CodeUnit
+from server.observability import degradations
 from server.settings import settings
 
 _HEAD, _BLOB = "a" * 40, "b" * 40
@@ -62,6 +64,7 @@ class _Repo:
         self.row = dict(blob_sha=_BLOB, indexed_commit="c" * 40, loc=20, index_error="")
         self.error: Exception | None = None
         self.move = False
+        self.delay = 0.0
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert (org, ns, key) == ("o", "ns", "git_head")
@@ -70,6 +73,7 @@ class _Repo:
     async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
         assert (org, ns) == ("o", "ns")
         self.reads.append(paths)
+        await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
         if self.move:
@@ -191,21 +195,32 @@ async def test_expired_or_unverifiable_hints(case: str) -> None:
         repo.row["indexed_commit"] = ""
     if case == "missing":
         repo.row.clear()
-    result = await _run(repo, _HINT)
+    with degradations.scoped():
+        result = await _run(repo, _HINT)
+        notes = degradations.current()
     assert result.pool[0].unit_id == "a"
     assert not result.retrieval_work.get("delivered_ranges")
     if case == "head":
         assert not repo.reads
-    if case in ("partial", "moving"):
-        assert result.retrieval_work["overlap_unavailable"] == 1
+    if case == "partial":
+        assert notes == ["code_index: overlap_unavailable (RuntimeError)"]
+    elif case == "moving":
+        assert [n.split(" (")[0] for n in notes] == ["code_index: overlap_unavailable"]
+    else:
+        assert notes == []
+    unavailable = case in ("partial", "moving")
+    assert result.retrieval_work.get("overlap_unavailable") == (1 if unavailable else None)
 
 
 @pytest.mark.asyncio
 async def test_no_deadline_room_and_permission_refusal() -> None:
     repo = _Repo()
-    result = await _run(repo, _HINT, budget=Budget(1))
+    with degradations.scoped():
+        result = await _run(repo, _HINT, budget=Budget(1))
+        notes = degradations.current()
     assert result.pool[0].unit_id == "a" and not repo.reads
     assert result.retrieval_work["overlap_unavailable"] == 1
+    assert notes == [] and result.partial_reason.endswith(": visible ranges cut at the deadline")
     repo.error = PermissionError()
     with pytest.raises(PermissionError):
         await _run(repo, _HINT)
@@ -232,3 +247,25 @@ def test_no_memo_trace_or_cursor_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
     assert scoped != digest(visible.model_copy(update={"agent": "other"}))
     auth.subject = "another"
     assert scoped != digest(visible)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_check_is_named_at_its_own_bound_and_cut_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo()
+    repo.delay = 1.0
+    monkeypatch.setattr(delivery, "_MAX_SECONDS", 0.02)
+    with degradations.scoped():
+        result = await _run(repo, _HINT)
+        notes = degradations.current()
+    assert result.pool[0].unit_id == "a" and repo.reads
+    assert notes == ["code_index: overlap_unavailable (TimeoutError)"]
+    assert not result.partial
+
+    monkeypatch.setattr(delivery, "_MAX_SECONDS", 10.0)
+    with degradations.scoped():
+        result = await _run(repo, _HINT, budget=Budget(delivery._PAGE_RESERVE_MS + 30))
+        notes = degradations.current()
+    assert result.pool[0].unit_id == "a"
+    assert notes == [] and result.partial_reason.endswith(": visible ranges cut at the deadline")

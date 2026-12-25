@@ -588,7 +588,8 @@ async def test_a_pin_refuses_a_plain_connection_to_an_address_off_loopback(store
     refused = await registrations.pin(plain, "db2.example.com")
     assert (refused.address, refused.addresses) == ("", ())
     assert refused.refusal == registrations.PLAIN_REFUSED and not refused.admits(PUBLIC)
-    for engine in engines.ENGINES:
+    # Every engine that connects to a host: a mapped source names none.
+    for engine in (e for e, a in engines.ENGINES.items() if "host" in a.required):
         failed = refused.failed_item(engine)
         assert (failed.code, failed.ok, failed.item, failed.detail) == ("tls", False, 2, "")
     # The same registration over TLS is pinned to the address.

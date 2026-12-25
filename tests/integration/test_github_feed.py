@@ -171,6 +171,80 @@ async def test_feed_record_roundtrip_visibility_and_recent_comments(feed_record,
         await feed.initialize(record, org, str(uuid.uuid4()))
 
 
+async def test_a_writer_granted_alter_delete_retires_record_rows(feed_record, monkeypatch):
+    from server.cli.tracker_feed import _validate_writer
+    from server.tracker.app import github_feed as feed
+    from server.tracker.domain import github_feed as domain
+    from server.tracker.store import github_feed as store
+
+    f, repo = feed_record, "widgets/repo"
+    assert await _validate_writer(f.record, f.database) is False
+    await f.deployment.execute(f"GRANT ALTER DELETE ON `{f.database}`.* TO `{f.params['writer']}`")
+    assert await _validate_writer(f.record, f.database) is True
+    await feed.initialize(f.record, f.org, f.owner)
+    monkeypatch.setattr(
+        feed.provider, "metadata", AsyncMock(return_value=dict(id=7, full_name=repo, private=False))
+    )
+    await feed.configure(
+        f.record,
+        org=f.org,
+        owner_uuid=f.owner,
+        repo=repo,
+        token="read-only-fixture",
+        allowed_repos={repo},
+        provider_name="github",
+        open_repos=set(),
+    )
+    stamp = datetime.now(UTC).replace(microsecond=0).isoformat()
+    issues = [
+        domain.item_row(
+            repo, dict(number=n, title="Issue", created_at=stamp, updated_at=stamp), is_pr=False
+        )
+        for n in (1, 2)
+    ]
+    comment = domain.comment_row(
+        repo,
+        dict(
+            id=1,
+            issue_url=f"https://api.github.com/repos/{repo}/issues/1",
+            body="reply",
+            created_at=stamp,
+            updated_at=stamp,
+        ),
+        review=False,
+    )
+    identity = feed.identity(f.org)
+    await store.put_items(f.record, "feed_issues", issues, identity, repo)
+    await store.put_items(f.record, "feed_comments", [comment], identity, repo)
+    await feed._compose(
+        f.record,
+        feed._PROVIDERS["github"],
+        identity | {"repository": repo},
+        [1, 2],
+        private=False,
+        observed=datetime.now(UTC),
+        ignored=domain.Filters(),
+    )
+    await store.tombstone_documents(f.record, f.org, repo, [1])
+    await store.delete_items(f.record, f.org, repo, [1], [])
+    numbers = "SELECT number FROM feed_issues FINAL ORDER BY number"
+    assert [row["number"] for row in await f.record.query_all(numbers)] == [2]
+    assert await f.record.query_all("SELECT comment_id FROM feed_comments FINAL") == []
+    documents = await f.record.query_all(
+        "SELECT item_id, title, body, deleted FROM documents ORDER BY item_id"
+    )
+    assert [(d["item_id"], d["title"], d["body"], d["deleted"]) for d in documents] == [
+        (f"{repo}#1", "", "", 1),
+        (f"{repo}#2", "Issue", documents[1]["body"], 0),
+    ]
+    # A plain read finds the tombstone alone: the earlier version and its text are gone.
+    versions = await f.record.query_all(
+        "SELECT title, deleted FROM feed_documents WHERE repository = {repo:String} AND number = 1",
+        {"repo": repo},
+    )
+    assert versions == [{"title": "", "deleted": 1}]
+
+
 async def test_feed_sync_replays_with_scoped_writer_and_readonly_views(feed_record, monkeypatch):
     from clickhouse_connect.driver.exceptions import DatabaseError
 
@@ -323,7 +397,7 @@ async def test_init_upgrades_a_record_written_before_upstream_ids(feed_record, m
     # this build's sync on the older record writes the item without its node id
     await feed.sync(f.record, **options)
     await feed.initialize(f.record, f.org, f.owner)
-    assert (await store.owner(f.record))["schema_version"] == feed.SCHEMA_VERSION == 7
+    assert (await store.owner(f.record))["schema_version"] == feed.SCHEMA_VERSION == 8
     assert await f.record.query_all(ids) == [
         {"upstream_id": "", "id": str(item_id("issue", "widgets/repo#1"))}
     ]

@@ -4,7 +4,8 @@ budget, span and one audit row each.
 `run(legs, deadline, reach)` classifies every leg first, all reads at once:
 
 - the caller's reach on the leg's namespace and the operation's audience;
-- whom a `connected` or `obo` leg may run as (`leg_identity.identity_for`);
+- whom a leg of a person's credential mode, its operation's own or else its
+  registration's (`model.effective_mode`), may run as (`leg_identity.identity_for`);
 - whether the registration serves (`registrations.serving_state`), which refuses a
   registered upstream whose last passing check is past its maximum age.
 
@@ -109,6 +110,7 @@ from server.live.domain.leg_identity import (
     SERVICE,
     LegIdentity,
     ReachView,
+    account_owner,
     identity_for,
 )
 from server.live.domain.model import (
@@ -124,6 +126,8 @@ from server.live.domain.model import (
     LegStats,
     Operation,
     Registration,
+    effective_mode,
+    op_mode,
 )
 from server.live.store import audit_reads
 from server.memory.app.provenance import writer_actor
@@ -568,7 +572,7 @@ async def run_service(
             source_name=reg.source_name,
             engine=reg.engine,
             operation_id=op.id,
-            credential_mode=reg.credential_mode,
+            credential_mode=op_mode(op, reg),
             state="unavailable",
             reason="registration_refused",
             rows=0,
@@ -719,14 +723,17 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
     if not admitted:
         return _ended(leg, started, "not_found", None)
     ident = SERVICE
-    if reg.credential_mode in PERSON_MODES:
+    # A leg reads as a person by its operation's own mode, else its registration's.
+    if (mode := effective_mode(leg)) in PERSON_MODES:
         if reach.narrowed:
             # A person's account reads as one person, never for an audience.
             return _ended(leg, started, "skipped", "audience")
         view = await reach.view()
         if view is None:
             return _ended(leg, started, "unavailable", "reach_unverified")
-        ident = identity_for(reg.credential_mode, view, owner=reg.owner)
+        # The account's owner: the caller, for an engine that reads each caller's own.
+        owner = account_owner(view) if _reads_callers_account(reg) else reg.owner
+        ident = identity_for(mode, view, owner=owner)
         if not ident.run:
             log.debug("live leg %s skipped: %s", reg.source_id, ident.reason)
             return _ended(leg, started, "skipped", ident.reason)
@@ -893,7 +900,7 @@ async def _upstream(
     cannot be read sends nothing."""
     reg = leg.registration
     try:
-        key = await _signing_key(reg) if reg.credential_mode == "obo" else None
+        key = await _signing_key(reg) if _holds_signing_key(reg) else None
     except LegFailure as e:
         return _Call(_ended(leg, started, e.state, e.reason))
     min_s = settings.live_leg_min_ms / 1000
@@ -965,6 +972,22 @@ async def _upstream(
         return _Call(result, cut if leg_deadline < limit else None)
     finally:
         _CAPS.give(reg)
+
+
+def _holds_signing_key(reg: Registration) -> bool:
+    """Whether `reg` holds the key its legs' grants are signed with (`holds_signing_key`)."""
+    # Imported here: the engines' runners hold their rows under this module's leases.
+    from server.live.app import engines
+
+    return engines.holds_signing_key(reg.engine, reg.credential_mode)
+
+
+def _reads_callers_account(reg: Registration) -> bool:
+    """Whether `reg`'s person operations read each caller's own account
+    (`reads_callers_account`)."""
+    from server.live.app import engines  # as in `_holds_signing_key`
+
+    return engines.reads_callers_account(reg.engine)
 
 
 async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
@@ -1203,7 +1226,7 @@ def _ended(
         source_name=reg.source_name,
         engine=reg.engine,
         operation_id=operation_id,
-        credential_mode=reg.credential_mode,
+        credential_mode=effective_mode(leg),
         state=state,
         reason=reason,
         rows=len(table.rows) if table is not None else len(items),

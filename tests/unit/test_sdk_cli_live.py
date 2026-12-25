@@ -157,6 +157,57 @@ def test_a_flag_and_a_field_for_one_name_or_a_bad_spec_file_exit_2(
     assert server.bodies == {}
 
 
+def test_mapped_add_reads_no_credential(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mapped add sends a credential, or reads the variable or standard input a
+    credential option names before refusing it."""
+    server = wired(ScriptedServer(live_source_add=[_row(engine="mapped")]))
+    worker = "83d061b4-2542-4db7-adc0-4b81b3280c08"
+    fields = (f"worker_id={worker}", f"profile_digest={DIGEST}")
+    assert _source(capsys, "add", "--engine", "mapped", *fields)[0] == 0
+    assert _sent(server, "live.source.add") == [
+        {"name": "events", "engine": "mapped", "worker_id": worker, "profile_digest": DIGEST}
+    ]
+
+    def unread(*_: Any, **__: Any) -> str:
+        raise AssertionError("the credential was read")
+
+    monkeypatch.setattr(cli_live, "read_secret", unread)
+    monkeypatch.setenv("LIVE_SECRET", "s3cret-value")
+    monkeypatch.setattr("sys.stdin", io.StringIO("s3cret-value"))
+    for named in (
+        ("--engine", "mapped", "--credential-env", "LIVE_SECRET", *fields),
+        ("--engine", "mapped", "--credential-file", "-", *fields),
+        ("--credential-env", "LIVE_SECRET", "engine=mapped", *fields),
+    ):
+        code, _, err = _source(capsys, "add", *named)
+        assert code == 2
+        assert err == (
+            "loom live source add: mapped sources hold no credential in Loom; nothing was sent\n"
+        )
+    assert sys.stdin.read() == "s3cret-value"
+    assert len(server.sent("live.source.add")) == 1
+
+
+def test_set_spec_sends_the_posts_the_admin_attests(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"live_ops": []}), encoding="utf-8")
+    server = wired(
+        ScriptedServer(
+            live_source_set_spec=[{"name": "events", "digest": DIGEST, "state": "unchanged"}]
+        )
+    )
+    assert (
+        _source(capsys, "set-spec", "--spec-file", str(spec), 'attest_read_posts:=["op_a"]')[0] == 0
+    )
+    assert _sent(server, "live.source.set_spec") == [
+        {"name": "events", "spec": {"live_ops": []}, "attest_read_posts": ["op_a"]}
+    ]
+
+
 def test_check_prints_each_failed_check_and_exits_1_while_one_fails(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
